@@ -65,7 +65,10 @@ export async function handleRequest(
     if (!expectedToken || !requestedToken || !await tokenMatches(expectedToken, requestedToken)) {
       return new Response(null, { status: 404 });
     }
-    const name = env.BROADCASTER_ID || "local-channel";
+    const name = broadcasterName(env);
+    if (!name) {
+      return Response.json({ error: "broadcaster_not_configured" }, { status: 503, headers: noStoreHeaders() });
+    }
     const stub = env.CHANNEL.getByName(name);
     return stub.fetch(request);
   }
@@ -88,25 +91,26 @@ async function fetchTopfiStatus(env: WorkerEnvironment, fetcher: typeof fetch): 
   }
   const startedAt = performance.now();
   try {
-    const response = await fetcher(`${origin}/status`, {
+    const response = await fetcher(`${origin}/api/v1/status`, {
       method: "GET",
       headers: { "X-API-Key": env.TOPFI_API_KEY },
       redirect: "manual",
       signal: AbortSignal.timeout(3_000)
     });
-    if (response.status < 200 || response.status >= 300 || response.type === "opaqueredirect") {
+    if (response.status !== 200 || response.type === "opaqueredirect") {
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-      return Response.json({ error: "topfi_status_failed", latency_ms: latencyMs }, { status: 502, headers: noStoreHeaders() });
+      return invalidTopfiStatus(latencyMs);
     }
     let data: unknown;
     try {
       data = await response.json() as unknown;
     } catch {
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-      return Response.json({ error: "topfi_invalid_json", latency_ms: latencyMs }, { status: 502, headers: noStoreHeaders() });
+      return invalidTopfiStatus(latencyMs);
     }
     const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-    const body = isRecord(data) ? { ...data, latency_ms: latencyMs } : { data, latency_ms: latencyMs };
+    if (!isTopfiStatusPayload(data)) return invalidTopfiStatus(latencyMs);
+    const body = { ...data, latency_ms: latencyMs };
     return Response.json(body, { headers: noStoreHeaders() });
   } catch {
     const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -119,6 +123,28 @@ function tokenForRole(env: WorkerEnvironment, role: string | null): string | und
   if (role === "goal") return env.GOAL_TOKEN;
   if (role === "stage") return env.STAGE_TOKEN;
   return undefined;
+}
+
+function broadcasterName(env: WorkerEnvironment): string | null {
+  const id = env.BROADCASTER_ID?.trim();
+  if (id) return id;
+  return env.TEST_MODE === "1" || env.ENVIRONMENT === "development" || env.ENVIRONMENT === "test"
+    ? "local-channel"
+    : null;
+}
+
+function invalidTopfiStatus(latencyMs: number): Response {
+  return Response.json({
+    error: "invalid_status_payload",
+    reason: "invalid_status_payload",
+    latency_ms: latencyMs
+  }, { status: 502, headers: noStoreHeaders() });
+}
+
+function isTopfiStatusPayload(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.ready === "boolean" && Object.hasOwn(value, "reason") &&
+    (value.reason === null || typeof value.reason === "string") && typeof value.busy === "boolean" &&
+    isRecord(value.budget) && typeof value.budget.available === "boolean";
 }
 
 function getProtocolToken(protocols: string | null): string | null {

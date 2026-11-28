@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveScene, validateComposition } from "../../src/compose";
-import type { AlertDocument } from "../../src/types";
+import { resolveScene, validateComposition } from "../../src/shared/compose";
+import type { AlertDocument } from "../../src/shared/types";
 
 const animation = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
 
@@ -76,5 +76,76 @@ describe("alert composition", () => {
     expect(scene.layers.map((layer) => layer.id)).toEqual(["neutral"]);
     expect(serialized).not.toContain("Viewer Secret");
     expect(serialized).not.toContain("private message");
+  });
+
+  it("clears private placeholders before expanding the neutral event phrase", () => {
+    const scene = resolveScene(doc, "normal", {
+      type: "channel.cheer",
+      blocked: true,
+      phrase: "Danke {name}: {message} {args}",
+      placeholders: { name: "Blocked Name", message: "Private Message", args: "Private Args" }
+    });
+
+    expect(JSON.stringify(scene)).not.toContain("Blocked Name");
+    expect(JSON.stringify(scene)).not.toContain("Private Message");
+    expect(JSON.stringify(scene)).not.toContain("Private Args");
+  });
+
+  it("rejects array values for enum fields", () => {
+    const invalid = {
+      ...doc,
+      duration: { ...doc.duration, mode: ["fixed"] }
+    };
+
+    expect(validateComposition(invalid).valid).toBe(false);
+  });
+
+  it("uses the tier label once in subscribe phrases and omits an empty tier", () => {
+    const subscribeDoc: AlertDocument = {
+      ...doc,
+      layers: doc.layers.map((layer) => layer.type === "text" && layer.id === "event"
+        ? { ...layer, text: "{name} {event}" }
+        : layer)
+    };
+    const withTier = resolveScene(subscribeDoc, "normal", {
+      type: "channel.subscribe",
+      placeholders: { name: "Mira", tier: "Stufe 1" }
+    });
+    const withoutTier = resolveScene(subscribeDoc, "normal", { type: "channel.subscribe", placeholders: { name: "Mira" } });
+
+    expect(withTier.layers.find((layer) => layer.id === "event")?.text).toBe("Mira hat abonniert (Stufe 1)");
+    expect(withoutTier.layers.find((layer) => layer.id === "event")?.text).toBe("Mira hat abonniert");
+  });
+
+  it("resolves the §7.6 scene fields and media URLs", () => {
+    const mediaDoc: AlertDocument = {
+      ...doc,
+      sound_media_id: 9,
+      tts: { ...doc.tts, enabled: true },
+      layers: [
+        {
+          id: "image", type: "image", name: "Image", media_id: 4, fit: "contain", x: 0, y: 0, w: 100, h: 100,
+          z: 0, opacity: 1, enter: animation, exit: animation, states: ["normal"]
+        }
+      ]
+    };
+    const scene = resolveScene(mediaDoc, "normal", { type: "channel.follow" }, {
+      mediaUrls: new Map([[4, { url: "/media/image.png", kind: "image" }]]),
+      soundUrl: "/media/chime.mp3",
+      ttsUrl: "/media/voice.mp3",
+      ttsAt: 250,
+      ttsMs: 1_200
+    });
+    const wireScene = scene as unknown as Record<string, unknown>;
+    const layers = scene.layers as unknown as Array<Record<string, unknown>>;
+
+    expect(wireScene).toMatchObject({
+      visual_ms: 4_000,
+      volume: 0.8,
+      sound: { url: "/media/chime.mp3" },
+      tts: { url: "/media/voice.mp3", start_ms: 250, ms: 1_200 }
+    });
+    expect(layers[0]?.media).toEqual({ url: "/media/image.png", kind: "image" });
+    expect(layers[0]).not.toHaveProperty("media_id");
   });
 });

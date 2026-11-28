@@ -49,7 +49,7 @@ export function renderOverlayHtml(token: string, workerOrigin: string): { body: 
   const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}</style></head><body><script nonce="${nonce}">(()=>{const p=location.protocol==='https:'?'wss:':'ws:';const ws=new WebSocket(p+'//'+location.host+'/ws?r=overlay',['alertwerk.v1','tok.'+${safeToken}]);ws.addEventListener('open',()=>ws.send(JSON.stringify({t:'hello',v:1,w:1920,h:1080})));})();</script></body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
   };
 }
 

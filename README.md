@@ -15,6 +15,7 @@ Voraussetzungen: Node.js 24 oder neuer, pnpm 12 oder neuer und ein Cloudflare-Ko
 - `pnpm test`
 - `pnpm typecheck`
 - `pnpm lint`
+- `! git grep -nE '[0-9]{6,}' -- src/ tests/ wrangler.jsonc .dev.vars.example ':(exclude)**/*.snap'`
 
 ## Deploy
 

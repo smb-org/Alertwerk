@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
-import { EVENT_TYPES } from "../../src/types";
-import { computeNextAlarm, type AlarmWork } from "../../src/channel";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
+import { describe, expect, it, vi } from "vitest";
+import { EVENT_TYPES } from "../../src/shared/types";
+import { computeNextAlarm, runVersionedMigrations, type AlarmWork } from "../../src/channel";
 
 interface ChannelTestStub {
   ensureSeeded(): Promise<void>;
@@ -13,7 +15,16 @@ interface ChannelTestStub {
     fallbackCounts: Record<string, number>;
     alertNames: string[];
     schemaVersion: string | null;
+    seededAlerts: Array<{ name: string; doc: string }>;
+    soundMetadata: { mime: string; duration_ms: number | null } | null;
+    eventColumns: string[];
+    ruleColumns: string[];
   }>;
+  runMigrationsForTest(): Promise<void>;
+  scheduleAlarmForTest(at: number): Promise<void>;
+  deleteAlarmForTest(): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
+  ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
   insertFixtureEvents(input: {
     count: number;
     status: string;
@@ -21,6 +32,9 @@ interface ChannelTestStub {
     nextTryAt?: number | null;
     fxPending?: boolean;
     fxDueAt?: number | null;
+    receivedAt?: number;
+    phase?: string | null;
+    startedSeen?: boolean;
   }): Promise<{ seqs: number[]; rejected: boolean }>;
   getStageHolder(): Promise<{ seq: number; deadline_at: number } | null>;
   eventStatuses(seqs: number[]): Promise<string[]>;
@@ -53,6 +67,47 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.indexDefinitions.event_one_holder).toContain("WHERE deadline_at IS NOT NULL");
   });
 
+  it("matches the spec columns for event and rule", async () => {
+    const snapshot = await channel("schema-columns").inspectSchema();
+
+    expect(snapshot.eventColumns).toEqual([
+      "seq", "message_id", "event_type", "event_version", "topfi_id", "user_id", "user_login", "user_name",
+      "received_at", "occurred_at", "status", "phase", "rule_id", "choice_index", "blocked", "is_test", "opts",
+      "priority", "delivery_id", "owner_gen", "started_seen", "deadline_at", "attempts", "next_try_at", "fx_pending",
+      "fx_due_at", "payload", "plan", "render"
+    ]);
+    expect(snapshot.ruleColumns).toEqual([
+      "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
+      "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at"
+    ]);
+  });
+
+  it("runs numbered migrations twice and applies a simulated v4 column once", async () => {
+    const instance = channel("migration-twice");
+    await instance.runMigrationsForTest();
+    await instance.runMigrationsForTest();
+    expect((await instance.inspectSchema()).schemaVersion).toBe("3");
+
+    let version = 3;
+    let columnAdds = 0;
+    const columns = new Set(["seq"]);
+    const futureStep = {
+      version: 4,
+      statements: ["ALTER TABLE event ADD COLUMN retry_metadata TEXT"]
+    };
+    const applyStep = (): void => {
+      if (columns.has("retry_metadata")) throw new Error("duplicate_column");
+      columnAdds += 1;
+      columns.add("retry_metadata");
+    };
+    version = runVersionedMigrations(version, [futureStep], applyStep);
+    version = runVersionedMigrations(version, [futureStep], applyStep);
+
+    expect(version).toBe(4);
+    expect(columnAdds).toBe(1);
+    expect([...columns]).toEqual(["seq", "retry_metadata"]);
+  });
+
   it("seeds once with one Sonst rule per event type and starter alerts", async () => {
     const instance = channel("seed");
     await instance.ensureSeeded();
@@ -62,6 +117,24 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.schemaVersion).toBe("3");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES.map((type) => [type, 1])));
     expect(snapshot.alertNames).toEqual(expect.arrayContaining(["Standard", "Raid", "Follow-Welle"]));
+  });
+
+  it("seeds non-overlapping text rectangles and an audible sound duration", async () => {
+    const seeded = await channel("seed-geometry").inspectSchema();
+
+    for (const alert of seeded.seededAlerts) {
+      const layers = JSON.parse(alert.doc) as { layers: Array<{ type: string; id: string; x: number; y: number; w: number; h: number }> };
+      const text = layers.layers.filter((layer) => layer.type === "text");
+      for (let left = 0; left < text.length; left += 1) {
+        for (let right = left + 1; right < text.length; right += 1) {
+          const a = text[left]!;
+          const b = text[right]!;
+          const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+          expect(overlap, `${alert.name}: ${a.id} overlaps ${b.id}`).toBe(false);
+        }
+      }
+    }
+    expect(seeded.soundMetadata).toEqual({ mime: "audio/mpeg", duration_ms: 600 });
   });
 
   it("rejects a second stage holder through the unique index", async () => {
@@ -122,3 +195,125 @@ describe("computeNextAlarm", () => {
     expect(computeNextAlarm(2_000, { ...noWork, retryAt: 1_500 })).toBe(2_000);
   });
 });
+
+describe("ChannelObject alarm", () => {
+  it("advances expired queue and holder rows without leaving a due alarm loop", async () => {
+    const stub = env.CHANNEL.getByName("alarm-expiry");
+    const instance = stub as unknown as ChannelTestStub;
+    const now = Date.now();
+    const expiredQueue = await instance.insertFixtureEvents({
+      count: 1, status: "queued", receivedAt: now - 120_001
+    });
+    const expiredHolder = await instance.insertFixtureEvents({
+      count: 1, status: "playing", phase: "sent", deadlineAt: now - 1, startedSeen: false
+    });
+    const pendingRetry = await instance.insertFixtureEvents({
+      count: 1, status: "delegating", phase: "retry", nextTryAt: now - 1
+    });
+    const seqs = [...expiredQueue.seqs, ...expiredHolder.seqs, ...pendingRetry.seqs];
+    await instance.scheduleAlarmForTest(now + 60_000);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await instance.eventStatuses(seqs)).toEqual([
+      `${seqs[0]}:expired`, `${seqs[1]}:expired`, `${seqs[2]}:delegating`
+    ]);
+    const nextAlarm = await instance.getAlarmForTest();
+    expect(nextAlarm === null || nextAlarm > now).toBe(true);
+  });
+
+  it("uses the holder deadline state transitions", async () => {
+    const cases = [
+      { name: "started", status: "playing", phase: "sent", startedSeen: true, expected: "failed" },
+      { name: "retry", status: "delegating", phase: "retry", startedSeen: false, expected: "failed" },
+      { name: "delegated", status: "delegated", phase: "delegated", startedSeen: false, expected: "delegated" }
+    ];
+    for (const fixture of cases) {
+      const stub = env.CHANNEL.getByName(`alarm-${fixture.name}`);
+      const instance = stub as unknown as ChannelTestStub;
+      const now = Date.now();
+      const result = await instance.insertFixtureEvents({
+        count: 1, status: fixture.status, phase: fixture.phase, startedSeen: fixture.startedSeen, deadlineAt: now - 1
+      });
+      await instance.scheduleAlarmForTest(now + 60_000);
+
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await instance.eventStatuses(result.seqs)).toEqual([`${result.seqs[0]}:${fixture.expected}`]);
+      expect(await instance.getStageHolder()).toBe(null);
+    }
+  });
+});
+
+describe("ChannelObject WebSocket roles", () => {
+  it("requires a valid role-specific hello before overlay or stage ownership", async () => {
+    const stub = env.CHANNEL.getByName("socket-hello") as unknown as {
+      fetch(request: Request): Promise<Response>;
+      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
+    };
+    const overlay = await openSocket(stub, "overlay", "test-overlay-token");
+    const stage = await openSocket(stub, "stage", "test-stage-token");
+
+    expect(await stub.ownerHelloAtForTest("overlay")).toBe(null);
+    expect(await stub.ownerHelloAtForTest("stage")).toBe(null);
+    stage.send(JSON.stringify({ t: "hello", v: 1, w: 1920 }));
+    await vi.waitFor(() => expect(stage.readyState).toBe(WebSocket.CLOSED));
+    expect(await stub.ownerHelloAtForTest("stage")).toBe(null);
+
+    const validStage = await openSocket(stub, "stage", "test-stage-token");
+    validStage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => {
+      expect(await stub.ownerHelloAtForTest("overlay")).toBeGreaterThan(0);
+      expect(await stub.ownerHelloAtForTest("stage")).toBeGreaterThan(0);
+    });
+  });
+
+  it("closes an overlay socket when it sends a stage-only message", async () => {
+    const stub = env.CHANNEL.getByName("socket-foreign-role") as unknown as {
+      fetch(request: Request): Promise<Response>;
+      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
+    };
+    const overlay = await openSocket(stub, "overlay", "test-overlay-token");
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await stub.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    overlay.send(JSON.stringify({ t: "topfi_msg", type: "ready" }));
+    await vi.waitFor(() => expect(overlay.readyState).toBe(WebSocket.CLOSED));
+  });
+
+  it("recomputes the alarm when a non-owner socket closes", async () => {
+    const stub = env.CHANNEL.getByName("socket-close") as unknown as {
+      fetch(request: Request): Promise<Response>;
+      deleteAlarmForTest(): Promise<void>;
+      getAlarmForTest(): Promise<number | null>;
+      insertFixtureEvents(input: { count: number; status: string; receivedAt: number }): Promise<unknown>;
+    };
+    const now = Date.now();
+    await stub.insertFixtureEvents({ count: 1, status: "queued", receivedAt: now });
+    await stub.deleteAlarmForTest();
+    const socket = await openSocket(stub, "overlay", "test-overlay-token");
+    socket.close();
+
+    await vi.waitFor(async () => {
+      const nextAlarm = await stub.getAlarmForTest();
+      expect(nextAlarm).not.toBe(null);
+      expect(nextAlarm!).toBeGreaterThan(now);
+    });
+  });
+});
+
+async function openSocket(
+  stub: { fetch(request: Request): Promise<Response> },
+  role: "overlay" | "stage",
+  token: string
+): Promise<WebSocket> {
+  const response = await stub.fetch(new Request(`https://alertwerk.test/ws?r=${role}`, {
+    headers: {
+      upgrade: "websocket",
+      "sec-websocket-protocol": `alertwerk.v1, tok.${token}`
+    }
+  }));
+  expect(response.status).toBe(101);
+  const socket = (response as Response & { webSocket: WebSocket }).webSocket;
+  socket.accept();
+  return socket;
+}
