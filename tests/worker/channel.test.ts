@@ -4,6 +4,10 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { describe, expect, it, vi } from "vitest";
 import { EVENT_TYPES } from "../../src/shared/types";
 import { computeNextAlarm, runVersionedMigrations, type AlarmWork } from "../../src/channel";
+import { signLink } from "../../src/crypto";
+import type { WorkerEnvironment } from "../../src/index";
+
+const workerEnv = env as unknown as WorkerEnvironment;
 
 interface ChannelTestStub {
   ensureSeeded(): Promise<void>;
@@ -245,12 +249,13 @@ describe("ChannelObject alarm", () => {
 
 describe("ChannelObject WebSocket roles", () => {
   it("requires a valid role-specific hello before overlay or stage ownership", async () => {
-    const stub = env.CHANNEL.getByName("socket-hello") as unknown as {
+    const stub = env.CHANNEL.getByName("40001") as unknown as {
       fetch(request: Request): Promise<Response>;
-      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
+      activate(channelId: string): Promise<void>;
+      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): Promise<number | null>;
     };
-    const overlay = await openSocket(stub, "overlay", "test-overlay-token");
-    const stage = await openSocket(stub, "stage", "test-stage-token");
+    const overlay = await openSocket(stub, "40001", "overlay");
+    const stage = await openSocket(stub, "40001", "stage");
 
     expect(await stub.ownerHelloAtForTest("overlay")).toBe(null);
     expect(await stub.ownerHelloAtForTest("stage")).toBe(null);
@@ -258,7 +263,7 @@ describe("ChannelObject WebSocket roles", () => {
     await vi.waitFor(() => expect(stage.readyState).toBe(WebSocket.CLOSED));
     expect(await stub.ownerHelloAtForTest("stage")).toBe(null);
 
-    const validStage = await openSocket(stub, "stage", "test-stage-token");
+    const validStage = await openSocket(stub, "40001", "stage");
     validStage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => {
@@ -268,11 +273,12 @@ describe("ChannelObject WebSocket roles", () => {
   });
 
   it("closes an overlay socket when it sends a stage-only message", async () => {
-    const stub = env.CHANNEL.getByName("socket-foreign-role") as unknown as {
+    const stub = env.CHANNEL.getByName("40002") as unknown as {
       fetch(request: Request): Promise<Response>;
-      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
+      activate(channelId: string): Promise<void>;
+      ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): Promise<number | null>;
     };
-    const overlay = await openSocket(stub, "overlay", "test-overlay-token");
+    const overlay = await openSocket(stub, "40002", "overlay");
     overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => expect(await stub.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
 
@@ -281,8 +287,9 @@ describe("ChannelObject WebSocket roles", () => {
   });
 
   it("recomputes the alarm when a non-owner socket closes", async () => {
-    const stub = env.CHANNEL.getByName("socket-close") as unknown as {
+    const stub = env.CHANNEL.getByName("40003") as unknown as {
       fetch(request: Request): Promise<Response>;
+      activate(channelId: string): Promise<void>;
       deleteAlarmForTest(): Promise<void>;
       getAlarmForTest(): Promise<number | null>;
       insertFixtureEvents(input: { count: number; status: string; receivedAt: number }): Promise<unknown>;
@@ -290,7 +297,7 @@ describe("ChannelObject WebSocket roles", () => {
     const now = Date.now();
     await stub.insertFixtureEvents({ count: 1, status: "queued", receivedAt: now });
     await stub.deleteAlarmForTest();
-    const socket = await openSocket(stub, "overlay", "test-overlay-token");
+    const socket = await openSocket(stub, "40003", "overlay");
     socket.close();
 
     await vi.waitFor(async () => {
@@ -302,10 +309,13 @@ describe("ChannelObject WebSocket roles", () => {
 });
 
 async function openSocket(
-  stub: { fetch(request: Request): Promise<Response> },
+  stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<void> },
+  channelId: string,
   role: "overlay" | "stage",
-  token: string
 ): Promise<WebSocket> {
+  await stub.activate(channelId);
+  const code = role === "overlay" ? "o" : "s";
+  const token = await signLink(workerEnv.LINK_KEY!, channelId, code, 0);
   const response = await stub.fetch(new Request(`https://alertwerk.test/ws?r=${role}`, {
     headers: {
       upgrade: "websocket",

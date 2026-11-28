@@ -1,18 +1,8 @@
-export interface StageEnvironment {
-  STAGE_TOKEN?: string;
-  TOPFI_BASE_URL?: string;
-  TOPFI_WIDGET_KEY?: string;
-}
-
-export function getTopfiOrigin(baseUrl: string | undefined): string | null {
-  if (!baseUrl) return null;
-  try {
-    const url = new URL(baseUrl);
-    if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
+export interface StageEmbed {
+  x: number;
+  foot: number;
+  size: number;
+  subtitles: boolean;
 }
 
 export function renderStageHtml(
@@ -20,14 +10,15 @@ export function renderStageHtml(
   widgetKey: string | undefined,
   stageToken: string,
   debug: boolean,
-  workerOrigin: string
+  workerOrigin: string,
+  embed: StageEmbed = { x: 1_245, foot: 818, size: 510, subtitles: true }
 ): {
   body: string;
   contentSecurityPolicy: string;
 } {
   const nonce = makeNonce();
   const configured = origin !== null && typeof widgetKey === "string" && widgetKey.length > 0;
-  const frameSrc = configured ? makeWidgetSrc(origin, widgetKey) : null;
+  const frameSrc = configured ? makeWidgetSrc(origin, widgetKey, embed) : null;
   const frame = frameSrc
     ? `<iframe id="topfi" title="Topfi" src="${escapeAttribute(frameSrc)}" allow="autoplay" referrerpolicy="no-referrer"></iframe>`
     : "";
@@ -49,17 +40,31 @@ export function renderOverlayHtml(token: string, workerOrigin: string): { body: 
   const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}</style></head><body><script nonce="${nonce}">(()=>{const p=location.protocol==='https:'?'wss:':'ws:';const ws=new WebSocket(p+'//'+location.host+'/ws?r=overlay',['alertwerk.v1','tok.'+${safeToken}]);ws.addEventListener('open',()=>ws.send(JSON.stringify({t:'hello',v:1,w:1920,h:1080})));})();</script></body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
   };
 }
 
-function makeWidgetSrc(origin: string, widgetKey: string): string {
+export function renderGoalHtml(token: string, workerOrigin: string, counter: string | null = null): {
+  body: string;
+  contentSecurityPolicy: string;
+} {
+  const nonce = makeNonce();
+  const safeToken = safeScriptJson(token);
+  const safeCounter = safeScriptJson(counter ?? "");
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}body{display:grid;place-items:center}#goal{white-space:pre-wrap}</style></head><body><div id="goal"></div><script nonce="${nonce}">(()=>{const p=location.protocol==='https:'?'wss:':'ws:';const ws=new WebSocket(p+'//'+location.host+'/ws?r=goal&c='+encodeURIComponent(${safeCounter}),['alertwerk.v1','tok.'+${safeToken}]);ws.addEventListener('open',()=>ws.send(JSON.stringify({t:'hello',v:1})));ws.addEventListener('message',event=>{let value;try{value=JSON.parse(event.data)}catch{return}if(value&&value.t==='counter')document.getElementById('goal').textContent=String(value.label||value.name)+': '+String(value.value)+(value.goal===null?'':' / '+String(value.goal));});})();</script></body></html>`;
+  return {
+    body,
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
+  };
+}
+
+function makeWidgetSrc(origin: string, widgetKey: string, embed: StageEmbed): string {
   const params = new URLSearchParams({
     key: widgetKey,
-    topfiX: "1245",
-    topfiFuss: "818",
-    topfiGroesse: "510",
-    untertitel: "1"
+    topfiX: String(embed.x),
+    topfiFuss: String(embed.foot),
+    topfiGroesse: String(embed.size),
+    untertitel: embed.subtitles ? "1" : "0"
   });
   const fragment = params.toString().replace(/\+/gu, "%20");
   return `${origin}/widget#${fragment}`;

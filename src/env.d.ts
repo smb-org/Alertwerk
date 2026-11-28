@@ -1,12 +1,14 @@
 interface Env {
   ADMIN_TOKEN?: string;
-  OVERLAY_TOKEN?: string;
-  GOAL_TOKEN?: string;
-  STAGE_TOKEN?: string;
-  TOPFI_BASE_URL?: string;
-  TOPFI_API_KEY?: string;
-  TOPFI_WIDGET_KEY?: string;
-  BROADCASTER_ID?: string;
+  SUPER_ADMIN_IDS?: string;
+  LINK_KEY?: string;
+  SESSION_KEY?: string;
+  TOKEN_ENC_KEYS?: string;
+  TOPFI_ALLOWED_ORIGINS?: string;
+  PUBLIC_BASE_URL?: string;
+  TWITCH_CLIENT_ID?: string;
+  TWITCH_CLIENT_SECRET?: string;
+  EVENTSUB_SECRET?: string;
   TEST_MODE?: string;
-  ENVIRONMENT?: string;
+  DEV_MODE?: string;
 }

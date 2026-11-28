@@ -3,13 +3,20 @@
   "name": "alertwerk",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-25",
-  "workers_dev": true,
+  "workers_dev": false,
+  "routes": [{ "pattern": "alertwerk.esembe.app", "custom_domain": true }],
   "observability": { "enabled": false },
   "dev": { "port": 22173 },
   "durable_objects": {
-    "bindings": [{ "name": "CHANNEL", "class_name": "ChannelObject" }]
+    "bindings": [
+      { "name": "CHANNEL", "class_name": "ChannelObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChannelObject"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ChannelObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }
+  ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "alertwerk-media" }],
   "assets": {
     "binding": "ASSETS",
