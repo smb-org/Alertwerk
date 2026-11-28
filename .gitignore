@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+dist/
+test-results/
+.dev.vars*
+!.dev.vars.example
