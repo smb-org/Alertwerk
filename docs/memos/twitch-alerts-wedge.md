@@ -24,6 +24,7 @@ Festgelegte Prämissen:
 - **TTS:** Alle Anbieter hinter einer gemeinsamen Schnittstelle, pro Alert wählbar: Google Cloud TTS (4 Mio. Zeichen im Monat frei), Azure F0 (0,5 Mio.), ElevenLabs (bezahlt), Workers AI Aura (nur EN). Erzeugte Clips werden in R2 per Hash gecacht.
 - **KI:** Claude `claude-haiku-5-5` über Cloudflare AI Gateway. Grund: Forenberichte über 503/Error 1200 beim direkten Fetch aus Workers. Kosten pro Antwort etwa $0,0001.
 - **Topfi:** später, nicht im ersten Schnitt (2026-11-28). Möglicherweise designen wir die Schnittstelle selbst.
+- **Secrets:** Disziplin ab Commit 1, so als wäre das Repo schon öffentlich. Open-Sourcing ist möglich. Secrets gibt es nur über `wrangler secret` bzw. `.dev.vars` (gitignored), dazu `.dev.vars.example` mit Platzhaltern. Kanal- und Account-IDs stehen nie hart im Code oder in Fixtures.
 
 Verworfen: Events über das SE/SA-Widget (keine Kanalpunkte und Shoutouts, Abhängigkeit bleibt) und „Erst Nachfragetest per Mockup“ (überzeugt schlechter als ein echter Clip, und der eigene Bedarf würde warten).
 
@@ -37,7 +38,7 @@ By 2026-12-21, if weniger als 2 externe Streamer zugesagt haben, ihre Raid-Alert
 
 ## First week
 
-1. Twitch-App anlegen und die eigenen Scopes einmal per OAuth autorisieren (für den Raid reicht `channel.raid` ohne Scope, später kommen `moderator:read:followers`, `channel:read:subscriptions`, `bits:read`, `channel:read:redemptions` und `moderator:read:shoutouts` dazu).
+1. Twitch-App anlegen und die eigenen Scopes einmal per OAuth autorisieren. Der Raid läuft mit App-Token, OAuth wird trotzdem gleich mitgebaut (Eng Review D4) für `moderator:read:followers`, `channel:read:subscriptions`, `bits:read`, `channel:read:redemptions` und `moderator:read:shoutouts`.
 2. GCP-Konto für Google Cloud TTS anlegen (Karte nötig) und den Key als Worker-Secret ablegen.
 3. Die Kette bauen (Wedge spec) und mit `twitch event trigger channel.raid` (Twitch CLI) gegen die Dev-Umgebung testen.
 4. Live-Test im Stream, Raid durch einen Freund auslösen lassen, Clip aufnehmen.
@@ -60,8 +61,8 @@ Was ausgeliefert wird:
   4. Alert ans Overlay pushen (Bild/Video und Sound aus R2, TTS-URL, Text).
 - Fallbacks: Claude-Timeout nach ca. 3 s → Textvorlage. TTS-Fehler → Alert ohne Stimme.
 - Overlay-Seite `/o/<token>` als OBS-Browserquelle.
-- Konfiguration im ersten Schnitt: eine minimale Einstellungsseite (Prompt, Stimme, Medien-Upload nach R2). UI-Regel: feste Bereiche, nichts springt.
-- Lokale Ports (Vorschlag): 22173 / 22174 (wrangler dev / Twitch-Mock). Muss noch in die globale Port-Tabelle.
+- Konfiguration im ersten Schnitt: Einstellungsseite `/settings` (Prompt, Stimme, Textvorlage, Sperrliste, Medien-Upload nach R2, Test-Raid-Knopf), Login über Twitch-OAuth nur für den eigenen Kanal (Eng Review D8, hebt D2 auf). Der Admin-Endpunkt mit Bearer `ADMIN_TOKEN` bleibt für Skripte. UI-Regel: feste Bereiche, Meldungen als Toast, nichts springt.
+- Lokale Ports: 22173 (wrangler dev), 22174 reserviert (Twitch-Mock, im Wedge nicht gebaut). Muss noch in die globale Port-Tabelle.
 
 Später, nicht im ersten Schnitt:
 - weitere Events (Subs, Gifts, Bits, Kanalpunkte, Follows, Shoutouts)
@@ -72,11 +73,512 @@ Später, nicht im ersten Schnitt:
 - Mandantenfähigkeit
 - Ersatz für das Bits-für-Sound-Modell von SA über Twitch Custom Power-ups (Funktionsumfang noch nicht geprüft)
 
-Offen:
-- ob Videos aus R2 unter die CF-Klausel für Video/große Dateien fallen (R2 zählt vermutlich als „Developer Platform“, nicht verifiziert)
+Geklärt (Eng Review D9, 2026-11-28):
+- Videos aus R2 sind erlaubt. Cloudflare-Blog „Goodbye, section 2.8“ (16.05.2023, blog.cloudflare.com/updated-tos/): „customers can serve video and other large files using the CDN so long as that content is hosted by a Cloudflare service like Stream, Images, or R2.“ Die Service-Specific Terms (Stand 28.09.2026) nennen „the Developer Platform, Images, and Stream“. Nicht wörtlich belegt ist, wie die Auslieferung über einen Worker eingeordnet wird. r2.dev ist laut Doku nur für die Entwicklung gedacht, ausgeliefert wird über den Worker.
 
 ## What I noticed about how you think
 
 - „falls das nich geht einfach eigenständig!“: Du hattest den Ausweg schon im ersten Satz. Die Recherche zeigt, dass „eigenständig“ hier nicht der Plan B ist, sondern der bessere Plan A.
 - „alle anbieter!“: Bei TTS hast du die Einzelempfehlung abgelehnt. Das Produkt soll Auswahl bieten, nicht nur für euch funktionieren. Das passt zum Produktziel, macht den ersten Schnitt aber breiter.
 - „subs, gifts, bits, cps, follows, raids, shoutouts, you name it“: Die Liste ist der Umfang des fertigen Produkts. Der erste Schnitt ist bewusst nur ein Punkt davon.
+
+---
+
+# Eng Review (plan-eng-review, 2026-11-28)
+
+Target: `docs/memos/twitch-alerts-wedge.md` — Wedge spec der Raid-Kette (Abschnitt „Wedge spec“).
+
+## Scope record
+
+feature answers: D1 TTS nur Google im Wedge (Antwort „Google zuerst“), D2 Einstellungsseite nach dem Demo (Antwort „Seite nach dem Demo“); structure: B Smaller arrangement (Antwort D3); accepted scope: Raid-Kette mit 6 Quelldateien (`src/index.ts`, `src/twitch.ts`, `src/channel.ts`, `src/voice.ts`, `src/greet.ts`, `overlay/`), TTS über `speak()` nur mit Google, Konfiguration über geschützten Admin-Endpunkt und `wrangler r2 object put` (D2; durch D8 ersetzt: Einstellungsseite im Wedge, zusätzlich `settings/`); pending remedies: R1 (inzwischen entschieden).
+
+Scope Challenge result: scope reduced per recommendation (D1). Späte Änderung: D8 nimmt die Einstellungsseite wieder auf und hebt D2 auf; die Struktur bekommt zusätzlich `settings/` (siehe „Späte Änderung D8“).
+
+Scope-Challenge-Findings:
+1. [INFORMATIONAL] (confidence: 9/10) First week, Schritt 1 „Twitch-App anlegen und die eigenen Scopes einmal per OAuth autorisieren“ — `channel.raid` braucht keine Nutzer-Autorisierung (EventSub-Referenz: „no auth“), der Webhook läuft mit App-Token. Get Users geht ebenfalls mit App-Token. Für den Wedge ist kein User-OAuth nötig. → R1
+2. [INFORMATIONAL] (confidence: 5/10) First week, Schritt 3 „`twitch event trigger channel.raid` (Twitch CLI)“ — die Twitch CLI ist lokal nicht installiert (`command -v twitch` leer, `brew info twitch-cli` zeigt 1.1.25), die Syntax ist unbestätigt. Faktenprüfung ohne Verhaltensänderung: nach `brew install twitch-cli` gegen `twitch event trigger --help` prüfen.
+3. [INFORMATIONAL] (confidence: 8/10) Wedge spec „Dedupe über die Message-Id“ — Chatwerk `hype-train.ts` dedupliziert serverseitig nicht. Das ist neuer Code, nicht portiert. Keine Wahl nötig, der Plan fordert es bereits.
+4. [INFORMATIONAL] (confidence: 8/10) Distribution — Webhook-Callbacks brauchen öffentliches HTTPS auf Port 443, ein Deploy-Ziel fehlt im Plan. Technisch entschieden: eigene Domain nach Chatwerk-Muster (`chatwerk.esembe.app`, `wrangler.jsonc`), also `alertwerk.esembe.app`, Deploy per `wrangler deploy`. Lokale Tests laufen über die Twitch CLI, ohne Tunnel.
+
+## Decision ledger
+
+### R1: User-OAuth im Wedge
+Finding: 1, INFORMATIONAL, 9/10, First week Schritt 1, Reviewer Opus
+Plan baseline: Original-Vorschlag „Twitch-App anlegen und die eigenen Scopes einmal per OAuth autorisieren“ (First week 1), nicht gesondert freigegeben
+Runtime evidence: EventSub-Referenz (dev.twitch.tv/docs/eventsub/reference/channel): channel.raid v1 „no auth“; Webhook-Transport nutzt App-Token; Chatwerk `twitch-eventsub.ts:23` `getAppAccessToken` (client_credentials)
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R1 Auth im Wedge | User-OAuth für eigene Scopes | nur App-Token (client_credentials), kein User-OAuth bis zu den nächsten Events | User-OAuth jetzt mitbauen |
+| D1 TTS | approved: nur Google | unverändert | unverändert |
+| D2 Einstellungsseite | approved: nach dem Demo | unverändert | unverändert |
+| D3 Struktur | approved: B, 6 Dateien | unverändert | unverändert |
+Question D4:
+D4 — Für den Raid nur App-Token statt User-OAuth?
+Project/branch/task: Alertwerk main, Wedge-Spec, First week Schritt 1.
+ELI10: Der Raid-Event von Twitch braucht keine Erlaubnis vom Streamer, ein App-Schlüssel reicht. Der Plan sieht trotzdem einen Login per OAuth vor. Den bräuchte man erst für Subs, Bits, Follows und Kanalpunkte.
+Stakes if we pick wrong: Mit OAuth jetzt baut ihr Login, Token-Speicher und Refresh vor dem Demo, ohne dass der Raid es braucht. Ohne OAuth kommt das beim nächsten Event dazu.
+Recommendation: A, weil channel.raid laut Twitch-Referenz ohne Autorisierung läuft und Chatwerk den App-Token-Abruf schon hat.
+Completeness: A=9/10, B=10/10
+Net: Weniger Code vor dem Demo gegen OAuth schon fertig für die nächsten Events.
+Header: Auth im Wedge
+Options:
+A) Nur App-Token (Empfohlen)
+✅ Kein Login, kein Token-Speicher, kein Refresh vor dem 07.12., `getAppAccessToken` aus Chatwerk reicht. ✅ Weniger Angriffsfläche im ersten Deploy. ❌ OAuth kommt mit den nächsten Events (Subs, Bits, Follows) als eigener Schritt (manuell ~1 Tag / CC ~30 min).
+B) User-OAuth jetzt
+✅ Für Subs, Bits, Follows und Kanalpunkte ist dann alles bereit. ✅ Chatwerk `auth.ts` hat den Flow schon. ❌ Token-Speicher und Verschlüsselung vor dem Demo, ohne Nutzen für den Raid (manuell ~1 Tag / CC ~30 min).
+
+State: approved
+Actual answer: B) User-OAuth jetzt (D4, 2026-11-28)
+Accepted scope: User-OAuth (Authorization Code + Refresh) für den eigenen Kanal im Wedge, mit den Scopes für die nächsten Events (`moderator:read:followers`, `channel:read:subscriptions`, `bits:read`, `channel:read:redemptions`, `moderator:read:shoutouts`). Der Raid selbst läuft weiter mit App-Token. Flow nach Chatwerk `auth.ts`, Token verschlüsselt gespeichert.
+History: none
+
+## Review-Abschnitte 1–4 (Reviewer: Fable, Disposition: Opus)
+
+Rein technische Punkte ohne echten Trade-off sind direkt entschieden (Vorgabe von sb). Ein Punkt mit Produktwirkung läuft über R2.
+
+### 1. Architecture
+
+Ablauf (angenommen):
+
+```
+Twitch EventSub --POST /eventsub--> Worker src/index.ts
+                                      | twitch.ts: 64-KB-Cap, HMAC, ±10 min, Challenge, Revocation
+                                      | await stub.enqueue(raid)
+                                      v
+                           DO Channel (SQLite `alerts`: Queue + Log + Dedupe-PK)
+                             INSERT OR IGNORE(message_id); setAlarm(now) -> 204
+                             alarm(): App-Token -> Get Users || Get Channel   (twitch.ts)
+                                      -> greet()  -> AI Gateway -> Claude      (greet.ts)
+                                      -> speak()  -> Google TTS -> R2          (voice.ts)
+                                      -> ws.send(alert); setAlarm(Deadline 30 s)
+                                      ^ {done,id}              | hibernierender WS
+OBS-Browserquelle /o/<token> <--------+------------------------+
+   GET /media/<key> -> Worker -> R2
+Admin (Bearer) -> /admin/config | /admin/test-raid | /admin/status | /admin/subscribe -> derselbe DO
+OAuth: /auth/login -> Twitch -> /auth/callback -> Token verschlüsselt im DO
+```
+
+1. [CRITICAL] (confidence: 9/10) Wedge spec Zeile 64 — die Einstellungsseite widersprach D2. Behoben (Faktenkorrektur).
+2. [CRITICAL] (confidence: 8/10) Wedge spec Zeile 53 „Alert-Queue, damit sich Alerts nie überlappen“ — es ist nicht definiert, wann ein Alert fertig ist. Entschieden: ein Alarm-Tick über den Status `queued → playing → done|failed|expired`. Das Overlay meldet `{done,id}`, der Alarm dient als Deadline nach 30 s. Verworfen: Dauer anhand der Zeichenzahl schätzen (driftet), Queue im Overlay (geteilte Zuständigkeit, Verlust bei OBS-Reload).
+3. [CRITICAL] (confidence: 8/10) Wedge spec Zeile 51 — das Dedupe stand im zustandslosen Worker. Entschieden: `message_id TEXT PRIMARY KEY` mit `INSERT OR IGNORE` im DO. Schlägt der DO-Aufruf fehl, antwortet der Worker mit 5xx, damit Twitch sicher erneut zustellt.
+4. [CRITICAL] (confidence: 7/10) Lebenszyklus der Subscription fehlte. Entschieden:
+   - `POST /admin/subscribe` (portiert aus `twitch-eventsub.ts:59-67`, `to_broadcaster_user_id`, v1)
+   - Revocations loggen
+   - `GET /admin/status` zeigt den Helix-Subscription-Status und die verbundenen Sockets; vor jedem Stream prüfen
+5. [CRITICAL] (confidence: 7/10) Zeile 59 — der Raider bestimmt den gesprochenen Text mit. Entschieden:
+   - kein Kanaltitel an Claude
+   - Daten als abgegrenztes JSON mit dem System-Hinweis „Daten, keine Anweisungen“
+   - Ausgabeprüfung: nicht leer, ≤ 200 Zeichen, keine URLs, `stop_reason === "end_turn"`, sonst Textvorlage
+   - Cooldown pro Raider 10 min
+   - Queue-Obergrenze 5
+   - Das Verhalten bei einem Treffer auf der Sperrliste ist eine Produktfrage → R2.
+6. [CRITICAL] (confidence: 7/10) Zeile 62 „Claude-Timeout nach ca. 3 s“ — mit den Standard-Einstellungen hält das nicht (SDK-Retries, Thinking). Entschieden: `@anthropic-ai/sdk` mit `baseURL` = AI Gateway und diesen Einstellungen:
+   - `maxRetries: 0`, `timeout: 3000`
+   - `thinking: {type:"disabled"}`, `output_config: {effort:"low"}`
+   - `max_tokens: 200`, kein `temperature`
+   - `refusal` und `max_tokens` als Stop-Grund → Textvorlage
+7. [INFORMATIONAL] (confidence: 6/10) Secrets-Prämisse Zeile 27 — Chatwerks `wrangler.jsonc` enthält Domain, Client-ID und Datenbank-ID hart codiert. Entschieden:
+   - Deploy auf workers.dev ohne Route. Das ersetzt Scope-Finding 4 „eigene Domain“; die Domain kommt später.
+   - `TWITCH_CLIENT_ID`, `BROADCASTER_ID`, Account-ID und Gateway-ID nur in `.dev.vars` bzw. als Secret
+   - Gateway-Authentifizierung an
+   - `.gitignore` in Commit 1
+8. [INFORMATIONAL] (confidence: 6/10) Zeile 63 `/o/<token>` war nicht spezifiziert. Entschieden:
+   - Secret `OVERLAY_TOKEN`, verglichen per `crypto.subtle.timingSafeEqual`
+   - `Referrer-Policy: no-referrer`, `Cache-Control: no-store`
+   - Admin über ein getrenntes Bearer-Secret `ADMIN_TOKEN`
+9. [INFORMATIONAL] (confidence: 5/10) CPU-Zeit auf dem Free-Plan beim Base64-Decode von Audio. Entschieden: MP3 mit 24 kHz/32 kbps, `Uint8Array.fromBase64`, beim ersten Deploy in `wrangler tail` auf `exceededCpu` prüfen.
+10. [INFORMATIONAL] (confidence: 8/10) Folge von D4 — wo die Tokens liegen. Entschieden:
+    - Refresh-Token AES-GCM-verschlüsselt im DO (SQLite), Schlüsselbund `TOKEN_ENC_KEYS` nach dem Muster in `nonstopvodDirector/src/core.ts:135-153`
+    - Token-Austausch in `src/twitch.ts`, Routen in `src/index.ts`
+    - Die Struktur aus D3 bleibt bei 6 Dateien.
+
+Design-twice: Form B (Cloudflare Workflow für die Schritte, DO nur als Socket-Hub) bekommt eine schmalere DO-Schnittstelle, trennt aber Reihenfolge und Verarbeitung. Form A versteckt alles hinter `enqueue(event)` und ist damit tiefer. Gewählt: A.
+
+Red-Flag-Prüfung:
+- `speak()` liefert einen Medien-Key oder null, Hash und R2 bleiben darin versteckt.
+- `greet()` liefert immer einen String, der Fallback steckt darin.
+- EventSub-Header und Payload bleiben in `twitch.ts` (`parseRaid`).
+- Ein gemeinsamer Typ für die WS-Nachrichten, den Worker und `overlay/` nutzen.
+- `/admin/test-raid` ruft dasselbe `enqueue` auf.
+- Eine einzige `/media/`-Route für TTS und eigene Medien.
+- `Env` wird mit `wrangler types` erzeugt.
+
+Dispositions: 1–10 angenommen (technisch entschieden, angekündigt). 5 teilweise offen → R2.
+
+### 2. Code quality
+
+1. [CRITICAL] (confidence: 8/10) Zeilen 58–59 „Kategorie“ — der Raid-Payload enthält keine Kategorie. Entschieden: Get Channel Information für den Raider, parallel zu Get Users.
+2. [INFORMATIONAL] (confidence: 8/10) Portieren durch Kopieren statt eines gemeinsamen Pakets. Die Ersparnis liegt bei etwa 60 Zeilen, und Chatwerks Code hängt an `SESSION_KEY`, D1 und Feature-Flags (`hype-train.ts:80,89,136`). Entschieden:
+   - kopiert werden `hype-train.ts:83-118`, `readBytes` (64-KB-Cap), `twitch-eventsub.ts:23-43` und `overlay-object.ts:66,278`
+   - ein schlichtes `EVENTSUB_SECRET` statt `deriveEventSubSecret`
+   - die Injektion `fetcher: typeof fetch` bleibt
+3. [INFORMATIONAL] (confidence: 7/10) `twitch-eventsub.ts:28` hat kein Timeout. Entschieden: `AbortSignal.timeout` an jedem externen Aufruf, Werte siehe Abschnitt 4.
+4. [INFORMATIONAL] (confidence: 7/10) Queue und Log sind zwei Strukturen. Entschieden: eine Tabelle `alerts` mit Status und dem rohen Event-JSON, gekürzt auf die letzten 500 Zeilen.
+5. [INFORMATIONAL] (confidence: 6/10) Offene Edge-Cases. Entschieden:
+   - `minViewers` (Standard 1)
+   - Overlay nicht verbunden: der Alert bleibt `queued` und wird beim `hello` zugestellt, wenn er jünger als 120 s ist, sonst `expired`. Nie doppelt senden.
+   - fehlende Konfiguration: eingebaute Standardwerte
+   - fehlender Medien-Key: Alert ohne dieses Medium
+
+Dispositions: 1–5 angenommen (technisch entschieden).
+
+### 3. Tests
+
+Stack wie in Chatwerk: vitest 5 mit `@cloudflare/vitest-plugin` (`tests/worker/*.test.ts`), dazu Playwright mit einer Spec. Für den Wedge kein Twitch-Mock-Server, sondern ein injizierter Fetcher.
+
+```
+CODE PATHS                                          USER FLOWS
+POST /eventsub                                      Raid im Stream
+ ├ [GAP] falsche/fehlende Signatur → 403             ├ [GAP] [→E2E] Test-Raid → Alert sichtbar, Audio, done
+ ├ [GAP] Timestamp > 10 min → 403                    ├ [GAP] [→E2E] OBS-Reload → Reconnect, Zustellung < 120 s
+ ├ [GAP] Challenge → 200 Text-Echo                   └ [GAP] zwei Raids → nacheinander, nie überlappend
+ ├ [GAP] Revocation → geloggt                       Admin
+ ├ [GAP] Notification → enqueue → 204                ├ [GAP] ohne Bearer → 401
+ └ [GAP] doppelte Message-Id → eine Zeile            └ [GAP] /admin/status zeigt Subscription
+DO tick                                             OAuth
+ ├ [GAP] [→E2E] Happy Path → WS-Alert                ├ [GAP] Callback mit falschem state → 400
+ ├ [GAP] zweiter Raid wartet auf done/30 s           └ [GAP] Refresh bei abgelaufenem Token
+ ├ [GAP] kein Socket → Zustellung bei hello
+ └ [GAP] Schritt wirft → failed, kein Alarm-Retry
+greet: [GAP] Timeout/Refusal/leer/>200 → Vorlage; [GAP] [→EVAL] Qualität + Injection
+speak: [GAP] Cache-Treffer ohne TTS-Aufruf; [GAP] 429 → null → ohne Stimme
+/o/<falscher Token> → [GAP] 404
+
+COVERAGE: 0/24 Pfade (kein Code vorhanden) | GAPS: 24 (3 E2E, 1 Eval)
+```
+
+Geplante Tests (angenommen, Pflicht für das freigegebene Verhalten):
+1. `tests/worker/eventsub.test.ts`. Value: protects=nur Twitch löst Kosten und Sprache im Stream aus; fails_when=HMAC deckt falsche Bytes ab oder das Replay-Fenster fehlt; why_new=kein Code vorhanden; seam=Worker-fetch-Handler; no_claim=echte Twitch-Signatur
+2. `tests/worker/dedupe.test.ts`. Value: protects=kein doppelter Alert bei Twitch-Retry; fails_when=das Dedupe wandert in den Worker oder der PK fehlt; why_new=Chatwerk hat keins; seam=DO enqueue; no_claim=DO-übergreifendes Dedupe
+3. `tests/worker/queue.test.ts`. Value: protects=Alerts überlappen nie und bleiben nie hängen; fails_when=die Tick-Zustandsmaschine regrediert; why_new=Kernversprechen des Plans; seam=DO-Alarm per runDurableObjectAlarm; no_claim=echte Audiolänge
+4. `tests/worker/greet.test.ts`. Value: protects=das Demo zeigt nie eine leere oder unsichere Begrüßung; fails_when=die Ausgabeprüfung wird übersprungen; why_new=neues Modul; seam=greet() mit Mock-Fetcher; no_claim=Modellqualität
+5. `tests/worker/voice.test.ts`. Value: protects=TTS-Quote und Fallback ohne Stimme; fails_when=der Hash-Key lässt die Stimme weg oder Fehler werfen; why_new=neues Modul; seam=speak() mit Test-R2; no_claim=Audioqualität
+6. `tests/worker/auth.test.ts`. Value: protects=Admin, Overlay und OAuth-Callback sind nicht öffentlich; fails_when=eine Route ohne Prüfung dazukommt oder der state-Check fehlt; why_new=neue Endpunkte; seam=Worker fetch; no_claim=Geheimhaltung des Tokens in OBS
+7. `tests/e2e/overlay.spec.ts` (Chromium, `--autoplay-policy=no-user-gesture-required`). Value: protects=Demo-Pfad Ende zu Ende; fails_when=WS-Protokoll oder Overlay-JS driften; why_new=einziger Browser-Check; seam=/admin/test-raid + Overlay-Seite; no_claim=Verhalten von OBS-CEF (manuelle Probe)
+
+LLM-Eval [→EVAL]: etwa 20 feste Eingaben, nur bei Prompt-Änderungen, nicht im CI:
+- Eingaben: normal, 1 Zuschauer, 5.000 Zuschauer, CJK-Name, Name in Anweisungsform, beleidigender Name, ohne Kategorie
+- Prüfung im Code: ≤ 200 Zeichen, Deutsch, Name enthalten, keine URL
+- danach einmal von Hand auf den Ton lesen
+
+Dispositions: Tests 1–7 und das Eval angenommen als Pflichtnachweis des freigegebenen Verhaltens. Test 6 um den OAuth-state erweitert (Folge von D4).
+
+### 4. Performance
+
+Pro Raid:
+- 2 Worker-Requests und etwa 5 DO-Requests
+- 6 von 50 Subrequests (Token, Get Users, Get Channel, Claude, TTS, R2-Put)
+- etwa $0,0001 Claude und ≤ 200 TTS-Zeichen
+
+1. [INFORMATIONAL] (confidence: 7/10) Zeile 24 „in R2 per Hash gecacht“ trifft bei individuellen Begrüßungen kaum. Entschieden:
+   - der Key bleibt sha256(Anbieter, Stimme, Text)
+   - `/media/<key>` mit `immutable`
+   - R2-Lifecycle-Regel: 7 Tage auf `tts/`
+2. [INFORMATIONAL] (confidence: 6/10) Es fehlte ein Latenzbudget. Entschieden (in ms):
+   - Twitch-Token, Get Users, Get Channel je 2000 (parallel)
+   - Claude 3000, TTS 4000
+   - ganze Kette 8000
+   - Deadline fürs Abspielen 30000, TTL bei fehlender Zustellung 120000
+   - Reconnect-Backoff 1000–15000
+3. [INFORMATIONAL] (confidence: 5/10) Die Freimenge von 4 Mio. Zeichen gilt vermutlich nur für Standard-Stimmen (WaveNet/Neural2: 1 Mio.). Entschieden: ein GCP-Budget-Alarm als Schritt für sb.
+4. Hinweis: Nie während des Streams deployen, ein Deploy trennt die hibernierenden Sockets.
+
+Dispositions: 1–4 angenommen.
+
+### R2: Verhalten bei Treffer auf der Sperrliste
+Finding: Architecture 5, CRITICAL, 7/10, Wedge spec Zeile 59 „Kontext: Name, Zuschauerzahl, Kategorie“, Reviewer Fable
+Plan baseline: Original-Vorschlag: der Raider-Name geht ungefiltert in Begrüßung und TTS
+Runtime evidence: unknown (kein Code); der Raid-Payload enthält `from_broadcaster_user_name`, vom Raider frei wählbar
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| R2 Treffer auf Sperrliste (Name oder Claude-Ausgabe) | ungefiltert gesprochen | sichtbarer Alert ohne Namen, ohne Stimme, ohne Claude | kein Alert, nur Log | keine Sperrliste, nur die Ausgabeprüfung |
+| Ausgabeprüfung, Cooldown 10 min, Queue-Cap 5 | angenommen (Architecture 5) | unverändert | unverändert | unverändert |
+| D1–D4 | approved | unverändert | unverändert | unverändert |
+Question D5:
+D5 — Was passiert, wenn der Raider-Name auf der Sperrliste steht?
+Project/branch/task: Alertwerk main, Wedge-Spec, Raid-Regel Zeile 59.
+ELI10: Der Raider wählt seinen Namen selbst, und Claude und TTS sprechen ihn im Stream aus. Mit einer Sperrliste, die du im Admin-Endpunkt pflegst, fängt das Tool beleidigende Namen ab. Die Frage ist, was dann im Stream passiert.
+Stakes if we pick wrong: Ohne Sperrliste kann ein Beleidigungsname live vorgelesen werden. Wird der Alert ganz verschluckt, fehlt bei Fehlalarmen der Dank für einen echten Raid.
+Recommendation: A, weil der Raid sichtbar gewürdigt wird, aber nichts Ungeprüftes gesprochen wird.
+Note: options differ in kind, not coverage — no completeness score.
+Net: Sichtbarer, aber neutraler Alert gegen gar keinen Alert gegen das Risiko, dass ein Name gesprochen wird.
+Header: Sperrliste
+Options:
+A) Neutraler Alert (Empfohlen)
+✅ Der Raid erscheint mit Zuschauerzahl und Sound, aber ohne Namen, ohne Claude und ohne Stimme. ✅ Ein Fehlalarm kostet nur den Namen, nicht den ganzen Alert. ❌ Eine eigene Vorlage für diesen Fall (CC ~10 min).
+B) Kein Alert
+✅ Am sichersten: nichts erscheint, der Raid landet nur im Log. ✅ Am wenigsten Code. ❌ Ein echter Raid mit einem harmlosen Treffer bleibt im Stream unbedankt.
+C) Keine Sperrliste
+✅ Nichts zu pflegen, nur Claudes Ausgabeprüfung greift. ✅ Kein Fehlalarm möglich. ❌ Ein beleidigender Name wird live gesprochen, sobald Claude ihn wiedergibt oder die Vorlage greift.
+
+State: approved
+Actual answer: A) Neutraler Alert (D5, 2026-11-28)
+Accepted scope: Sperrliste im Admin-Config (geprüft gegen Raider-Name und Claude-Ausgabe, case-insensitive). Bei Treffer: sichtbarer Alert mit Zuschauerzahl und Sound aus eigener Vorlage, ohne Namen, ohne Claude-Aufruf, ohne TTS; Treffer wird im Log vermerkt. Test: greet.test.ts um Treffer auf Name und auf Ausgabe erweitert.
+History: none
+
+## Outside Voice (Codex, angefordert `gpt-6.2-sol` xhigh; Probe meldete `gpt-6.2-astra` als Katalog-Wahl, das tatsächlich laufende Modell ist unbestätigt)
+
+VERDICT: FINDINGS, 8 Findings (5 High, 3 Medium). Dispositionen:
+1. High — OAuth-`state` belegt nicht, wem der Kanal gehört. Angenommen (technisch, Folge von D4): Der Callback prüft die Twitch-User-ID gegen `BROADCASTER_ID` und die erteilten Scopes, bevor das Token gespeichert wird. Test 6 wird um „fremdes Konto → abgelehnt, altes Token bleibt“ erweitert.
+2. High — `setAlarm(now)` beim Enqueue ersetzt den Playback-Watchdog. Angenommen: `deadline_at` steht in der Zeile `playing`, und jeder Übergang setzt den Alarm auf min(nächste Fälligkeit, Deadline). Test 3 wird um „zweiter Raid während `playing` → Deadline bleibt“ erweitert.
+3. High — Die Deadline auf dem Server stoppt kein Playback in OBS. Angenommen:
+   - Der zuletzt per `hello` verbundene Socket besitzt das Playback, andere Sockets bekommen nur die Anzeige.
+   - `done` zählt nur mit der passenden `delivery_id`.
+   - Das Overlay bricht das Medium selbst nach 30 s ab.
+   - Test 3 und E2E bekommen dafür eigene Fälle.
+4. High — Das Gate am 21.12. prüft einen Anwendungsfall, den kein Streamer verlangt hat. → R3 (Produktentscheidung)
+5. High — Der erste echte Anbieter-Check könnte erst im Live-Raid passieren. Angenommen: Generalprobe vor dem Stream am deployten Worker mit echtem Claude und Google sowie in der echten OBS-Quelle. `/admin/status` zeigt zusätzlich, ob die letzte Begrüßung von Claude oder aus der Vorlage kam.
+6. Medium — Die Treffer-Logik aus D5 passt nicht zu `greet(): string`. Angenommen:
+   - Der Name wird vor dem Claude-Aufruf geprüft.
+   - `greet()` liefert `{kind:"claude"|"template"|"neutral", text}`.
+   - Bei `neutral` wird nichts gesprochen und weder Name noch Avatar angezeigt.
+7. Medium — Die Overlay-Prüfung endet an der Seite. Angenommen: Das Token wird auch beim WS-Upgrade (`Sec-WebSocket-Protocol`, Muster aus dem Skill `stream-overlay`) und auf `/media/<key>` geprüft, dazu `Cache-Control: private, max-age=604800` statt `immutable`.
+8. Medium — Der kalte Pfad kommt auf 11 s statt 8 s. Angenommen: eine gemeinsame Deadline von 8000 ms für die ganze Kette, jede Stufe bekommt die verbleibende Zeit (`AbortSignal.timeout(min(Stufenlimit, Rest))`). Das App-Token wird im DO gecacht.
+
+### R3: Nachfragetest am 21.12.
+Finding: Outside Voice 4, High, Reviewer Codex; Zeilen 12 und 35
+Plan baseline: The one action / KILL/CONTINUE (approved per D3 der office-hours-Session): Clip an die Streamer mit Wünschen, Ziel 2 Zusagen zur Umstellung der Raid-Alerts bis 2026-12-21
+Runtime evidence: Laut Notiz hat kein Streamer ausdrücklich eine KI-Raid-Begrüßung gewünscht; als stärkstes Beispiel nennt die Notiz die Kette mit Topfi, die nicht im Demo ist
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R3 Gate am 21.12. | Clip an alle Streamer mit Wünschen, 2 Zusagen | vor dem 07.12. die Streamer fragen, ob eine KI-Raid-Begrüßung mit Stimme ein Wechselgrund ist; Clip und Gate nur mit denen, die ja sagen | unverändert | bis 2026-12-03 die Wünsche der Streamer auswerten, dann neu entscheiden | Änderung zurückgestellt, Gate bleibt vorerst |
+| Wedge-Umfang (D1–D5) | approved | unverändert | unverändert | unverändert | unverändert |
+Question D6:
+D6 — Soll das Gate am 21.12. vorher abgesichert werden?
+Project/branch/task: Alertwerk main, Notiz „The one action“ und „KILL/CONTINUE“.
+ELI10: Der Plan zeigt den Streamern einen Clip mit einer KI-Begrüßung beim Raid und zählt dann, wer umstellt. Codex merkt an: Keiner von ihnen hat genau das gewünscht, das stärkste Beispiel war Topfi, und Topfi ist nicht im Demo. Sagen am Ende alle nein, weiß man nicht, ob das Tool schlecht ist oder nur das Beispiel nicht passt.
+Stakes if we pick wrong: Ein Nein am 21.12. könnte das Projekt aus dem falschen Grund zum reinen Eigen-Tool machen.
+Recommendation: A, weil eine kurze Frage vor dem Demo zeigt, ob der Clip überhaupt das Richtige testet, und das Demo selbst unverändert bleibt.
+Note: options differ in kind, not coverage — no completeness score.
+Net: Eine Frage mehr vor dem Demo gegen ein Gate, das vielleicht das Falsche misst.
+Header: Gate 21.12.
+Options:
+A) Vorher abfragen (Empfohlen)
+✅ Vor dem 07.12. bekommen die Streamer eine Nachricht: „Wäre eine KI-Begrüßung mit Stimme beim Raid für dich ein Grund umzustellen?“ Gezählt werden nur die, die ja sagen. ✅ Ein Nein am 21.12. ist dann aussagekräftig. ❌ Eine Nachrichtenrunde mehr (ca. 15 min für dich).
+B) Gate unverändert
+✅ Kein Zusatzaufwand, der Plan bleibt wie freigegeben. ✅ Der Clip spricht für sich. ❌ Ein Nein kann am Beispiel liegen statt am Tool.
+C) Erst Wünsche auswerten
+✅ Bis 2026-12-03 werden die geschickten Wünsche durchgesehen, dann wird über das Demo-Szenario neu entschieden. ✅ Das Demo passt vielleicht besser zu echten Wünschen. ❌ Möglicherweise ändert sich die Demo-Kette, und der 07.12. wird knapp.
+D) Zurückstellen
+✅ Nichts ändert sich jetzt, das Finding bleibt offen notiert. ✅ Kann nach dem Demo aufgegriffen werden. ❌ Das Gate misst bis dahin möglicherweise das Falsche.
+
+State: approved
+Actual answer: B) Gate unverändert (D6, 2026-11-28)
+Accepted scope: keine Änderung; The one action und KILL/CONTINUE bleiben wie freigegeben. Risiko (Nein misst evtl. das Beispiel statt das Tool) bewusst akzeptiert.
+History: none
+
+## TODO-Entscheidungen
+
+### R4: TODO weitere TTS-Anbieter
+Finding: TODO-Kandidat aus D1, Reviewer Opus
+Plan baseline: D1 approved (nur Google im Wedge)
+Runtime evidence: unknown (kein Code)
+Comparison grid: | R4 | Current: kein Eintrag | A: TODOS.md P2 | B: kein Eintrag | C: jetzt bauen |
+Question D7: siehe Chat-Frage D7 (TODO: weitere TTS-Anbieter nach dem Demo in TODOS.md?)
+Header: TODO TTS
+Options: A) In TODOS.md (Empfohlen) / B) Weglassen / C) Jetzt mitbauen
+State: approved
+Actual answer: A) In TODOS.md (D7, 2026-11-28)
+Accepted scope: TODOS.md-Eintrag P2 „Azure, ElevenLabs, Workers AI hinter speak()“
+History: none
+
+### R5: TODO Einstellungsseite
+Finding: TODO-Kandidat aus D2, Reviewer Opus
+Plan baseline: D2 approved (Seite nach dem Demo)
+Runtime evidence: unknown (kein Code)
+Comparison grid: | R5 | Current: Seite nach dem Demo | A: TODOS.md P2 | B: kein Eintrag | C: jetzt im Wedge bauen |
+Question D8: siehe Chat-Frage D8 (TODO: Einstellungsseite nach dem Demo in TODOS.md?)
+Header: TODO Seite
+Options: A) In TODOS.md (Empfohlen) / B) Weglassen / C) Jetzt mitbauen
+State: approved
+Actual answer: C) Jetzt mitbauen (D8, 2026-11-28)
+Accepted scope: Einstellungsseite im Wedge; hebt D2 auf (History: D2 „Seite nach dem Demo“)
+History: D2 approved „Seite nach dem Demo“, durch D8 ersetzt
+
+### R6: TODO Video-Klausel R2
+Finding: offener Punkt der Notiz, Reviewer Opus
+Plan baseline: offen
+Runtime evidence: Blog 2023 erlaubt Video aus R2 (Zitat unter „Geklärt“); Auslieferung per Worker nicht wörtlich belegt
+Comparison grid: | R6 | Current: offen | A: TODOS.md P3 | B: kein Eintrag | C: jetzt klären |
+Question D9: siehe Chat-Frage D9 (TODO: prüfen, ob Videos aus R2 unter die Cloudflare-Klausel fallen?)
+Header: TODO Video
+Options: A) In TODOS.md (Empfohlen) / B) Weglassen / C) Jetzt klären
+State: approved
+Actual answer: C) Jetzt klären (D9, 2026-11-28)
+Accepted scope: Haiku-Recherche der Klausel jetzt, Ergebnis in die Notiz
+History: none
+
+## Späte Änderung D8: Einstellungsseite im Wedge
+
+Rein technisch entschieden (angekündigt):
+- `settings/` als statische Seite neben `overlay/`. Sie ruft die Admin-API mit Session-Cookie auf, es gibt keinen neuen Service.
+- Login über `/auth/login` (OAuth aus D4):
+  - Zugang nur, wenn die User-ID `BROADCASTER_ID` entspricht (Outside Voice 1).
+  - Session-Cookie HMAC-signiert nach Chatwerk `auth.ts:424/429`, `HttpOnly; Secure; SameSite=Lax`, 7 Tage gültig.
+  - POST-Anfragen nur mit passendem `Origin`.
+- Upload `POST /admin/media`:
+  - höchstens 10 MB
+  - Allowlist `image/png|jpeg|gif|webp`, `audio/mpeg|ogg|wav`. Video erst nach der Klärung in R6.
+  - Key = sha256 des Inhalts; 413 und 415 bei Verstoß
+- Felder:
+  - Prompt, Google-Stimme (feste Liste), Textvorlage, neutrale Vorlage (D5)
+  - Sperrliste, `minViewers`, Cooldown
+  - Raid-Bild und Raid-Sound
+  - Knopf „Test-Raid“
+- Design nach Chatwerk `DESIGN.md` (Prior learning applied: chatwerk-design-system-reuse, confidence 9/10, from 2026-11-11). Feste Bereiche, Meldungen als Toast.
+- Zusätzliche Tests:
+  - `tests/worker/settings.test.ts`. Value: protects=nur der eigene Kanal ändert Config und Medien; fails_when=Session- oder Origin-Prüfung fehlt oder ein fremdes Konto kommt durch; why_new=neue Routen; seam=Worker fetch; no_claim=Cookie-Verhalten in OBS
+  - `tests/worker/upload.test.ts`. Value: protects=R2 nimmt nur erlaubte kleine Dateien an; fails_when=Größen- oder Typ-Grenze fehlt; why_new=neue Route; seam=Worker fetch mit Test-R2; no_claim=Virenscan
+  - E2E-Fall in `tests/e2e/settings.spec.ts`. Value: protects=Speichern wirkt beim nächsten Test-Raid; fails_when=Config wird nicht gelesen oder der Cache ist veraltet; why_new=neuer Nutzerfluss; seam=/settings + /admin/test-raid; no_claim=Layout-Pixel
+
+Approval readiness: PASS — R1 (D4 B), R2 (D5 A), R3 (D6 B), R4 (D7 A), R5 (D8 C), R6 (D9 C); Scope D1 A, D3 B (D2 durch D8 ersetzt); technische Dispositionen angekündigt (Vorgabe von sb: rein technische Punkte selbst entscheiden).
+
+## Reality rows
+
+Premise-Tabelle (premise | claim | receipt | verdict):
+- Events nur per EventSub | channel.raid ohne Auth, App-Token reicht | docs/memos/twitch-alerts-wedge.md:23 + EventSub-Referenz | verified (Doku)
+- TTS-Freimenge | 4 Mio. Zeichen/Monat | docs/memos/twitch-alerts-wedge.md:24 | unverified (gilt evtl. nur für Standard-Stimmen)
+- Claude über AI Gateway | Direkter Fetch liefert teils 503/1200 | docs/memos/twitch-alerts-wedge.md:25 | unverified (nur Forenberichte)
+- Twitch CLI | `twitch event trigger channel.raid` | docs/memos/twitch-alerts-wedge.md:43 | unverified (CLI nicht installiert)
+- Video aus R2 | erlaubt | docs/memos/twitch-alerts-wedge.md:76 | teilweise (Blog 2023, Worker-Pfad nicht wörtlich)
+unverified=4
+
+REALITY: premise-table finding 5 Prämissen, 4 unverified (TTS-Quote, Claude-503, CLI-Syntax, R2 via Worker) docs/memos/twitch-alerts-wedge.md:24
+REALITY: already-done pass Repo hat nur einen Commit (Notiz), kein Code existiert, nichts wurde schon gebaut 5fb6611
+REALITY: surface-check finding `twitch event trigger channel.raid` nicht gegen --help geprüft (CLI fehlt); wrangler 4.129.0 vorhanden docs/memos/twitch-alerts-wedge.md:43
+REALITY: binding-decisions pass Decision-Log (13 Einträge) gelesen; D2 durch D8 bewusst ersetzt, keine überstimmte Vorgabe zurückgeholt docs/memos/twitch-alerts-wedge.md:103
+REALITY: numbers finding Kosten/Latenzen sind [estimated] (Claude ~$0,0001, ~2 s typisch, 6/50 Subrequests); nichts gemessen, vor dem Gate neu messen docs/memos/twitch-alerts-wedge.md:267
+REALITY: deferred-asks pass kein verknüpftes Issue docs/memos/twitch-alerts-wedge.md:65
+REALITY: pr-count pass ein PR für den Wedge (kein ship-policy.json, Default eine Welle) docs/memos/twitch-alerts-wedge.md:57
+
+## NOT in scope
+- SE-Tips über Astro: von sb zurückgestellt (2026-11-28).
+- Topfi: später, eventuell mit eigener API.
+- Azure, ElevenLabs, Workers AI: direkt nach dem Demo (D1, TODO R4).
+- Weitere Events (Subs, Gifts, Bits, Kanalpunkte, Follows, Shoutouts): kommen nach dem Wedge, die OAuth-Scopes sind dann schon vorhanden (D4).
+- Video-Alerts: erlaubt (D9), aber nicht im Wedge.
+- Mandantenfähigkeit, Einbettung in SE/SA, Shoutout-Clips, Twitch-Mock-Server auf 22174, gemeinsames Paket mit Chatwerk: nicht nötig für einen Kanal und einen Workflow.
+
+## What already exists
+- Chatwerk `src/worker/hype-train.ts:74-139`: HMAC, Replay-Fenster, Challenge, Revocation. Wird kopiert, nicht geteilt (Code quality 2).
+- Chatwerk `src/worker/twitch-eventsub.ts:23-136`: App-Token und Subscription anlegen/listen/löschen. Wird kopiert.
+- Chatwerk `src/worker/overlay-object.ts:66,278,287,341`: DO mit hibernierendem WebSocket. Muster wird übernommen.
+- Chatwerk `src/worker/auth.ts:185,424,429`: OAuth-Callback und HMAC-Session. Muster für D4 und D8, ergänzt um die Prüfung der Broadcaster-ID.
+- nonstopvodDirector `src/core.ts:135-153`: AES-GCM. Muster für die Token-Verschlüsselung.
+- Chatwerk `DESIGN.md`: Design-System für `settings/` und `overlay/`.
+
+## Failure modes
+| Pfad | Fehler | Test / Behandlung | Sichtbar |
+|---|---|---|---|
+| Webhook | gefälscht oder Replay | eventsub.test.ts, 403 | still (korrekt) |
+| Webhook | doppelte Zustellung | dedupe.test.ts, PK | kein Doppel-Alert |
+| Subscription | widerrufen | Revocation-Log, /admin/status | Status-Seite |
+| Claude | Timeout, Refusal, leer | greet.test.ts, Vorlage | Vorlagentext |
+| Name | auf der Sperrliste | greet.test.ts, neutraler Alert | Alert ohne Namen |
+| TTS | 429 oder Fehler | voice.test.ts, null | Alert ohne Stimme |
+| DO-Alarm | Schritt wirft | queue.test.ts, `failed` | Log-Zeile |
+| Queue | `done` fehlt | queue.test.ts, 30-s-Deadline | Überspringen nach 30 s |
+| Overlay | Socket weg | E2E, Zustellung beim hello < 120 s | verspäteter Alert |
+| OAuth | fremdes Konto | auth.test.ts, Abweisung | Fehlerseite |
+| Upload | zu groß, falscher Typ | upload.test.ts, 413/415 | Toast |
+Critical gaps: 0. Jeder Pfad hat einen Test oder eine Fehlerbehandlung, keiner scheitert still.
+
+## Worktree parallelization strategy
+| Step | Modules touched | Depends on |
+|---|---|---|
+| Scaffold | Repo-Wurzel, config | — |
+| Twitch + Webhook | src/ (twitch, index) | Scaffold |
+| Channel-DO | src/ (channel) | Twitch + Webhook |
+| greet | src/ (greet) | Scaffold |
+| voice | src/ (voice) | Scaffold |
+| Overlay + Admin + Media | overlay/, src/ (index) | Channel-DO |
+| OAuth + Settings | settings/, src/ (twitch, index) | Overlay + Admin |
+| Deploy + Generalprobe | — | alle |
+
+- Lane A: Twitch + Webhook → Channel-DO → Overlay/Admin → OAuth + Settings (teilt `src/index.ts`, deshalb sequenziell)
+- Lane B: greet (unabhängig)
+- Lane C: voice (unabhängig)
+
+Ablauf: Scaffold, dann A, B und C parallel starten, B und C zuerst mergen, dann A fertigstellen, dann Deploy. Konflikt: `src/index.ts` (Routen) nur in Lane A ändern; B und C exportieren nur Funktionen.
+
+## Implementation Tasks
+Aus den Findings dieser Review abgeleitet. Umsetzung durch Luna (`gpt-6-luna`, xhigh). Annahme für die Aufwände: Scaffolding etwa 100x, Features etwa 30x, Tests etwa 50x schneller mit CC.
+
+- [ ] **T1 (P1, human: ~3h / CC: ~5min)** — Scaffold — Repo-Grundgerüst ohne IDs
+  - Surfaced by: Architecture 7 (Secrets, `.gitignore` in Commit 1)
+  - Files: `.gitignore`, `.dev.vars.example`, `wrangler.jsonc` (DO, R2, Port 22173, keine IDs, workers.dev), `package.json`, `vitest.config.ts`, `playwright.config.ts`
+  - Verify: `pnpm test` läuft leer durch; `git grep -nE '[0-9]{6,}'` findet keine IDs
+- [ ] **T2 (P1, human: ~1d / CC: ~30min)** — twitch.ts + /eventsub — Verify, Challenge, Revocation, App-Token, Get Users/Channel, Subscribe
+  - Surfaced by: Code quality 2, Architecture 4, Code quality 1
+  - Files: `src/twitch.ts`, `src/index.ts`
+  - Verify: `tests/worker/eventsub.test.ts`
+- [ ] **T3 (P1, human: ~2d / CC: ~45min)** — channel.ts — Tabelle `alerts`, enqueue mit Dedupe-PK, Tick-Zustandsmaschine, Deadline-Erhalt, Playback-Besitzer, hello/done
+  - Surfaced by: Architecture 2 und 3, Outside Voice 2 und 3, Code quality 4 und 5
+  - Files: `src/channel.ts`
+  - Verify: `tests/worker/dedupe.test.ts`, `tests/worker/queue.test.ts`
+- [ ] **T4 (P1, human: ~1d / CC: ~30min)** — Overlay + Admin + Media — `/o/<token>` mit Token auf WS und `/media`, Admin-Routen, `/admin/status`
+  - Surfaced by: Architecture 8, Outside Voice 5 und 7
+  - Files: `overlay/`, `src/index.ts`
+  - Verify: `tests/worker/auth.test.ts`, `tests/e2e/overlay.spec.ts`
+- [ ] **T5 (P1, human: ~1d / CC: ~20min)** — greet.ts — SDK über das AI Gateway, ohne Retries und ohne Thinking, Ausgabeprüfung, Ergebnis `{kind,text}`, Sperrliste vor Claude
+  - Surfaced by: Architecture 5 und 6, Outside Voice 6, D5
+  - Files: `src/greet.ts`, `evals/greet-cases.json`
+  - Verify: `tests/worker/greet.test.ts`, einmal die Eval von Hand
+- [ ] **T6 (P1, human: ~4h / CC: ~15min)** — voice.ts — `speak()` mit Google, MP3 24 kHz, `fromBase64`, R2 per Hash, gemeinsame Deadline
+  - Surfaced by: Architecture 9, Performance 1 und 2, Outside Voice 8
+  - Files: `src/voice.ts`
+  - Verify: `tests/worker/voice.test.ts`
+- [ ] **T7 (P1, human: ~2d / CC: ~45min)** — OAuth + Settings — Login nur für die `BROADCASTER_ID`, Token verschlüsselt im DO, `/settings` mit Toasts und festen Bereichen, Upload mit 10 MB und Allowlist
+  - Surfaced by: D4, D8, Outside Voice 1, Architecture 10
+  - Files: `src/twitch.ts`, `src/index.ts`, `settings/`
+  - Verify: `tests/worker/settings.test.ts`, `tests/worker/upload.test.ts`, `tests/e2e/settings.spec.ts`
+- [ ] **T8 (P1, human: ~2h / CC: ~10min, plus Schritte von sb)** — Deploy + Generalprobe — Twitch CLI installieren und die Syntax prüfen, deployen, abonnieren, `wrangler tail` auf CPU, Probe in OBS mit echtem Claude und Google
+  - Surfaced by: Outside Voice 5, Scope-Finding 2, Architecture 9
+  - Files: keine
+  - Verify: `/admin/status` grün, hörbare Claude-Begrüßung in OBS
+- [ ] **T9 (P2, human: ~15min / CC: ~2min)** — Doku — `TODOS.md` (R4), Ports 22173/22174 in die globale Port-Tabelle
+  - Surfaced by: D7, Scope-Finding zu den Ports
+  - Files: `TODOS.md`, `~/.claude/CLAUDE.md`
+  - Verify: Einträge vorhanden
+- Schritte von sb: GCP-Konto mit Budget-Alarm (Performance 3), Twitch-App, Gateway-Auth und Secrets setzen.
+
+## Unresolved decisions
+Keine.
+
+## Completion summary
+- Step 0: Scope Challenge — scope reduced per recommendation (D1), späte Änderung D8 ergänzt
+- Reality rows: 7/7 applicable rows emitted, 4 unverified premises
+- Architecture Review: 10 issues found
+- Code Quality Review: 5 issues found
+- Test Review: diagram produced, 27 gaps identified (24 + 3 aus D8)
+- Performance Review: 3 issues found
+- NOT in scope: written
+- What already exists: written
+- TODOS.md updates: 3 items proposed to user (1 Eintrag, 1 jetzt gebaut, 1 jetzt geklärt)
+- Failure modes: 0 critical gaps flagged
+- Unresolved decisions: 0 in this review
+- Outside voice: Codex (angefordert gpt-6.2-sol xhigh, Modell unbestätigt), completed, 8 findings
+- Parallelization: 3 lanes, 2 parallel / 1 sequential
+- Lake Score: 1/3 (D1 8/10, D2 7/10 ersetzt, D4 10/10)
+
+## Suppressed findings
+- [INFORMATIONAL] (confidence: 4/10) Die Request-Limits des Free-Plans gelten pro Account und werden mit Chatwerk geteilt. Bei diesem Volumen ist nichts zu tun.
+
+## GSTACK REVIEW REPORT
+
+| Review | Trigger | Why | Runs | Status | Findings |
+|--------|---------|-----|------|--------|----------|
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | — |
+| Outside Review | Codex (`codex exec`, angefordert gpt-6.2-sol) | Independent 2nd opinion | 1 | completed | 8 findings (5 High, 3 Medium), alle disponiert |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN | 45 issues, 0 critical gaps |
+| Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
+| DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
+
+- **OUTSIDE COVERAGE:** Codex, Phase plan-review, completed. 8 Findings: 7 technisch angenommen, 1 strategisch per D6 abgelehnt („Gate unverändert“).
+- **CROSS-MODEL:** Fable (nativ) und Codex (extern) stimmen bei Queue-Zustandsmaschine, Overlay-Auth, Latenzbudget und Treffer-Logik überein. Codex hat zusätzlich gefunden: OAuth prüft die Kanal-Inhaberschaft nicht, Watchdog-Überschreibung, Playback-Besitz, Generalprobe. Das tatsächlich laufende Codex-Modell ist unbestätigt.
+- **VERDICT:** Kein Review CLEAR. ISSUES OPEN bedeutet hier zugeordnete Arbeit (T1–T9), keine offenen Entscheidungen. Eng review required: erfüllt, die Tasks sind zur Umsetzung freigegeben.
+
+NO UNRESOLVED DECISIONS
