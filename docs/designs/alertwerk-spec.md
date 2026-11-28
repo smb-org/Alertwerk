@@ -1,0 +1,1483 @@
+# Alertwerk: Implementierungsspezifikation
+
+Stand: 2026-11-28, Rev. 2. Status: freigegeben zur Umsetzung.
+Diese Datei ist die einzige Implementierungsvorlage für Alertwerk und ersetzt den Abschnitt "Wedge spec" in `docs/memos/twitch-alerts-wedge.md`. Das Memo bleibt als Entscheidungshistorie bestehen (D1–D9, Eng Review, Outside Voice). Wo dieses Dokument dem Memo widerspricht, gilt dieses Dokument.
+
+### Änderungsprotokoll (Rev. 2)
+
+- **Alert = Komposition**: eine Leinwand (festes Seitenverhältnis, Einstellung), Ebenen (Video, Bild, Text, Avatar, Sprechanzeige) mit Geometrie in %, Animation und Sichtbarkeit je Zustand; `alert.doc` v2; adaptives breit/hoch-Layout entfällt; `/stage` bleibt nur für Topfi (3.1, 3.3, 7, 8.2).
+- **Bühne**: einzige Quelle der Wahrheit ist die Event-Zeile mit `deadline_at IS NOT NULL` (`kv.stage` entfällt); korrigierte Zustandstabelle und ein Scheduler über persistierte, zustellbare Arbeit (5.2).
+- **Topfi (6.2)**: `busy` heißt warten (`wait_job`), nie lokaler Clip; Versuch und Wecker vor dem Senden persistiert; nach möglichem POST direkt erneut `POST`; 30 POST/min; Origin per Deploy fixiert (`TOPFI_BASE_URL`), keine Weiterleitungen; Wire-Mapping (`Job.id`, `budget.available`, 16 KiB, ID-Muster).
+- **Stage-Relais (7.7)**: eigene Stage-Zugangsdaten, Rolle und Besitzer am DO geprüft, frühe `postMessage` gepuffert bis HTTP-Auftrag `job_id` und `event_id` festlegt, `sent_to_widget` ausdrücklich boolesch.
+- **Dedupe/Log**: ID-Ledger `seen_id` unabhängig von der Loggröße; Trimmen löscht nie aktive Zeilen; Sub-Zusammenführung ab erstem Empfang, nur wenn das erste Ereignis Ausgabe erzeugte; Entscheidung und Dedupe in einer Transaktion.
+- **Auswertung (5.1)**: Kontext-Snapshot in `event.plan`, lokale Bedingungen zuerst, Cooldown in Ingest-Reihenfolge (`seq`), stiller Pfad nur für Chat, "Sonst" nicht abschaltbar, negative Array-Operatoren = "kein Element passt".
+- **Aktionen (6)**: Zustand je Aktion (`pending|running|done|failed|unknown|skipped`), höchstens einmal bei nicht-idempotenten Empfängern; genau eine Alert-/Topfi-Aktion je Plan (alle Varianten geprüft).
+- **Sprechtext (7.1, 7.3)**: eine Richtlinie auf den fertigen Sprechtext (Sperrbegriffe, keine URLs, Byte-Grenze, reiner Text); `{message}`/`{args}` zählen als Zuschauertext; Zuschauertext im HTML nur als Text. Vorlesen bleibt je Regel/Alert möglich (`tts.read_user_text`).
+- **Test-Pfad (5.6)**: Tests ohne Historie (kein Sub-Merge, keine Statistik), Zufalls-Nutzer-ID, `run_fx` standardmäßig aus; Regel-Vorschau getrennt von Pipeline-Simulation.
+- **Twitch-Fakten korrigiert**: Chat-Abo (App-Token, `user:read:chat` + `user:bot`), Raid-Bedingung `to_broadcaster_user_id`, Bedingungsprüfung je Typ nach HMAC, Hype Train v2 ohne `all_time_high_*`, Einlösestatus `unknown`, Bits-Emotes `format[]`, leerer Resub-Text, Session über Get Streams, Follower nicht aus Badges.
+- **Sicherheit (10)**: getrennte Zugangsdaten je Rolle (Overlay, Goal, Stage), keine Zugangsdaten in Logs, Sitzungen enden bei Twitch-Widerruf, stündliche Token-Prüfung, einmaliger OAuth-State, serialisierter Token-Refresh; Webhook-Aktion nur Discord, mit exakter Host-/Pfadprüfung und ohne Erwähnungen.
+- **Medien und Limits (9, 11)**: Upload mit bekannter Länge und exakter Byte-Grenze, Range 206/416, MIME aus R2-Metadaten, kein Vorladen der ganzen Bibliothek; Schreibbudget je Event, Chat-Abo standardmäßig aus und erst mit der ersten Chat-Regel, begrenzter Tick (Fan-out, Subrequests).
+- **Shoutout-Aktion entfällt** (BroBot übernimmt das): Aktion, Scope `moderator:manage:shoutouts`, Status-Schlüssel und Tests sind gestrichen; die Event-Typen `channel.shoutout.create`/`.receive` bleiben (6.4).
+- **Follow-Welle** als rollender Zähler (5.7 Nr. 5): die ersten 10 Follows in 60 s laufen, weitere werden `ignored` (`follow_wave`), nach 60 s unter der Schwelle genau eine Zusammenfassung `{count} neue Follower` (neuer Typ `alertwerk.follow_wave`, Alert konfigurierbar); die Vorlage "Follow-Welle ignorieren" entfällt.
+- **Anonyme Cheers** gehen wie andere Cheers an Topfi (Topfi bedankt ohne Namen); Fallback lokal neutral; Regeln matchen weiter auf die Bitmenge (6.2, 7.3). Topfi-Vertrag muss `channel.cheer` aufnehmen (14).
+- **Plan (13, 14)**: Abschnitt 13 auf vertikale Scheiben umgestellt (Raid-Kette am 12-01 deployt, Editor am 12-05) mit Kürzungsreihenfolge; Abschnitt 14 um Google-TTS-Auth, Topfi-Origin, OBS-iframe-Ton, Topfi-WAF und R2-Abo ergänzt.
+
+Verwandte Dateien:
+- sensitron/Topfi `docs/api/openapi.yaml`, 1.0.0-entwurf.3 (OpenAPI 3.1) samt Design-Notiz: der verbindliche Vertrag der Topfi-Delegation (Topfi hostet die API und das Widget, Alertwerk ist die "Regie" und ruft). Hostnamen stehen hier nur als Platzhalter `<topfi-host>`. Bei Widerspruch gilt Topfis Vertrag; ein eigener Alertwerk-Entwurf besteht nicht mehr. Das Bedingungsvokabular (Abschnitt 4) stammt aus der Twitch-EventSub-Referenz.
+- Design-Tokens: `twitchChatOverlay/DESIGN.md` (Chatwerk Studio), siehe Abschnitt 8.
+
+Konventionen: Prosa deutsch, Bezeichner, SQL, JSON, Pseudo-Code englisch. Alle IDs in Beispielen sind Platzhalter. Zeiten in der Datenbank sind Unix-Millisekunden (`INTEGER`), außer wo `*_at` ausdrücklich ISO-8601 aus Twitch ist.
+
+---
+
+## 1 Zweck & Umfang
+
+### 1.1 Zweck
+
+Alertwerk empfängt Twitch-Ereignisse per EventSub-Webhook, wertet frei konfigurierbare Regeln aus und führt dafür Aktionen aus: Alert im Overlay (Komposition aus Video-, Bild-, Text- und Avatar-Ebenen mit Sound, optional KI-Text und TTS), Delegation an Topfi, Chat-Antwort, Webhook (z. B. Discord), OBS-Szenenwechsel, Zähler/Zielleiste. Es läuft komplett auf dem Cloudflare-Workers-Free-Plan (Worker, eine Durable Object je Kanal mit SQLite, R2) und ist zunächst ein Eigenwerkzeug für einen Kanal.
+
+Begriffe (verbindlich, in Code und UI einheitlich):
+- **Event**: ein eingegangenes Twitch-Ereignis (Tabelle `event`, Queue und Log in einem).
+- **Alert**: eine Vorlage, die den gesamten Inhalt der Alert-Box als **Komposition** von Ebenen beschreibt (Video, Bild, Text, Avatar, Sprechanzeige; dazu Sound, KI, TTS). Kein Ereignis.
+- **Regel**: Event-Typ + Bedingungen + Aktionen. Pro Event-Typ eine geordnete Liste.
+- **Aktion**: Baustein, den eine Regel auslöst (`alert`, `topfi`, `chat_reply`, `webhook`, `obs_scene`, `counter`, `ignore`).
+- **Liste**: benannte Nutzerliste (nach Twitch-User-ID), darunter die System-Liste `blocklist`.
+
+### 1.2 Umfang bis zum Demo am 2026-12-07
+
+Alle Event-Typen laufen bis zum Demo (Entscheidung von sb, 2026-11-28, gegen die Empfehlung "Kern zuerst", Risiko akzeptiert). Der Umfang bleibt vollständig; das Risiko wird über die Reihenfolge begrenzt (Abschnitt 13: vertikale Scheiben, Kürzungsreihenfolge), nicht durch Streichen:
+
+| Event-Typ (EventSub) | Version | Anzeigename |
+|---|---|---|
+| `channel.raid` | 1 | Raid |
+| `channel.follow` | 2 | Follow |
+| `channel.subscribe` | 1 | Neuer Sub |
+| `channel.subscription.gift` | 1 | Verschenkte Subs |
+| `channel.subscription.message` | 1 | Resub mit Nachricht |
+| `channel.cheer` | 1 | Cheer |
+| `channel.bits.use` | 1 | Bits-Nutzung (Power-ups) |
+| `channel.channel_points_custom_reward_redemption.add` | 1 | Kanalpunkte-Einlösung |
+| `channel.shoutout.create` | 1 | Shoutout gesendet |
+| `channel.shoutout.receive` | 1 | Shoutout erhalten |
+| `channel.hype_train.begin` / `.progress` / `.end` | 2 | Hype Train Start / Fortschritt / Ende |
+| `channel.chat.message` | 1 | Chat-Befehl oder Chat-Text (neu; Abo erst mit der ersten Chat-Regel) |
+| `alertwerk.test` | 1 | Test (synthetisch, nie von Twitch) |
+| `alertwerk.follow_wave` | 1 | Follow-Welle: Zusammenfassung (synthetisch, von Alertwerk selbst erzeugt, 5.7 Nr. 5) |
+
+Zusätzlich abonniert, aber keine Alert-Typen: `stream.online` v1 und `stream.offline` v1 (Session- und Live-Status, Abschnitt 4.3).
+
+Ebenfalls im Umfang bis zum Demo: Regel-Engine mit allen Event-Feldern, Nutzerlisten, Alerts als Komposition (mit Video, Bild, Text, Avatar und Kompositions-Editor), Topfi-Delegation, Aktionen (Abschnitt 6), Zielleisten-Overlay, Queue-Priorität, Einstellungsseite komplett (Abschnitt 8).
+
+Nicht im Umfang: SE-Tips, Einbettung in SE/SA-Widgets, Shoutouts senden (übernimmt der bestehende Chat-Bot BroBot; die Event-Typen `channel.shoutout.create`/`.receive` bleiben), Shoutout-Clip-Wiedergabe, Mandantenfähigkeit, weitere TTS-Anbieter (Azure, ElevenLabs, Workers AI; kommen nach dem Demo hinter derselben `speak()`-Schnittstelle, `TODOS.md` P2), Twitch-Mock-Server (Port 22174 bleibt reserviert).
+
+### 1.3 Der ehrliche Risikohinweis
+
+Subs, Gifts, Resubs, Bits, Power-ups und Hype Train können vor dem Live-Stream nur über den Test-Knopf (synthetische Events durch die echte Pipeline) und über Fixtures geprüft werden. Dass Twitch genau diese Payloads mit genau diesen Feldern liefert, ist bis zum ersten echten Ereignis unbelegt. Ob die Twitch CLI `bits.use` und Hype Train v2 auslösen kann, ist offen (Abschnitt 14). Konsequenzen für die Umsetzung:
+1. Der Event-Parser (`src/events.ts`) ist tolerant: unbekannte Zusatzfelder werden ignoriert, fehlende optionale Felder ergeben `null`, kein Parser-Fehler verwirft ein Event: ein bekanntes Event mit fehlerhaften Pflichtfeldern wird als `failed` mit Roh-Payload festgehalten.
+2. Das rohe Payload jedes Events, das in die Pipeline gelangt, wird gespeichert (`event.payload`), damit nach dem ersten echten Event Fixtures aus dem Log erzeugt werden können (`GET /admin/export-fixture/<message_id>`). Ausnahme: Chat-Nachrichten ohne passende Regel (Silent-Pfad, 5.3) werden nicht gespeichert, sonst wäre der Free-Plan-Schreibbudget (11.1) verbraucht.
+3. Die Generalprobe (T8 in Abschnitt 13) deckt mindestens Raid, Follow und eine echte Kanalpunkte-Einlösung mit echten Anbietern ab; alles andere ist durch Fixtures und Test-Knopf abgesichert, nicht durch Twitch.
+
+Weitere Prämissen (unverändert aus dem Memo): Twitch EventSub per Webhook ist die einzige Ereignisquelle; Claude `claude-haiku-5-5` über Cloudflare AI Gateway; TTS im Wedge nur Google Cloud TTS (Auth-Art am Tag 1 prüfen, Abschnitt 14); Secrets-Disziplin ab Commit 1 (Abschnitt 10); Deploy auf `workers.dev`.
+
+---
+
+## 2 Architektur
+
+### 2.1 Komponenten
+
+- **Worker** (`src/index.ts`): Routing, Signatur-/Token-/Session-Prüfung, statische Seiten (Assets-Binding, geschützte Pfade laufen zwingend über den Worker), `/media`, leitet an das DO weiter. Zustandslos.
+- **Durable Object `Channel`** (`src/channel.ts`, genau eine Instanz, Name = `BROADCASTER_ID`): SQLite, Dedupe-Ledger, Regel-Auswertung, Queue, Bühnenzustand, ein Alarm-Scheduler, WebSockets mit Hibernation.
+- **R2** (Binding `MEDIA`): Medien (`media/<uuid>`), TTS-Clips (`tts/<sha256>`).
+- **Statische Seiten** (Binding `ASSETS`): `/settings`, `/o/<token>` (Alert-Box), `/goal/<token>` (Zielleiste), Standard-Medien (`/default/*`). `/stage/<token>` erzeugt der Worker dynamisch.
+- Externe Dienste: Twitch (EventSub, Helix, OAuth), Cloudflare AI Gateway (Claude), Google Cloud TTS, Topfi (Ursprung fest per `TOPFI_BASE_URL`), Discord-Webhook-Ziele, OBS (nur vom Overlay aus, lokal).
+
+### 2.2 Datenfluss
+
+```
+Twitch EventSub --POST /eventsub--> Worker (src/index.ts)
+  |  twitch.ts: 64-KB-Cap, HMAC über rohe Bytes, +-10 min, erwartete Subscription
+  |     (Typ, Version, Callback, Bedingung je Typ), Challenge/Revocation getrennt
+  |  await stub.ingest(type, version, messageId, firstDeliveryTs, event)
+  v
+DO Channel  --- ingest(), synchron, vor jedem await ------------------------
+  |  1 Chat-Vorfilter (einziger stiller Pfad, kein SQL)
+  |  2 Parse; fehlerhaft -> Zeile 'failed' mit Roh-Payload
+  |  3 COMMIT (eine Transaktion): seen_id (Dedupe) + Systemfilter (Gift, Sub-Merge)
+  |     + Actor/Blocklist + evaluate() (lokale Bedingungen zuerst, ctx-Snapshot,
+  |     Cooldown, Gewichtswahl) + event-Zeile (seq) + Statistik (nicht bei Test)
+  |  4 scheduleAlarm() (Wecker steht fest, bevor 204 geht) -> 204
+  |  Fehlen entfernte Daten (Kontoalter, Rolle, Kategorie), obwohl alle lokalen
+  |  Bedingungen passen: status=pending_eval, Auswertung im Tick
+  v
+alarm() ("Tick", ein Scheduler, eine Alarmzeit = min(persistierte Fälligkeiten))
+  1 pending_eval auflösen (höchstens ca. 10 Events, Get Users gebündelt,
+    Auswertung in seq-Reihenfolge je Cooldown-Bereich)
+  2 drei Spuren nebeneinander (Promise.allSettled, begrenzt, gemeinsame 8-s-Deadline):
+      Anreicherung | fx-Spur (Aktionen eines Events nacheinander, Zustand je Aktion)
+      | Alert-Kette (nur wenn die Bühne frei ist und ein Besitzer-Socket existiert)
+  3 Bühne: nächstes 'queued' nach (priority DESC, seq ASC) nimmt die Bühne
+      (setzt deadline_at, eine Transaktion, vor dem ersten await)
+        topfi-Aktion -> GET /status -> POST /events -> Antwortmatrix 6.2
+        alert-Aktion -> Get Users (Avatar) || Get Channel -> greet() (Claude)
+                        -> speak() (TTS -> R2) -> scene JSON -> WS {alert}
+  4 Deadline- und Aufräumarbeit (Trimmen, TTL 120 s, stündliche Token-Prüfung)
+        |                                   ^ {started|done, id, delivery_id}
+        v                                   |
+ WS (hibernierend), Besitzer-Socket  <------+-----> Alert-Box /o/<token>
+        |  {alert} {stop} {obs} {counter} {prefetch}   |-- fetch /media/<key>
+        |                                              '-- obs-websocket (lokal)
+        '--> Goal-Socket /goal/<token>  {counter}
+        '--> Stage-Socket /stage/<token> {stage_expect}  <-- validierte postMessage -- iframe
+             (nur Topfi, 1920x1080, transparent)             https://<topfi-host>/widget#key=...
+Admin/Settings: /auth/*  /api/*  /admin/*  -> derselbe DO
+```
+
+### 2.3 Architekturregeln (verbindlich)
+
+1. **Auswertung synchron**: `ingest()` führt Dedupe, Systemfilter, Auswertung, Cooldown und Statistik ohne `await` auf Netzwerk aus. Das DO-SQLite ist synchron (`ctx.storage.sql.exec`); die Transaktion über `ctx.storage.transactionSync`. Dedupe-Eintrag, Sub-Merge-Eintrag und Entscheidung stehen in **einer** Transaktion.
+2. **Nie Netzwerk im Webhook-Pfad.** Topfi-Aufrufe, Helix, Claude, TTS, Chat, Webhooks laufen nur im Alarm-Tick. Der Worker antwortet nach dem Commit mit 204. Schlägt der DO-Aufruf fehl, antwortet der Worker 5xx, damit Twitch erneut zustellt.
+3. **Ein Scheduler.** Es gibt eine Funktion `nextWake()` über **persistierte, zustellbare** Arbeit (5.2). Sie wird nach jedem Übergang aufgerufen und setzt `setAlarm`; der Wert wird committet, bevor ein Handler 204 zurückgibt. Kein Handler setzt `setAlarm(now)` blind. Die Deadline eines Halters wird nie von einem späteren Alarm überschrieben.
+4. **Playback-Besitz**: der Overlay-Socket mit dem größten `helloAt` besitzt das Playback (Hibernation-Attachment, 7.6); andere Sockets bekommen nur Anzeige (`{t:"mirror"}`). Eine laufende Zustellung bleibt bei ihrem ursprünglichen Besitzer, bis `stop` bestätigt ist oder der absolute Abbruchzeitpunkt vergeht. `started`/`done` zählen nur mit passender `delivery_id` **und** passender Besitzer-Generation.
+5. **Reihenfolge der Auswertung ist Datenmodell**: Regeln liegen in expliziter Drag-Reihenfolge (`rule.position`), erster Treffer gewinnt, kein `continue`. Events sind durch `seq` (stabile Ingest-Reihenfolge) geordnet, nie durch Zeitstempel allein.
+6. **Ein Quellvokabular**: `src/shared/catalog.ts` (Event-Typen, Felder, Operatoren, Platzhalter, deutsche Labels) wird von Auswertung, API-Validierung und Einstellungsseite gemeinsam genutzt. Ebenso `src/shared/compose.ts` (Kompositions-Schema, Validierung, Auflösung) von Server, Alert-Box und Editor.
+7. **Nie deployen, während gestreamt wird**: ein Deploy trennt die hibernierenden Sockets.
+8. **Eine Bühne, ein Halter.** Lokale Alerts (`/o/<token>`) und Topfi (`/stage/<token>`) spielen nie gleichzeitig. Halter ist die **eine** Event-Zeile mit `deadline_at IS NOT NULL` (ein partieller Unique-Index erzwingt "höchstens eine"). Es gibt keinen zweiten Speicherort (`kv.stage` entfällt). Die Bühne wird in derselben `transactionSync` genommen, die den Status setzt, vor dem ersten `await` (Abschnitt 5.2, 6.2).
+9. **DO-Nebenläufigkeit**: nur `alarm()` wartet auf Netzwerk. Alle anderen Handler (Webhook-Einreihung, `hello`, `done`, `topfi_msg`) ändern Zustand synchron und rufen am Ende `nextWake()`. Nach **jedem** `await` im Tick wird die Zeile neu gelesen; ändern sich `status`, `phase`, `delivery_id` oder `attempts`, bricht der Schritt ab (kein Überschreiben fremder Übergänge).
+10. **Begrenzte Arbeit je Aufruf**: höchstens ca. 10 `pending_eval`-Events, höchstens 5 Aktionen und eine Alert-Kette je Tick, höchstens 6 gleichzeitige ausgehende Verbindungen, höchstens 40 Subrequests (Free: 50). Überschuss geht per `nextWake()` in den nächsten Tick. Gemessen werden HMAC-, Upload- und Admin-Pfad im deployten Worker (Abschnitt 11).
+11. **Schreibdisziplin (Free-Plan)**: Chat ohne passende Regel schreibt nichts. Jedes andere Event schreibt eine begrenzte, bekannte Zeilenzahl (11.1). Zähler (Statistik, Statuszähler) im Speicher, nur bei Bedarf persistiert.
+
+### 2.4 Quelldateien
+
+```
+src/index.ts            Routing, Auth-Gates, Assets (run_worker_first für geschützte Pfade), /media
+src/twitch.ts           EventSub-Verify, App-/User-Token (serialisierter Refresh), Helix-Wrapper, Subscribe, OAuth
+src/channel.ts          DO: Schema/Migration, ingest, Scheduler/Tick, Queue, Bühne, WS, Seeds
+src/rules.ts            evaluate() rein (ohne I/O), Platzhalter-Render, Gewichtswahl
+src/events.ts           Parser je Event-Typ, Actor-Ermittlung, {event}-Phrasen
+src/api.ts              /api/*-CRUD, Validierung, Referenzintegrität
+src/media.ts            Upload-Stream (bekannte Länge), /media mit Range
+src/greet.ts            Claude-Aufruf (Alert-Text und Chat-Antwort), Ausgabeprüfung
+src/voice.ts            speak(): Sprechtext-Richtlinie, Google TTS, R2-Cache
+src/topfi.ts            Status, POST /events, Antwortmatrix, Versuchszustand, Wiederholung bei unklarem Ausgang
+src/actions/{alert,topfi,chat_reply,webhook,obs_scene,counter,ignore}.ts
+src/crypto.ts           AES-GCM (Schlüsselbund), HMAC, timingSafeEqual
+src/shared/types.ts     Typen, WS-Protokoll, API-DTOs
+src/shared/catalog.ts   Vokabular (Abschnitt 4)
+src/shared/compose.ts   Kompositions-Schema (alert.doc v2), Validierung, Auflösung in eine Szene
+src/fixtures.ts         Synthetische Payloads je Typ (Test-Knopf und Tests)
+overlay/                Alert-Box (Leinwand + Ebenen-Renderer render.ts, obs.ts, prefetch)
+goal/                   Zielleisten-Overlay
+stage/                  Stage-Seite (nur Topfi-iframe + postMessage-Relais); HTML wird vom Worker erzeugt
+settings/               Einstellungsseite (Preact + Vite, kein UI-Framework), Kompositions-Editor, nutzt overlay/render.ts für die Vorschau
+tests/worker/*.test.ts  tests/e2e/*.spec.ts  tests/fixtures/eventsub/*.json  evals/
+```
+
+Lokaler Port: 22173 (`wrangler dev`, `strictPort` bzw. `--port 22173`), 22174 reserviert, Playwright 22175. Muss in die globale Port-Tabelle (T9).
+
+---
+
+## 3 Datenmodell
+
+Ein DO (SQLite), Schema in `src/channel.ts` als nummerierte Migrationen (`kv.schema_version`), ausgeführt im Konstruktor innerhalb `blockConcurrencyWhile`. Alle Statements verwenden gebundene Parameter.
+
+### 3.1 SQL (final)
+
+```sql
+-- Medien (Metadaten; Bytes liegen in R2)
+CREATE TABLE media (
+  id          INTEGER PRIMARY KEY,
+  r2_key      TEXT    NOT NULL UNIQUE,            -- 'media/<uuid>' oder 'default/<name>'
+  kind        TEXT    NOT NULL CHECK (kind IN ('image','video','audio')),
+  mime        TEXT    NOT NULL,
+  bytes       INTEGER NOT NULL,
+  duration_ms INTEGER,                            -- Client misst, Server klemmt (0..60000)
+  width       INTEGER,
+  height      INTEGER,
+  name        TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+-- Alert-Vorlagen
+CREATE TABLE alert (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL UNIQUE,
+  doc        TEXT    NOT NULL,                    -- JSON v2: Komposition, Abschnitt 7.1
+  updated_at INTEGER NOT NULL
+);
+
+-- Nutzerlisten
+CREATE TABLE user_list (
+  id     INTEGER PRIMARY KEY,
+  name   TEXT    NOT NULL UNIQUE,
+  system INTEGER NOT NULL DEFAULT 0               -- 1 nur für 'blocklist'
+);
+CREATE TABLE list_member (
+  user_id      TEXT    NOT NULL,                  -- Twitch-ID, Match nur darüber
+  list_id      INTEGER NOT NULL REFERENCES user_list(id) ON DELETE CASCADE,
+  login        TEXT    NOT NULL,                  -- Cache, wird bei Events aufgefrischt
+  display_name TEXT    NOT NULL,
+  added_at     INTEGER NOT NULL,
+  PRIMARY KEY (user_id, list_id)
+);
+CREATE INDEX list_member_list ON list_member(list_id);
+
+-- Regeln
+CREATE TABLE rule (
+  id              INTEGER PRIMARY KEY,
+  event_type      TEXT    NOT NULL,
+  position        INTEGER NOT NULL,               -- Drag-Reihenfolge je event_type, dicht 0..n-1
+  enabled         INTEGER NOT NULL DEFAULT 1 CHECK (is_fallback = 0 OR enabled = 1),  -- Sonst nie abschaltbar
+  name            TEXT    NOT NULL,
+  conditions      TEXT    NOT NULL,               -- {"v":1,"all":[{field,op,value}]} AND-only
+  text_override   TEXT,                           -- ersetzt den Text der main-Ebene, Platzhalter erlaubt
+  cooldown_s      INTEGER NOT NULL DEFAULT 0,
+  cooldown_scope  TEXT    NOT NULL DEFAULT 'rule' CHECK (cooldown_scope IN ('rule','user')),
+  priority        INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0,1)),
+  is_fallback     INTEGER NOT NULL DEFAULT 0,     -- die "Sonst"-Regel; genau eine je Typ
+  always_actions  TEXT    NOT NULL DEFAULT '[]',  -- Aktionen, laufen immer
+  choices         TEXT    NOT NULL DEFAULT '[]',  -- [{weight_pct,actions[]}], Summe 100 oder leer
+  needs_remote    INTEGER NOT NULL DEFAULT 0,     -- beim Speichern berechnet (Abschnitt 4.3)
+  tts_user_text   INTEGER,                        -- NULL: Alert-Einstellung; 0/1 überschreibt tts.read_user_text (7.3)
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX rule_type_pos ON rule(event_type, position);
+CREATE UNIQUE INDEX rule_one_fallback ON rule(event_type) WHERE is_fallback = 1;
+
+CREATE TABLE cooldown (
+  rule_id   INTEGER NOT NULL REFERENCES rule(id) ON DELETE CASCADE,
+  scope_key TEXT    NOT NULL,                     -- 'rule' oder Twitch-User-ID oder 'anon'
+  until_ms  INTEGER NOT NULL,
+  PRIMARY KEY (rule_id, scope_key)
+);
+
+-- Dedupe-Ledger: unabhängig vom Log, hält jede entschiedene Message-Id für das volle Wiederzustellungsfenster
+CREATE TABLE seen_id (
+  message_id TEXT PRIMARY KEY,                    -- Twitch-Eventsub-Message-Id; Tests: 'test-<uuid>'
+  seen_at    INTEGER NOT NULL                     -- erster dauerhafter Empfang (ms)
+) WITHOUT ROWID;
+
+-- Event = Queue + Log (letzte 500 Zeilen, ohne aktive Zeilen, s. Trimmen)
+CREATE TABLE event (
+  seq           INTEGER PRIMARY KEY,              -- stabile Ingest-Reihenfolge (kein AUTOINCREMENT: Trimmen löscht nur die ältesten)
+  message_id    TEXT    NOT NULL UNIQUE,
+  event_type    TEXT    NOT NULL,
+  event_version TEXT    NOT NULL,                 -- Twitch-Version des Typs (Ausgaben wie Topfi brauchen sie)
+  topfi_id      TEXT,                             -- legale Topfi-Ereignis-ID (6.2), stabil aus message_id
+  user_id       TEXT,                             -- Actor, NULL bei anonym/ohne Actor
+  user_login    TEXT,
+  user_name     TEXT,                             -- Anzeigename für das Log
+  received_at   INTEGER NOT NULL,                 -- erster dauerhafter Empfang (ms); Grundlage für Merge-Fenster und TTL
+  occurred_at   INTEGER NOT NULL,                 -- Twitch-Eventsub-Message-Timestamp der ERSTEN Zustellung (ms); nur für Topfi-POSTs und stage_deadline (= +183 s)
+  status        TEXT    NOT NULL CHECK (status IN
+                ('pending_eval','queued','playing','done','failed','expired',
+                 'ignored','cooldown','delegating','delegated')),
+  phase         TEXT,                             -- Unterzustand von playing/delegating (5.2)
+  rule_id       INTEGER,                          -- Treffer-Regel (kein FK: Regeln dürfen gelöscht werden)
+  choice_index  INTEGER,                          -- gewählte Variante, NULL ohne choices
+  blocked       INTEGER NOT NULL DEFAULT 0,
+  is_test       INTEGER NOT NULL DEFAULT 0,
+  opts          TEXT,                             -- JSON: Test-Optionen {run_fx, force_choice, force_rule_id}
+  priority      INTEGER NOT NULL DEFAULT 0,
+  delivery_id   TEXT,                             -- UUID je Zustellung ans Overlay (vor dem Senden persistiert)
+  owner_gen     INTEGER,                          -- Besitzer-Generation der Zustellung
+  started_seen  INTEGER NOT NULL DEFAULT 0,       -- Overlay hat 'started' gemeldet
+  deadline_at   INTEGER,                          -- NOT NULL = dieses Event hält die Bühne (einzige Quelle der Wahrheit)
+  attempts      INTEGER NOT NULL DEFAULT 0,       -- Topfi-POST-Versuche
+  next_try_at   INTEGER,                          -- nächster Topfi-Versuch / nächste Statusabfrage
+  fx_pending    INTEGER NOT NULL DEFAULT 0,       -- 1: mindestens eine Aktion pending/running
+  fx_due_at     INTEGER,                          -- frühester Zeitpunkt (z. B. OBS-Rückmeldefrist); getrennt von next_try_at
+  payload       TEXT    NOT NULL,                 -- JSON, rohes Twitch-"event"-Objekt (bei Chat nur, wenn eine Regel passt)
+  plan          TEXT,                             -- JSON, Abschnitt 3.3: ctx-Snapshot und Aktionsliste mit Zustand
+  render        TEXT                              -- JSON: aufgelöste Szene, tts_ms, Fehler je Aktion
+);
+CREATE INDEX event_queue  ON event(status, priority DESC, seq);
+CREATE INDEX event_fx     ON event(fx_due_at) WHERE fx_pending = 1;
+CREATE INDEX event_recent ON event(received_at);
+-- höchstens ein Halter der Bühne (NULL-Werte zählen im Unique-Index nicht doppelt)
+CREATE UNIQUE INDEX event_one_holder ON event((CASE WHEN deadline_at IS NOT NULL THEN 1 END));
+
+-- Schlüssel-Werte (Abschnitt 3.2)
+CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Zähler (Zielleiste, Aktion counter)
+CREATE TABLE counter (
+  name       TEXT PRIMARY KEY,                    -- [a-z0-9_-]{1,32}
+  label      TEXT NOT NULL,
+  value      INTEGER NOT NULL DEFAULT 0,
+  goal       INTEGER,                             -- NULL: keine Zielleiste
+  updated_at INTEGER NOT NULL
+);
+
+-- Stream-Session (stream.online .. stream.offline, abgeglichen über Get Streams)
+CREATE TABLE session (
+  id         INTEGER PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  ended_at   INTEGER
+);
+CREATE TABLE stat (                                -- Session-Zähler
+  session_id INTEGER NOT NULL,                     -- 0 = außerhalb einer Session
+  event_type TEXT    NOT NULL,
+  n          INTEGER NOT NULL DEFAULT 0,
+  amount     INTEGER NOT NULL DEFAULT 0,           -- Summe: bits | total | viewers
+  PRIMARY KEY (session_id, event_type)
+);
+
+-- Eigene Historie "ab Installationsdatum"
+CREATE TABLE raider (
+  user_id TEXT PRIMARY KEY, raids INTEGER NOT NULL, first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL, last_viewers INTEGER NOT NULL
+);
+CREATE TABLE sub_seen (user_id TEXT PRIMARY KEY, first_at INTEGER NOT NULL);
+-- 60-s-Zusammenführung je Person (Topfi-Pflicht g); Fenster zählt ab erstem dauerhaften Empfang
+CREATE TABLE sub_merge (user_id TEXT PRIMARY KEY, first_received_at INTEGER NOT NULL, message_id TEXT NOT NULL);
+
+-- Kurzzeitfenster für Combo und Follow-Welle (24 h, höchstens 5000 Zeilen)
+CREATE TABLE recent (
+  event_type TEXT NOT NULL, user_id TEXT, at_ms INTEGER NOT NULL
+);
+CREATE INDEX recent_type_at ON recent(event_type, at_ms);
+
+-- Nutzer-Cache für entfernte Bedingungsdaten
+CREATE TABLE user_cache (
+  user_id TEXT PRIMARY KEY, login TEXT, display_name TEXT, profile_image_url TEXT,
+  created_at_twitch TEXT,                          -- Kontoerstellung (Get Users)
+  roles TEXT,                                      -- JSON {"sub":bool,"follower":bool,"mod":bool,"vip":bool,"at":ms}
+  fetched_at INTEGER NOT NULL
+);
+```
+```
+
+Trimmen (im Tick): `DELETE FROM event WHERE seq NOT IN (SELECT seq FROM event ORDER BY seq DESC LIMIT 500) AND status NOT IN ('queued','playing','pending_eval','delegating') AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0`. **Aktive Zeilen werden nie gelöscht**: weder `queued`/`playing`/`pending_eval`/`delegating`, noch der Halter (`deadline_at`), noch Zeilen mit offenem Topfi-Versuch (`next_try_at`) oder offener Aktion (`fx_pending`). Das Log ist damit **nicht** das Dedupe-Ledger: `seen_id` wird unabhängig davon nur nach 1 h gelöscht (Twitch verwirft Zustellungen älter als 10 min; 1 h deckt Wiederholungen und Uhrabweichung). `sub_merge` älter als 5 min, `recent` älter als 24 h (höchstens 5000 Zeilen), `user_cache` älter als 7 Tage und abgelaufene `cooldown`-Zeilen werden im Tick gelöscht.
+
+Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
+
+### 3.2 `kv`-Schlüssel
+
+| Schlüssel | Wert (JSON) | Anmerkung |
+|---|---|---|
+| `schema_version` | `3` | Migrationsstand |
+| `seeded` | `true` | Starter-Defaults sind angelegt (Abschnitt 3.5) |
+| `config` | `{"install_at":ms,"timezone":"Europe/Berlin","queue_max":20,"chat_global_cap_per_min":10,"alert_box":{"preset":"16:9","w":1920,"h":1080},"platform_gift_user_id":null,"suppress_anonymous_gifts":false,"follow_wave":{"threshold":10,"window_s":60}}` | `install_at` setzt Seed; `alert_box` = die eine Leinwand (7.5); `follow_wave` = Schwelle und Fenster der Follow-Welle (5.7 Nr. 5); `platform_gift_user_id` = stabile Twitch-ID des Plattform-Absenders, am Tag 1 zu belegen (5.7) |
+| `voice_default` | `{"provider":"google","voice":"de-DE-Neural2-B"}` | Voice-Liste fest in `src/voice.ts` |
+| `block_terms` | `["term1","term2"]` | case-insensitive, normalisiert |
+| `topfi` | `{"enabled":true,"embed":{"x":1245,"foot":818,"size":510,"subtitles":true}}` | **Nie hier**: Ursprung (`TOPFI_BASE_URL`, Deploy-Variable, in der UI nicht änderbar) und Schlüssel (`TOPFI_API_KEY`, `TOPFI_WIDGET_KEY`). `embed` = Widget-Fragmentwerte `topfiX`, `topfiFuss`, `topfiGroesse`, `untertitel` (Vorgaben des Vertrags) |
+| `topfi_last` | `{"at":ms,"ready":bool,"reason":"busy|no_widget|budget_exhausted|null","widget":{"connected":bool,"visible":bool},"budget_available":bool}` | letzte `GET /status`-Antwort (`budget.available`), nur Anzeige, kein Cache für Entscheidungen |
+| `topfi_posts` | `[ms, ...]` (höchstens 30) | Zeitpunkte der letzten `POST /events` über alle Events (30/min-Obergrenze, 6.2) |
+| `webhook_targets` | `[{"id":"t1","name":"Discord","host":"discord.com","url_enc":"..."}]` | nur Discord; vollständige URL AES-GCM-verschlüsselt, nie in API-Antworten, Logs oder Exporten (dort `host` + `***`) |
+| `tokens` | `{"kid":"v1","gen":n,"iv":"...","ct":"..."}` | AES-GCM-verschlüsselter Block `{access,refresh,expires_at,scopes[],user_id,login}`; `gen` = Generation für den serialisierten Refresh |
+| `app_token` | `{"token":"...","exp":ms}` | App-Token-Cache im DO (kurzlebig; nie loggen) |
+| `channel` | `{"login":"...","display_name":"..."}` | aus OAuth-Callback |
+| `channel_state` | `{"live":bool,"session_id":n,"category":{"id":"..","name":".."}|null,"fetched_at":ms}` | Abschnitt 4.3 |
+| `session_epoch` | `n` | wird bei Twitch-Widerruf oder ungültigem Token erhöht; Sitzungen mit anderer Epoche sind ungültig (10.1) |
+| `oauth_state` | `{"state":"..","exp":ms}` | einmaliger OAuth-State, 10 min, bei Benutzung gelöscht |
+| `eventsub_state` | `{"subs":[{"type","version","id","status","cost"}],"desired":[...],"checked_at":ms}` | von `/admin/status` und Revocation-Abgleich aufgefrischt |
+| `follow_wave` | `{"active":bool,"ignored":n,"started_at":ms,"below_since":ms\|null}` | Zustand der Follow-Welle (5.7 Nr. 5); wird bei jedem ignorierten Follow und beim Ende geschrieben |
+| `last_greet` | `{"kind":"claude|template|neutral","at":ms}` | `/admin/status` zeigt es (Outside Voice 5) |
+| `stats` | `{"day":"..","webhooks":n,"chat":n,"writes_est":n}` | Tageszähler (Abschnitt 11.3), höchstens einmal je Minute geschrieben |
+
+### 3.3 JSON-Formen
+
+**`rule.conditions`** (`v:1`, nur UND):
+```json
+{"v":1,"all":[
+  {"field":"twitch.tier","op":"in","value":["2000","3000"]},
+  {"field":"twitch.user_id","op":"in_list","value":{"list_id":3}},
+  {"field":"ctx.local_time","op":"between","value":{"from":"18:00","to":"23:30","days":[1,2,3,4,5]}}
+]}
+```
+Wert je Operator: `eq|neq|gte|lte` Skalar; `in|nin` Array; `between` `[min,max]` (Zahlen) bzw. Objekt bei `ctx.local_time`; `contains` String; `in_list|not_in_list` `{"list_id":n}`. `ctx.combo` hat `{"n":3,"minutes":5,"scope":"any|same_user"}` (Operator fest `gte`).
+
+**`rule.always_actions`** und **`choices[].actions`** (Aktionsliste, Reihenfolge = Ausführungsreihenfolge, Abschnitt 6; das Beispiel zeigt die Aktionstypen und hat bewusst keine zweite Alert-/Topfi-Aktion):
+```json
+[
+  {"type":"alert","alert_id":2},
+  {"type":"chat_reply","mode":"fixed","text":"Danke für den Raid, {name}!","reply_to_trigger":false},
+  {"type":"chat_reply","mode":"claude","prompt":"Begrüße den Raider freundlich.","fallback_text":"Willkommen!","max_chars":200},
+  {"type":"webhook","target_id":"t1","template":"Neuer Sub: {name} ({tier})"},
+  {"type":"obs_scene","scene":"Party","return_scene":"Main","return_after_ms":8000},
+  {"type":"counter","counter":"subgoal","delta":1},
+  {"type":"ignore","count_as":null}
+]
+```
+`choices`:
+```json
+[
+  {"weight_pct":70,"actions":[{"type":"alert","alert_id":1}]},
+  {"weight_pct":20,"actions":[{"type":"alert","alert_id":4}]},
+  {"weight_pct":10,"actions":[{"type":"alert","alert_id":5},{"type":"chat_reply","mode":"fixed","text":"Jackpot!"}]}
+]
+```
+Eine Variante, die statt eines Alerts Topfi nutzt: `{"weight_pct":100,"actions":[{"type":"topfi","fallback_alert_id":1}]}`.
+
+Regeln: `choices` leer oder Gewichte ganzzahlig, 0–100, Summe exakt 100 (sonst API 400 `weights_sum`). Die Wahl bildet halboffene Intervalle `[kumuliert_i, kumuliert_i + w_i)` auf dem Zufallswert `r ∈ [0,100)`; Varianten mit Gewicht 0 werden übersprungen und können nie gewinnen. Der Zufallswert wird **einmal** beim Treffer gezogen und im Plan gespeichert (`draw`), nie neu gewürfelt. `force_choice` muss ein gültiger Index sein (`0 <= i < choices.length`, sonst `400 force_choice_range`). `always_actions` und die gewählte Variante bilden zusammen `event.plan`. **Genau eine Alert-/Topfi-Aktion je Plan**: die API zählt `alert` und `topfi` in `always_actions` plus das Maximum über alle Varianten und lehnt jeden Wert > 1 ab (`400 multiple_alert_actions`); der Editor prüft jede Variante einzeln gegen `always_actions`. Das Beispiel oben ist deshalb nur gültig, wenn `always_actions` keine Alert-Aktion enthält.
+
+**`event.plan`** (Snapshot beim Treffer; `pending_eval` und der Tick lesen nur ihn plus entfernte Daten):
+```json
+{"rule_id":7,"choice_index":2,"draw":84.31,
+ "ctx":{"raid_count":0,"first_sub":true,"event_rate":3,"combo":{"any":2,"same_user":1},"session_count":4,"session_amount":120},
+ "actions":[
+   {"i":0,"type":"alert","alert_id":5,"source":"choice","state":"pending"},
+   {"i":1,"type":"counter","counter":"subgoal","delta":1,"source":"always","state":"done"},
+   {"i":2,"type":"chat_reply","mode":"fixed","text":"Jackpot!","source":"choice","state":"unknown","attempt_at":"<ms>"}],
+ "text_override":null,"force_choice":null,
+ "topfi":{"job_id":null,"latest_end_at":null,"last_reason":null}}
+```
+`ctx` enthält die lokalen Kontextwerte **zum Zeitpunkt des Ingest** (vor dem Hochzählen bzw. mit aktuellem Event, wie in 4.3 festgelegt). Die spätere Auswertung eines `pending_eval`-Events benutzt diesen Snapshot und nur die entfernten Daten frisch, nie die inzwischen weitergezählten Tabellen. `state` je Aktion: `pending`, `running`, `done`, `failed`, `unknown` (Sendung möglicherweise erfolgt, Ausgang unklar, nie wiederholt), `skipped`.
+
+**`event.render`** (wächst im Tick; die aufgelöste Szene, die ans Overlay geht, ist hier abgelegt):
+```json
+{"scene":{"canvas":{"w":1920,"h":1080},"state":"normal","layers":["...aufgelöste Ebenen, 7.6..."]},
+ "text":"Alice raidet mit 42 Zuschauern","neutral":false,"greet_kind":"claude",
+ "tts_key":"tts/ab12..","tts_ms":3100,"sound":null,
+ "deadline_ms":14500,"topfi":{"state":"delegated","attempts":1},
+ "fx":[{"type":"chat_reply","ok":true},{"type":"webhook","ok":false,"error":"timeout"}]}
+```
+
+### 3.4 Referenzintegrität
+
+Löschen von Medien, Alerts oder Listen, die noch referenziert werden, liefert `409 {"error":"in_use","used_by":[{"kind":"alert|rule|event","id":n,"name":"..."}]}`:
+- Medium referenziert von `alert.doc` (`layers[].media_id` und `sound_media_id`).
+- Alert referenziert von Regel-Aktionen (`alert_id`, `fallback_alert_id`) in `always_actions` und allen `choices[].actions` **und** von jedem aktiven Event (`queued`, `playing`, `pending_eval`, `delegating`) in dessen `plan.actions`. Medien eines solchen Alerts sind damit mittelbar geschützt. Ein Alert, der zwischen Plan und Wiedergabe trotzdem fehlt (Import), spielt als Standard-Alert (`render.fx` `alert_missing`).
+- Liste referenziert von Regel-Bedingungen (`value.list_id`). Die System-Liste `blocklist` ist nicht löschbar (`403`).
+Prüfung im Anwendungscode durch Lesen aller Regeln/Alerts (höchstens 500 Regeln, daher keine JSON-SQL-Konstrukte). Die "Sonst"-Regel ist nicht löschbar (`403 fallback_protected`) und nicht abschaltbar (die API lehnt `enabled=0` bei `is_fallback` ab, `400 fallback_always_on`; zusätzlich `CHECK`); sie bleibt immer an letzter Position; ihre Aktionen und Cooldown sind editierbar, ihre Bedingungen nicht (leer).
+
+### 3.5 Starter-Defaults (Seed beim ersten Start)
+
+Seed läuft einmal, geschützt durch `kv.seeded`, und legt `config.install_at = now` fest. Standardmedien liegen im Repo unter `assets/default/` (kleines PNG, kurzer Sound; selbst erzeugt, lizenzfrei) und werden vom DO über das Assets-Binding gelesen und nach R2 (`default/…`) kopiert (Metadaten und MIME aus der Tabelle bzw. R2-Metadaten).
+
+- Medien: `default/standard.png`, `default/standard.mp3`.
+- Alert **"Standard"**: Komposition (7.1): Bild-Ebene (`standard.png`, `contain`, mittig), Avatar-Ebene (nur normal), Text-Ebene `{name}` (nur normal), Text-Ebene `{event}` (immer; im neutralen Zustand allein sichtbar), Sound, KI aus, TTS aus.
+- Alert **"Raid"**: wie "Standard", zusätzlich Text-Ebene `{viewers}`, Sprechanzeige, KI an (Begrüßungs-Prompt), TTS an.
+- Alert **"Follow-Welle"**: wie "Standard", aber ohne Avatar-/Namens-Ebene; Text-Ebene `{count} neue Follower`.
+- Liste `blocklist` (system).
+- Je Event-Typ genau eine "Sonst"-Regel (`is_fallback=1`, keine Bedingungen, letzte Position, nicht abschaltbar):
+
+| Typ | Sonst-Aktionen | Cooldown |
+|---|---|---|
+| `channel.raid` | alert "Raid" | 600 s, Scope `user` |
+| `channel.follow` | alert "Standard" | 86400 s, Scope `user` |
+| `alertwerk.follow_wave` | alert "Follow-Welle" (Text-Ebene `{count} neue Follower`, KI/TTS aus) | 0 |
+| `channel.subscribe`, `channel.subscription.gift`, `channel.subscription.message`, `channel.cheer`, `channel.bits.use`, `channel.channel_points_custom_reward_redemption.add`, `channel.shoutout.receive`, `channel.hype_train.begin`, `channel.hype_train.end`, `alertwerk.test` | alert "Standard" | 0 |
+| `channel.shoutout.create`, `channel.hype_train.progress` | ignore (schreibt eine `ignored`-Zeile) | 0 |
+| `channel.chat.message` | ignore (einziger stiller Pfad: keine Zeile, kein SQL) | 0 |
+
+- Zusätzlich eine sichtbare, normale (nicht fallback) Ignore-Regel, an Position 0: `channel.bits.use`, Name "Cheer-Duplikat ignorieren", Bedingung `twitch.type eq cheer`, Aktion `ignore` (dasselbe Cheer kommt zusätzlich als `channel.cheer`).
+- **Gift-Empfänger** (`channel.subscribe` mit `is_gift=true`) werden **nicht** über eine Regel unterdrückt, sondern ausschließlich vom Systemfilter (5.7): ein einziger, nicht abschaltbarer Mechanismus vor beiden Ausgabewegen. Es gibt keine zweite, editierbare Regel dafür.
+
+---
+
+## 4 Events & Bedingungen
+
+### 4.1 Typen, Operatoren, Gruppen
+
+Feldtypen und erlaubte Operatoren (Operator-IDs in Klammern; UI-Label deutsch):
+
+| Typ | Operatoren |
+|---|---|
+| `id` (Twitch-User-ID) | ist (`eq`), ist nicht (`neq`), ist einer von (`in`), ist keiner von (`nin`), ist in Liste (`in_list`), ist nicht in Liste (`not_in_list`) |
+| `text` | ist (`eq`), ist nicht (`neq`), enthält (`contains`, case-insensitive Teilstring), ist einer von (`in`), ist keiner von (`nin`) |
+| `int` | `eq`, `neq`, `gte` (mindestens), `lte` (höchstens), `between` (von-bis, inklusiv), `in`, `nin` |
+| `enum` | `eq`, `neq`, `in`, `nin` |
+| `bool` | `eq` |
+| `time` (ISO-8601) | `gte`, `lte`, `between` (selten genutzt, nur "Alle Felder") |
+
+Regeln für die Auswertung:
+- Null/fehlendes Feld (z. B. anonymer Gifter): jede Bedingung auf dieses Feld ist `false`, auch `neq`, `nin`, `not_in_list`. Anonym trifft nie eine Liste. Dafür gibt es das Boolean-Feld "Anonym".
+- Mehrwertige Felder (Pfad mit `[*]`): die positive Bedingung (`eq`, `in`, `contains`, `in_list`, `gte` ...) ist wahr, wenn mindestens ein Element sie erfüllt ("irgendein"). **Negative Operatoren** (`neq`, `nin`, `not_in_list`) bedeuten "**kein** Element passt": sie sind falsch, sobald auch nur ein Element den positiven Gegenpart erfüllt (ein verbotenes Element unter mehreren genügt).
+- `contains` und alle Textvergleiche normalisieren beide Seiten mit `NFKC` + `toLowerCase()`; Zero-Width-Zeichen werden entfernt.
+- Stufen sind Enum `1000|2000|3000`, UI-Label "Stufe 1/2/3".
+- Bedingungen sind **geschlossen und typisiert**: die API akzeptiert nur Felder und Operatoren aus `catalog.ts` und prüft den Wert gegen den Typ (400 sonst). Es gibt keinen Freitext-Ausdruck und kein JSONPath vom Client.
+
+Gruppen in der UI: **Häufig** (zuerst, je Typ eine kuratierte Auswahl, in den Tabellen mit `H` markiert), danach **Alle Felder** (alles, was das Payload liefert), danach **Kontext** (abgeleitete Bedingungen, Abschnitt 4.3). Konstante Kanalfelder (`broadcaster_user_*`, `to_broadcaster_user_*` beim Raid, `moderator_*` beim Shoutout) stehen vollständig im Katalog, sind aber in "Alle Felder" unter "Kanal (konstant)" eingeklappt.
+
+Pfade beziehen sich auf das rohe Twitch-`event`-Objekt und heißen im Katalog `twitch.<pfad>`.
+
+### 4.2 Felder je Event-Typ
+
+Quelle: Twitch-EventSub-Referenz (Payload je Typ). Der Test `catalog.test.ts` (Abschnitt 12) vergleicht den Katalog gegen unabhängig aus der Referenz gewonnene Payload-Fixtures je Version (`tests/fixtures/eventsub/*.json`) und schlägt fehl, wenn ein Blattfeld weder im Katalog steht noch in der begründeten Liste `catalog.uncoveredLeaves` (bewusst nicht abgedeckte Felder mit Grund). Alle `*_user_id` Felder haben Typ `id`, alle `*_login`/`*_name` Typ `text`.
+
+**Actor** (Blocklist, Cooldown `user`, `{name}`, Listen): Raid `from_broadcaster_*`; Follow, Subscribe, Resub, Cheer, Bits.use, Redemption `user_*`; Gift `user_*` (null bei anonym); Shoutout.create `to_broadcaster_*` (der Beschenkte); Shoutout.receive `from_broadcaster_*`; Hype Train: kein Actor; Chat `chatter_user_*`; Test: kein Actor.
+
+**`channel.raid`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `viewers` | Anzahl Raider | int | H |
+| `from_broadcaster_user_id` | Raider (Nutzer) | id | H |
+| `from_broadcaster_user_login` | Raider (Login) | text | |
+| `from_broadcaster_user_name` | Raider (Anzeigename) | text | |
+| `to_broadcaster_user_id/_login/_name` | Ziel-Kanal (konstant) | id/text | |
+
+**`channel.follow`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `user_id` | Follower (Nutzer) | id | H |
+| `user_login`, `user_name` | Follower (Login, Anzeigename) | text | |
+| `followed_at` | Follow-Zeitpunkt | time | |
+| `broadcaster_user_id/_login/_name` | Kanal (konstant) | id/text | |
+
+**`channel.subscribe`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `tier` | Sub-Stufe | enum 1000/2000/3000 | H |
+| `user_id` | Abonnent (Nutzer) | id | H |
+| `is_gift` | Ist ein Geschenk-Sub | bool | H |
+| `user_login`, `user_name` | Abonnent (Login, Anzeigename) | text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.subscription.gift`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `total` | Gift-Anzahl | int | H |
+| `tier` | Gift-Stufe | enum | H |
+| `user_id` | Verschenker (Nutzer) | id | H |
+| `is_anonymous` | Anonym | bool | H |
+| `cumulative_total` | Insgesamt verschenkt (Kanal) | int (nullable) | |
+| `user_login`, `user_name` | Verschenker (Login, Anzeigename) | text (nullable) | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.subscription.message`** (Resub mit Nachricht)
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `tier` | Sub-Stufe | enum | H |
+| `cumulative_months` | Monate insgesamt | int | H |
+| `streak_months` | Streak (Monate in Folge) | int (nullable) | H |
+| `message.text` | Nachricht (kann **leer** sein) | text | H |
+| `duration_months` | Gekaufte Monate | int | |
+| `message.emotes[*].id` | Emote-ID in der Nachricht | text | |
+| `message.emotes[*].begin`, `.end` | Emote-Position (Anfang, Ende) | int | |
+| `user_id` | Abonnent (Nutzer) | id | H |
+| `user_login`, `user_name` | Abonnent (Login, Anzeigename) | text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.cheer`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `bits` | Anzahl Bits | int | H |
+| `message` | Nachricht | text | H |
+| `is_anonymous` | Anonym | bool | H |
+| `user_id` | Cheerer (Nutzer) | id (nullable) | H |
+| `user_login`, `user_name` | Cheerer (Login, Anzeigename) | text (nullable) | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.bits.use`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `bits` | Anzahl Bits | int | H |
+| `type` | Bits-Art | enum cheer/power_up/custom_power_up | H |
+| `message.text` | Nachricht | text | H |
+| `user_id` | Nutzer | id | H |
+| `power_up.type` | Power-up-Art | enum message_effect/celebration/gigantify_an_emote (nullable) | |
+| `power_up.emote.id`, `power_up.emote.name` | Power-up-Emote (ID, Name) | text (nullable) | |
+| `power_up.message_effect_id` | Nachrichteneffekt-ID | text (nullable) | |
+| `custom_power_up.title` | Eigenes Power-up (Titel) | text (nullable) | H |
+| `custom_power_up.reward_id` | Eigenes Power-up (Belohnungs-ID) | text (nullable) | |
+| `message.fragments[*].type` | Nachrichtenteil-Art | enum text/cheermote/emote | |
+| `message.fragments[*].text` | Nachrichtenteil-Text | text | |
+| `message.fragments[*].cheermote.prefix` | Cheermote-Präfix | text | |
+| `message.fragments[*].cheermote.bits` | Cheermote-Bits | int | |
+| `message.fragments[*].cheermote.tier` | Cheermote-Stufe | int | |
+| `message.fragments[*].emote.id`, `.emote_set_id`, `.owner_id` | Emote (ID, Set, Besitzer) | text | |
+| `message.fragments[*].emote.format[*]` | Emote-Format | enum static/animated | |
+| `user_login`, `user_name` | Nutzer (Login, Anzeigename) | text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.channel_points_custom_reward_redemption.add`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `reward.title` | Belohnung | text | H |
+| `reward.cost` | Kanalpunkte-Kosten | int | H |
+| `user_input` | Eingabe des Zuschauers | text | H |
+| `user_id` | Einlöser (Nutzer) | id | H |
+| `reward.id` | Belohnungs-ID | text | |
+| `reward.prompt` | Belohnungs-Beschreibung | text | |
+| `status` | Status | enum unfulfilled/fulfilled/canceled/unknown | |
+| `id` | Einlösungs-ID | text | |
+| `redeemed_at` | Einlösezeitpunkt | time | |
+| `user_login`, `user_name` | Einlöser (Login, Anzeigename) | text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.shoutout.create`** (der Kanal gibt einen Shoutout)
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `to_broadcaster_user_id` | Empfänger (Nutzer) | id | H |
+| `viewer_count` | Zuschauer des eigenen Kanals (Sender) | int | H |
+| `to_broadcaster_user_login`, `_name` | Empfänger (Login, Anzeigename) | text | |
+| `moderator_user_id/_login/_name` | Auslösender Moderator | id/text | |
+| `started_at`, `cooldown_ends_at`, `target_cooldown_ends_at` | Start, Cooldown-Ende, Ziel-Cooldown-Ende | time | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.shoutout.receive`**
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `from_broadcaster_user_id` | Absender (Nutzer) | id | H |
+| `viewer_count` | Zuschauer des Absenders | int | H |
+| `from_broadcaster_user_login`, `_name` | Absender (Login, Anzeigename) | text | |
+| `started_at` | Start | time | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+**`channel.hype_train.begin` / `.progress` / `.end`** (v2; gemeinsame Felder)
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `level` | Hype-Train-Level | int | H |
+| `total` | Gesamtpunkte | int | H |
+| `type` | Hype-Train-Art | enum treasure/golden_kappa/mythic/regular | H |
+| `is_shared_train` | Geteilter Train | bool | H |
+| `id` | Train-ID | text | |
+| `started_at` | Start | time | |
+| `top_contributions[*].user_id` | Top-Beitragender (Nutzer) | id | |
+| `top_contributions[*].user_login`, `.user_name` | Top-Beitragender (Login, Name) | text | |
+| `top_contributions[*].type` | Beitragsart | enum bits/subscription/other | |
+| `top_contributions[*].total` | Beitragshöhe | int | |
+| `shared_train_participants[*].broadcaster_user_id/_login/_name` | Teilnehmender Kanal | id/text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+Nur `begin` und `progress`: `progress` (Fortschritt im Level, int, H), `goal` (Ziel des Levels, int, H), `expires_at` (Ablauf, time). Version 2 hat **keine** `all_time_high_*`-Felder.
+Nur `end`: `ended_at` (Ende, time), `cooldown_ends_at` (Cooldown-Ende, time).
+
+**`channel.chat.message`** (neu; Abo per Webhook mit App-Token, das Konto hat `user:read:chat` und `user:bot` gewährt; Felder nach EventSub-Referenz, beim Bau gegen die Referenz prüfen, Abschnitt 14)
+| Pfad | Label | Typ | H |
+|---|---|---|---|
+| `message.text` | Nachrichtentext | text | H |
+| derived `ctx.command` | Befehl (erstes Wort mit Präfix `!`) | text | H |
+| derived `ctx.command_args` | Befehlsargumente | text | |
+| `chatter_user_id` | Chatter (Nutzer) | id | H |
+| `chatter_user_login`, `chatter_user_name` | Chatter (Login, Anzeigename) | text | |
+| `message_type` | Nachrichtenart | enum text/channel_points_highlighted/channel_points_sub_only/power_ups_message_effect/power_ups_gigantified_emote | |
+| `badges[*].set_id` | Abzeichen (z. B. broadcaster, moderator, vip, subscriber) | text | |
+| `cheer.bits` | Cheer-Bits in der Nachricht | int (nullable) | |
+| `reply.parent_message_id` | Antwort auf Nachricht | text (nullable) | |
+| `channel_points_custom_reward_id` | Belohnungs-ID (hervorgehoben) | text (nullable) | |
+| `color` | Namensfarbe | text | |
+| `message_id` | Chat-Nachrichten-ID | text | |
+| `message.fragments[*].type`, `.text` | Nachrichtenteil | enum/text | |
+| `broadcaster_user_*` | Kanal (konstant) | | |
+
+Chat-Auswahl: "Befehl ist `!hallo`" ist `ctx.command eq`; "Text enthält X" ist `ctx.message contains` (Abschnitt 4.3). VIP, Mod und Sub kommen bei Chat aus `badges` ohne Netzwerk; **Follower nie aus Badges** (sie sagen nichts über Follows), sondern über Get Channel Followers (entfernt). Bewusst nicht im Katalog (stehen in `catalog.uncoveredLeaves`): Shared-Chat-Quellfelder (`source_*`), `reply.*` außer `parent_message_id`, `badges[*].id`/`.info`, `message.fragments[*].cheermote/emote/mention`.
+
+**`alertwerk.test`**: `message` (Testtext, text, H), `is_test` konstant true. Wird vom Test-Knopf (Typ "Allgemeiner Test") und vom Topfi-Test erzeugt.
+
+**`alertwerk.follow_wave`** (von Alertwerk erzeugt): `count` (Anzahl ignorierter Follows der Welle, int, H), `started_at`, `ended_at` (time). Kein Actor.
+
+### 4.3 Abgeleitete und Kontext-Bedingungen
+
+Alle Kontextfelder haben das Präfix `ctx.` und gelten, wo nicht anders vermerkt, für alle Event-Typen. "Entfernt" bedeutet: Daten kommen von Twitch und erzwingen ggf. `pending_eval` (Auswertung im Tick). Beim Speichern einer Regel setzt `api.ts` `needs_remote=1`, wenn sie ein entferntes Feld nutzt, dessen Cache für den Zeitpunkt nicht garantiert frisch ist.
+
+| Feld (Label) | Typ/Operatoren | Datenquelle | Scope/Token | Cache |
+|---|---|---|---|---|
+| `ctx.blocked` (Auf Sperrliste) | bool `eq` | Vorfilter (Abschnitt 5.1) | lokal | keiner |
+| `ctx.local_time` (Uhrzeit/Wochentag) | `between` mit `{from,to,days[1..7]}`; über Mitternacht erlaubt | DO-Uhr in `config.timezone` (`Intl.DateTimeFormat`) | lokal | keiner |
+| `ctx.is_live` (Nur wenn live) | bool `eq` | `kv.channel_state.live`, gepflegt durch `stream.online`/`stream.offline`; bei `fetched_at` älter als 10 min Abgleich über Get Streams (damit auch Session öffnen/schließen, 9.1) | App-Token; `stream.*` ohne Scope | `channel_state`, 10 min |
+| `ctx.message` (Nachricht enthält) | `contains` (Teilstring, case-insensitive) | Je Typ: Chat `message.text`, Cheer `message`, Resub `message.text`, Bits `message.text`, Redemption `user_input` | lokal | keiner |
+| `ctx.first_sub` (Erster Sub des Nutzers) | bool `eq` | Tabelle `sub_seen` (nur Beobachtung ab `install_at`); Eintrag wird beim Ingest von `subscribe` und `subscription.message` geschrieben, nach der Auswertung | lokal | dauerhaft |
+| `ctx.account_age_days` (Kontoalter in Tagen) | int `gte/lte/between/eq` | Get Users `created_at` des Actors | App-Token, kein Scope | `user_cache`, 24 h |
+| `ctx.event_rate` (Events pro Minute dieses Typs) | int `gte` | Tabelle `recent` (60 s Fenster, inkl. aktuellem Event). | lokal | 24 h |
+| `ctx.combo` (N Events in M Minuten) | `{n,minutes,scope}` | Tabelle `recent`, `scope any` oder `same_user`; zählt das aktuelle Event mit | lokal | 24 h |
+| `ctx.raid_count` (Anzahl früherer Raids des Raiders) | int; Presets "Erster Raid" (`eq 0`), "Stammraider" (`gte 3`) | Tabelle `raider`, **vor** dem Hochzählen gelesen; nur Raid | lokal, nur ab `install_at` | dauerhaft |
+| `ctx.role` (Rolle: VIP, Mod, Sub, Follower) | enum `in`/`nin` über `vip|mod|sub|follower` | Chat: VIP/Mod/Sub aus `badges` (kein Netzwerk), **Follower nie aus Badges** (Get Channel Followers, entfernt). Sonst: `user_cache.roles` aus Get Moderators, Get VIPs, Get Broadcaster Subscriptions (`user_id`-Filter), Get Channel Followers (`user_id`-Filter), vier Aufrufe parallel | User-Token mit `moderation:read`, `channel:read:vips`, `channel:read:subscriptions`, `moderator:read:followers` | `user_cache.roles`, 1 h |
+| `ctx.category_id` / `ctx.category_name` (Aktuelle Kategorie/Spiel) | enum/text `eq/in/contains` | Get Channel Information des eigenen Kanals | App-Token | `channel_state.category`, 60 s |
+| `ctx.same_game` (Raider spielt dasselbe Spiel) | bool `eq`; nur Raid, Shoutout.create/receive | Get Channel Information des Actors (frisch, kein Cache) gegen `channel_state.category` | App-Token | 0 (immer frisch, Teil des Tick-Enrichments) |
+| `ctx.session_count` (n-tes Event dieses Typs in der Session) | int `eq/gte/lte/between` | Tabelle `stat` (Session = `stream.online` bis `stream.offline`; außerhalb `session_id=0`); das aktuelle Event ist mitgezählt | lokal | dauerhaft |
+| `ctx.session_amount` (Session-Summe: Bits, Gift-Subs, Raider) | int | `stat.amount` (`bits`, `total`, `viewers`), aktuelles Event mitgezählt | lokal | dauerhaft |
+
+Verhalten und Grenzen:
+- **Bot-Schutz** ist eine vorbereitete Regel-Vorlage im Editor: "Follow von Konto jünger als N Tage: ignorieren" (`ctx.account_age_days lte N` + `ignore`; `ignore.count_as` zählt mit). **Follow-Wellen** sind dagegen ein eigener, nicht abschaltbarer Systemmechanismus mit rollendem Zähler und Zusammenfassungs-Alert (5.7 Nr. 5, Schwelle und Fenster in `config.follow_wave`), keine Regel.
+- Fehlt ein entferntes Datum im Cache, wartet die Auswertung auf den Tick (`pending_eval`), **aber nur, wenn alle lokalen Bedingungen der Regel bereits passen** (5.1). Beim Ingest werden die lokalen Kontextwerte (`raid_count`, `first_sub`, `event_rate`/`combo`, `session_*`) als Snapshot in `event.plan.ctx` abgelegt; die spätere Auswertung benutzt diesen Snapshot plus frische entfernte Daten, nie die inzwischen weitergezählten Tabellen. Der Tick löst höchstens ca. 10 `pending_eval`-Events je Durchlauf auf und bündelt Get Users. Gelingt der Abruf nicht innerhalb von 2 s (Abschnitt 11), gilt die Bedingung als `false` (nicht als echtes `false` verwechselbar: `render.fx` erhält `enrich_failed:<feld>`).
+- `ctx.first_sub`, `ctx.raid_count` und `ctx.session_*` zählen nur Ereignisse, die Alertwerk gesehen hat. Vor dem Installationsdatum gibt es keine Historie; die UI zeigt "seit <Datum>".
+- Rollen-Abruf geschieht nur, wenn mindestens eine Regel dieses Typs `ctx.role` nutzt (`needs_remote`). Der Follower-Abruf braucht `moderator:read:followers` (bereits Teil der OAuth-Scopes).
+- `ctx.same_game` vergleicht Kategorie-IDs. Hat einer der beiden keine Kategorie, ist der Wert `false`.
+- Zuordnung "Sub-Rolle" beim Typ `channel.subscribe`/`subscription.message`: immer `true` für den Abonnenten, ohne Abruf.
+
+---
+
+## 5 Regel-Auswertung
+
+### 5.1 Pseudo-Code
+
+`evaluate()` ist rein (keine I/O, keine Uhr außer `env.now`, Zufall nur über `env.random()` bzw. den übergebenen `draw`), liegt in `src/rules.ts` und wird von Webhook-Pfad, Tick und Test benutzt.
+
+```ts
+type Decision =
+  | { kind: 'needs'; fields: string[]; snapshot: CtxSnapshot }       // alle LOKALEN Bedingungen wahr, entfernte Daten fehlen -> Tick
+  | { kind: 'silent' }                                               // nur channel.chat.message ohne Treffer: nichts schreiben
+  | { kind: 'cooldown'; rule: Rule; scopeKey: string }               // unterdrückt, geloggt
+  | { kind: 'match'; rule: Rule; plan: Plan; priority: 0 | 1; blocked: boolean; cooldownWrite?: CooldownWrite };
+
+function evaluate(ev: ParsedEvent, env: EvalEnv,
+                  opts: { allowRemote: boolean; snapshot?: CtxSnapshot; draw?: number; forceChoice?: number; forceRuleId?: number; isTest: boolean }): Decision {
+  // 1) Vorfilter Blocklist: ID in Systemliste ODER Name trifft block_terms (login/display_name, normalisiert)
+  const blocked = ev.actor != null && (env.inBlocklist(ev.actor.id) || env.nameHitsTerms(ev.actor));
+  if (ev.type === 'channel.chat.message' && blocked) return { kind: 'silent' };   // Befehle blockierter Nutzer ignorieren
+  const snap = opts.snapshot ?? env.snapshot(ev);                 // lokale ctx-Werte, einmal, vor dem Hochzählen
+
+  // 2) erster Treffer in Drag-Reihenfolge, kein continue
+  for (const rule of env.rulesFor(ev.type) /* enabled, ORDER BY position, im Speicher gecacht */) {
+    if (opts.forceRuleId != null && rule.id !== opts.forceRuleId) continue;           // Pipeline-Simulation (5.6)
+    if (opts.forceRuleId == null) {
+      if (!matchesLocal(rule.conditions.all, ev, snap, env)) continue;                // UND; null-Feld -> false; ZUERST alle lokalen
+      if (rule.needs_remote) {
+        const r = env.remote(rule, ev);                                               // {state:'ok'|'missing'|'failed', values}
+        if (r.state === 'missing' && !opts.allowRemote) return { kind: 'needs', fields: r.fields, snapshot: snap };
+        if (r.state === 'failed' || !matchesRemote(rule.conditions.all, r.values)) continue;   // Zeitüberschreitung = false + Log 'enrich_failed:<feld>', nie als echtes false verwechselt
+      }
+    }
+
+    // 3) Cooldown: Treffer = unterdrückt + geloggt, KEIN Durchfallen zur nächsten Regel
+    let cd: CooldownWrite | undefined;
+    if (rule.cooldown_s > 0 && !opts.isTest) {
+      const key = rule.cooldown_scope === 'user' ? (ev.actor?.id ?? 'anon') : 'rule';
+      if (env.cooldownUntil(rule.id, key) > env.now) return { kind: 'cooldown', rule, scopeKey: key };
+      cd = { ruleId: rule.id, key, untilMs: env.now + rule.cooldown_s * 1000 };     // wird mit der Entscheidung geschrieben; auch eine spätere Queue-Ablehnung gibt es NICHT zurück
+    }
+
+    // 4) Gewichtete Wahl genau einer Variante: halboffene Intervalle, Gewicht 0 übersprungen, Zufallswert einmal gezogen
+    let choiceIndex: number | null = null;
+    const draw = opts.draw ?? env.random() * 100;
+    if (rule.choices.length > 0) {
+      if (opts.forceChoice != null && !(opts.forceChoice >= 0 && opts.forceChoice < rule.choices.length)) throw new RangeError('force_choice_range');
+      choiceIndex = opts.forceChoice ?? weightedPick(rule.choices.map(c => c.weight_pct), draw);
+    }
+    const actions = [
+      ...rule.always_actions.map(a => ({ ...a, source: 'always', state: 'pending' })),
+      ...(choiceIndex == null ? [] : rule.choices[choiceIndex].actions.map(a => ({ ...a, source: 'choice', state: 'pending' }))),
+    ].map((a, i) => ({ ...a, i }));
+    const onlyIgnore = actions.every(a => a.type === 'ignore');
+    if (ev.type === 'channel.chat.message' && rule.is_fallback && onlyIgnore) return { kind: 'silent' };   // einziger stiller Pfad
+    return { kind: 'match', rule, plan: { rule_id: rule.id, choice_index: choiceIndex, draw, ctx: snap, actions, text_override: rule.text_override },
+             priority: rule.priority, blocked, cooldownWrite: cd };
+  }
+  return { kind: 'silent' };  // nur bei defektem Zustand (Sonst-Regel fehlt); loggt 'no_fallback'
+}
+```
+
+`matchesLocal(conds, ev, snap, env)`: alle lokalen Bedingungen müssen wahr sein; Kontextfelder lesen aus dem Snapshot und `env` (Blocklist, Listen, Caches), nie aus dem Netzwerk. Es werden **zuerst alle lokalen** Bedingungen geprüft; nur wenn alle passen, wird `needs` zurückgegeben (kein `pending_eval` für Events, die lokal ohnehin nicht passen). Negative Operatoren über mehrwertige Felder (`nin`, `neq`, `not_in_list` auf `[*]`-Pfaden) bedeuten "**kein** Element passt" (4.1).
+
+Ablauf `ingest(type, version, messageId, raw, opts)` im DO (synchron bis zum Commit):
+```ts
+function ingest(type, version, messageId, raw,
+                opts: { firstDeliveryTs /* ms, Header der ERSTEN Zustellung */, isTest?, forceChoice?, forceRuleId?, runFx? }) {
+  if (type === CHAT && !env.hasChatRules()) return;               // Abo existiert dann gar nicht; Vorfilter ohne SQL
+  if (type === CHAT && chatSpamGuard(raw)) return;                // 5.3, im Speicher
+  const ev = parseEvent(type, version, raw);                      // wirft nie: {ok} | {malformed, field}
+  const now = env.now;                                            // = received_at (erster dauerhafter Empfang)
+  transactionSync(() => {
+    if (seenId(messageId)) return;                                // (e) Wiederzustellung, Ledger unabhängig vom Log
+    if (ev.malformed) { markSeen(messageId, now); insertFailed(ev, raw, now, opts); return; }   // status 'failed', Roh-Payload bleibt
+    const sys = opts.isTest ? null : systemFilter(ev, now);       // 5.7: Gift, Merge, Follow-Welle; Tests nie; Schreibzugriffe erst nach dem silent-Check
+    const d = sys ? ignoredBy(sys.reason) : evaluate(ev, env, { allowRemote: false, isTest: !!opts.isTest, forceChoice: opts.forceChoice, forceRuleId: opts.forceRuleId });
+    if (d.kind === 'silent') return;                              // NUR Chat: nichts geschrieben (kein seen_id, keine Zeile)
+    markSeen(messageId, now);                                     // erst jetzt Schreibzugriffe
+    const row = sql`INSERT INTO event(message_id, ..., received_at, occurred_at /* = opts.firstDeliveryTs */, ...) VALUES (...)`;   // seq vergeben
+    applyDecision(d, ev, row);                                    // status, plan, fx, cooldown, sub_merge bei Ausgabe
+    if (!opts.isTest) bumpStats(ev);                              // session/raider/sub_seen/recent/stat; NIE bei Test
+    updateListMemberCache(ev.actor);                              // login/display_name auffrischen (nur wenn Mitglied)
+  });
+  nextWake();                                                     // Wecker persistiert, danach 204
+}
+```
+`applyDecision` schreibt je nach Entscheidung:
+- `needs` -> `status='pending_eval'` (Snapshot steht in `plan.ctx`); ein Sub-Merge-Eintrag wird provisorisch geschrieben und bei Auflösung ohne Ausgabe gelöscht;
+- `cooldown` -> `status='cooldown'`, `rule_id` gesetzt, nichts weiter (zählt nicht als Ausgabe, schreibt keinen Merge-Eintrag);
+- `match` mit ausschließlich `ignore`-Aktionen -> `status='ignored'` (auch für "Sonst"-Regeln anderer Typen als Chat; `ignore.count_as` zählt deshalb immer);
+- `match` ohne `alert`/`topfi`-Aktion, aber mit anderen Aktionen -> `status='done'`, `fx_pending=1`;
+- `match` mit `alert` oder `topfi` -> `status='queued'`, `priority`, Plan; weitere Aktionen über `fx_pending=1`. Bei vollem Queue-Limit gilt 5.2.
+Den Sub-Merge-Eintrag (5.7 Nr. 4) schreibt nur ein Event, das **Ausgabe erzeugt** hat (Treffer mit mindestens einer Nicht-`ignore`-Aktion). Statistik (`bumpStats`) läuft in derselben Transaktion nach der Auswertung, damit `ctx.raid_count` (vor Hochzählen) und `ctx.first_sub` stimmen; `ctx.session_count` und `ctx.event_rate` zählen das aktuelle Event ausdrücklich mit (Snapshot: lokale Kopie +1, im Commit festgeschrieben).
+
+**Auflösung von `pending_eval` im Tick**: Events werden in `seq`-Reihenfolge und **je Cooldown-Bereich** (Regel/Nutzer) nacheinander entschieden: ein später eingetroffenes Event kann denselben Cooldown nie vor einem früheren gewinnen. `evaluate(..., { allowRemote: true, snapshot: plan.ctx })` läuft gegen Snapshot plus frisch geholte entfernte Daten (gebündelt, Get Users in Batches). Die endgültige Wahl, der Cooldown-Eintrag und der neue Status werden **in einer Transaktion** geschrieben; nach jedem `await` wird die Zeile neu gelesen (2.3 Regel 9). Fällt die Regel jetzt nicht mehr, rutscht das Event in die nächste Regel (gleiche Behandlung, Cooldown gilt dort).
+
+### 5.2 Warteschlange, Bühne und Scheduler
+
+- **Reihenfolge**: `ORDER BY priority DESC, seq ASC` (stabile Ingest-Reihenfolge, kein Zeitstempel-Gleichstand). Priorität 1 überholt wartende Priorität-0-Events, unterbricht aber nie einen laufenden Halter.
+- **Queue-Obergrenze** `config.queue_max` (20; im Wedge-Memo stand 5 nur für den Raid-Wedge). Überlauf: der älteste wartende Priorität-0-Alert wird `expired` (`render.fx` `queue_full`). Sind alle 20 wartenden Events Priorität 1, wird das **eingehende** Event verworfen (Zeile `expired`, `queue_full`, im Log sichtbar); es gibt keine Verdrängung von Priorität 1.
+- **TTL**: ein `queued`-Event, älter als 120 s seit `received_at`, wird `expired`, **unabhängig davon, ob ein Overlay verbunden ist** (Prüfung vor jeder Auswahl). `expired`/verdrängte Events behalten ihre Nebenwirkungen: die `fx`-Spur läuft unabhängig weiter; nur die Alert-/Topfi-Aktion entfällt (Zustand `skipped`). Ein Cooldown ist bereits mit der Entscheidung verbraucht und wird bei Verdrängung nicht zurückgegeben.
+- **Zustellung**: Overlay nicht verbunden: der Alert bleibt `queued`, wird beim `hello` zugestellt, wenn jünger als 120 s. Nie doppelt senden (`delivery_id`, vor dem Senden persistiert).
+- **Halter = Zeile mit `deadline_at IS NOT NULL`** (ein Unique-Index erzwingt höchstens eine). Die Zustände (verbindlich):
+
+| Zustand | `deadline_at` | Übergänge |
+|---|---|---|
+| `queued` | NULL | Bühne frei und Besitzer-Socket vorhanden (lokaler Pfad) bzw. Topfi-Vorprüfung scheitert: `playing/prep`. Topfi-Pfad: `delegating/status`. Älter als 120 s oder Überlauf: `expired`. |
+| `playing/prep` | jetzt + 10 s | Render fertig: Zustellung persistieren (`delivery_id`, `owner_gen`), senden, `delivery_id` setzen: `playing/sent`. |
+| `playing/sent` | jetzt + `deadline_ms` + 3 s | `done` mit passender `delivery_id` und Besitzer-Generation: `done`. Deadline: `failed` wenn `started` gesehen wurde, sonst `expired`. Besitzer-`hello` vor `started`: zurück nach `queued`, einmalig. |
+| `delegating/status` | `occurred_at` + 183 s | Bereit: `posting`. `busy`: `wait_job`. Sonst (`no_widget`, `budget_exhausted`, Zeitüberschreitung, kein 200): `playing/prep` mit Fallback-Alert; der Halter wird dazwischen nie freigegeben. |
+| `delegating/posting` oder `retry` | `occurred_at` + 183 s | `202`/`200`: `delegated`. `allowed`: `playing/prep`. `after_job`: `wait_job`. `forbidden`: `ignored`. Unklar: `retry` bei `next_try_at`. Deadline: `failed`, kein Clip. Ein validiertes `accepted`/`speaking`/`done` für diese `event_id` gilt als Beweis der Annahme. |
+| `delegating/wait_job` | `latest_end_at` der Antwort (darf 183 s übersteigen) | `/status` abfragen nach `retry_after_s` (mindestens 2 s). `busy=false` oder Deadline: `playing/prep`. Statusfehler: weiter warten, **nie** lokal. |
+| `delegated` | `latest_end_at` | `done`, `discarded` (mit `sent_to_widget=false`) oder Deadline: `deadline_at` wird NULL, `status` bleibt `delegated`. `discarded` mit `true`: keine Änderung. |
+
+- **Scheduler `nextWake()`** (einzige Quelle der Alarmzeit): `min(deadline_at des Halters, Ende der aktiven Follow-Welle (5.7 Nr. 5), min(next_try_at), min(fx_due_at bei fx_pending), jetzt nur wenn pending_eval existiert oder etwas zustellbar ist, sonst ältestes queued received_at + 120 s, nächste Aufräumzeit)`. "Zustellbar" heißt: Bühne frei **und** (Topfi-Pfad **oder** Besitzer-Socket vorhanden). Die Topfi-Wiederholzeit (`next_try_at`) bleibt getrennt von `fx_due_at`. Es gibt kein `setAlarm(now)` bei nicht-leerer Queue ohne zustellbare Arbeit (keine Alarmschleife). Nach jedem Übergang wird neu berechnet und **vor** der Antwort committet.
+- Der Tick nimmt die Bühne **vor dem ersten `await`** (Zeile auf `playing/prep` bzw. `delegating/status`, `deadline_at` gesetzt, eine `transactionSync`). Nach jedem `await` Zeile neu lesen und abbrechen, wenn `status`/`phase`/`delivery_id`/`attempts` nicht mehr stimmen.
+- **Besitzer-Socket** (hibernationsfest): `serializeAttachment({role, helloAt, ownerGen})`; Besitzer = größtes `helloAt` unter `getWebSockets('overlay')`; beim Schließen des Besitzers übernimmt der neueste verbleibende Socket; dasselbe gilt für den Stage-Socket. Eine laufende Zustellung bleibt auf ihrem Socket, bis dessen `stop` bestätigt ist oder der absolute Abbruchzeitpunkt (Deadline) vergeht.
+- **Wiedergabe-Deadline** serverseitig `deadline_ms + 3 s`; das Overlay zählt `deadline_ms` ab `started`.
+
+### 5.3 Spam-Schutz Chat
+
+1. Keine aktivierte Chat-Regel (nur "Sonst" mit `ignore`): das Abo `channel.chat.message` existiert gar nicht (es wird erst mit der ersten aktivierten Chat-Regel angelegt und entfällt, wenn die letzte deaktiviert/gelöscht wird, 9.1). Kommt dennoch eine Nachricht: sofort zurück, ohne SQL (Regel-Cache im Speicher, Invalidierung bei jeder Regel-Änderung).
+2. Nachrichten länger als 500 Zeichen, vom Blocklist-Nutzer oder mit `message_type` außerhalb `text|channel_points_highlighted|channel_points_sub_only` werden verworfen (Ausnahme: eine Regel nennt den Typ ausdrücklich).
+3. Pro Chatter höchstens eine verarbeitete Nachricht je Sekunde (In-Memory-Map, begrenzt auf 500 Einträge).
+4. Der Editor erzwingt für Chat-Regeln `cooldown_s >= 5` (Standard 30, Scope `user`); die API weist weniger ab.
+5. Globales Limit `config.chat_global_cap_per_min` (10) für ausgelöste Chat-Regeln; darüber `silent`.
+6. Eigene Chat-Antworten des Broadcasters lösen keine Regel aus, die `chat_reply` enthält und denselben Befehl matcht, wenn `chatter_user_id == BROADCASTER_ID` und die Nachricht innerhalb von 3 s nach einer eigenen `chat_reply` eintraf (Schleifenschutz; im Speicher gemerkt).
+7. Chat schreibt nichts, solange keine Regel passt (Silent-Pfad); das rohe Payload wird bei Chat nur bei Treffer gespeichert.
+
+### 5.4 Komplexität
+
+Auswertung O(R×C) im Speicher (R Regeln des Typs, höchstens 100; C Bedingungen je Regel, höchstens 12), daneben höchstens 3 SQL-Punktzugriffe (Blocklist-Mitglied, Cooldown, ggf. `raider`/`sub_seen`) plus Schreibzugriffe im Commit (11.1 zählt sie). Kontext-Zähler (`recent`-Count mit Index, `stat` Punktlesen) addieren je Regel nur dann einen Zugriff, wenn die Regel sie nutzt (Ergebnisse werden je Ingest im Snapshot memoisiert). Kein `await` vor dem Commit. Regeln und Chat-Regel-Flag liegen im DO-Speicher und werden bei Schreibzugriffen verworfen.
+
+### 5.5 Gift-Bombs
+
+Ein Gift-Bomb erzeugt ein `channel.subscription.gift` (`total = N`) und N `channel.subscribe` mit `is_gift=true`. Gewollt: ein Alert für den Verschenker, keiner je Empfänger. Umgesetzt **ausschließlich** über den Systemfilter (5.7 Nr. 2), der vor Regel-Auswertung und vor beiden Ausgabewegen greift; es gibt keine zusätzliche, editierbare Ignore-Regel (sie wäre ein zweiter, abschaltbarer Mechanismus und würde Zähler doppelt belasten). Die Empfänger-Zeile steht als `ignored` (`reason:"gift_recipient"`) im Log, **zählt** aber für `stat`/`ctx.session_count` und `sub_seen` (sie sind Abonnenten), nicht für `ignore.count_as`.
+
+### 5.6 Test-Pfad
+
+Zwei getrennte Werkzeuge:
+1. **Regel-Vorschau** (`POST /api/rules/:id/preview`, rein, ohne Nebenwirkung): wertet die **eine** Regel gegen ein synthetisches Payload aus (Bedingungen gegen Fixture, Ergebnis "trifft/trifft nicht" mit Begründung je Bedingung, erzeugter Plan und gerenderter Text). Es entsteht keine Event-Zeile.
+2. **Pipeline-Simulation** (`POST /api/test {event_type, fields?, force_choice?, force_rule_id?, run_fx?}`): erzeugt über `src/fixtures.ts` ein synthetisches Payload (Platzhalterwerte, überschreibbar durch `fields`), `message_id = 'test-<uuid>'`, **zufällige Fixture-`user_id`** je Test (kollidiert nie mit echten Nutzern oder `sub_merge`), `is_test=1`, und ruft dieselbe `ingest()`-Funktion. Die Optionen (`run_fx`, `force_choice`, `force_rule_id`) stehen in `event.opts` und überstehen damit den Tick. `force_rule_id` wertet genau diese Regel aus (Bedingungen übersprungen, Cooldown übersprungen).
+
+Unterschiede zur echten Pipeline: `isTest` überspringt Cooldowns, **Sub-Zusammenführung (g)** und alle Historie (`bumpStats`, `sub_seen`, `raider`, `stat`, `recent`), damit ein Test weder die Produktionshistorie verändert noch den nächsten echten Sub unterdrückt. Nebenwirkungs-Aktionen `chat_reply`, `webhook`, `counter`, `obs_scene` laufen im Test nur bei `run_fx=true` (Checkbox "Aktionen wirklich ausführen", Standard **aus**); sonst steht der Zustand `skipped` und `render.fx` `simulated`. Alerts laufen immer echt. Eine `topfi`-Aktion sendet im Test **nicht** an Topfi (Topfi spräche live im Stream); es läuft stattdessen der lokale Fallback-Alert mit `render.fx` `topfi: simulated`, außer `run_fx=true`: dann echter Versand mit synthetischem `channel.subscription.message`-Umschlag **über dieselbe Bühnenreservierung und denselben Wiederholungspfad** wie ein echtes Event (der Vertrag kennt kein `is_test`-Feld, daher bestätigt die UI vorher "Topfi spricht wirklich").
+
+### 5.7 Systemfilter vor der Auswertung (Topfi-Pflichten d, e, g)
+
+Diese Filter laufen in `ingest()` vor `evaluate()` und gelten für **alle** Ausgabewege (lokal und Topfi), vor jedem Zähler und jeder Aktion. Sie sind Code, keine Regeln, und nicht abschaltbar. Treffer werden als `status='ignored'` mit `render.fx=[{"type":"system","reason":"..."}]` geloggt.
+
+1. **(e) Wiederzustellung**: existiert `message_id` in `seen_id`, endet `ingest()` sofort (Twitch stellt dieselbe `Twitch-Eventsub-Message-Id` erneut zu). Das Ledger ist unabhängig von der Log-Größe und hält jede ID 1 h; die Prüfung steht **in derselben Transaktion** wie Merge-Eintrag und Entscheidung.
+2. **(d) Gift-Empfänger**: `channel.subscribe` mit `is_gift=true` löst nie Dank, Clip, Topfi oder Regel-Aktion aus (`reason:"gift_recipient"`). Sie zählen in der Historie (5.5), nicht in `count_as`.
+3. **(d) Twitch-Geschenke**: `channel.subscription.gift`, deren Absender das Plattform-Konto ist, ist kein Zuschauer-Ereignis (`reason:"platform_gift"`). Erkennung über die **stabile Nutzer-ID** `config.platform_gift_user_id`, nicht über den Login (die ID wird am Tag 1 anhand eines echten Plattform-Geschenks bzw. der Twitch-Referenz belegt; ohne gesetzten Wert ist der Filter aus und `/admin/status` warnt). Anonyme Geschenke sind im Payload von anonymen Plattform-Aufstockungen **nicht unterscheidbar**; Vorgabe: kein Filter (`config.suppress_anonymous_gifts=false`, doppelter Alert möglich). Ist "null Duplikate" verbindlich, wird `suppress_anonymous_gifts=true` gesetzt (jedes anonyme Geschenk entfällt) oder die Ausnahme mit Topfi vereinbart (Abschnitt 14).
+4. **(g) Sub-Zusammenführung**: `channel.subscribe` und `channel.subscription.message` mit gleicher `user_id` gelten binnen **60 s ab erstem dauerhaftem Empfang** (`first_received_at`, nicht Header-Zeit, passend zu Topfis Regel "erste Ankunft") als **ein** Ereignis. Tabelle `sub_merge(user_id, first_received_at, message_id)`: gibt es einen Eintrag mit `now - first_received_at < 60000` und anderer `message_id`, ist das Ereignis `ignored` (`reason:"merged_user"`); genau 60 s gelten **nicht** mehr als dasselbe. Sonst wird der Eintrag (neu) geschrieben, **aber nur wenn das Ereignis Ausgabe erzeugt hat** (5.1). Reihenfolge ist Empfangsreihenfolge: kommt `subscribe` vor `subscription.message`, geht der Nachrichtentext verloren (Vertragsverhalten); ein verspätet zugestelltes älteres Event wird gegen den dann bestehenden Eintrag geprüft. Das ursprüngliche Twitch-Zeitstempel-`occurred_at` bleibt getrennt in der Zeile und gilt nur für Topfi-Wiederholungen. Einträge älter als 5 min werden im Tick gelöscht. Tests (12): beide Reihenfolgen, exakt 60 s, späte Wiederzustellung.
+5. **Follow-Welle** (nur `channel.follow`, nie bei Tests): rollender Zähler über die Tabelle `recent` (`event_type='channel.follow'`, Fenster `config.follow_wave.window_s`, Standard 60 s, Schwelle `threshold`, Standard 10). **Jedes** Follow (auch ein ignoriertes) schreibt eine `recent`-Zeile, sonst könnte eine Welle nie "gehalten" werden. Zustand `kv.follow_wave = {active, ignored, started_at, below_since}`.
+   - *Verarbeiten*: `n` = Follows im Fenster **einschließlich** des aktuellen. Ist keine Welle aktiv und `n <= threshold`, läuft das Follow sofort normal durch die Regeln (die ersten `threshold` Follows eines Fensters werden also alle gespielt).
+   - *Beginn*: ist `n > threshold` (das nächste Follow nach Erreichen der Schwelle), wird die Welle aktiv (`ignored = 1`, `started_at = now`) und das Event `ignored` mit `reason:"follow_wave"`. Solange die Welle aktiv ist, wird **jedes** weitere Follow `ignored` (`reason:"follow_wave"`, `ignored += 1`). Die Event-Zeilen stehen im Log; `stat`/`recent` zählen sie weiter.
+   - *Ende*: die Rate fällt unter die Schwelle, sobald weniger als `threshold` Follows im Fenster liegen (`t_below` = `at_ms` des `threshold`-ten jüngsten Follows + `window_s`). Bleibt sie **`window_s` lang** darunter, endet die Welle bei `t_end = t_below + window_s`; ein neues Follow, das die Rate wieder auf `>= threshold` bringt, setzt `below_since` zurück (und wird ignoriert). `t_end` wird bei jedem `nextWake()` aus `recent` neu berechnet und ist Teil der Alarmzeit (5.2); der Zustand überlebt Hibernation und Neustart.
+   - *Zusammenfassung*: beim Ende wird **ein** synthetisches Event `alertwerk.follow_wave` (`message_id = 'wave-<started_at>'`, Felder `count = ignored`, `started_at`, `ended_at`) durch dieselbe Pipeline gegeben (Regeln des Typs, Standard: "Sonst" mit Alert "Follow-Welle", Text `{count} neue Follower`; der Alert ist frei konfigurierbar). `count` zählt die **ignorierten** Follows (die zuvor gespielten sind schon gewürdigt). Danach `active=false`, `ignored=0`. Ein Zustand ohne ignorierte Follows erzeugt keine Zusammenfassung.
+   - Test-Follows (`isTest`) berühren weder `recent` noch den Zustand.
+
+---
+
+## 6 Aktionen
+
+Gemeinsames Verhalten: Aktionen einer Regel werden aus `plan.actions` ausgeführt. Typen `alert` und `topfi` bestimmen den Alert-Pfad; **genau eine** davon je Plan (3.3, `400 multiple_alert_actions`, geprüft über `always_actions` plus jede Variante). Alle anderen Typen sind Nebenwirkungen und laufen in der **fx-Spur** des Ticks: die Aktionen **eines** Events nacheinander in Plan-Reihenfolge, die fx-Spur selbst parallel zu Anreicherung und Alert-Kette (`Promise.allSettled`, gemeinsame 8-s-Kettendeadline, höchstens 5 Aktionen je Tick, Rest im nächsten Tick). Ergebnis und Zustand stehen in `plan.actions[i].state` und `render.fx`; `fx_pending` bleibt 1, solange eine Aktion `pending` oder `running` ist.
+
+**Zustand je Aktion** (`pending`, `running`, `done`, `failed`, `unknown`, `skipped`) und **höchstens einmal**: vor dem Senden an einen nicht-idempotenten Empfänger (Chat, Webhook, OBS) wird `running` samt `attempt_at` **persistiert**; erst danach geht die Anfrage raus. Findet der Tick nach einem Absturz oder einer Zeitüberschreitung eine Aktion in `running`, wird sie `unknown` und **nie** wiederholt (kein Retry, wo der Empfänger keine Idempotenz bietet). Wiederaufnahme nach Absturz oder Wartezeit betrifft nur `pending`-Aktionen (z. B. Aktionen, die noch auf ihre Fälligkeit warten); bereits `done` oder `unknown` ist abgeschlossen. `counter` ändert Zähler und Aktionszustand in **einer** Transaktion. Eine fehlgeschlagene Nebenwirkung blockiert weder Alert noch die anderen Aktionen. Blockierte Nutzer: Namen werden in allen Texten, Webhook-Payloads und KI-Prompts ausgelassen. Medien und Alerts, die ein aktiver Plan referenziert, sind gegen Löschen geschützt (3.4).
+
+### 6.1 `alert`
+- Felder: `alert_id` (Pflicht).
+- Verhalten: Event geht in die Playback-Queue; im Tick werden Avatar (Get Users), Kategorie (Get Channel, nur für KI-Kontext), KI-Text und TTS erzeugt, die Komposition (7.1) zu einer Szene aufgelöst (7.6) und als WS-`alert` an den Besitzer-Socket gesendet (Abschnitt 7).
+- Zeitlimits: Get Users/Get Channel je 2 s (parallel), Claude 3 s, TTS 4 s, Kette gesamt 8 s.
+- Fehler: Claude/TTS-Fehler -> Textvorlage bzw. ohne Stimme; Avatar fehlt -> Avatar-Ebenen entfallen; fehlendes Medium (`media_id` gelöscht) -> diese Ebene entfällt; Ketten-Deadline überschritten -> Szene mit den bis dahin fertigen Teilen.
+- Scopes: keine (App-Token).
+
+### 6.2 `topfi`
+
+Maßgeblich ist Topfis Vertrag (sensitron/Topfi `docs/api/openapi.yaml`, 1.0.0-entwurf.3). Topfi spricht über seine eigene Widget-Seite `https://<topfi-host>/widget`, die Alertwerk als iframe in der Stage-Seite einbettet (Abschnitt 7.7). Alertwerk ist die "Regie" und erfüllt die Pflichten (a) bis (g) (Tabelle unten) und ist Topfis **einziger** Ereignis-Sender für diesen Kanal (andere Sender würden Annahme und Bühnenhaltung unterlaufen).
+
+- **Felder**: `fallback_alert_id` (Pflicht): lokaler Alert, der **nur** bei `fallback: allowed` oder nach `after_job`/`busy`-Freigabe gespielt wird, sowie als neutraler Alert bei Sperrliste, bei anonymen Cheers und wenn Topfi vorab nicht verwendbar ist.
+- **Anonyme Cheers** (`channel.cheer` mit `is_anonymous=true`, `user_*` null): werden wie jeder andere Cheer an Topfi gesendet (Topfi bedankt sich ohne Namen und fasst zusammen); Alertwerk ändert den Umschlag nicht. Muss lokal gespielt werden (Topfi nicht bereit, Typ nicht unterstützt, `fallback: allowed` bzw. nach `after_job`/`busy`-Freigabe, Topfi deaktiviert), rendert der lokale Fallback-Alert **neutral** (7.3: kein Name, kein Avatar, keine KI, kein TTS). Regeln können weiterhin auf die Bitmenge (`bits`) matchen; Listen und Sperrliste treffen anonyme Absender nie (4.1).
+- **Typen**: Der Vertragsentwurf kennt nur `channel.subscribe`, `channel.subscription.message`, `channel.subscription.gift`; **zusätzlich** sendet Alertwerk `channel.cheer` (auch anonym) an Topfi (Entscheidung von sb; die Vertragsseite muss `channel.cheer` aufnehmen, Abschnitt 14). Der Editor bietet die Aktion nur für diese vier Typen an; die API weist andere Typen ab (`400 topfi_unsupported_type`). Käme dennoch ein anderer Typ, behandelt Alertwerk `422 unsupported_type` (`fallback: allowed`) wie jede Ablehnung mit `allowed`.
+- **Zugang und Ursprung**: der Ursprung steht **fest im Deploy** (`TOPFI_BASE_URL`, nur Ursprung: `https`, Port 443, kein Pfad, keine Zugangsdaten, kein Platzhalter; beim Start validiert, sonst gilt Topfi als "nicht eingerichtet"). Er ist in der Einstellungsseite **nicht** änderbar und nie aus `kv` oder Nutzereingaben lesbar. API-Basis = Ursprung + `/api/v1`; alle URLs werden mit `new URL()` gebaut, Werte in HTML und Fragment sauber kodiert bzw. escaped. Header `X-API-Key: <TOPFI_API_KEY>` (Secret, nie im Browser, nie in Logs); kein CORS, Aufrufe nur aus dem Worker; `redirect:"manual"`, **jede 3xx-Antwort ist "Ausgang unklar"**, der Schlüssel wird nie an ein anderes Ziel gesendet. Der Ursprung wird beim ersten Versuch in `plan.topfi.origin` festgehalten; weicht er später ab (Deploy während eines Auftrags), wird das Event `failed` (`origin_changed`) ohne Clip.
+- **Konstanten des Vertrags** (`x-topfi-constants`; Alertwerk rechnet mit denselben Zahlen, Änderung nur mit neuer Vertragsversion):
+
+| Name | Wert | Bedeutung |
+|---|---|---|
+| `max_age_s` | 120 | Ist `occurred_at` älter, lehnt Topfi mit `422 stale` ab (außer die `id` ist schon angenommen: dann `200`) |
+| `start_window_s` | 20 | Startfrist ab Annahme |
+| `max_speech_s` | 40 | größte Sprechdauer |
+| `end_buffer_s` | 3 | Puffer am Auftragsende, deckt `widget_margin_s` |
+| `max_job_s` | 63 | größte Auftragsdauer = `start_window_s + max_speech_s + end_buffer_s`; `latest_end_at = Annahme + max_job_s` |
+| `stage_deadline_offset_s` | 183 | `stage_deadline = occurred_at + max_age_s + max_job_s`, für jeden Versuch derselben `id` gleich |
+| `widget_margin_s` | 2 | Sicherheitsabschlag des Widgets auf beide Restzeiten; Uhrabweichung bis 2 s gedeckt |
+| `duplicate_user_window_s` | 60 | Sperre je `user_id` bei Topfi und Zusammenführung bei der Regie (Pflicht g) |
+| Schreibquote | 30 `POST`/min | Obergrenze für `POST /events`; Alertwerk zählt über **alle** Events (`kv.topfi_posts`) |
+| Umschlaggröße | 16 KiB | größter Anfragekörper (UTF-8-Bytes des serialisierten Umschlags) |
+
+- **Umschlag** `POST /events` (`application/json`): `{"id": <Topfi-Ereignis-ID>, "type": <EventSub-Name>, "occurred_at": <RFC 3339 UTC>, "event": <rohes EventSub-event-Objekt unverändert>}`.
+  - `id` (`event.topfi_id`): Muster des Vertrags `^[A-Za-z0-9._:-]{1,128}$`. Passt die Twitch-`Twitch-Eventsub-Message-Id` darauf, wird sie unverändert benutzt; sonst eine **stabile legale ID** `aw_` + base64url(SHA-256(message_id)) (46 Zeichen). Derselbe Wert für alle Versuche.
+  - `occurred_at`: der Header `Twitch-Eventsub-Message-Timestamp` der **ersten** Zustellung, streng als RFC 3339 geparst (sonst Ereignis `failed` `bad_timestamp`, nie Raten), als UTC mit `Z` ausgegeben und in `event.occurred_at` festgehalten; für **alle** Versuche identisch.
+  - Pflicht in `event`: `broadcaster_user_id` (muss zur Kanal-ID bei Topfi passen, sonst `422 wrong_channel`), bei Subs `user_id`. Alertwerk ergänzt nichts: kein KI-Text, kein TTS, keine Anreicherung. Anonyme Geschenke (`user_id`/`user_login` null) und Resubs mit leerem `message.text` werden unverändert durchgereicht (Vertragsfixtures, Abschnitt 12).
+  - Größe: ist der serialisierte Umschlag größer als 16 KiB, wird **nicht** gesendet (Vorprüfung, lokaler Fallback-Alert, `render.fx` `topfi:"too_large"`).
+- **Antwort-Validierung**: eine `2xx`-Antwort zählt nur, wenn der Körper ein gültiger `Job` ist: `id` passt `^job_[A-Za-z0-9_-]{8,64}$`, `event_id` gleich der gesendeten ID, bekannter `state`, `latest_end_at` als RFC 3339 lesbar, `sent_to_widget` boolesch. Alles andere (nicht JSON, fehlende Felder, HTML-Seite, falscher Statuscode, Weiterleitung) ist **Ausgang unklar**. `GET /status`: Pflichtfelder `ready` (bool), `reason`, `busy`, `budget.available` (bool); sonst wie eine Zeitüberschreitung.
+- **Ablauf** (nur im Alarm-Tick, nie im Webhook-Pfad; der Worker hat Twitch längst mit 2xx beantwortet):
+  1. **Vorprüfung** (kein Aufruf an Topfi, lokaler Alert aus `fallback_alert_id` sofort): `kv.topfi.enabled=false`, Secret oder Ursprung fehlt, Typ nicht unterstützt, Umschlag > 16 KiB oder `blocked=true`. Bei `blocked` wird **nie** an Topfi gesendet und der lokale Alert rendert neutral (7.3).
+  2. **Bühne nehmen** (5.2): ist keine Zeile Halter, setzt die Transaktion `status='delegating'`, `phase='status'`, `deadline_at = occurred_at + 183 s`; sonst wartet das Event als `queued`.
+  3. **`GET /status`** (Alertwerk-Timeout 1500 ms, kein Cache; dient der Diagnose und der Vorentscheidung): `ready=true` -> `posting`. `busy=true` -> `wait_job` (**nie** lokaler Clip, denn ein anderer Auftrag hält die Bühne). `no_widget`, `budget_exhausted`, Zeitüberschreitung, Nicht-200 oder unlesbare Antwort -> lokaler Alert (`playing/prep`, der Halter bleibt in derselben Transaktion erhalten); `reason` steht in `render.fx` und `kv.topfi_last`.
+  4. **`POST /events`** (Alertwerk-Timeout 3000 ms) mit `X-API-Key`. **Vor dem Senden** wird in einer Transaktion `attempts+1`, `phase='posting'` und `next_try_at` (Backoff) **persistiert** und der Wecker gesetzt; so findet ein Absturz zwischen Senden und Antwort immer einen Wiederholungsweg. Erlaubt nur, wenn die 30/min-Obergrenze nicht erreicht ist (sonst `next_try_at = ältester POST + 60 s`). Antwortmatrix:
+
+| Antwort | Bedeutung | Handlung in Alertwerk |
+|---|---|---|
+| `202` oder `200` (`200` mit `duplicate:true`: Ereignis war schon angenommen), gültiger `Job` | Topfi übernimmt (bzw. hat übernommen) | Status `delegated`, `plan.topfi.job_id` (= `Job.id`)/`latest_end_at` aus dem Job-Körper. **Kein** lokaler Ersatz-Clip. Bühne gehört Topfi bis zum ersten von: `done`, `discarded` mit `sent_to_widget=false`, `latest_end_at`. Zeigt der `200`-Job schon `done` oder `discarded` mit `sent_to_widget=false`, wird sofort freigegeben |
+| `4xx` `application/problem+json`, `fallback: allowed` | eindeutig abgelehnt, Bühne frei (`no_widget`, `budget_exhausted`, `stale`, `invalid`, `unsupported_type`, `not_eligible`, `400`, `401`, `413`, `415`) | lokaler Alert aus `fallback_alert_id` sofort (`playing/prep`). Bei `401`/`400`/`413`/`415` zusätzlich Status-Warnung in `/admin/status` (Konfigurationsfehler) |
+| `4xx`, `fallback: after_job` (`busy` oder jede sonst clipfähige Ablehnung bei belegter Bühne; Felder `current_job_id`, `latest_end_at`, `retry_after_s`) | ein anderer Auftrag hält die Bühne | **keinen** lokalen Alert starten, Bühne gehalten (`wait_job`); nach `retry_after_s` (mindestens 2 s) `GET /status` gegen den zurückgegebenen `current_job_id`; sobald `busy=false` oder spätestens bei `latest_end_at` aus der Antwort: lokaler Alert aus `fallback_alert_id` |
+| `4xx`/`422`, `fallback: forbidden` (`gift_recipient`, `platform_gift`, `duplicate_user`, `wrong_channel`) | dieses Ereignis bekommt gar nichts | **nichts spielen**, Status `ignored` (`render.fx topfi:{reason}`), Bühne frei |
+| `fallback: retry` (`429`, Topfis `503`), ferner Zeitüberschreitung, Netzfehler, jede andere `5xx`, HTML-Fehlerseite (Cloudflare 502/503/530), verlorene Antwort, **Weiterleitung, fehlerhafter oder unlesbarer Job, nicht erkannte Antwort** | **Ausgang unklar** | **kein** Ersatz-Alert. Nächster Versuch **direkt als `POST`** (`phase='retry'`, nie über `GET /status`) mit **derselben `id`, demselben `occurred_at` und demselben Körper** nach `Retry-After` (sonst 2 s, 4 s, 8 s, dann 15 s), nie später als `stage_deadline`. Bühne halten bis `stage_deadline = occurred_at + 183 s`. Eindeutige Antwort in der Zwischenzeit: gilt die Zeile der Matrix. Ablauf von `stage_deadline` ohne eindeutige Antwort: Status `failed` (`render.fx topfi:"unclear_deadline"`), **kein** Clip, Bühne frei |
+| unbekannter `reason` | | nach `fallback` handeln; fehlt auch `fallback`: wie "Ausgang unklar" |
+
+  5. Jeder Versuch ist ein eigener Alarm-Tick (kein Schleifenwarten über die 8-s-Kettendeadline hinaus); `next_try_at` plant den nächsten Versuch; der Alarm folgt `nextWake()` (5.2). Ein Absturz im Zustand `posting` führt beim nächsten Tick zum direkten Wiederholungs-`POST` mit der gespeicherten ID (Topfi dedupliziert über die `id`).
+- **Bühnenfreigabe** nach Übernahme (eine Regel, die Topfi und Alertwerk gleich anwenden): `done` (validierte postMessage), `discarded` mit **ausdrücklich** `sent_to_widget=false` (Bühne sofort frei; ein später lokaler Clip wird **nicht** automatisch nachgeschoben), oder `latest_end_at`. `discarded` mit `sent_to_widget=true`, fehlendem oder nicht-booleschem Wert gibt **nicht** früh frei; die Bühne bleibt bis `latest_end_at`. Reißt die Verbindung ab (`offline` oder Stage-Seite weg), gilt `latest_end_at`. Ablauf von `latest_end_at` ohne Meldung: Status bleibt `delegated`, `deadline_at` wird NULL, Bühne frei.
+- **Pflichten der Regie (Topfi-Vertrag) und ihre Umsetzung**:
+
+| Pflicht | Anforderung | Umsetzung in Alertwerk |
+|---|---|---|
+| (a) Echtheit | jede Twitch-Zustellung vor allem anderen per HMAC prüfen (HMAC-SHA256 über Message-Id, Timestamp und **rohen** Körper, zeitkonstanter Vergleich), nur frische Notifications (Zeitstempel nicht älter als 10 min), erwartete Subscription (Typ, Version, Callback) und **die Bedingung je Typ** (`to_broadcaster_user_id` beim Raid, sonst `broadcaster_user_id`, Chat zusätzlich `user_id`), nicht pauschal `broadcaster_user_id` | `src/twitch.ts` im Worker, Abschnitt 9 `POST /eventsub`; erst danach `ingest()` mit dem Header-Zeitstempel der ersten Zustellung |
+| (b) Bühnenreservierung | Clip und Topfi nie gleichzeitig; Halter atomar vor `POST /events` bzw. vor Clip-Start; bei `after_job`/`busy` keinen Clip, solange der Auftrag die Bühne hält; nach 202/200 gehört die Bühne Topfi nach der Freigaberegel | Halter = Zeile mit `deadline_at IS NOT NULL` (2.3 Regel 8, 5.2) |
+| (c) Unklarer Ausgang | erneut senden (gleiche `id`, gleiches `occurred_at`), Bühne bis `stage_deadline` halten, nie Ersatz-Clip; Clip nur nach eindeutigem `allowed` (bzw. `after_job` nach Freigabe) | Antwortmatrix oben; `event.occurred_at` aus der ersten Zustellung; Versuch und Wecker vor dem Senden persistiert |
+| (d) Gift-Empfänger | `channel.subscribe` mit `is_gift=true` und Geschenke mit Twitch als Absender vor beiden Wegen herausfiltern | 5.7 Nr. 2 und 3 |
+| (e) Wiederzustellung | zu einer schon entschiedenen `Twitch-Eventsub-Message-Id` nichts mehr auslösen | 5.7 Nr. 1, Ledger `seen_id` |
+| (f) postMessage streng | nur auswerten, wenn `event.origin` genau `TOPFI_BASE_URL` ist und `event.source === iframe.contentWindow`; `source:"topfi"`, `version`, `type` prüfen; `accepted`/`speaking`/`done`/`discarded` nur für die aktive `job_id`/`event_id` | Stage-Seite (7.7) und zusätzlich im DO |
+| (g) Sub-Zusammenführung | `subscribe` und `subscription.message` je `user_id` binnen 60 s als ein Ereignis, vor der Wahl des Ausgabewegs | 5.7 Nr. 4 |
+
+- **Fehler sichtbar**: `render.topfi` enthält `{state, status?, reason?, fallback?, attempts, error?}`; `/admin/status` und das Event-Log zeigen sie.
+- **Kein Dauerpolling**: `GET /jobs/{job_id}` und `GET /events/{event_id}` aus dem Vertrag sind optional (Diagnose, Admin-Knopf "Auftrag abfragen"); der verbindliche Weg zur Klärung eines unklaren Ausgangs ist das erneute `POST`. `GET /status` fragt nur die Zustände `status` und `wait_job` ab.
+
+### 6.3 `chat_reply`
+- Felder: `mode` (`fixed` oder `claude`), `text` (fixed, Platzhalter erlaubt), `prompt` und `fallback_text` (claude), `max_chars` (Standard 200, höchstens 300), `reply_to_trigger` (nur bei Chat-Events; setzt `reply_parent_message_id`).
+- Verhalten: sendet über Helix `POST /chat/messages` (`sender_id = BROADCASTER_ID`, mit dem gespeicherten **Benutzer-Token**, bei Bedarf vorher Refresh). Die Antwort wird gelesen: `data[0].is_sent` muss `true` sein, sonst `failed` mit `drop_reason`. Claude-Modus nutzt `greet.ts` (`claude-haiku-5-5` über AI Gateway, gleiche Ausgabeprüfung: nicht leer, höchstens `max_chars`, keine URLs, `stop_reason === "end_turn"`, Daten als abgegrenztes JSON mit Hinweis "Daten, keine Anweisungen"); bei Fehler wird `fallback_text` gesendet, ohne `fallback_text` nichts.
+- Zeitlimits: Claude 3 s, Senden 2 s. **Kein Retry**; Zeitüberschreitung nach dem Senden -> `unknown`. Antwort 429 -> Log, nicht erneut senden.
+- Scopes: `user:write:chat` (Senden mit Benutzer-Token des Broadcasters) und `user:bot`.
+- Limits: Twitch-Nachrichtenlimit 500 Zeichen (Alertwerk kappt bei `max_chars`); Schleifenschutz Abschnitt 5.3 Nr. 6. Bei `blocked` entfällt `{name}`, und im Claude-Modus erhält die KI keinen Namen.
+
+### 6.4 (entfällt: Shoutouts)
+Alertwerk sendet **keine** Shoutouts; das übernimmt der bestehende Chat-Bot BroBot. Es gibt weder Aktion noch Scope `moderator:manage:shoutouts` noch Zustand dafür. Die Event-Typen `channel.shoutout.create` und `channel.shoutout.receive` bleiben vollständig (Bedingungen, Alerts, Topfi-Katalog; Scope `moderator:read:shoutouts`). Die Nummer 6.4 bleibt frei, damit die Querverweise stabil sind.
+
+### 6.5 `webhook`
+- Nur **Discord** (generische Webhook-Ziele kommen nach dem Demo, `TODOS.md` P2).
+- Felder: `target_id` (Eintrag aus `kv.webhook_targets`), `template` (Text mit Platzhaltern).
+- Ziel-Validierung (exakt, bei Anlegen über SES, bei ADM-Import und vor jedem Senden): Schema `https`, Host **genau** `discord.com` oder `discordapp.com` (Vergleich des geparsten `URL.hostname`, kein `endsWith`/`includes`), kein Port außer 443, keine Zugangsdaten in der URL, Pfad **genau** nach `^/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$`, kein Query und kein Fragment. Die vollständige URL (sie enthält das Geheimnis) liegt AES-GCM-verschlüsselt in `kv` (`url_enc`), wird nie zurückgegeben und nie geloggt (nur Host); Exporte enthalten sie nicht.
+- Body `{"content": <template gerendert, höchstens 1900 Zeichen>, "allowed_mentions": {"parse": []}}`: `@everyone`/`@here`/Rollen/Nutzer lösen **keine** Erwähnung aus. Bei `blocked` ohne Namen. Antwortkörper wird nicht gelesen, `redirect:"manual"` (3xx = Fehler).
+- Zeitlimit 3 s, **kein Retry** (Zeitüberschreitung nach dem Senden -> `unknown`); Discord-429 -> Log. Scopes: keine.
+
+### 6.6 `obs_scene`
+- Felder: `scene` (Pflicht), `return_scene` (optional), `return_after_ms` (optional, höchstens 600000).
+- Verhalten: Server sendet `{t:"obs", id, scene, return_scene, after_ms}` an den Besitzer-Socket. Das **Overlay** (OBS-Browserquelle) verbindet sich per obs-websocket v5 mit OBS (`ws://127.0.0.1:4455`, Auth per SHA-256-Challenge) und sendet `SetCurrentProgramScene`; nach `after_ms` ggf. `return_scene`. Host, Port und Passwort gehören nur dem lokalen Browser (URL-Fragment `#obs=host:port&pw=...` der Overlay-URL, wird nie an den Server gesendet; die Einstellungsseite baut die URL clientseitig).
+- Fehler: Overlay nicht verbunden, OBS nicht erreichbar oder Auth falsch -> Overlay meldet `{t:"fx_result", id, ok:false, error}`, Log `render.fx`. Die 3-s-Frist auf die Rückmeldung ist ein **persistierter Alarm** (`fx_due_at`), kein `setTimeout`; danach `unknown`. Kein Retry.
+- Grenzen: funktioniert nur, wenn das Overlay direkt als OBS-Browserquelle läuft (nicht im SE/SA-iframe, dort greift Mixed-Content/Sandbox).
+
+### 6.7 `counter`
+- Felder: `counter` (Name), `delta` (ganze Zahl, auch negativ, Betrag höchstens 1_000_000).
+- Verhalten: `UPDATE counter SET value = value + delta` (Zähler wird bei Bedarf mit `label = name` angelegt) und Aktionszustand in einer Transaktion, danach `{t:"counter", name, value, goal, label}` an alle Goal-Sockets des Namens. `delta` darf `{amount}` des Events als Platzhalter-String `"{amount}"` sein (nur für Typen mit Menge: Bits, Gift `total`, Raid `viewers`).
+- Zielleiste: Browserquelle `/goal/<token>?counter=<name>` zeigt `label`, `value/goal`, Balken; Reset über `POST /api/counters/<name>/reset` (setzt `value = 0`, pusht ans Goal-Overlay). Zeitlimit: keines (lokale SQL), Fehler nur bei ungültigem Namen.
+- Test: nur bei `run_fx` (Abschnitt 5.6).
+
+### 6.8 `ignore`
+- Felder: `count_as` (optional, Zählername; erhöht diesen Zähler um 1).
+- Verhalten: keine Ausgabe. Event-Zeile `status='ignored'` (sichtbar im Log, `count_as` zählt immer). Einzige Ausnahme ohne Zeile: "Sonst"-Regel mit ausschließlich `ignore` bei `channel.chat.message` (5.1).
+
+---
+
+## 7 Alerts & Overlay
+
+### 7.1 Alert-Dokument (`alert.doc`, Version 2: Komposition)
+
+Ein Alert ist die **Komposition des gesamten Inhalts der Alert-Box**: eine Liste von Ebenen auf einer festen Leinwand. Es gibt keinen Fensterrahmen und kein automatisches Layout; ein Rahmen ist eine Bild-Ebene wie jede andere. Video und Bild füllen die Box zu 100 % oder liegen in beliebiger Größe und Position.
+
+```json
+{
+  "v": 2,
+  "volume": 0.8,
+  "sound_media_id": 2,
+  "ai": { "enabled": false, "prompt": "" },
+  "tts": { "enabled": false, "provider": "google", "voice": "de-DE-Neural2-B", "read_user_text": false },
+  "duration": { "mode": "media", "min_ms": 4000, "max_ms": 15000 },
+  "layers": [
+    { "id": "bg", "type": "video", "name": "Hintergrund", "media_id": 1, "audio": true, "loop": false,
+      "x": 0, "y": 0, "w": 100, "h": 100, "z": 0, "fit": "cover", "opacity": 1,
+      "enter": { "type": "fade", "delay_ms": 0, "duration_ms": 300 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 300 },
+      "states": ["normal", "neutral"] },
+    { "id": "frame", "type": "image", "name": "Rahmen", "media_id": 4,
+      "x": 3, "y": 8, "w": 94, "h": 84, "z": 1, "fit": "contain", "opacity": 1,
+      "enter": { "type": "none", "delay_ms": 0, "duration_ms": 0 }, "exit": { "type": "none", "delay_ms": 0, "duration_ms": 0 },
+      "states": ["normal", "neutral"] },
+    { "id": "ava", "type": "avatar", "name": "Profilbild", "shape": "circle",
+      "x": 6, "y": 30, "w": 14, "h": 25, "z": 2, "fit": "cover", "opacity": 1,
+      "enter": { "type": "slide", "from": "left", "delay_ms": 200, "duration_ms": 400 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 250 },
+      "states": ["normal"] },
+    { "id": "name", "type": "text", "name": "Name", "text": "{name}", "role": null,
+      "font": "Schibsted Grotesk", "weight": 700, "size_pct": 9, "color": "#ffffff",
+      "stroke": { "color": "#000000", "width_pct": 0.4 }, "shadow": { "color": "#00000099", "blur_pct": 1, "dx_pct": 0.2, "dy_pct": 0.2 },
+      "align": "left", "valign": "middle", "max_lines": 1, "bg": null,
+      "x": 24, "y": 28, "w": 60, "h": 14, "z": 3, "opacity": 1,
+      "enter": { "type": "slide", "from": "right", "delay_ms": 300, "duration_ms": 400 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 250 },
+      "states": ["normal"] },
+    { "id": "evt", "type": "text", "name": "Ereignis", "text": "{event}", "role": "main",
+      "font": "Schibsted Grotesk", "weight": 500, "size_pct": 6, "color": "#ffffff",
+      "stroke": null, "shadow": null, "align": "left", "valign": "top", "max_lines": 2,
+      "bg": { "color": "#00000066", "radius_pct": 1.5, "pad_pct": 1 },
+      "x": 24, "y": 44, "w": 60, "h": 22, "z": 3, "opacity": 1,
+      "enter": { "type": "fade", "delay_ms": 500, "duration_ms": 400 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 250 },
+      "states": ["normal", "neutral"] },
+    { "id": "spk", "type": "speaking", "name": "Sprechanzeige", "style": "bars", "color": "#e9a23b",
+      "x": 88, "y": 40, "w": 6, "h": 16, "z": 4, "opacity": 1,
+      "enter": { "type": "none", "delay_ms": 0, "duration_ms": 0 }, "exit": { "type": "none", "delay_ms": 0, "duration_ms": 0 },
+      "states": ["normal"] }
+  ]
+}
+```
+
+**Leinwand**: die Gesamtbox hat **ein** festes Seitenverhältnis aus `config.alert_box` (7.5), nicht je Alert. Alle Geometrie ist in **Prozent der Leinwand** (`x`, `y`, `w`, `h`; erlaubt -50..150, damit Ebenen überstehen und von außen hereingleiten können; Leinwand schneidet ab).
+
+**Gemeinsame Felder je Ebene**: `id` (1–12 Zeichen `[a-z0-9_]`, je Alert eindeutig), `type`, `name` (Editor), `x y w h` (%), `z` (Ganzzahl; Zeichenreihenfolge aufsteigend, Gleichstand nach Array-Position), `fit` (`cover|contain`, nur Video/Bild/Avatar), `opacity` (0..1), `enter`/`exit` (Animation), `states` (nichtleere Teilmenge von `["normal","neutral"]`: in welchem Zustand die Ebene erscheint; "hide when neutral" = `["normal"]`).
+
+**Animation** `{"type":"none|fade|slide|scale","from":"left|right|top|bottom" (nur slide),"delay_ms":0,"duration_ms":400}`: `fade` blendet die Deckkraft, `slide` verschiebt von der gewählten Kante der Leinwand an die Zielposition (bzw. beim Ausgang dorthin), `scale` skaliert von 0,8 auf 1 (bzw. zurück) um die Ebenenmitte. `enter.delay_ms` zählt ab `started` (t = 0); der Ausgang beginnt für alle Ebenen im **Ausblendfenster**, das `exit_window = max(delay_ms + duration_ms)` über alle Ebenen vor dem Ende der sichtbaren Dauer beginnt (`t_exit = visible_ms - exit_window`); `exit.delay_ms` verschiebt die einzelne Ebene darin. `delay_ms + duration_ms <= 5000`.
+
+**Ebenentypen**:
+- `video`: `media_id` (kind `video`), `audio` (Video-Ton an/aus; höchstens eine Video-Ebene mit `audio:true`), `loop` (Wiederholung bis zum Ende der sichtbaren Dauer).
+- `image`: `media_id` (kind `image`). Beliebig viele Bild-Ebenen.
+- `text`: `text` (Platzhalter, 7.2; höchstens 200 Zeichen), `role` (`"main"` oder `null`; höchstens eine `main`-Ebene, nur mit `states` ∋ `normal`; sie ist Träger von Text-Override, KI und Sprechvorlage, s. u.), `font` (feste Liste selbst gehosteter Schriften), `weight`, `size_pct` (Schriftgröße in % der **Leinwandhöhe**, 1..50), `color` (`#rrggbb` oder `#rrggbbaa`), `stroke` (`{color,width_pct}` oder `null`), `shadow` (`{color,blur_pct,dx_pct,dy_pct}` oder `null`), `align` (`left|center|right`), `valign` (`top|middle|bottom`), `max_lines` (1..6, Rest mit Auslassungszeichen), `bg` (optionale Hinterlegung `{color,radius_pct,pad_pct}` oder `null`).
+- `avatar`: Profilbild des Actors (`shape`: `square|circle|rounded`); fehlt es oder ist `blocked`/neutral, entfällt die Ebene.
+- `speaking`: Sprechanzeige (`style`: `bars|pulse|ring`, `color`); sichtbar und animiert **nur** während der TTS-Wiedergabe (`t_tts .. t_tts + tts_ms`), sonst unsichtbar.
+
+**Alert-weite Felder**:
+- `volume` 0..1 gilt für Sound, Video-Ton und TTS. `sound_media_id` (Sound, optional).
+- `ai.enabled`: Claude erzeugt den Text der `main`-Ebene (ersetzt ihn; Platzhalter im Prompt erlaubt; Ausgabe ersetzt die Anzeige und ist die Sprechvorlage). Bei Fehler gilt der Ebenentext. Ohne `main`-Ebene entfallen KI und TTS (der Editor warnt).
+- `tts.provider`: im Wedge nur `google`. `tts.read_user_text` und die Behandlung von Zuschauertext: 7.3. Die Einstellung kann je Regel überschrieben werden (`rule.tts_user_text`: NULL = Alert-Wert, `0`/`1` überschreibt).
+- `duration.mode="media"`: sichtbare Dauer = `clamp(längste Video-Ebene media.duration_ms ?? min_ms, min_ms, max_ms)`. `mode="fixed"`: exakt `min_ms` (`max_ms = min_ms`).
+- Text-Priorität im Tick: `rule.text_override` (falls gesetzt) ersetzt den Text der `main`-Ebene; danach KI (ersetzt ihn, wenn `ai.enabled` und nicht blockiert).
+
+**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 invalid_composition` mit Pfad): `v === 2`; höchstens 24 Ebenen, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt.
+
+### 7.2 Platzhalter
+
+
+Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalter ergeben leeren Text; der Editor bietet je Event-Typ nur gültige Chips an (aus `catalog.ts`). Ergebnisse werden getrimmt, doppelte Leerzeichen zusammengefasst.
+
+| Typ | Platzhalter |
+|---|---|
+| alle | `{name}` (Anzeigename des Actors; leer bei blocked/anonym/ohne Actor), `{event}` (deutsche Phrase, siehe unten), `{channel}` (Kanal-Anzeigename) |
+| `channel.raid` | `{viewers}`, `{category}` (Kategorie des Raiders, aus Get Channel; leer, wenn unbekannt) |
+| `channel.subscribe` | `{tier}` ("Stufe 1/2/3") |
+| `channel.subscription.gift` | `{amount}` (`total`), `{tier}`, `{total_gifted}` (`cumulative_total`) |
+| `channel.subscription.message` | `{tier}`, `{months}` (`cumulative_months`), `{streak}`, `{message}` |
+| `channel.cheer` | `{amount}` (`bits`), `{message}` |
+| `channel.bits.use` | `{amount}`, `{message}`, `{type}` (cheer/power_up/custom_power_up, deutsch) |
+| `channel.channel_points_custom_reward_redemption.add` | `{reward}`, `{cost}`, `{message}` (`user_input`) |
+| `channel.shoutout.create` / `.receive` | `{viewers}` (`viewer_count`) |
+| `channel.hype_train.*` | `{level}`, `{total}`, `{goal}`, `{progress}` (`goal`/`progress` leer bei `end`) |
+| `channel.chat.message` | `{command}`, `{args}`, `{message}` |
+| `alertwerk.follow_wave` | `{count}` (ignorierte Follows der Welle) |
+
+**Zuschauertext** sind `{message}` und `{args}` (und ihre Quellfelder); sie gelten auch dann als Zuschauertext, wenn `read_user_text=false`: dann entfallen sie aus dem **gesprochenen** Text, werden aber in der Anzeige weiterhin als reiner Text gezeigt (7.3). `{name}` und `{category}` sind Fremdtext und unterliegen derselben Richtlinie, sobald sie gesprochen werden.
+
+`{event}`-Phrasen (deutsch, mit Singular/Plural im Code):
+- raid: "raidet mit {viewers} Zuschauern" (1: "Zuschauer")
+- follow: "folgt jetzt"
+- subscribe: "hat abonniert (Stufe n)"
+- gift: "verschenkt {amount} Subs" (1: "einen Sub")
+- resub: "ist seit {months} Monaten dabei" (1: "seit einem Monat")
+- cheer: "schenkt {amount} Bits"
+- bits.use: "nutzt {amount} Bits" (Art power_up/custom_power_up: "nutzt Bits für ein Power-up")
+- redemption: "löst {reward} ein"
+- shoutout.create: "bekommt einen Shoutout"; shoutout.receive: "gibt dir einen Shoutout"
+- hype_train.begin: "Hype Train gestartet"; progress: "Hype Train Level {level}"; end: "Hype Train beendet bei Level {level}"
+- chat: "schreibt {command}"; test: "testet Alertwerk"; follow_wave: "{count} neue Follower"
+
+### 7.3 Neutraler Render und Sprechtext-Richtlinie
+
+**Neutraler Render (blockiert).** Bei `blocked=true` (Abschnitt 5.1; Entscheidung D5) **und bei anonymen Cheers** (`is_anonymous=true`, lokaler Alert) wird die Komposition im Zustand `neutral` aufgelöst: nur Ebenen mit `"neutral"` in `states` erscheinen (Avatar- und Namens-Ebenen sind typischerweise `["normal"]`), Platzhalter ohne `{name}`, keine KI, kein TTS (auch kein `read_user_text`), kein Override. Der Server entfernt nicht sichtbare Ebenen **vor** dem Senden aus der Szene: Avatar-URL, Name und Zuschauertext erreichen das Overlay im neutralen Zustand gar nicht. Sound und Medien-Ebenen laufen normal. `render.neutral=true`, `last_greet.kind="neutral"`. Die Blocklist-Prüfung betrifft zusätzlich die Claude-Ausgabe: Trifft sie `block_terms`, wird der Ebenentext genommen.
+
+**Zuschauertext.** Als Zuschauertext zählen `{message}` und `{args}` (sowie jedes Feld, aus dem sie stammen: Cheer-/Resub-/Bits-Nachricht, Redemption-Eingabe, Chat-Text), unabhängig davon, ob sie in einer Vorlage, im Override oder im KI-Text auftauchen. Anzeige: Zuschauertext wird im Overlay **ausschließlich als Text** gesetzt (`textContent`, nie `innerHTML`, nie Markup, nie als Attribut), Länge je Text-Ebene durch `max_lines` begrenzt.
+
+**Eine Richtlinie auf den fertigen Sprechtext** (`speakPolicy(finalString)` in `src/voice.ts`; gilt für **jeden** gesprochenen Text, Vorlage, Override, KI und Zuschauertext gleichermaßen):
+1. **Zusammenbau**: Sprechvorlage = gerenderter Text der `main`-Ebene (nach Override/KI). `{message}`/`{args}` werden **nur** eingesetzt, wenn `read_user_text` wirksam ist (Alert-Wert, durch `rule.tts_user_text` überschreibbar); sonst werden sie **aus dem Sprechtext entfernt** (die Anzeige im HTML zeigt sie weiterhin als Text). Bei `read_user_text=true` wird ein vorhandener Zuschauertext zusätzlich angehängt, falls die Vorlage ihn nicht enthält; der Zuschauertext-Anteil wird vorab auf 200 Zeichen gekürzt.
+2. **Prüfung des fertigen Strings** (nicht nur des Zuschauertext-Anteils): Normalisierung (`NFKC`, Zero-Width- und Steuerzeichen entfernt, Leerraum zusammengefasst); Treffer auf `block_terms` (normalisiert) -> abgelehnt; jede URL oder domain-ähnliche Zeichenfolge (`https?://`, `www.`, `<label>.<tld>`) -> abgelehnt; Byte-Grenze `tts_max_bytes` = 400 (UTF-8) -> an Wortgrenze gekürzt; Zeichen `<`, `>`, `&` und Steuerzeichen werden entfernt.
+3. **Bei Ablehnung**: der Zuschauertext-Anteil wird entfernt und der Rest erneut geprüft; scheitert auch das, wird **kein** TTS erzeugt (`render.fx` `tts:"policy"`, Alert läuft ohne Stimme). Es gibt keinen "teilweise gesprochenen" Pfad.
+4. **Reine Textsynthese**: Google erhält `input.text`, **nie** SSML; Zuschauertext kann kein Markup einschleusen.
+5. Der TTS-Cache-Key bleibt `sha256(provider, voice, finalString)`; die Richtlinie läuft **vor** dem Cache.
+
+### 7.4 Audio-Reihenfolge und Deadline
+
+- Sound (`sound_media_id`) und Video-Ton (Video-Ebene mit `audio:true`) starten mit dem Alert (t = 0).
+- TTS startet nach dem Sound: `t_tts = min(sound_ms, 4000)`; ohne Sound `t_tts = 0`. Die Sprechanzeige-Ebene ist von `t_tts` bis `t_tts + tts_ms` aktiv.
+- Die sichtbare Dauer `visible_ms` ist `max(visual_ms, t_tts + tts_ms + 2000)`, wenn TTS vorhanden ist; sonst `visual_ms`. Der Ausgang (7.1) endet genau bei `visible_ms`.
+- `tts_ms` aus der R2-Objektgröße (MP3, 24 kHz, 32 kbps): `bytes * 8 / 32000 * 1000`.
+- Deadline je Alert: `deadline_ms = min(60000, max(visual_ms, media_ms) + tts_ms + 2000)`. Das Overlay zählt `deadline_ms` ab `started` und bricht Medien danach selbst ab; der Server hält den Halter bis `deadline_ms + 3 s` (5.2).
+- Zustandsübergänge: Tabelle in 5.2 (`queued -> playing/prep -> playing/sent -> done | failed | expired`).
+
+### 7.5 Alert-Box `/o/<token>`
+
+- Eine **einzige Leinwand**: `/o/<token>` rendert genau eine Box mit dem festen Seitenverhältnis aus `config.alert_box`. Transparenter Hintergrund, kein Vollbild, keine Deko, kein Fensterrahmen (ein Rahmen ist eine Bild-Ebene). Der Streamer legt die Browserquelle als **eine Szene** in OBS (oder SA/SE) an und positioniert und skaliert sie dort.
+- **Seitenverhältnis (Einstellung "Alert-Box")**: Voreinstellungen 16:9 (1920×1080, Standard), 4:1 (1600×400), 3:1 (1500×500), 1:1 (1080×1080), 9:16 (1080×1920) oder benutzerdefiniert W×H (je 200..4096). Die Einstellungsseite zeigt zu jeder Wahl die **passende OBS-Quellgröße** (die W×H-Werte, kopierbar). Das ersetzt das frühere adaptive breit/hoch-Layout vollständig.
+- Die Seite baut eine Leinwand `W×H px` und skaliert sie per `transform: scale(min(Fensterbreite/W, Fensterhöhe/H))` zentriert; ist die OBS-Quelle auf W×H gesetzt, ist der Faktor 1, bei anderer Größe bleibt das Seitenverhältnis erhalten. Ebenen sind absolut positioniert in %, Schriftgröße `size_pct` bezieht sich auf die Leinwandhöhe (keine Mindestschrift). Überstehende Ebenen werden an der Leinwand abgeschnitten (`overflow:hidden`).
+- **Renderer** `overlay/render.ts` (reine DOM-Funktion `renderScene(canvasEl, scene, clock)`): wird von der Alert-Box **und** der Vorschau im Editor benutzt, damit Vorschau und Stream identisch sind. Video/Bild mit `object-fit`; Text ausschließlich über `textContent`; Avatar als `<img referrerpolicy="no-referrer">` nur von der erlaubten Twitch-CDN-Domain (serverseitig geprüft); Animationen per Web Animations API mit `delay_ms` ab `started`. Fehlende Medien lassen die Ebene aus, brechen den Alert nie ab.
+- Schriften: Overlay-Fonts werden getrennt von Studio-Fonts definiert (`overlay/theme.ts`), selbst gehostet; die Schriftliste des Editors ist genau diese.
+- **Vorladen** (begrenzt): beim `hello` sendet der Server `{t:"prefetch", urls:[...]}` nur mit den Medien der Alerts, die von **aktivierten Regeln** referenziert werden, höchstens 10 Dateien und 40 MB zusammen (kleinste zuerst); die übrige Bibliothek wird nie vorab geladen. Das Overlay lädt in den HTTP-Cache (`fetch(..., {cache:"force-cache"})`; `Cache-Control: private, max-age=604800`). TTS-Clips werden nicht vorab geladen.
+- WebM ist das einzige Format mit Alpha-Kanal; die Medienbibliothek zeigt bei MP4 den Hinweis "Kein Alpha".
+- Reconnect: Backoff 1000 ms bis 15000 ms (verdoppeln); der Server stellt einen offenen `queued`-Alert beim `hello` zu (5.2).
+- Autoplay: OBS-CEF spielt Medien ohne Geste; E2E-Chromium mit `--autoplay-policy=no-user-gesture-required`. `speechSynthesis` wird nicht benutzt.
+
+### 7.6 WebSocket-Protokoll (`src/shared/types.ts`)
+
+Upgrade `GET /ws` mit `Sec-WebSocket-Protocol: alertwerk.v1, tok.<TOKEN>`; der Server wählt `alertwerk.v1` und vergleicht das Token zeitkonstant gegen **drei getrennte Zugangsdaten**: `OVERLAY_TOKEN` -> Rolle `overlay`, `GOAL_TOKEN` -> `goal`, `STAGE_TOKEN` -> `stage`. Die Rolle folgt aus dem Token; der Query-Parameter `r=overlay|goal|stage` muss dazu passen (sonst 404), bei `goal` zusätzlich `c=<counter>`. Eine Rolle kann nie die Nachrichten einer anderen senden: das DO verwirft und schließt Sockets, die Nachrichten ihrer Rolle fremder Typen senden (insbesondere `topfi_msg` nur von `stage`). Hibernation: `ctx.acceptWebSocket(ws, [role])`, `serializeAttachment({role, helloAt, ownerGen})`, Ping/Pong über `setWebSocketAutoResponse`.
+
+Overlay -> Server: `{t:"hello", v:1, w, h}`, `{t:"started", id, delivery_id}`, `{t:"done", id, delivery_id, reason:"ok"|"error"|"timeout"|"stopped"}`, `{t:"fx_result", id, ok, error?}`.
+Server -> Overlay: `{t:"alert", id, delivery_id, deadline_ms, scene}` mit
+```
+scene = { canvas:{w,h}, state:"normal"|"neutral", visual_ms, volume,
+          sound:{url}|null, tts:{url, start_ms, ms}|null,
+          layers:[ { id, type, x, y, w, h, z, fit, opacity, enter, exit,
+                     media:{url,kind}|null,            // video/image
+                     text?:string, style?:{font,weight,size_pct,color,stroke,shadow,align,valign,max_lines,bg},
+                     avatar_url?:string, shape?:string, audio?:bool, loop?:bool,  // avatar/video
+                     speaking?:{style,color} } ] }      // nur sichtbare Ebenen des Zustands, Platzhalter aufgelöst
+```
+`{t:"stop", delivery_id}` (Abbruch: Medien anhalten, `done reason:"stopped"`), `{t:"mirror", ...}` (Nicht-Besitzer, gleiche Szene nur zur Anzeige), `{t:"obs", id, scene, return_scene, after_ms}`, `{t:"prefetch", urls}`.
+Server -> Goal: `{t:"counter", name, value, goal, label}` (beim `hello` sofort der Ist-Stand).
+Stage -> Server: `{t:"hello", v:1, w, h}` und das Relais `{t:"topfi_msg", type:"ready"|"offline"|"accepted"|"speaking"|"done"|"discarded", job_id?, event_id?, duration_ms?, latest_end_at?, reason?, sent_to_widget?}`, nur nach erfolgreicher Prüfung (7.7). Server -> Stage: `{t:"stage_expect", event_id, job_id|null}` (aktiver Auftrag; `job_id` wird nach der validierten HTTP-Antwort nachgereicht; **bei jedem `hello` und Reconnect erneut gesendet**) und `{t:"stage_clear"}`. Der Stage-Socket mit dem größten `helloAt` ist der Stage-Besitzer.
+
+Ack-Regeln: `started`/`done` zählen nur, wenn **Besitzer-Generation und `delivery_id`** zur persistierten Zustellung passen (5.2); die Zustellung wird **vor** dem Senden persistiert.
+
+### 7.7 Stage-Seite `/stage/<token>` (nur Topfi-Widget)
+
+- Zweck: transparente Vollbild-Bühne **1920x1080** als zweite OBS-Browserquelle (Größe 1920x1080 einstellen, Quelle deckt die Szene). Sie enthält **nur** das iframe auf Topfis Widget, keine Alert-Box-Inhalte; Alert-Komposition und Stage sind getrennte Quellen. Das iframe bleibt dauerhaft gerendert (nie `display:none`), füllt die Seite, hat transparenten Hintergrund und `allow="autoplay"`.
+- **Eigene Zugangsdaten**: `STAGE_TOKEN` (unabhängig von `OVERLAY_TOKEN` und `GOAL_TOKEN`, separat rotierbar). Ein Overlay- oder Goal-Token öffnet weder die Stage-Seite noch den Stage-Socket.
+- Der Worker erzeugt das HTML pro Aufruf dynamisch (Token im Pfad geprüft, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`): `<iframe src="<TOPFI_BASE_URL>/widget#key=<TOPFI_WIDGET_KEY>&topfiX=<x>&topfiFuss=<foot>&topfiGroesse=<size>&untertitel=<1|0>">`, alle Werte kodiert und für das HTML-Attribut escaped. Der Widget-Schlüssel steht **nur** im Fragment dieses serverseitig eingefügten Attributs (kommt aus dem Secret `TOPFI_WIDGET_KEY`, nie aus statischen Assets, nie in Logs). Der Ursprung ist `TOPFI_BASE_URL` (Deploy-Variable, 6.2), nicht aus `kv` oder Nutzereingaben. Die Werte `x`, `foot`, `size`, `subtitles` stammen aus `kv.topfi.embed` (Vorgaben 1245, 818, 510, an; Bereiche laut Vertrag: `topfiX` und `topfiFuss` -4000..6000, `topfiGroesse` 20..6000). CSP der Seite: `default-src 'none'; script-src 'self'; connect-src 'self'; frame-src <TOPFI_BASE_URL>`.
+- Fehlt `TOPFI_WIDGET_KEY` oder ist `TOPFI_BASE_URL` ungültig, liefert die Seite eine leere transparente Seite (kein iframe) und `/api/status` meldet "Topfi nicht eingerichtet".
+- Topfis Widget sendet an das Elternfenster `postMessage`-Objekte `{source:"topfi", version:1, type, job_id?, event_id?, duration_ms?, latest_end_at?, reason?, sent_to_widget?}` mit `type` aus `ready`, `offline`, `accepted`, `speaking`, `done`, `discarded`. Das Widget akzeptiert selbst keine Nachrichten.
+- **Strenge Prüfung** (Pflicht f) im `message`-Handler der Stage-Seite, in dieser Reihenfolge, sonst verwerfen: (1) `event.origin === "<TOPFI_BASE_URL>"` exakt (vom Server in die Seite geschrieben, kein Wildcard, kein `startsWith`); (2) `event.source === iframe.contentWindow`; (3) `data.source === "topfi"`, `data.version === 1`, `type` aus der Aufzählung, Felder vom erwarteten Typ, **`sent_to_widget` bei `discarded` ein Boolean**; (4) bei `accepted`/`speaking`/`done`/`discarded`: `event_id` entspricht dem per `stage_expect` gemeldeten aktiven Auftrag, und `job_id` stimmt, sobald `stage_expect` ihn trägt. `ready` und `offline` (ohne Auftragsbezug) gehen nach (1) bis (3) durch.
+- **Frühe Nachrichten**: Topfis Widget kann `accepted`/`speaking` melden, bevor die HTTP-Antwort mit der `job_id` bei Alertwerk angekommen ist. Das DO lässt Auftragsnachrichten **nie** allein aufgrund der `event_id` wirken: es **puffert** sie (höchstens 20, höchstens 30 s, je `event_id`) und wertet sie erst aus, wenn ein **validierter HTTP-Job** (6.2) `job_id` und `event_id` festgelegt hat und beide zur Nachricht passen; sonst werden sie verworfen. `accepted`/`speaking`/`done` für diese `event_id` gelten dann zugleich als Beweis der Annahme (5.2).
+- Die Stage-Seite leitet validierte Nachrichten als `topfi_msg` an das DO. Das DO prüft **erneut** Rolle (nur `stage`-Sockets, nur der Stage-Besitzer), `event_id` und `job_id` gegen den Halter (Zeile mit `deadline_at`) und wendet die Freigaberegel aus 6.2 an: `done` und `discarded` mit `sent_to_widget=false` geben frei, `discarded` mit `true` nicht (erst `latest_end_at`), `speaking` verlängert nichts (Ende bleibt `latest_end_at`).
+- Reconnect wie das Overlay (Backoff 1000..15000 ms); `stage_expect` wird nach jedem `hello` erneut gesendet. Während kein Stage-Socket verbunden ist, meldet Topfi `GET /status` typischerweise `ready=false/no_widget`; dann spielen Alerts lokal.
+- OBS-Ton in einem fremden iframe ohne Nutzergeste ist ungeprüft (Abschnitt 14).
+
+---
+
+## 8 Einstellungsseite
+
+### 8.1 Informationsarchitektur und Layout
+
+- Seite `/settings`, Preact + Vite, kein UI-Framework, Design nach Chatwerk `DESIGN.md`: Tokens `--ui-bg #17181B`, `--ui-surface #1F2125`, `--ui-surface-2 #292C31`, `--ui-line #3B3F46` (nie für Text), `--ui-fg #ECE9E2`, `--ui-muted #A6A39B`, `--ui-accent #E9A23B`, `--ui-accent-ink #17181B`, `--ui-ok #6FCF97`, `--ui-danger #F28B7D`. Schibsted Grotesk (UI), Commit Mono (Zahlen, Werte, Code), selbst gehostete WOFF2. Typskala 12/13/14/16/20/28 px, Abstände 4/8/12/16/24/32/48, Radius 4 (Controls), 8 (Dialoge/Toasts), 999 (Chips); Controls 32 px, Primärbutton 44 px; Bewegung nur Opacity (120/150/200 ms), `prefers-reduced-motion` schaltet sie ab; `color-scheme: dark`; Fokus 2 px Akzent mit 2 px Versatz.
+- Drei Spalten: Navigation links 200 px, Formular mittig, rechts eine feste (sticky) Spalte mit Vorschau, Status und Test-Knopf. Unter 1280 px wird die Navigation zu einer festen Leiste oben (horizontal scrollbar), die rechte Spalte wird unterhalb des Formulars als einklappbares Fach mit festem Platz. Im Bereich Alerts nimmt der Kompositions-Editor Formular- und rechte Spalte ein.
+- Navigation: **Regeln**, **Alerts** (mit Karte "Alert-Box" und Kompositions-Editor), **Listen**, **Medien**, **Stimme**, **Topfi**, **Verbindung/Status**.
+- Explizites Speichern: feste Speicherleiste unten ("Speichern", "Verwerfen", Zustand "Ungespeicherte Änderungen"). Toasts in einer festen Region oben rechts (`role="status"`, 150 ms Opacity), Fehler als `role="alert"`.
+- UI-Regel (global): nichts springt. Platz reservieren, Meldungen als Toast oder an fester Stelle, Overlay statt Einschub, Listen dürfen wachsen, Aktionen und Pagination stehen über oder in festem Kopf/Fuß der Liste. Nutzerausgelöste Änderungen an derselben Stelle sind erlaubt.
+- Login über Twitch-OAuth; nur `BROADCASTER_ID` bekommt eine Session (Abschnitt 9/10).
+
+### 8.2 Abschnitte
+
+**Regeln**
+- Oben Tabs je Event-Typ (alle Typen aus 1.2, jeder Tab zeigt Anzahl aktiver Regeln). Je Tab eine Liste mit Ziehgriff (`<button aria-label="Verschieben">`, zusätzlich "nach oben/unten"-Buttons für Tastatur, Neuordnung per `POST /api/rules/reorder`), Ein/Aus-Schalter, Name, **generiertem deutschem Satz** und Zeilenkennzeichen (Priorität hoch, Cooldown, Topfi). Die "Sonst"-Regel steht fix am Ende, ohne Ziehgriff, ohne Löschen.
+- Generierter Satz (aus Bedingungen und Aktionen, `catalog.ts`-Labels): z. B. "Wenn ein Sub von Alice, Bob oder Carol kommt: Alert 'VIP-Sub'." oder "Wenn Stufe 3, dann 70 % Alert 'Standard', 20 % Alert 'Party', 10 % Alert 'Jackpot' + Chat-Antwort."
+- Neue Regel: Button "Regel hinzufügen" im festen Kopf der Liste; "Aus Vorlage" (Bot-Schutz, Stammraider, Erster Sub).
+- **Follow-Welle** (Karte im Tab "Follow", nicht verschiebbar): Schwelle (Standard 10) und Fenster (Standard 60 s) einstellen; der Zusammenfassungs-Alert ist die Aktion der "Sonst"-Regel des Typs "Follow-Welle" (`alertwerk.follow_wave`, Standard-Alert "Follow-Welle" mit `{count} neue Follower`) und dort frei wählbar.
+- **Regel-Editor** (Dialog bzw. rechtes Fach, Overlay, schiebt nichts): Name, aktiv, Bedingungszeilen, Text-Override, Sprechen von Zuschauertext (Alert-Wert/an/aus), Cooldown (Sekunden, Scope Regel/Nutzer), Priorität (normal/hoch), "Immer ausführen" (Aktionsliste), "Varianten" (Liste von Gewichtsblöcken), "Testen".
+  - **Bedingungszeile** = drei Dropdowns/Felder: Feld (Gruppen "Häufig", "Alle Felder", "Kontext", mit deutschen Labels), Operator (nur gültige für den Feldtyp), Wert (typgerechtes Eingabefeld: Zahl, Enum-Mehrfachauswahl, Text, Nutzerliste, Zeitfenster). "+ Bedingung" fügt eine UND-Zeile hinzu, höchstens 12.
+  - **Beispiel "Sub von A, B oder C -> Alert X"** (Event-Tab "Neuer Sub"): Zeile "Abonnent (Nutzer) | ist einer von | [Alice] [Bob] [Carol]" (Eingabe per Login, Auflösung über Get Users, gespeichert werden IDs; oder "ist in Liste | VIPs"). Aktion unter "Immer ausführen": `Alert abspielen -> X`. Generierter Satz: "Wenn Abonnent einer von Alice, Bob, Carol ist: Alert X." Die Regel steht in der Liste vor "Sonst".
+  - **Beispiel 70/20/10** (Tab "Verschenkte Subs", Bedingung "Gift-Anzahl mindestens 5"): "Varianten": Block 1 Gewicht 70, Aktion Alert "Standard"; Block 2 Gewicht 20, Alert "Party"; Block 3 Gewicht 10, Alert "Jackpot" und Chat-Antwort. Der Editor zeigt die Summe live ("70 + 20 + 10 = 100", grün bei 100, rot sonst); "Speichern" der Regel ist bei Summe ungleich 100 gesperrt, der Zustand steht in fester Zeile unter den Varianten (`aria-live="polite"`). Knopf "Gewichte angleichen" verteilt Rest auf den letzten Block.
+  - **"Testen"** (Vorschau und Pipeline getrennt, 5.6): "Regel prüfen" ruft `POST /api/rules/:id/preview` (rein, keine Zeile, zeigt je Bedingung wahr/falsch, den erzeugten Plan und den gerenderten Text); "Test senden" ruft `POST /api/test` mit `force_rule_id` dieser Regel und Werten, die die Bedingungen erfüllen (Editor füllt `fields` aus den Bedingungen), durch die echte Pipeline (Cooldown und Historie übersprungen, zufällige Test-Nutzer-ID); optional "Variante erzwingen" (Dropdown) und "Aktionen wirklich ausführen" (Standard aus). Ergebnis als Toast und im Event-Log. Bei ungültigem Gewicht deaktiviert.
+
+**Alerts**: oben die Karte **"Alert-Box"** (gilt für alle Alerts): Seitenverhältnis (Voreinstellungen 16:9, 4:1, 3:1, 1:1, 9:16 oder benutzerdefiniert W×H, je 200..4096) und die daraus folgende **OBS-Quellgröße** (W×H, kopierbar, "Browserquelle in OBS auf genau diese Größe stellen"). Eine Änderung des Seitenverhältnisses lässt alle Ebenen in % stehen (sie werden mit verzerrt); die Vorschauen aktualisieren sich sofort, ein Hinweis fordert zur Kontrolle auf. Darunter die Alert-Liste links (Name, Vorschau-Kachel, gerendert mit `renderScene`) und rechts der **Kompositions-Editor**; im Bereich Alerts nimmt der Editor die mittlere und die rechte Spalte ein (die globale Vorschau-Spalte entfällt dort, der Test-Knopf bleibt im festen Kopf).
+
+*Kompositions-Editor* (bearbeitet `alert.doc` v2, 7.1; alles im Speicher bis "Speichern"; Rückgängig/Wiederholen mit `Strg+Z`/`Strg+Umschalt+Z`, 50 Schritte):
+- **Leinwand-Vorschau** (fester Rahmen mit dem Seitenverhältnis der Alert-Box, Schachbrett-Hintergrund für Transparenz, Zoom 25–100 %, Rahmengröße ändert sich beim Bearbeiten nie): Ebenen per Ziehen **verschieben**, über acht Griffe **skalieren** (`Umschalt` hält das Seitenverhältnis); **Einrasten** an Leinwandmitte (horizontal/vertikal), Leinwandkanten und an Kanten bzw. Mitten anderer Ebenen (Schwelle ca. 1 % der Leinwand, `Alt` hält das Einrasten aus); Hilfslinien erscheinen als Overlay (verschieben nichts). Pfeiltasten verschieben die gewählte Ebene um 0,5 %, mit `Umschalt` um 5 %. Gesperrte Ebenen lassen sich nicht ziehen.
+- **Ebenenliste** (z-Reihenfolge, oberste zuerst): Neuordnen per Ziehgriff und "nach oben/unten"-Buttons (ändert `z`), Sichtbarkeit ein/aus (nur im Editor) und Sperren (nur im Editor); Hinzufügen (Video, Bild, Text, Avatar, Sprechanzeige), Duplizieren, Löschen, Umbenennen. Auswahl in Liste und Leinwand sind gekoppelt.
+- **Eigenschaften** (fester Bereich mit eigenem Scroll): exakte Zahlenwerte für `x`, `y`, `w`, `h` (%, 0,1er-Schritte), `z`, `opacity`, `fit`; Medienwahl aus der Bibliothek; Zustandssichtbarkeit ("Normal", "Neutral"); Animation Ein/Aus (Art, Richtung, Verzögerung, Dauer); typabhängig: Text (Platzhalter-Chips nur gültige für den Vorschau-Typ, Rolle "Haupttext", Schrift, Größe, Farbe, Kontur, Schatten, Ausrichtung, max. Zeilen, Hinterlegung), Video (Ton, Wiederholen), Avatar (Form), Sprechanzeige (Stil, Farbe).
+- **Timeline (kompakt)**: je Ebene eine Zeile mit Balken für Eingang (`delay_ms`..`+duration_ms`) und Ausgang im Ausblendfenster; Balken und Kanten ziehen ändert Verzögerung und Dauer (Raster 50 ms); Marker für `visible_ms`, `t_tts`; Abspielkopf per Ziehen.
+- **Vorschau abspielen**: Knopf "Abspielen" (Schleife optional) rendert mit `renderScene` und Beispielwerten des gewählten "Vorschau für Typ" (Event-Typ-Dropdown), Umschalter Zustand "Normal"/"Neutral", Video/Sound stumm (Klick schaltet Ton).
+- Daneben die Alert-weiten Felder: Lautstärke, Sound, Dauer (Medienlänge/fest, Min/Max), KI (Schalter + Prompt), TTS (Schalter, Stimme, "Zuschauertext vorlesen", Hinweis auf die Richtlinie 7.3). Validierungsfehler (`invalid_composition` mit Pfad) stehen in einer festen Zeile und markieren die betroffene Ebene. Löschen eines Alerts mit Referenzprüfung (409 -> Dialog mit "benutzt von").
+- Alle Zeigeraktionen haben Tastaturalternativen (Liste, Pfeiltasten, Zahlenfelder); der Editor springt nie: Leinwand, Liste, Eigenschaften und Timeline haben feste Bereiche mit eigenem Scroll.
+
+**Listen**: Liste der Listen (System-Liste `blocklist` oben, markiert, nicht löschbar), Mitglieder rechts mit Suche und Seitennummer **über** der Tabelle. Hinzufügen per Login (mehrere, Komma/Zeilenumbruch): `POST /api/lists/:id/members {logins[]}` -> Get Users (je 100 pro Aufruf) -> IDs gespeichert; unbekannte Logins werden als Fehlerzeilen im Dialog gelistet. Aus dem Event-Log: Button "Zur Liste..." je Zeile (`POST /api/lists/:id/members {user_ids[]}`). Sperrbegriffe (`block_terms`) als Chip-Eingabe in "Listen > Sperrliste".
+
+**Medien**: Raster mit Upload-Zone (Drag&Drop + Dateiauswahl), Name editierbar, Art-Badge, Größe, Dauer, "Benutzt von". Upload: Fortschrittsbalken im Karten-Platzhalter; bei Videos zeigt die Karte "Kein Alpha" für MP4. Limits sichtbar (50 MB; erlaubte Typen).
+
+**Stimme**: Standardstimme (feste Liste), Anbieter (nur Google), Test-Satz mit "Vorhören" (erzeugt einen TTS-Clip über `POST /api/voices/preview`), Hinweis zur Freimenge.
+
+**Topfi**: Anzeige des Topfi-Ursprungs (nur Host, **schreibgeschützt**: er steht per `TOPFI_BASE_URL` fest im Deploy und ist hier nicht änderbar), Schalter "Delegation aktiv", Widget-Platzierung (`topfiX`, `topfiFuss`, `topfiGroesse`, `untertitel`, mit Vorschau der 1920x1080-Bühne), Anzeige der letzten `GET /status`-Antwort (bereit, Grund `busy|no_widget|budget_exhausted`, Widget verbunden/sichtbar, Budget ja/nein), Knopf "Verbindung prüfen" (`POST /api/topfi/check`, ruft live `GET /status`) und "Test an Topfi" (sendet einen synthetischen `channel.subscription.message`-Umschlag über denselben Reservierungs- und Wiederholungspfad wie ein echtes Ereignis; vorher Bestätigung "Topfi spricht wirklich im Stream"). Anzeige der Stage-URL (kopierbar, Token maskiert) mit Hinweis "zweite Browserquelle 1920x1080, nur für Topfi". Die Schlüssel werden nicht in der UI gepflegt, nur als `wrangler secret` (Anzeige "TOPFI_API_KEY gesetzt: ja/nein", "TOPFI_WIDGET_KEY gesetzt: ja/nein", "STAGE_TOKEN gesetzt: ja/nein"). Im Regel-Editor ist die Aktion "Topfi" nur bei Sub, Resub, Gift und Cheer wählbar.
+
+**Verbindung/Status**: Twitch-Verbindung (Konto, Scopes, fehlende Scopes -> Knopf "Neu autorisieren"), EventSub-Abos je Typ mit Status (aus `/api/status`), Knöpfe "Abos abgleichen" (`POST /api/subscriptions/reconcile`, legt fehlende an, entfernt überzählige, idempotent; per Session, ohne Admin-Token) und "Alle Abos entfernen", Schalter "Chat-Befehle aktiv" (zeigt, ob das Chat-Abo besteht; es wird automatisch mit der ersten aktivierten Chat-Regel angelegt), WebSocket-Zahl und Besitzer (Overlay/Stage), letzter KI-Ursprung (Claude/Vorlage/neutral), die **drei getrennten URLs** Alert-Box (`/o/<token>`), Goal (`/goal/<token>`) und Stage (`/stage/<token>`, kopierbar, Token maskiert mit "Anzeigen"), die OBS-Quellgröße der Alert-Box (aus der Karte "Alert-Box"), OBS-Block (Host, Port, Passwort; baut die URL mit Fragment `#obs=...` **clientseitig**, speichert nichts), Discord-Webhook-Ziele (anlegen mit URL-Validierung 6.5, URL danach nicht mehr einsehbar), Zähler (Name, Ziel, Reset), Tageszähler für Chat und geschätzte Schreibzeilen (Warnung ab 60 %), Event-Log (letzte 500, Filter Typ/Status, Zeile mit Status, Regel, Variante, Blockiert-Marke, "Zur Liste..."). Kein Eintrag springt: Log hat fixe Höhe mit eigenem Scroll.
+
+### 8.3 Zustände je Bereich
+
+| Bereich | Laden | Leer | Fehler | Erfolg |
+|---|---|---|---|---|
+| Regel-Tab | Skelettzeilen (feste Höhe 56 px je Zeile) | nur "Sonst"-Regel sichtbar, Hinweis "Noch keine eigenen Regeln" im reservierten Textbereich | Zeile "Konnte nicht geladen werden" + "Erneut" an fester Stelle über der Liste | Toast "Gespeichert", Zeile bleibt an ihrem Platz |
+| Regel-Editor | Felder deaktiviert, Platzhalter | n/a | Inline-Fehler in fester Zeile je Feld (Platz reserviert), Toast bei Serverfehler | Toast, Dialog bleibt offen bis "Schließen" |
+| Alerts | Kachel-Skelette | Hinweis + "Alert anlegen" | Toast + "Erneut" | Toast |
+| Kompositions-Editor | Leinwand-Skelett im festen Rahmen, Eigenschaften deaktiviert | leere Leinwand mit Hinweis "Ebene hinzufügen" | Fehlerzeile `invalid_composition` mit Pfad, betroffene Ebene markiert | Toast "Gespeichert", Auswahl bleibt |
+| Listen | Zeilen-Skelette | "Keine Mitglieder" | Fehlzeilen im Hinzufügen-Dialog | Toast "N hinzugefügt" |
+| Medien | Kachel-Skelette | Upload-Zone mit Text | Karte zeigt Fehlerzustand (413/415 Text), Toast | Karte wird fest ersetzt (Platz bestand) |
+| Stimme | Felder deaktiviert | n/a | Toast bei Vorhören-Fehler | Vorhören spielt, Toast "Fertig" |
+| Topfi | Status "wird geprüft" (feste Zeile) | "Nicht konfiguriert" | Status "inaktiv" mit Grund | Status "aktiv", Typen |
+| Verbindung | Skelett | "Nicht verbunden", Knopf "Mit Twitch verbinden" | Zeilen mit Ursache | "Verbunden" |
+| Vorschau/Test | Knopf zeigt Spinner im Knopf (Breite fix) | n/a | Toast "Test fehlgeschlagen" | Toast "Test gesendet" |
+| Event-Log | Skelett | "Noch keine Events" | Fehlerzeile | Zeilen erscheinen oben (Liste wächst, Kopf bleibt) |
+
+### 8.4 Barrierefreiheit und Responsives Verhalten
+
+- Alle Bedienelemente per Tastatur; Drag-Alternative (nach oben/unten); `aria-live` für Gewichtssumme und Toasts; Beschriftungen an allen Eingaben; Kontraste nach Token-Tabelle (Text >= 7:1); Fokus sichtbar; Tabs mit `role="tablist"`; Dialoge mit Fokusfalle und `Esc`.
+- Breakpoint 1280 px (Navigation oben), 900 px (rechte Spalte unter das Formular), unter 720 px einspaltig; keine horizontale Seitenscrollung außer in Tabellen mit eigenem Scroll.
+- Medienvorschau: Videos stumm per Standard (Klick schaltet Ton).
+- Kompositions-Editor: jede Zeigeraktion hat eine Tastaturalternative (Ebenenliste mit Auswahl und "nach oben/unten", Pfeiltasten für Position, Zahlenfelder für exakte Werte, Timeline-Werte als Felder); Ebenen und Griffe tragen Beschriftungen; Auswahl und Fokus sind getrennt sichtbar.
+
+---
+
+## 9 API-Routen
+
+Auth-Arten: **SIG** (Twitch-HMAC), **TOK** (rollengebundenes Token: `OVERLAY_TOKEN`, `GOAL_TOKEN` oder `STAGE_TOKEN`, je Route das passende), **SES** (Session-Cookie `aw_session`, nur Broadcaster, an `session_epoch` gebunden; Schreibzugriffe zusätzlich mit passendem `Origin`), **ADM** (Header `Authorization: Bearer <ADMIN_TOKEN>`, zeitkonstant), **PUB** (öffentlich). Alle geschützten Pfade (`/o`, `/goal`, `/stage`, `/ws`, `/media`, `/api`, `/auth`, `/admin`, `/eventsub`) laufen **zwingend über den Worker** (`assets.run_worker_first`), damit gleichnamige statische Dateien die Prüfung nicht umgehen.
+
+| Methode, Pfad | Auth | Zweck |
+|---|---|---|
+| `POST /eventsub` | SIG | Twitch-Webhook: 64-KB-Cap; `Twitch-Eventsub-Message-Signature` HMAC mit `EVENTSUB_SECRET` über Message-Id + Timestamp + **rohe** Bytes, Timestamp +-10 min. Danach Abgleich der erwarteten Subscription (Typ, Version, Callback, **Bedingung je Typ**, 9.1). Challenge -> 200 Text-Echo; Revocation -> Log, `session_epoch` bei Token-Widerruf erhöhen, Abgleich anstoßen; Notification -> DO `ingest(type, version, messageId, firstDeliveryTs, event)` -> 204; DO-Fehler -> 5xx |
+| `GET /o/<token>` | TOK (`OVERLAY_TOKEN`, Pfad) | Alert-Box-Seite (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`); falsches Token -> 404 |
+| `GET /goal/<token>` | TOK (`GOAL_TOKEN`, Pfad) | Zielleisten-Overlay (`?counter=<name>`) |
+| `GET /stage/<token>` | TOK (`STAGE_TOKEN`, Pfad) | Stage-Seite (7.7): serverseitig erzeugtes HTML mit Topfi-iframe (Widget-Schlüssel nur im Fragment), `no-store`, `no-referrer`; falsches Token oder fehlende Topfi-Einrichtung -> 404 bzw. leere Seite |
+| `GET /ws` (Upgrade) | TOK (Subprotokoll `tok.<token>`; Rolle aus dem Token, `r=` muss passen) | Overlay-/Goal-/Stage-WebSocket; ohne gültiges Token 404 |
+| `GET /media/<key>` | TOK (`?t=<OVERLAY_TOKEN>`) oder SES; `STAGE_TOKEN`/`GOAL_TOKEN` berechtigen **nicht** | R2-Objekt streamen (Worker -> R2 direkt, nicht über das DO). `Range`: gültig -> `206` mit `Content-Range`, `Content-Length`, `Accept-Ranges: bytes`; nicht erfüllbar -> `416` mit `Content-Range: bytes */<größe>`. `Content-Type` aus `media.mime` bzw. aus den R2-Metadaten (`tts/`, `default/`). `Cache-Control: private, max-age=604800` |
+| `GET /auth/login` | PUB | Redirect zu Twitch (einmaliger `state`: Cookie + `kv.oauth_state`, 10 min, Scopes Abschnitt 10) |
+| `GET /auth/callback` | PUB (state) | `state` prüfen und **verbrauchen**, Code -> Token, User-ID gegen `BROADCASTER_ID` und gewährte Scopes prüfen, erst dann Token verschlüsselt speichern, Session setzen; fremdes Konto -> 403, altes Token bleibt |
+| `POST /auth/logout` | SES | Session-Cookie löschen |
+| `GET /auth/me` | SES | `{login, scopes, missing_scopes[]}` |
+| `GET /settings`, `/settings/*` | PUB (statisch; Daten nur über `/api/*`) | Einstellungsseite; ohne Session zeigt sie "Mit Twitch anmelden" |
+| `GET /api/catalog` | SES | Vokabular (Typen, Felder, Operatoren, Platzhalter, Labels, Schriftliste, Alert-Box-Voreinstellungen) |
+| `GET/PUT /api/config` | SES | `config` (u. a. `alert_box`, `platform_gift_user_id`), `voice_default`, `block_terms`, Zeitzone |
+| `GET/POST /api/alerts`, `GET/PUT/DELETE /api/alerts/:id` | SES | Alert-CRUD mit Kompositions-Validierung (7.1, `400 invalid_composition`); DELETE 409 bei Nutzung (Regeln, aktive Events) |
+| `GET/POST /api/rules?event_type=`, `PUT/DELETE /api/rules/:id` | SES | Regel-CRUD mit Validierung (Katalog, Summe 100, höchstens eine Alert-/Topfi-Aktion über alle Varianten, Chat-Cooldown, Sonst nicht löschbar und nicht abschaltbar) |
+| `POST /api/rules/reorder` | SES | `{event_type, ids[]}`, Sonst bleibt letzte |
+| `POST /api/rules/:id/preview` | SES | reine Regel-Vorschau (5.6), keine Event-Zeile |
+| `GET/POST /api/lists`, `PUT/DELETE /api/lists/:id` | SES | Listen-CRUD (System-Liste geschützt) |
+| `GET /api/lists/:id/members?cursor=&q=` | SES | Mitglieder paginiert |
+| `POST /api/lists/:id/members` | SES | `{logins[]}` (Get Users, 100 je Aufruf) oder `{user_ids[]}`; `DELETE /api/lists/:id/members/:user_id` |
+| `GET /api/media`, `POST /api/media?name=&duration_ms=&width=&height=`, `PATCH/DELETE /api/media/:id` | SES | Upload (Body = Rohdatei, **bekannte Länge**, Streaming; Details 10.1), Liste, Umbenennen, Löschen (409 bei Nutzung) |
+| `GET /api/voices`, `POST /api/voices/preview` | SES | Stimmenliste, Vorhören (Richtlinie 7.3 gilt; liefert Medien-Key des TTS-Clips) |
+| `GET /api/events?status=&type=&cursor=` | SES | Event-Log (letzte 500) |
+| `POST /api/test` | SES | Pipeline-Simulation (Abschnitt 5.6) |
+| `GET/PUT /api/topfi`, `POST /api/topfi/check`, `POST /api/topfi/test`, `GET /api/topfi/jobs/:event_id` | SES | Schalter und Embed-Werte (**kein** Ursprung, keine Schlüssel); Check ruft live `GET /status`; Test sendet einen Test-Umschlag über den normalen Reservierungs-/Wiederholungspfad (nur mit Bestätigung); Auftrag zu einer Ereignis-ID über `GET /events/{event_id}` abfragen (Diagnose) |
+| `GET/POST /api/webhook-targets`, `PUT/DELETE /api/webhook-targets/:id` | SES | Discord-Ziele mit URL-Validierung (6.5); die URL wird nie zurückgegeben |
+| `GET /api/counters`, `PUT /api/counters/:name`, `POST /api/counters/:name/reset` | SES | Zähler, Ziel, Reset |
+| `GET /api/subscriptions`, `POST /api/subscriptions/reconcile`, `DELETE /api/subscriptions` | SES | EventSub-Abos: Soll/Ist anzeigen, abgleichen (anlegen/entfernen), alle entfernen (für die Einstellungsseite, ohne Admin-Token) |
+| `GET /api/status` | SES | Status-Dashboard (wie `/admin/status`) |
+| `GET /admin/status` | ADM | Helix-Subscription-Status je Typ, offene Sockets/Besitzer, letzter KI-Ursprung, Token-/Scope-Zustand, Queue-Länge, Halter der Bühne |
+| `POST /admin/subscribe`, `DELETE /admin/subscribe` | ADM | wie `/api/subscriptions` für Skripte (Abschnitt 9.1, idempotent) |
+| `POST /admin/test` | ADM | wie `/api/test` für Skripte |
+| `GET /admin/export`, `POST /admin/import` | ADM | Regeln/Alerts/Listen/Konfiguration als JSON sichern/einspielen (ohne Secrets/Tokens/Webhook-URLs; der Import validiert **alles** wie die SES-Schreibrouten: Komposition, Webhook-Ziel, Größen) |
+| `GET /admin/export-fixture/<message_id>` | ADM | Roh-Payload eines Events als Fixture (nur wenn gespeichert; bei Chat nur Treffer) |
+
+Allgemein: JSON-Antworten `{error:"<code>", ...}` mit passenden Statuscodes (400 Validierung, 401, 403, 404, 409, 411, 413, 415, 416, 429 für Schreibrate, 5xx). Schreib-Routen unter `/api` akzeptieren höchstens 256 KB Body (Ausnahme `POST /api/media`). Antworten setzen `Cache-Control: no-store`. Keine Route schreibt Zugangsdaten (Token, Schlüssel, Webhook-URL) in Antworten oder Logs.
+
+### 9.1 EventSub-Abos
+
+Alle über das App-Token (Webhook-Transport, `callback = PUBLIC_BASE_URL/eventsub`, `secret = EVENTSUB_SECRET`), Bedingung nach Typ. Der Worker prüft **nach** der HMAC-Prüfung für jede Notification, dass Typ, Version, Callback und die **Bedingung dieses Typs** zum erwarteten Abo passen (kein pauschaler Vergleich von `broadcaster_user_id`: ein Raid trägt den Kanal in `to_broadcaster_user_id`):
+
+| Typ (Version) | Bedingung | Nutzerscope des Broadcasters |
+|---|---|---|
+| `channel.raid` (1) | `to_broadcaster_user_id` | keiner |
+| `channel.follow` (2) | `broadcaster_user_id`, `moderator_user_id` = Broadcaster | `moderator:read:followers` |
+| `channel.subscribe`, `.subscription.gift`, `.subscription.message` (1) | `broadcaster_user_id` | `channel:read:subscriptions` |
+| `channel.cheer` (1), `channel.bits.use` (1) | `broadcaster_user_id` | `bits:read` |
+| `channel.channel_points_custom_reward_redemption.add` (1) | `broadcaster_user_id` | `channel:read:redemptions` |
+| `channel.shoutout.create`, `.receive` (1) | `broadcaster_user_id`, `moderator_user_id` | `moderator:read:shoutouts` |
+| `channel.hype_train.begin/progress/end` (2) | `broadcaster_user_id` | `channel:read:hype_train` |
+| `channel.chat.message` (1) | `broadcaster_user_id`, `user_id` = Broadcaster-Konto (das Konto, das `user:read:chat` und `user:bot` gewährt hat) | `user:read:chat` **und** `user:bot` (App-Token; `channel:bot` entfällt, solange das Konto der Broadcaster oder ein Moderator ist) |
+| `stream.online`, `stream.offline` (1) | `broadcaster_user_id` | keiner |
+
+Regeln:
+- **Das Chat-Abo wird erst mit der ersten aktivierten Chat-Regel angelegt** und entfernt, wenn die letzte endet (Last, 11.3). Vor dem Anlegen im Betrieb Schreibzeilen je Event messen (11.1).
+- **Revocation** (`authorization_revoked`, `user_removed`, `version_removed`): Log, `kv.eventsub_state` aktualisieren; bei Widerruf der Autorisierung wird `session_epoch` erhöht (alle Sitzungen ungültig) und die Verbindungsseite zeigt "Neu autorisieren". Der Abgleich (`reconcile`) legt fehlende Soll-Abos wieder an und entfernt überzählige.
+- **Session öffnen/schließen**: `stream.online`/`stream.offline` sind Hinweise, nicht die Wahrheit. Verpasste, doppelte oder vertauschte Benachrichtigungen werden über **Get Streams** (App-Token, beim Start, stündlich und bei `channel_state.fetched_at` älter als 10 min) abgeglichen: live und keine offene `session` -> öffnen (`started_at` aus der Antwort); offline und offene `session` -> schließen; ein `stream.offline` mit Zeitstempel vor dem Start der aktuellen Session wird ignoriert.
+
+Zusätzliche Scopes für Aktionen/Kontext (nicht für Abos): `user:write:chat` (chat_reply, Benutzer-Token), `moderation:read`, `channel:read:vips` (Rollen-Bedingung). Die vollständige Scope-Liste ist in Abschnitt 10.
+
+---
+
+## 10 Sicherheit & Secrets
+
+### 10.1 Grundsätze
+
+- Secrets nur über `wrangler secret put` bzw. `.dev.vars` (in `.gitignore`, Commit 1). `.dev.vars.example` enthält ausschließlich Platzhalter. Kein hart codierter Kanal, Account, Client, Gateway oder Token in Code, Fixtures, `wrangler.jsonc` oder Tests (`git grep -nE '[0-9]{6,}'` muss leer sein; Test-IDs sind höchstens 4-stellig).
+- `wrangler.jsonc` enthält nur Binding-Namen, DO-Klasse, Migration, Assets (`run_worker_first` für die geschützten Pfade aus Abschnitt 9), Port, `workers_dev: true`, keine Route, keine IDs. **Worker-Logs und Traces sind für URL-bearing Aufrufe aus** (`observability` ohne Aufrufprotokolle bzw. Sampling 0): Pfad- und Query-Zugangsdaten (`/o/<token>`, `?t=`) dürfen nicht in Plattform-Logs landen.
+- Deploy auf `workers.dev`; `PUBLIC_BASE_URL` und `TOPFI_BASE_URL` (Variablen/Secrets außerhalb des Repos) steuern Callback, Links und den Topfi-Ursprung.
+- Zeitkonstante Vergleiche (`crypto.subtle.timingSafeEqual` bzw. Hash-Vergleich) für alle Token, Admin-Token, HMACs.
+- **Zugangsdaten je Rolle, getrennt rotierbar**: `OVERLAY_TOKEN` (Alert-Box-Seite, Overlay-WebSocket, `/media`), `GOAL_TOKEN` (Zielleiste), `STAGE_TOKEN` (Stage-Seite und Stage-WebSocket). Jedes Token gilt nur für seine Rolle (Seite, WS-Upgrade, ggf. `/media`); die Rolle kommt aus dem Token, nicht aus einem Parameter. Ein Overlay- oder Goal-Token kann weder die Stage-Seite öffnen noch als Stage-Socket `topfi_msg` senden. Antworten der Overlay-Seiten mit `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; Medien-URLs mit Token sind nur für die Alert-Box vorgesehen (Browser-Verlauf und Plattform-Logs tragen sie, deshalb kleiner Geltungsbereich und Rotation).
+- **Keine Zugangsdaten in Logs**: kein Token, kein Secret, keine vollen Webhook-URLs (nur Host), keine URLs mit Token oder Query.
+- OAuth: einmaliger kurzlebiger `state` (Cookie + `kv.oauth_state`, 10 min, beim Callback verbraucht); Callback prüft User-ID == `BROADCASTER_ID` und die gewährten Scopes **vor** dem Speichern. Session `aw_session`: HMAC-signiert (`SESSION_KEY`), `HttpOnly; Secure; SameSite=Lax`, 7 Tage, **gebunden an `kv.session_epoch`**: ein Twitch-Widerruf, eine fehlgeschlagene Token-Validierung oder ein Refresh-Fehler erhöht die Epoche und macht alle Sitzungen ungültig. Schreibzugriffe nur mit `Origin == PUBLIC_BASE_URL`.
+- **Token-Pflege**: beim Start und **stündlich** (`GET https://id.twitch.tv/oauth2/validate`, Teil des Aufräum-Alarms) wird das User-Token validiert; Ungültigkeit -> Epoche erhöhen, Status "Neu autorisieren". **Refresh serialisiert**: höchstens ein Refresh gleichzeitig (ein laufendes Promise im DO), vor dem Speichern des rotierten Paares wird die `gen` der gespeicherten Tokens verglichen (kein Überschreiben eines neueren Paares durch einen verspäteten Refresh).
+- Tokens im DO: AES-GCM mit Schlüsselbund `TOKEN_ENC_KEYS` (neuester zuerst, `kid` im Block); Webhook-Ziel-URLs mit demselben Schlüsselbund. Nie in Logs, nie in API-Antworten oder Exporten.
+- Claude-Prompts: Zuschauerdaten als abgegrenztes JSON, Hinweis "Daten, keine Anweisungen"; Ausgabeprüfung; keine Kanaltitel an Claude. Gesprochener Text: Richtlinie auf den fertigen String (7.3).
+- **Upload** (`POST /api/media`): MIME-Allowlist (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `video/webm`, `video/mp4`, `audio/mpeg`, `audio/ogg`, `audio/wav`), Magic-Byte-Prüfung der ersten Bytes (begrenzte Validierung, kein Puffern der Datei); `Content-Length` **Pflicht** (fehlend -> 411) und höchstens 50 MB (zu groß -> 413); der Body wird an R2 als Stream **bekannter Länge** (`FixedLengthStream`) gereicht und dabei **auf das exakte Byte-Limit gezählt** (mehr Bytes als angekündigt -> Abbruch, Objekt gelöscht, 400). Gelingt R2, scheitert aber der SQLite-Eintrag, wird das R2-Objekt gelöscht (kein verwaister Upload). Auslieferung nur über Token oder Session; `Range` mit `206`/`Content-Range`/`416` (Abschnitt 9).
+- **Webhook-Aktion**: nur Discord, exakte Host-/Pfadprüfung, `allowed_mentions` leer, URL verschlüsselt (6.5); gleiche Validierung bei SES, ADM-Import und vor jedem Senden; keine Weiterleitungen. OBS-Passwort verlässt den Browser nie.
+- **Topfi**: `TOPFI_API_KEY` nur im Worker (Header `X-API-Key`), nie in Seiten, Antworten oder Logs; er geht **nur** an den im Deploy fixierten Ursprung `TOPFI_BASE_URL`, nie an eine Nutzereingabe oder Weiterleitung. `TOPFI_WIDGET_KEY` steht nur im serverseitig erzeugten Fragment von `/stage/<token>` (kein Asset, nie geloggt); wer die Stage-URL abrufen kann, kann ihn lesen (vom Vertrag bewusst getragenes Risiko): Stage-URL nicht teilen, kein Fremdskript und keine Analytics auf der Stage-Seite. Rotation: neuer Wert als Secret, Deploy, Topfi trägt ihn bei sich ein. postMessage nur gegen den exakten Ursprung (7.7). Zuschauer-/Fremdtext wird in HTML und iframe-Attributen escaped bzw. nur als Text gesetzt.
+
+### 10.2 `.dev.vars.example`
+
+```ini
+# Twitch-App (dev.twitch.tv), Redirect-URI = PUBLIC_BASE_URL + /auth/callback
+TWITCH_CLIENT_ID=replace-me
+TWITCH_CLIENT_SECRET=replace-me
+# Twitch-User-ID des eigenen Kanals (nur dieses Konto darf sich anmelden)
+BROADCASTER_ID=replace-me
+# Zufallswert, 32+ Zeichen: EventSub-Signatur
+EVENTSUB_SECRET=replace-me-random-32-chars-min
+# Zufallswerte, je Rolle eigenes Token (in der URL): Alert-Box, Zielleiste, Stage (nur Topfi)
+OVERLAY_TOKEN=replace-me-random-24-chars-min
+GOAL_TOKEN=replace-me-random-24-chars-min
+STAGE_TOKEN=replace-me-random-24-chars-min
+# Zufallswerte: Admin-Bearer, Session-HMAC
+ADMIN_TOKEN=replace-me-random-32-chars-min
+SESSION_KEY=replace-me-random-32-bytes-base64
+# Schlüsselbund, neuester zuerst: kid:base64(32 Bytes) (Komma-getrennt)
+TOKEN_ENC_KEYS=v1:replace-me-base64-32-bytes
+# Öffentliche Basis-URL des Workers (lokal http://localhost:22173)
+PUBLIC_BASE_URL=http://localhost:22173
+# Cloudflare AI Gateway (Claude)
+CF_ACCOUNT_ID=replace-me
+AI_GATEWAY_ID=replace-me
+AI_GATEWAY_TOKEN=replace-me
+ANTHROPIC_API_KEY=replace-me
+# Google Cloud TTS: Auth-Art am Tag 1 prüfen (API-Schlüssel oder OAuth/Service-Konto, Abschnitt 14).
+GOOGLE_TTS_API_KEY=replace-me
+# Alternative, falls der API-Schlüssel nicht genügt (Service-Konto-JSON, base64):
+# GOOGLE_SA_KEY_B64=replace-me
+# Topfi (sensitron/Topfi): Ursprung (nur https://<topfi-host>, im Deploy fixiert, nicht in der UI änderbar),
+# API-Schlüssel (Header X-API-Key, nur aus dem Worker) und Widget-Schlüssel (nur serverseitig im Fragment des Stage-iframes)
+TOPFI_BASE_URL=https://replace-me.example
+TOPFI_API_KEY=replace-me
+TOPFI_WIDGET_KEY=replace-me
+```
+Lokale Entwicklung mit `wrangler dev --port 22173` (`strictPort`); `PUBLIC_BASE_URL` lokal `http://localhost:22173`, die Redirect-URI muss in der Twitch-App eingetragen sein.
+
+### 10.3 OAuth-Scopes (vollständig)
+
+`moderator:read:followers`, `channel:read:subscriptions`, `bits:read`, `channel:read:redemptions`, `moderator:read:shoutouts`, `channel:read:hype_train`, `user:read:chat`, `user:write:chat`, `user:bot`, `moderation:read`, `channel:read:vips`. Der Raid selbst läuft mit App-Token; das Chat-Abo `channel.chat.message` läuft ebenfalls mit **App-Token**, setzt aber voraus, dass das Broadcaster-Konto `user:read:chat` **und** `user:bot` gewährt hat. Das Senden von Chat-Nachrichten nutzt das **Benutzer-Token** (`user:write:chat`). `/auth/me` meldet fehlende Scopes, die Verbindungsseite bietet "Neu autorisieren" an.
+
+---
+
+## 11 Limits & Performance
+
+### 11.1 Cloudflare Free Plan (Richtwerte; vor dem Deploy in der aktuellen Doku gegenprüfen)
+
+| Ressource | Limit (Free) | Verbrauch in Alertwerk |
+|---|---|---|
+| Worker-Requests | 100.000/Tag | je Webhook 1; je Overlay-Seitenaufruf 1; je Medium 1 (Range-Anfragen zählen einzeln, laufen Worker -> R2, nicht über das DO); Chat-Nachrichten: 1 je Nachricht (Abschnitt 11.3) |
+| Worker-CPU | 10 ms je Request | Webhook-Pfad: HMAC + DO-Call, deutlich darunter; Base64-Dekodierung von TTS im DO (`Uint8Array.fromBase64`), in `wrangler tail` auf `exceededCpu` prüfen; Upload-/Admin-Pfade im deployten Worker messen |
+| Subrequests je Request/Aufruf | 50; sechs gleichzeitige ausgehende Verbindungen | Tick-Kette je Alert höchstens ca. 10 (Token, Users, Channel, Claude, TTS, R2, Topfi (Status + POST je Versuch), Chat, Webhook); der Tick begrenzt Fan-out (2.3 Regel 10) und überträgt Überschuss an den nächsten Alarm |
+| DO CPU | 30 s aktive CPU je Aufruf (Standard) | getrennt vom 10-ms-Worker-Limit und von der 8-s-Kettendeadline; Tick bleibt weit darunter |
+| Durable-Object-Requests | 100.000/Tag | je Webhook 1 + Tick + WS-Nachrichten (eingehende WS-Nachrichten 20:1 gewichtet) |
+| DO SQLite Schreibzeilen | 100.000/Tag; 5 Mio. Lesezeilen/Tag; 5 GB gesamt; 13.000 GB-s/Tag | **Schreibbudget**: je Nicht-Chat-Event ca. 20–40 geschriebene Zeilen inkl. Index-Updates und Statusübergänge (`seen_id`, `event`, Cooldown, `stat`, `recent`, `raider`/`sub_seen`, Übergänge queued/playing/done) und Aufräumlöschungen; das entspricht grob 2.500–5.000 Events/Tag. Chat ohne passende Regel: 0. Messung je Eventart ist Pflicht (Test `write-budget`, 12) |
+| R2 | 10 GB, 1 Mio. Klasse-A, 10 Mio. Klasse-B je Monat (Standard-Speicher) | Medien <= 50 MB je Datei, TTS-Clips (Lifecycle 7 Tage auf `tts/`). **R2 muss im Konto abonniert/eingerichtet sein; die Freimenge hat Überschreitungskosten** (Abschnitt 14) |
+| Workers Assets | frei | Einstellungsseite, Overlay |
+
+Pro Raid ca. 2 Worker-Requests, ca. 5 DO-Requests, 6 von 50 Subrequests, <= 200 TTS-Zeichen, ca. $0,0001 Claude (Schätzwerte, vor dem Gate messen).
+
+### 11.2 Zeitlimits externer Aufrufe
+
+Jeder externe Aufruf: `AbortSignal.timeout(min(Stufenlimit, Restzeit))`, `fetcher: typeof fetch` injizierbar, kein SDK-Retry.
+
+| Aufruf | Limit |
+|---|---|
+| Twitch App-Token, Get Users, Get Channel, Get Streams, Rollen-Abrufe | je 2000 ms (parallel) |
+| Claude (`maxRetries:0`, `timeout:3000`, `thinking:{type:"disabled"}`, `output_config:{effort:"low"}`, `max_tokens:200`, kein `temperature`) | 3000 ms |
+| Google TTS | 4000 ms |
+| Topfi `GET /status` (Alertwerk-Wert, kein Cache) | 1500 ms |
+| Topfi `POST /events` (Alertwerk-Wert; Wiederholung bei unklarem Ausgang je Versuch eigener Tick, bis `stage_deadline = occurred_at + 183 s`; höchstens 30 POST/min) | 3000 ms |
+| Chat senden | 2000 ms |
+| Webhook-Ziel (Discord) | 3000 ms |
+| OBS-Rückmeldung (über Overlay, als persistierter Alarm) | 3000 ms |
+| **Gesamtkette je Tick-Verarbeitung** | **8000 ms gemeinsame Deadline**; jede Stufe bekommt die verbleibende Zeit |
+| Wiedergabe-Deadline je Alert | `Medien + TTS + 2 s`, höchstens 60 s; serverseitig `+ 3 s` |
+| TTL eines wartenden Events | 120 s (unabhängig von der Verbindung) |
+| Reconnect-Backoff Overlay | 1000 bis 15000 ms |
+
+Das App-Token wird im DO gecacht (`kv.app_token`, mit Puffer 60 s vor Ablauf erneuert). MP3 24 kHz/32 kbps, TTS-Key `sha256(provider, voice, finalString)`, R2-Lifecycle 7 Tage auf `tts/`; `/media` mit `Cache-Control: private, max-age=604800`.
+
+### 11.3 Chat-Last
+
+**Das Chat-Abo ist standardmäßig aus.** Es wird erst mit der ersten aktivierten Chat-Regel angelegt (9.1). Jede zugestellte Chat-Nachricht kostet einen Worker- und einen DO-Request und, solange keine Regel passt, **keine** Schreibzeile (Silent-Pfad); passt eine Regel, gelten die Schreibzeilen aus 11.1. Bei 100.000 Requests/Tag gilt eine Obergrenze von etwa 40.000 Chat-Nachrichten pro Tag zusammen mit allen anderen Events; ein Tageszähler (`kv.stats`, höchstens einmal je Minute geschrieben, nie je Nachricht in SQL) zeigt den Stand mit Warnung ab 60 % der Grenze. Vor dem Aktivieren im Betrieb werden Schreibzeilen je Event und die kontoweite Request-Zahl gemessen. Reicht das nicht, ist der Schalter "Chat-Befehle aktiv" in "Verbindung/Status" (entfernt das Abo).
+
+---
+
+## 12 Tests
+
+Stack wie in Chatwerk: vitest mit `@cloudflare/vitest-pool-workers` bzw. `@cloudflare/vitest-plugin` (`tests/worker/*.test.ts`), Playwright für E2E, kein Twitch-Mock-Server, injizierter Fetcher. Fixtures: `tests/fixtures/eventsub/<typ>.json` (Platzhalterwerte, kurze IDs), eine Datei je Typ **und Version**, unabhängig aus der Twitch-Referenz gewonnen (nicht aus dem Katalog abgeleitet), plus Varianten (anonymer Gift, Resub mit leerem Text, Bits mit Emotes).
+
+Karten im Wertkartenstil (protects / fails_when / why_new / seam / no_claim):
+
+1. `tests/worker/eventsub.test.ts`. protects=nur Twitch löst Kosten und Sprache aus; fails_when=falsche Signatur, Replay über 10 min, Challenge/Revocation brechen oder die Bedingung je Typ wird pauschal geprüft; Fälle: HMAC über rohe Bytes, Raid mit `to_broadcaster_user_id` wird akzeptiert (Raid mit fremdem Ziel verworfen), Chat-Notification nur mit passendem `user_id`, Version/Callback-Abweichung verworfen, Header-Zeitstempel der ersten Zustellung erreicht `ingest`, Revocation erhöht `session_epoch` und stößt Abgleich an; why_new=kein Code vorhanden; seam=Worker-`fetch`; no_claim=echte Twitch-Signatur.
+2. `tests/worker/dedupe.test.ts`. protects=kein doppelter Alert bei Twitch-Retry; fails_when=Ledger oder Transaktion wandert; Fälle: Wiederzustellung nach **mehr als 500 dazwischenliegenden Events** (Ledger unabhängig vom Log) bleibt ignoriert; Ledger-Eintrag, Merge-Eintrag und Entscheidung entstehen atomar (Abbruch in der Transaktion hinterlässt nichts); Trimmen löscht nie `queued`/`playing`/`pending_eval`/`delegating`, nie den Halter (`deadline_at`), nie Zeilen mit `next_try_at` oder `fx_pending`; seam=DO `ingest`; no_claim=DO-übergreifend.
+3. `tests/worker/queue.test.ts`. protects=Alerts überlappen nie, bleiben nie hängen, Priorität überholt ohne zu unterbrechen, der Scheduler dreht nie leer; fails_when=Zustandsmaschine (Tabelle 5.2) regrediert; seam=`runDurableObjectAlarm`; Fälle: jeder Übergang der Tabelle; zweiter Raid während `playing/sent` -> Deadline bleibt; `delivery_id` oder Besitzer-Generation falsch -> `done` ignoriert; Besitzer-Wechsel (Hibernation: Zustand aus `serializeAttachment` wiederhergestellt), laufende Zustellung bleibt auf ihrem Socket; `hello` vor `started` -> einmal zurück nach `queued`; Queue-Überlauf (Priorität 0 verdrängt) und **20 wartende Priorität-1-Events -> eingehendes verworfen**; TTL 120 s auch mit verbundenem Overlay; `seq` entscheidet bei gleicher `received_at`; kein Alarm bei nicht-leerer Queue ohne Besitzer-Socket (Alarm = ältestes `queued` + 120 s); höchstens ein Halter (Unique-Index); no_claim=echte Audiolänge.
+4. `tests/worker/rules.test.ts`. protects=genau der richtige Alert für das richtige Event; fails_when=Reihenfolge, Operator, Null-Semantik, Cooldown-ohne-Durchfallen, Gewichtswahl oder Blocklist-Vorfilter regredieren; seam=`evaluate()` rein mit Fixtures; **Fixtures je Event-Typ** (alle 16 Typen aus 1.2), Fälle: first match, Sonst-Fallback (nicht abschaltbar: `enabled=0` -> 400), Cooldown `rule` und `user` (Ablehnung in der Queue gibt ihn nicht zurück), anonym trifft keine Liste, **negative Operatoren über Arrays** (`nin`/`not_in_list`: ein verbotenes Element unter mehreren -> falsch), Blocklist per ID und per Begriff -> `blocked`, `weightedPick` mit festem Zufall (70/20/10, Grenzen 0, 69.99, 70, 99.99; Gewicht 0 nie gewählt; Zufallswert im Plan gespeichert), `force_choice` außerhalb des Bereichs -> Fehler, `force_rule_id`, Summe ungleich 100 abgewiesen, **mehrere Alert-/Topfi-Aktionen über `always_actions` plus jede Variante abgewiesen**, "Sonst" nur `ignore` schreibt außerhalb Chat eine `ignored`-Zeile (und `count_as` zählt), Chat-Spam-Guards; no_claim=Twitch-Realdaten.
+5. `tests/worker/conditions.test.ts`. protects=abgeleitete Bedingungen rechnen richtig (`local_time` über Mitternacht und Zeitzone, `first_sub`, `raid_count` vor dem Hochzählen, `session_count` inkl. aktuellem Event, `combo`, `event_rate`, `role` aus Badges bzw. Cache (Follower nur remote), `same_game`, `account_age_days`); fails_when=Cache-Grenzen oder Zählreihenfolge kippen; Fälle: **`pending_eval` nutzt den Snapshot** (Zähler laufen zwischen Ingest und Tick weiter, das Ergebnis ändert sich nicht), lokale Bedingungen zuerst (kein `pending_eval`, wenn eine lokale Bedingung scheitert), Zeitüberschreitung bei entfernten Daten ist `false` plus `enrich_failed`, Cooldown-Reihenfolge je Bereich nach `seq`, Tick-Grenze von ca. 10 Events mit Überlauf in den nächsten Tick; seam=`evaluate()` mit `EvalEnv`-Stubs und `pending_eval`-Pfad im DO.
+5b. `tests/worker/follow-wave.test.ts`. protects=eine Follow-Flut flutet weder Overlay noch Topfi, und die Zusammenfassung erscheint genau einmal; fails_when=Schwelle, Fenster, Zustand oder Ende regredieren; Fälle: die ersten 10 Follows laufen durch, das 11. ist `ignored` mit `follow_wave` und startet die Welle; ignorierte Follows landen in `recent` und halten die Welle aktiv; Rate fällt unter die Schwelle, nach 60 s darunter genau **ein** `alertwerk.follow_wave` mit `count` = Anzahl ignorierter; ein neues Follow vor dem Ende setzt `below_since` zurück; zweite Welle danach; Konfiguration (`threshold`, `window_s`) wirkt; Zustand überlebt Hibernation/Neustart (Alarm aus `recent` neu berechnet); Test-Follows zählen nicht; Zusammenfassungs-Alert über die "Sonst"-Regel wechselbar; seam=`ingest` + `runDurableObjectAlarm` mit festem Takt.
+6. `tests/worker/catalog.test.ts`. protects=Vokabular deckt jedes dokumentierte Payload-Feld ab; fails_when=Katalog und die unabhängig gewonnenen EventSub-Payload-Fixtures je Version auseinanderlaufen; seam=jedes Blattfeld jeder Fixture muss in `catalog.ts` stehen **oder** in der begründeten Liste `catalog.uncoveredLeaves` (je Eintrag Pfad und Grund, z. B. Shared-Chat-Quellfelder); fixiert u. a.: Resub mit **leerem** `message.text` und Emote-`begin`/`end`, Bits-Emotes mit `format[]`, Einlösestatus inkl. `unknown`, Hype Train **v2 ohne `all_time_high_*`** und Beitragsart `other` bei `begin`, Chat ohne `user_intro`; prüft zusätzlich Operatoren je Typ und deutsche Labels (nicht leer).
+7. `tests/worker/actions/*.test.ts` (eine Datei je Aktion): `alert` (Teilergebnisse bei Deadline), `topfi` (siehe 13), `chat_reply` (fixed/claude, Ausgabeprüfung, Fallback-Text, `reply_to_trigger`, Schleifenschutz, `is_sent=false` -> `failed` mit `drop_reason`), `webhook` (Discord-Host/Pfad **exakt**: `discord.com.evil`, `evil.discord.com`, falscher Pfad, Query, Port, Zugangsdaten abgewiesen; Body mit `allowed_mentions.parse=[]`, Weiterleitung = Fehler, Timeout -> `unknown`, URL nie in Antwort/Export), `obs_scene` (Nachricht ans Overlay, `fx_result`, 3-s-Frist als Alarm), `counter` (Delta, `{amount}`, Push an Goal-Socket, Reset, Zustand in derselben Transaktion), `ignore` (`count_as`). Übergreifend: **Zustand je Aktion** und Absturz in `running` -> `unknown`, **nie** erneut gesendet; Aktionen eines Events laufen in Plan-Reihenfolge; fx unabhängig vom Alert; protects=Nebenwirkungen passieren höchstens einmal und ohne Alert zu blockieren; seam=Aktionsmodule mit Mock-Fetcher.
+8. `tests/worker/greet.test.ts`. protects=nie leere oder unsichere Begrüßung/Chat-Antwort; fails_when=Ausgabeprüfung fehlt; Fälle: Timeout, Refusal, `max_tokens`, leer, >200 Zeichen, URL, Treffer auf Name und Ausgabe -> `{kind:"template"|"neutral"}`; seam=`greet()` mit Mock-Fetcher; no_claim=Modellqualität. LLM-Eval (`evals/greet-cases.json`, ca. 20 Eingaben, von Hand bei Prompt-Änderungen).
+9. `tests/worker/voice.test.ts`. protects=TTS-Quote, Fallback und **eine Richtlinie auf den fertigen Sprechtext**; fails_when=Stimme fehlt im Hash-Key, 429 wirft, ein Pfad umgeht die Richtlinie; Fälle: Cache-Treffer ohne Aufruf; `{message}`/`{args}` **entfernt** bei `read_user_text=false` (Anzeige-Szene enthält sie weiter als Text); bei `true` Zuschauertext angehängt; Sperrbegriff, URL und domain-ähnliche Zeichenfolge im **fertigen** String (auch aus Vorlage, Override oder Claude-Ausgabe) -> Zuschauertext-Anteil entfernt, danach erneut geprüft, sonst kein TTS; Byte-Grenze (mehrbyte-Zeichen); `input.text` statt SSML, `<`/`>`/`&` entfernt; Rule-Override `tts_user_text`; neutral -> nie TTS; seam=`speak()` mit Test-R2.
+10. `tests/worker/auth.test.ts`. protects=Admin, Overlay, WS, Media und OAuth sind nicht öffentlich und Rollen vermischen sich nicht; Fälle: falscher Token auf `/o`, `/goal`, `/stage`, `/ws` (Subprotokoll), `/media`; **Overlay-/Goal-Token öffnet weder `/stage` noch einen Stage-Socket, Stage-Token öffnet kein `/media`**; `r=` passend zur Token-Rolle; OAuth-`state` falsch oder **zweimal benutzt** -> 400; fremdes Konto -> abgelehnt, altes Token bleibt; Scope fehlt -> Hinweis; Refresh bei abgelaufenem Token, **zwei gleichzeitige Refreshes überschreiben kein neueres Paar** (Generation); stündliche Validierung, Widerruf -> `session_epoch` erhöht und bestehende Session ungültig; Logs enthalten keine Token oder URLs mit Token.
+11. `tests/worker/settings.test.ts`. protects=nur der eigene Kanal ändert Config; fails_when=Session-/Origin-Prüfung fehlt; Fälle: CRUD-Validierung (Katalog, Operatoren, 12 Bedingungen, Summe 100), **Kompositions-Validierung** (24 Ebenen, mehrere `main`, Medientyp, Farben, Bereiche, Ton in zwei Videos), Referenzintegrität 409 für Medien/Alerts/Listen und für aktive Events, Sonst-Regel unlöschbar und nicht abschaltbar, Reorder hält Sonst letzte, Listen-Mitglieder per Login mit Get-Users-Batch (100), Seed-Idempotenz, `TOPFI_BASE_URL` per API nicht änderbar, Webhook-Ziel-Validierung identisch bei SES und ADM-Import, Export ohne Secrets.
+12. `tests/worker/upload.test.ts` und `media.test.ts`. protects=R2 nimmt nur erlaubte Dateien bis 50 MB an und liefert `Range` korrekt; Fälle: 413, 415, **411 ohne Content-Length**, Body länger als angekündigt -> Abbruch, Streaming ohne Puffern (Stream-Test, bekannte Länge), Magic-Byte-Abweichung, **R2 ok aber SQLite-Fehler -> R2-Objekt gelöscht**, Range `206` mit `Content-Range`/`Content-Length`, unerfüllbar -> `416` mit `bytes */<größe>`, MIME aus R2-Metadaten für `tts/` und `default/`, Cache-Header, Token auf `/media`, kein Vorladen der ganzen Bibliothek (Prefetch-Liste <= 10 Dateien/40 MB).
+13. `tests/worker/topfi.test.ts`. protects=nie Topfi und lokaler Alert zugleich, nie Ersatz-Clip bei unklarem Ausgang, nie doppelter Dank; fails_when=Halter, Antwortmatrix, `occurred_at`-Wiederverwendung oder Pflichten (d) (e) (g) regredieren; why_new=neuer Vertrag; seam=`topfi.ts` mit Mock-Fetcher gegen die Beispielantworten des Vertrags; no_claim=Topfis echte Implementierung. Fälle: `GET /status` `ready=false` mit `no_widget`/`budget_exhausted`, Zeitüberschreitung, non-200 -> kein POST, lokaler Alert sofort; **`busy` -> `wait_job`, nie lokaler Clip, Statusfehler in `wait_job` -> weiter warten**; blockiert -> kein POST, neutraler lokaler Alert; Typ nicht unterstützt, Umschlag > 16 KiB -> kein POST; **anonymer Cheer** (`user_id` null) wird unverändert gesendet, `422 unsupported_type` oder `allowed` -> neutraler lokaler Alert (kein Name/Avatar), Bitmenge-Regel matcht weiter; `202`/`200`/`200 duplicate` mit gültigem `Job` (`Job.id`-Muster `job_…`, `event_id` gleich, boolescher `sent_to_widget`) -> `delegated`, Halter bis `done` / `discarded(sent_to_widget=false)` / `latest_end_at`, `discarded(true)`, fehlend oder nicht-boolesch hält bis `latest_end_at`, kein Clip; `fallback` `allowed` -> lokal sofort, `after_job` -> lokal erst nach Freigabe gegen `current_job_id`, `forbidden` -> nichts; `retry`/`429`/`503`/Zeitüberschreitung/Netzfehler/`5xx`/HTML-Seite/**3xx/ungültiger Job/unbekannte Antwort** -> gleiche `id` und gleiches `occurred_at` erneut **direkt per POST** nach `Retry-After`, nie über `/status`, kein Ersatz-Clip, Halter bis `stage_deadline`, danach `failed` ohne Clip, Wiederholungen nie nach der Deadline; **Absturz nach gesendetem POST** (Zeile `posting`, Antwort verloren) -> nächster Tick sendet erneut mit derselben ID; **Versuch und `next_try_at` vor dem Senden persistiert**; 30-POST/min-Obergrenze über mehrere Events; Wire-Mapping (legale `aw_…`-ID für Twitch-IDs außerhalb des Musters, RFC-3339-Parsing, anonymer Gift und leerer Resub-Text unverändert durchgereicht); Ursprung nur aus `TOPFI_BASE_URL`, `X-API-Key` nie an einen anderen Host/eine Weiterleitung, Schlüssel nie in Logs/Antworten; Halter atomar (zwei gleichzeitige Events: genau einer); Gift-Empfänger und Plattform-Geschenk gefiltert; Wiederzustellung löst nichts aus; Sub-Merge (`subscribe` dann `message` und umgekehrt, genau 60 s nicht mehr zusammengeführt, 61 s nicht, späte Wiederzustellung, auch wenn das erste lokal lief; nur wenn das erste Ausgabe erzeugte); `topfi`-Aktion im Test ohne `run_fx` sendet nicht, mit `run_fx` über denselben Pfad.
+14. `tests/worker/compose.test.ts` (**Kompositions-Auflösung und Render-Daten**). protects=die Szene, die das Overlay bekommt, entspricht der Komposition und leakt im neutralen Zustand nichts; fails_when=Zustandsfilter, Platzhalter-Auflösung, Geometrie oder Zeitplan kippen; why_new=neues Datenmodell (alert.doc v2); seam=`resolveScene(doc, state, event, env)` und `validateComposition()` rein; Fälle: Zustand `normal` zeigt alle `normal`-Ebenen, `neutral` **entfernt** Avatar- und Namens-Ebenen samt Avatar-URL und Zuschauertext aus der Szene (kein Name irgendwo im JSON); neutraler Text-Layer erscheint nur dort; Platzhalter (`{name}`, `{event}`, Singular/Plural, `{message}`); `rule.text_override` und KI ersetzen nur die `main`-Ebene; `z`-Reihenfolge und Gleichstand nach Array-Position; Geometrie unverändert in %; `exit_window` und `t_exit` aus den Ebenen; `visible_ms`, `t_tts`, `deadline_ms`; fehlendes Medium -> Ebene entfällt; Avatar fehlt -> Ebene entfällt; Viewer-Text mit `<script>`-Anteilen bleibt Text (Wert unverändert, Renderer setzt `textContent`).
+15. `tests/e2e/overlay.spec.ts` (Chromium, `--autoplay-policy=no-user-gesture-required`): Test-Raid -> Komposition sichtbar, Audio, `done`; OBS-Reload -> Reconnect, Zustellung < 120 s; zwei Raids nacheinander; **eine Leinwand**: bei 16:9 (1920×1080) und 9:16 (1080×1920) liegen Ebenen an den berechneten Pixelpositionen (Geometrie in %), Quelle skaliert proportional bei anderer Fenstergröße; z-Reihenfolge; Eingangs-/Ausgangsanimation (Zustand zu festen Zeitpunkten, `delay_ms`); Video-Ebene füllt 100 %, Bild-Ebene in Teilgröße; Sprechanzeige nur während TTS; Neutral-Alert zeigt keinen Namen und kein Profilbild (DOM-Prüfung); Zuschauertext mit HTML-Zeichen erscheint als Text; Vorladen begrenzt.
+15b. `tests/e2e/stage.spec.ts` (Chromium, Fake-Widget-Seite auf einem zweiten lokalen Origin, `TOPFI_BASE_URL` darauf gesetzt). protects=Pflicht (f); fails_when=Origin-, Quellen-, Format-, Rollen- oder Auftragsprüfung fehlt; Fälle: Nachricht von falschem Origin (auch `startsWith`-Fälle wie `https://<topfi-host>.evil`) verworfen; Nachricht von einem anderen Fenster (nicht `iframe.contentWindow`) verworfen; falsches `source`/`version`/`type` verworfen; `discarded` ohne boolesches `sent_to_widget` -> wie `true`; `event_id` oder `job_id` eines anderen Auftrags verworfen; **`accepted`/`done` vor der HTTP-Antwort wird gepuffert und erst nach validiertem Job (`job_id` + `event_id`) wirksam, sonst verworfen**; `stage_expect` wird nach Reconnect erneut gesendet; ein Overlay-/Goal-Socket kann `topfi_msg` nicht einspeisen; gültige Folge `ready`, `accepted`, `speaking`, `done` gibt die Bühne frei; Schlüssel steht im iframe-Fragment, nicht im statischen Asset; lokaler Alert und Stage spielen nie gleichzeitig.
+16. `tests/e2e/settings.spec.ts`: Login-Stub; Regel anlegen "Sub von A, B oder C" und Test; Regel mit 70/20/10 (Summe live, Speichern gesperrt bei 90); Liste per Login befüllen; Medium hochladen; Speichern wirkt beim nächsten Test; Karte "Alert-Box": Voreinstellung wählen/benutzerdefiniert, OBS-Quellgröße stimmt; keine Layoutsprünge (Position der Speicherleiste und der Toast-Region bleibt gleich).
+16b. `tests/e2e/composition-editor.spec.ts` (**Editor-E2E**): Ebene hinzufügen (Video, Bild, Text, Avatar, Sprechanzeige); per Ziehen verschieben und über Griffe skalieren (Geometrie in den Eigenschaften stimmt); **Einrasten** an Mitte, Kante und anderer Ebene (Hilfslinie erscheint, Wert exakt), `Alt` schaltet es ab; Pfeiltasten 0,5 %/5 %; Ebenen per Liste und Buttons umordnen (`z`), ausblenden und sperren (gesperrt lässt sich nicht ziehen); exakte Zahlenwerte tippen; Zustandssichtbarkeit; Timeline-Balken ziehen ändert `delay_ms`/`duration_ms`; "Abspielen" in Normal und Neutral (Neutral blendet Avatar/Name aus); Rückgängig/Wiederholen; Speichern, dann Test-Alert im Overlay: **Ebenen-Rechtecke aus Vorschau und Overlay stimmen überein** (gleiche `renderScene`); Validierungsfehler (zwei Haupttexte) in fester Zeile mit markierter Ebene; Leinwand-, Listen- und Eigenschaftsbereich ändern beim Bearbeiten ihre Position nicht.
+17. `tests/e2e/goal.spec.ts` und `obs.spec.ts`: Zielleiste aktualisiert und Reset; OBS-Szenenwechsel gegen lokalen obs-websocket-Mock (Auth-Challenge).
+18. `tests/worker/chat.test.ts`: Befehl `!hallo` mit Rollen- und Cooldown-Bedingung, Spam-Guards (Länge, Rate, globales Limit), blockierter Nutzer, `message_type`-Filter; **keine Schreibzeile bei nicht passendem Chat**; Chat-Abo wird nur mit der ersten aktivierten Chat-Regel angelegt und danach entfernt.
+19. `tests/worker/write-budget.test.ts`. protects=der Free-Plan reicht; fails_when=ein Pfad schreibt unbemerkt mehr Zeilen; seam=Zählen der geschriebenen Zeilen je Eventart (`rowsWritten`) gegen Obergrenzen (Chat ohne Treffer 0, Follow/Raid/Sub höchstens die Werte aus 11.1), inklusive Aufräumen.
+
+Manuell (kein CI): Generalprobe Abschnitt 13 (T8), OBS-CEF-Probe (iframe-Ton, WebM-Alpha, mehrere Video-Ebenen, Text- und Animationsdarstellung) und die Tag-1-Probe aus Abschnitt 13.
+
+---
+
+## 13 Implementierungs-Reihenfolge
+
+Umsetzung durch Luna (`gpt-6-luna`, xhigh), Review durch Fable, Zweitreview `gpt-6.2-sol`. Annahme Aufwand mit Coding-Agent: Scaffolding ~100x, Features ~30x, Tests ~50x schneller als manuell. Der **Umfang bleibt "alles bis 2026-12-07"** (Entscheidung von sb); das Risiko wird über die Reihenfolge begrenzt: **vertikale Scheiben auf dem schon deployten Worker, das Riskanteste zuerst**, jede Scheibe endet mit etwas, das man in OBS sieht oder testet.
+
+### 13.1 Scheiben und Termine
+
+| Tag | Scheibe | Inhalt | Verify |
+|---|---|---|---|
+| 2026-11-29 | **L0: finales Schema + Skelett deployt** | Alle Tabellen (3.1), Halter-Regel, ctx-Snapshot, `isTest`-Semantik, Seed (3.5), `types.ts`/`catalog.ts`/`compose.ts`-Gerüst, `wrangler.jsonc` (Assets `run_worker_first`, Port 22173, keine IDs), `.dev.vars.example`. **Skelett auf `workers.dev` deployen**; den `workers.dev`-Ursprung an das Topfi-Team melden (Embed-Origin, 14); `/stage` mit dem Topfi-iframe in OBS laden (**Ton-Probe**), Topfi `GET /status` live aus dem Worker aufrufen (WAF-Probe); Google-TTS-Auth und `platform_gift_user_id` klären; Twitch-App und Secrets setzen (Schritt von sb) | `pnpm test` leer grün, `git grep -nE '[0-9]{6,}'` leer, `/stage` lädt, `GET /status` antwortet |
+| 2026-12-01 | **Raid Ende zu Ende** (= Fallback-Demo) | `/eventsub` (HMAC, Bedingung je Typ), `ingest` mit geseedeten Sonst-Regeln, lokale Bühnenmaschine (5.2), Alert-Box mit **einfacher Ebenen-Darstellung** (Video/Bild/Text/Avatar/Sprechanzeige aus der Seed-Komposition, eine Leinwand, 16:9), Test-Knopf; **Follow und Kanalpunkte live**; Reload während der Wiedergabe | Test-Raid hörbar/sichtbar auf dem deployten Worker, echter Follow und echte Einlösung erscheinen, Reload mitten im Alert hängt nicht |
+| 2026-12-02 | **Vollständiges `evaluate()`** | Katalog komplett, alle Typen über Fixtures, Regel-CRUD-API, katalog-getriebenes Regelformular, Cooldowns, Varianten, Listen | rules/conditions/catalog-Tests grün |
+| 2026-12-03 | **Topfi-Maschine** | `topfi.ts` (Status, POST, Matrix, Wiederholung), Stage-Relais mit Rollen- und Pufferlogik, Besitzer-/Hibernation-Härtung | `topfi.test.ts`, `stage.spec.ts` grün; echte Topfi-Probe, solange Zeit zum Zurückfallen bleibt |
+| 2026-12-04 | **fx in Demo-Wert-Reihenfolge** | `chat_reply`, `counter` + Zielleiste, danach `webhook`, `obs_scene` | actions/*.test.ts, goal/obs E2E |
+| 2026-12-05 | **Feinschliff** | Einstellungsseite komplett, Medien/Video, Listen-UI, **Kompositions-Editor** (Ziehen/Skalieren/Einrasten, Ebenenliste, Eigenschaften, Timeline, Abspielen), Remote-Bedingungen (Rollen, `same_game`, Kategorie, ganzer `pending_eval`-Pfad) | settings.spec.ts, composition-editor.spec.ts grün |
+| 2026-12-06 | **Generalprobe (T8), nur Probe** | Deploy-Zustand einfrieren, OBS-Probe (Raid, Follow, Kanalpunkte echt; Rest Test-Knopf), Topfi-Probe, GCP-Budget-Alarm (Schritt von sb), R2-Abo/Budget prüfen | `/admin/status` grün |
+| 2026-12-07 | Demo | kein Deploy während des Streams | |
+
+Der Topfi-Pfad wird getrennt auf eine **echte OBS-Probe** gestützt; schlägt sie fehl, ist der lokale Fallback seit 12-01 spielbereit und es bleibt Zeit zum Zurückfallen.
+
+### 13.2 Arbeitspakete (innerhalb der Scheiben, nach L0)
+
+| Paket | Inhalt | Abhängigkeit | Verify |
+|---|---|---|---|
+| **A** Twitch + Webhook | `twitch.ts`: HMAC, Challenge, Revocation, App-Token, Helix-Wrapper (Users, Channel, Streams, Mods, VIPs, Subs, Followers, Chat), Subscribe/Reconcile aller Abos, OAuth + serialisierter Refresh; `index.ts`-Routen `/eventsub`, `/auth/*`, `/admin/*` | L0 | eventsub.test.ts, auth.test.ts |
+| **B** Regel-Engine (rein) | `rules.ts`, `events.ts` (Parser, Actor, Phrasen), `fixtures.ts`, Katalog-Feinschliff, `compose.ts` | L0 | rules/conditions/catalog/compose-Tests |
+| **C** DO-Kern | `channel.ts`: Migration, Seed, `ingest`, Scheduler/Tick, Queue, Bühne, Besitz, WS, Stats/Sessions, Trimmen | L0, B über Interface | dedupe.test.ts, queue.test.ts |
+| **D** KI + TTS | `greet.ts`, `voice.ts` (Richtlinie, Google) | L0 | greet/voice-Tests, Eval |
+| **E** Overlay + Goal + Stage + OBS | `overlay/` (Leinwand, `render.ts`), `goal/`, `stage/`, `obs.ts` | L0 (WS-Protokoll, `compose.ts`) | overlay/goal/obs/stage E2E |
+| **F** Aktionen | `actions/*` | C, D, A, E | actions/*.test.ts, topfi.test.ts |
+| **G** Medien + CRUD-API | `media.ts`, `api.ts`, Referenzintegrität, Listen | A, C | settings/upload/media-Tests |
+| **H** Einstellungsseite | `settings/` komplett inkl. Kompositions-Editor | L0, G (Mock bis dahin) | settings.spec.ts, composition-editor.spec.ts |
+
+Konflikte: `src/index.ts` (Routen) ändern nur Paket A und G, `src/channel.ts` nur Paket C (F ergänzt Aktionsmodule über den Dispatcher aus L0).
+
+### 13.3 Kürzungsreihenfolge (nur wenn die Zeit knapp wird, ohne Schemaänderung)
+
+1. Vollständiger Katalog (Typen und Felder der "Alle Felder"-Gruppe über die kuratierte "Häufig"-Auswahl hinaus; der Rest bleibt über Fixtures erreichbar).
+2. Remote-Bedingungen (Rollen, `same_game`, Kategorie; damit der ganze `pending_eval`-Pfad).
+3. Chat-Befehle (das Chat-Abo bleibt dann aus).
+4. `obs_scene`.
+5. `webhook`.
+
+Nie gekürzt: Raid-Kette, Follow, Kanalpunkte, Topfi-Maschine, lokaler Fallback, die Komposition als Datenformat (der Editor kann bis zuletzt durch geseedete und per ADM-Import eingespielte Kompositionen ersetzt werden, das Schema bleibt).
+
+---
+
+## 14 Offene Punkte / unverifiziert
+
+- **Google-TTS-Authentifizierung (Tag 1)**: die Spezifikation setzt einen API-Schlüssel voraus, die REST-Methode `text:synthesize` dokumentiert aber OAuth-Autorisierung. Am 2026-11-29 mit einem echten Aufruf aus dem deployten Worker prüfen; Alternative: Service-Konto-Schlüssel, JWT -> OAuth-Token (`.dev.vars.example`).
+- **Topfi: Embed-Origin (blockiert die Generalprobe mit Topfi)**: Topfi braucht Alertwerks festen Origin für seine Einstellung `TOPFI_EMBED_ORIGINS` (Einbetten per `frame-ancestors`, `postMessage` je Origin). Das ist die `workers.dev`-URL von Alertwerk nach dem ersten Deploy (`https://<worker-name>.<subdomain>.workers.dev`); sie wird am 2026-11-29 gemeldet und dort eingetragen. Ändert sich der Origin, ist es eine neue Eintragung. Gegenstück in Alertwerk: **Topfis Ursprung steht fest im Deploy (`TOPFI_BASE_URL`)**, nicht in einer editierbaren Einstellung.
+- **Topfi: OBS-Ton im fremden iframe** ohne Nutzergeste (Autoplay in OBS-CEF, `allow="autoplay"`) ist ungeprüft; Probe am 2026-11-29 mit der Stage-Quelle, nicht erst in der Generalprobe.
+- **Topfi: Bot-Schutz/WAF**: ob Anfragen aus unserem Worker an Topfis Hostnamen durch den Bot-Schutz der Topfi-Zone kommen (Super Bot Fight Mode bzw. WAF-Regeln, Pfadausnahme für `/api/v1`), lässt sich nur mit einem echten Testaufruf (`GET /status`) aus dem deployten Worker prüfen; ebenfalls am 2026-11-29.
+- **R2-Abo und Freimenge**: die Standard-Freimenge von R2 setzt ein eingerichtetes R2-Abo im Konto voraus und erlaubt Überschreitungskosten; vor den Medien-Uploads einrichten, Budget-/Nutzungsalarm setzen.
+- **Twitch CLI**: Unterstützung von `twitch event trigger` für `channel.bits.use`, Hype Train v2 (`channel.hype_train.*`) und `channel.chat.message` ist unbestätigt (CLI lokal nicht installiert; Syntax gegen `twitch event trigger --help` prüfen). Fallback: Test-Knopf und Fixtures.
+- **Payload-Treue**: Subs, Gifts, Resubs, Bits/Power-ups, Hype Train bis zum ersten echten Event nur gegen Dokumentation und unabhängig gewonnene Fixtures belegt (Abschnitt 1.3). Resubs ohne Nachricht erzeugen kein `channel.subscription.message` bzw. tragen leeren Text.
+- **`channel.chat.message` mit Webhook**: Abo mit App-Token, Voraussetzung `user:read:chat` und `user:bot` des Broadcaster-Kontos (`channel:bot` entfällt für Broadcaster/Moderator); beim Anlegen des Abos gegen die EventSub-Referenz prüfen; Last (Abschnitt 11.3) beobachten. Das Abo bleibt aus, bis die erste Chat-Regel aktiv ist.
+- **Plattform-Gift-ID und anonyme Geschenke**: `config.platform_gift_user_id` am Tag 1 belegen. Anonyme Plattform-Aufstockungen sind von anonymen Zuschauer-Geschenken nicht zu unterscheiden; Entscheidung mit Topfi: Duplikat hinnehmen (Vorgabe) oder `suppress_anonymous_gifts=true`.
+- **Follow-Welle**: Schwelle 10 in 60 s und das Ende nach 60 s unterhalb sind Vorgaben (`config.follow_wave`); `count` der Zusammenfassung zählt nur die ignorierten Follows. Zu bestätigen in der Generalprobe (Rate-Verhalten mit der Twitch CLI bzw. Test-Follows, die den Zähler nicht berühren, daher Fixture-Test).
+- **OBS und H.264 / mehrere Video-Ebenen**: Wiedergabe von MP4/H.264 in der OBS-Browserquelle (CEF) je nach OBS-Build, mehrere gleichzeitige Video-Ebenen mit Alpha; WebM (VP8/VP9, Alpha) bevorzugt. Probe in der Generalprobe.
+- **Google TTS Freimenge**: 4 Mio. Zeichen gelten vermutlich nur für Standard-Stimmen (WaveNet/Neural2: 1 Mio.); Budget-Alarm Pflicht.
+- **Claude 503 aus Workers**: nur Forenberichte; die Kette über AI Gateway ist Absicherung, nicht gemessen. Bei Fehlern greift die Textvorlage.
+- **R2-Video über Worker**: Cloudflare-Blog 2023 erlaubt Video aus R2; die Einordnung der Auslieferung über einen Worker ist nicht wörtlich belegt (R6/D9); Range-Verhalten (206/416) wird im Test festgenagelt.
+- **Free-Plan-Zahlen** (Abschnitt 11.1, auch DO-Schreibzeilen je Event) sind Richtwerte und vor dem Deploy zu prüfen; Kosten/Latenzen sind Schätzwerte.
+- **Queue-Grenze 20** (statt 5 im Wedge-Memo), **Chat-Cooldown >= 5 s**, **globale Chat-Obergrenze 10/min** und **`tts_max_bytes` 400** sind Spezifikationswerte, keine Nutzerentscheidungen; änderbar über `config`.
+- **Testen mit echten Aktionen**: Standard "aus" (Abschnitt 5.6) ist eine Spezifikationsentscheidung, damit ein Test nie ungewollt im Chat landet.
+- **Topfi: Vertragsstand** ist `1.0.0-entwurf.3`; Änderungen an Konstanten oder Antwortmatrix erfordern eine Anpassung von 6.2. Der Entwurf unterstützt Sub, Resub, Gift; **`channel.cheer` (auch anonym) ist ein von sb gewünschter vierter Typ und fehlt im Entwurf**: bis Topfi ihn aufnimmt, antwortet Topfi `422 unsupported_type` (`fallback: allowed`) und Alertwerk spielt den neutralen lokalen Alert. Weitere Typen kommen mit späteren Vertragsversionen.
+- **Topfi: Zeitwerte der Alertwerk-Seite** (Status-Timeout 1500 ms, POST-Timeout 3000 ms, Backoff 2/4/8/15 s, 30 POST/min) sind unsere Werte bzw. Vertragsvorgaben, nicht alle Teil des Vertrags.
+- **Topfi: Test-Umschlag**: der Vertrag hat kein `is_test`-Feld; der Topfi-Test spricht wirklich im Stream und hat deshalb eine Bestätigung.
+- **Generische Webhooks, weitere TTS-Anbieter, Shoutout-Clips** kommen nach dem Demo (`TODOS.md` P2).
+- **Gate 2026-12-21** (KILL/CONTINUE) bleibt unverändert (D6): zwei externe Streamer müssen bis dahin zusagen, sonst bleibt Alertwerk ein reines Eigenwerkzeug.

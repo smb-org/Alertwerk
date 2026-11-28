@@ -1,0 +1,1043 @@
+openapi: 3.1.0
+info:
+  title: Topfi-API (Sub-Wache)
+  version: '1.0.0-entwurf.4'
+  summary: Vorschlag für additive weitere Twitch-Ereignisarten.
+  description: |
+    OpenAPI-3.1-Fragment als Vorschlag zur Ergänzung des Topfi-Vertrags 1.0.0-entwurf.3. `info.version` ist
+    `1.0.0-entwurf.4`, `info.summary` enthält „Vorschlag“. Beim Übernehmen diese beiden Felder aktualisieren,
+    `components.schemas.EventRequest` ersetzen, `EventEnvelope.properties.type` auf `EventType` umstellen,
+    `Status.properties.supported_types` ergänzen, die Beschreibungen der Prüfreihenfolge und
+    Pflichten der Regie sowie `422` und `Problem.properties.reason` nach den pastefertigen Textblöcken im
+    Begleitdokument ersetzen und die neuen Komponenten hinzufügen. Bestehende Felder, Antworten und Pfade bleiben
+    erhalten.
+    Der Server bleibt `/api/v1`; `x-topfi-constants` bleibt unverändert. `paths` und `servers` stehen absichtlich nicht
+    im Fragment.
+  license:
+    name: Privat, nicht zur Weitergabe außerhalb des Projekts
+    identifier: LicenseRef-Topfi-privat
+paths: {}
+
+x-topfi-reason-fallbacks:
+  redundant_cheer:
+    status: 422
+    fallback: forbidden
+    description: |
+      Direkter POST von `channel.bits.use` mit `event.type: cheer`: Die Regie meldet Cheers ausschließlich als
+      `channel.cheer`. Kein Ersatz-Clip.
+
+components:
+  schemas:
+    EventType:
+      type: string
+      description: Geschlossene Menge der EventSub-Arten, die `EventRequest` in diesem Vorschlag akzeptiert.
+      enum:
+        - channel.subscribe
+        - channel.subscription.message
+        - channel.subscription.gift
+        - channel.raid
+        - channel.follow
+        - channel.cheer
+        - channel.bits.use
+        - channel.channel_points_custom_reward_redemption.add
+        - channel.shoutout.create
+        - channel.shoutout.receive
+        - channel.hype_train.begin
+        - channel.hype_train.end
+      examples: [channel.raid]
+
+    EventEnvelope:
+      properties:
+        type:
+          $ref: '#/components/schemas/EventType'
+
+    EventRequest:
+      description: |
+        Umschlag um ein unverändertes EventSub-`event`-Objekt. Unbekannte Felder bleiben erlaubt und werden von Topfi
+        ignoriert. `type` benennt die EventSub-Art. Ein unbekannter oder vom Server nicht unterstützter `type`-String
+        ergibt `422 unsupported_type`; ein fehlendes oder nicht als String lesbares `type` ergibt `422 invalid`.
+      oneOf:
+        - $ref: '#/components/schemas/SubscribeEventRequest'
+        - $ref: '#/components/schemas/SubscriptionMessageEventRequest'
+        - $ref: '#/components/schemas/SubscriptionGiftEventRequest'
+        - $ref: '#/components/schemas/RaidEventRequest'
+        - $ref: '#/components/schemas/FollowEventRequest'
+        - $ref: '#/components/schemas/CheerEventRequest'
+        - $ref: '#/components/schemas/BitsUseEventRequest'
+        - $ref: '#/components/schemas/ChannelPointsRedemptionEventRequest'
+        - $ref: '#/components/schemas/ShoutoutCreateEventRequest'
+        - $ref: '#/components/schemas/ShoutoutReceiveEventRequest'
+        - $ref: '#/components/schemas/HypeTrainBeginEventRequest'
+        - $ref: '#/components/schemas/HypeTrainEndEventRequest'
+      discriminator:
+        propertyName: type
+        mapping:
+          channel.subscribe: '#/components/schemas/SubscribeEventRequest'
+          channel.subscription.message: '#/components/schemas/SubscriptionMessageEventRequest'
+          channel.subscription.gift: '#/components/schemas/SubscriptionGiftEventRequest'
+          channel.raid: '#/components/schemas/RaidEventRequest'
+          channel.follow: '#/components/schemas/FollowEventRequest'
+          channel.cheer: '#/components/schemas/CheerEventRequest'
+          channel.bits.use: '#/components/schemas/BitsUseEventRequest'
+          channel.channel_points_custom_reward_redemption.add: '#/components/schemas/ChannelPointsRedemptionEventRequest'
+          channel.shoutout.create: '#/components/schemas/ShoutoutCreateEventRequest'
+          channel.shoutout.receive: '#/components/schemas/ShoutoutReceiveEventRequest'
+          channel.hype_train.begin: '#/components/schemas/HypeTrainBeginEventRequest'
+          channel.hype_train.end: '#/components/schemas/HypeTrainEndEventRequest'
+
+    RaidEventRequest:
+      description: Eingehender Raid auf den Kanal dieser Wache (`channel.raid`, Version 1).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.raid
+            event:
+              $ref: '#/components/schemas/RaidEvent'
+      examples:
+        - id: evt-raid-01
+          type: channel.raid
+          occurred_at: '2026-11-28T12:00:00Z'
+          event:
+            from_broadcaster_user_id: '234567890'
+            from_broadcaster_user_login: nachteule_tv
+            from_broadcaster_user_name: Nachteule_TV
+            to_broadcaster_user_id: '123456789'
+            to_broadcaster_user_login: topfi_kanal
+            to_broadcaster_user_name: Topfi_Kanal
+            viewers: 34
+
+    FollowEventRequest:
+      description: Person folgt dem Kanal (`channel.follow`, Version 2).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.follow
+            event:
+              $ref: '#/components/schemas/FollowEvent'
+      examples:
+        - id: evt-follow-01
+          type: channel.follow
+          occurred_at: '2026-11-28T12:01:00Z'
+          event:
+            user_id: '234567890'
+            user_login: nachteule_tv
+            user_name: Nachteule_TV
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            followed_at: '2026-11-28T12:00:59Z'
+
+    CheerEventRequest:
+      description: Cheer auf dem Kanal (`channel.cheer`, Version 1).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.cheer
+            event:
+              $ref: '#/components/schemas/CheerEvent'
+      examples:
+        - id: evt-cheer-01
+          type: channel.cheer
+          occurred_at: '2026-11-28T12:02:00Z'
+          event:
+            is_anonymous: false
+            user_id: '234567890'
+            user_login: nachteule_tv
+            user_name: Nachteule_TV
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            message: Cheer100 stark!
+            bits: 100
+        - id: evt-cheer-anon-01
+          type: channel.cheer
+          occurred_at: '2026-11-28T12:02:30Z'
+          event:
+            is_anonymous: true
+            user_id: null
+            user_login: null
+            user_name: null
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            message: Cheer500
+            bits: 500
+
+    BitsUseEventRequest:
+      description: |
+        Bits-Nutzung (`channel.bits.use`, Version 1); `type: cheer` ist ein redundanter Quelltyp und wird von der
+        Regie vor beiden Ausgabewegen verworfen.
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.bits.use
+            event:
+              $ref: '#/components/schemas/BitsUseEvent'
+      examples:
+        - id: evt-bits-power-up-01
+          type: channel.bits.use
+          occurred_at: '2026-11-28T12:03:00Z'
+          event:
+            user_id: '234567890'
+            user_login: nachteule_tv
+            user_name: Nachteule_TV
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            bits: 100
+            type: power_up
+            message:
+              text: Hallo Brudi
+              fragments: []
+            power_up:
+              type: celebration
+              emote: null
+              message_effect_id: null
+            custom_power_up: null
+        - id: evt-bits-custom-power-up-01
+          type: channel.bits.use
+          occurred_at: '2026-11-28T12:03:30Z'
+          event:
+            user_id: '234567890'
+            user_login: nachteule_tv
+            user_name: Nachteule_TV
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            bits: 100
+            type: custom_power_up
+            message:
+              text: ''
+              fragments: []
+            power_up: null
+            custom_power_up:
+              title: Nachricht hervorheben
+              reward_id: reward-02
+
+    ChannelPointsRedemptionEventRequest:
+      description: Kanalpunkte-Belohnung eingelöst (`channel.channel_points_custom_reward_redemption.add`, Version 1).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.channel_points_custom_reward_redemption.add
+            event:
+              $ref: '#/components/schemas/ChannelPointsRedemptionEvent'
+      examples:
+        - id: evt-points-01
+          type: channel.channel_points_custom_reward_redemption.add
+          occurred_at: '2026-11-28T12:04:00Z'
+          event:
+            id: redemption-01
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            user_id: '234567890'
+            user_login: nachteule_tv
+            user_name: Nachteule_TV
+            user_input: Bitte grüßen
+            status: fulfilled
+            redeemed_at: '2026-11-28T12:03:59Z'
+            reward:
+              id: reward-01
+              title: Grüß mich
+              cost: 500
+              prompt: Wen soll Topfi grüßen?
+
+    ShoutoutCreateEventRequest:
+      description: Shoutout des Kanals (`channel.shoutout.create`, Version 1); die Regie leitet ihn unabhängig davon
+        weiter, wer ihn ausgelöst hat.
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.shoutout.create
+            event:
+              $ref: '#/components/schemas/ShoutoutCreateEvent'
+      examples:
+        - id: evt-shoutout-create-01
+          type: channel.shoutout.create
+          occurred_at: '2026-11-28T12:05:00Z'
+          event:
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            to_broadcaster_user_id: '234567890'
+            to_broadcaster_user_login: nachteule_tv
+            to_broadcaster_user_name: Nachteule_TV
+            moderator_user_id: '123456789'
+            moderator_user_login: topfi_kanal
+            moderator_user_name: Topfi_Kanal
+            viewer_count: 42
+            started_at: '2026-11-28T12:04:59Z'
+            cooldown_ends_at: '2026-11-28T12:19:59Z'
+            target_cooldown_ends_at: '2026-11-28T12:19:59Z'
+
+    ShoutoutReceiveEventRequest:
+      description: Der Kanal empfängt einen Shoutout (`channel.shoutout.receive`, Version 1).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.shoutout.receive
+            event:
+              $ref: '#/components/schemas/ShoutoutReceiveEvent'
+      examples:
+        - id: evt-shoutout-receive-01
+          type: channel.shoutout.receive
+          occurred_at: '2026-11-28T12:06:00Z'
+          event:
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            from_broadcaster_user_id: '234567890'
+            from_broadcaster_user_login: nachteule_tv
+            from_broadcaster_user_name: Nachteule_TV
+            viewer_count: 27
+            started_at: '2026-11-28T12:05:59Z'
+
+    HypeTrainBeginEventRequest:
+      description: Hype Train beginnt (`channel.hype_train.begin`, Version 2).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.hype_train.begin
+            event:
+              $ref: '#/components/schemas/HypeTrainBeginEvent'
+      examples:
+        - id: evt-hype-begin-01
+          type: channel.hype_train.begin
+          occurred_at: '2026-11-28T12:07:00Z'
+          event:
+            id: train-01
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            total: 1000
+            progress: 1000
+            goal: 2000
+            top_contributions:
+              - user_id: '234567890'
+                user_login: nachteule_tv
+                user_name: Nachteule_TV
+                type: bits
+                total: 1000
+            level: 2
+            all_time_high_level: 5
+            all_time_high_total: 9000
+            shared_train_participants: null
+            started_at: '2026-11-28T12:06:59Z'
+            expires_at: '2026-11-28T12:11:59Z'
+            type: regular
+            is_shared_train: false
+
+    HypeTrainEndEventRequest:
+      description: Hype Train endet (`channel.hype_train.end`, Version 2).
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: channel.hype_train.end
+            event:
+              $ref: '#/components/schemas/HypeTrainEndEvent'
+      examples:
+        - id: evt-hype-end-01
+          type: channel.hype_train.end
+          occurred_at: '2026-11-28T12:12:00Z'
+          event:
+            id: train-01
+            broadcaster_user_id: '123456789'
+            broadcaster_user_login: topfi_kanal
+            broadcaster_user_name: Topfi_Kanal
+            total: 6000
+            top_contributions: []
+            level: 5
+            shared_train_participants: null
+            started_at: '2026-11-28T12:06:59Z'
+            cooldown_ends_at: '2026-11-28T12:17:00Z'
+            ended_at: '2026-11-28T12:11:59Z'
+            type: regular
+            is_shared_train: false
+
+    RaidEvent:
+      type: object
+      additionalProperties: true
+      description: |
+        Nutzdaten von Twitch. Bei `channel.raid` gibt es kein `broadcaster_user_id`: Die Regie prüft
+        `to_broadcaster_user_id` gegen den Kanal dieser Wache. Topfi bedankt sich beim sendenden Kanal.
+      required:
+        - from_broadcaster_user_id
+        - from_broadcaster_user_login
+        - from_broadcaster_user_name
+        - to_broadcaster_user_id
+        - to_broadcaster_user_login
+        - to_broadcaster_user_name
+        - viewers
+      properties:
+        from_broadcaster_user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        from_broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        from_broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        to_broadcaster_user_id:
+          allOf:
+            - $ref: '#/components/schemas/BroadcasterUserId'
+          description: Kanal, auf dem der Raid ankommt.
+        to_broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        to_broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        viewers:
+          type: integer
+          minimum: 0
+          description: Zuschauerzahl im Raid; Twitch zählt den sendenden Kanal gegebenenfalls mit.
+          examples: [34]
+
+    FollowEvent:
+      type: object
+      additionalProperties: true
+      description: Nutzdaten von Twitch für `channel.follow` Version 2.
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - followed_at
+      properties:
+        user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        user_login:
+          $ref: '#/components/schemas/UserLogin'
+        user_name:
+          $ref: '#/components/schemas/UserName'
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        followed_at:
+          type: string
+          format: date-time
+          description: RFC-3339-Zeitpunkt des Follow.
+          examples: ['2026-11-28T12:00:59Z']
+
+    CheerEvent:
+      type: object
+      additionalProperties: true
+      description: |
+        Nutzdaten von Twitch für `channel.cheer` Version 1. Bei anonymem Cheer sind `user_id`, `user_login` und
+        `user_name` `null`; die Regie reicht diese Felder unverändert durch. Topfi dankt ohne Namen und nennt nur die
+        Bits-Zahl, etwa „Danke für die 500 Bits“.
+      required:
+        - is_anonymous
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - message
+        - bits
+      properties:
+        is_anonymous:
+          type: boolean
+          description: Ob das Cheer anonym war.
+          examples: [false]
+        user_id:
+          oneOf:
+            - $ref: '#/components/schemas/TwitchUserId'
+            - type: 'null'
+        user_login:
+          oneOf:
+            - $ref: '#/components/schemas/UserLogin'
+            - type: 'null'
+        user_name:
+          oneOf:
+            - $ref: '#/components/schemas/UserName'
+            - type: 'null'
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        message:
+          type: string
+          description: Nachricht mit Cheer-Text und Cheermote.
+          examples: [Cheer100 stark!]
+        bits:
+          type: integer
+          minimum: 1
+          description: Zahl der gecheerten Bits.
+          examples: [100]
+      if:
+        properties:
+          is_anonymous:
+            const: false
+        required: [is_anonymous]
+      then:
+        properties:
+          user_id:
+            $ref: '#/components/schemas/TwitchUserId'
+          user_login:
+            $ref: '#/components/schemas/UserLogin'
+          user_name:
+            $ref: '#/components/schemas/UserName'
+      else:
+        properties:
+          user_id:
+            type: 'null'
+          user_login:
+            type: 'null'
+          user_name:
+            type: 'null'
+
+    BitsUseEvent:
+      type: object
+      additionalProperties: true
+      description: |
+        Nutzdaten von Twitch für `channel.bits.use` Version 1. Twitch dokumentiert `type` als `cheer`, `power_up`
+        oder `custom_power_up`; `combo` ist kein dokumentierter Wert. `message` kann bei einem Power-up ohne
+        Texteingabe fehlen; Topfi toleriert das Feld auch dann, wenn es fehlt. Für `type: power_up` ist `power_up`
+        erforderlich, für `type: custom_power_up` `custom_power_up`; die jeweils andere Eigenschaft darf nur fehlen oder
+        `null` sein. Die Regie verwirft `type: cheer` vor beiden Ausgabewegen; ein direkter POST dieses Quelltyps endet
+        mit `422 redundant_cheer`/`fallback: forbidden`.
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - bits
+        - type
+      properties:
+        user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        user_login:
+          $ref: '#/components/schemas/UserLogin'
+        user_name:
+          $ref: '#/components/schemas/UserName'
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        bits:
+          type: integer
+          minimum: 1
+          description: Zahl der verwendeten Bits.
+          examples: [100]
+        type:
+          type: string
+          enum: [cheer, power_up, custom_power_up]
+          description: Twitch-Art der Bits-Nutzung.
+          examples: [power_up]
+        message:
+          $ref: '#/components/schemas/BitsMessage'
+        power_up:
+          oneOf:
+            - $ref: '#/components/schemas/PowerUp'
+            - type: 'null'
+        custom_power_up:
+          oneOf:
+            - $ref: '#/components/schemas/CustomPowerUp'
+            - type: 'null'
+      allOf:
+        - if:
+            properties:
+              type:
+                const: power_up
+            required: [type]
+          then:
+            required: [power_up]
+            properties:
+              custom_power_up:
+                type: 'null'
+        - if:
+            properties:
+              type:
+                const: custom_power_up
+            required: [type]
+          then:
+            required: [custom_power_up]
+            properties:
+              power_up:
+                type: 'null'
+
+    BitsMessage:
+      type: object
+      additionalProperties: true
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: Nachricht als Klartext; leer, wenn keine Nachricht eingegeben wurde.
+          examples: ['Hallo Brudi']
+        fragments:
+          type: array
+          items:
+            $ref: '#/components/schemas/BitsMessageFragment'
+
+    BitsMessageFragment:
+      type: object
+      additionalProperties: true
+      required: [type, text, emote, cheermote]
+      properties:
+        type:
+          type: string
+          enum: [text, cheermote, emote]
+        text:
+          type: string
+        emote:
+          oneOf:
+            - $ref: '#/components/schemas/BitsEmote'
+            - type: 'null'
+        cheermote:
+          oneOf:
+            - $ref: '#/components/schemas/Cheermote'
+            - type: 'null'
+
+    BitsEmote:
+      type: object
+      additionalProperties: true
+      required: [id, emote_set_id, owner_id, format]
+      properties:
+        id:
+          type: string
+        emote_set_id:
+          type: string
+        owner_id:
+          type: string
+        format:
+          type: array
+          items:
+            type: string
+            enum: [animated, static]
+
+    Cheermote:
+      type: object
+      additionalProperties: true
+      required: [prefix, bits, tier]
+      properties:
+        prefix:
+          type: string
+        bits:
+          type: integer
+        tier:
+          type: integer
+
+    PowerUp:
+      type: object
+      additionalProperties: true
+      required: [type, emote, message_effect_id]
+      properties:
+        type:
+          type: string
+          enum: [message_effect, celebration, gigantify_an_emote]
+        emote:
+          oneOf:
+            - $ref: '#/components/schemas/PowerUpEmote'
+            - type: 'null'
+        message_effect_id:
+          type: [string, 'null']
+
+    PowerUpEmote:
+      type: object
+      additionalProperties: true
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+
+    CustomPowerUp:
+      type: object
+      additionalProperties: true
+      required: [title, reward_id]
+      properties:
+        title:
+          type: string
+        reward_id:
+          type: string
+
+    ChannelPointsRedemptionEvent:
+      type: object
+      additionalProperties: true
+      description: Nutzdaten von Twitch für `channel.channel_points_custom_reward_redemption.add` Version 1.
+      required:
+        - id
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - user_id
+        - user_login
+        - user_name
+        - user_input
+        - status
+        - redeemed_at
+        - reward
+      properties:
+        id:
+          type: string
+          description: Kennung der Einlösung.
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        user_login:
+          $ref: '#/components/schemas/UserLogin'
+        user_name:
+          $ref: '#/components/schemas/UserName'
+        user_input:
+          type: string
+          description: Eingegebener Text; leer, wenn keine Eingabe verlangt wurde.
+        status:
+          type: string
+          enum: [unknown, unfulfilled, fulfilled, canceled]
+          description: Status der Einlösung.
+        redeemed_at:
+          type: string
+          format: date-time
+          description: RFC-3339-Zeitpunkt der Einlösung.
+        reward:
+          $ref: '#/components/schemas/ChannelPointsReward'
+
+    ChannelPointsReward:
+      type: object
+      additionalProperties: true
+      required: [id, title, cost, prompt]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        cost:
+          type: integer
+          minimum: 0
+        prompt:
+          type: string
+
+    ShoutoutCreateEvent:
+      type: object
+      additionalProperties: true
+      description: Nutzdaten von Twitch für `channel.shoutout.create` Version 1.
+      required:
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - to_broadcaster_user_id
+        - to_broadcaster_user_login
+        - to_broadcaster_user_name
+        - moderator_user_id
+        - moderator_user_login
+        - moderator_user_name
+        - viewer_count
+        - started_at
+        - cooldown_ends_at
+      properties:
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        to_broadcaster_user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        to_broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        to_broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        moderator_user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        moderator_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        moderator_user_name:
+          $ref: '#/components/schemas/UserName'
+        viewer_count:
+          type: integer
+          minimum: 0
+        started_at:
+          type: string
+          format: date-time
+        cooldown_ends_at:
+          type: string
+          format: date-time
+        target_cooldown_ends_at:
+          $ref: '#/components/schemas/Timestamp'
+          description: Optionale Sperrfrist des Zielkanals.
+
+    ShoutoutReceiveEvent:
+      type: object
+      additionalProperties: true
+      description: Nutzdaten von Twitch für `channel.shoutout.receive` Version 1.
+      required:
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - from_broadcaster_user_id
+        - from_broadcaster_user_login
+        - from_broadcaster_user_name
+        - viewer_count
+        - started_at
+      properties:
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        from_broadcaster_user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        from_broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        from_broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        viewer_count:
+          type: integer
+          minimum: 0
+        started_at:
+          type: string
+          format: date-time
+
+    HypeTrainBeginEvent:
+      type: object
+      additionalProperties: true
+      description: |
+        Nutzdaten von Twitch für `channel.hype_train.begin` Version 2. Bei einem Shared Train kann dieses Ereignis
+        eintreffen, wenn der Kanal einem bereits laufenden Train beitritt; `started_at`, `total` und `level` beschreiben
+        dann den ursprünglichen Start und den aktuellen Stand. Die Regie meldet ausschließlich aggregierte Werte.
+      required:
+        - id
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - total
+        - progress
+        - goal
+        - top_contributions
+        - level
+        - all_time_high_level
+        - all_time_high_total
+        - shared_train_participants
+        - started_at
+        - expires_at
+        - type
+        - is_shared_train
+      properties:
+        id:
+          type: string
+          description: ID des Hype Trains.
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        total:
+          type: integer
+          minimum: 0
+          description: Gesamtpunkte des Hype Trains.
+        progress:
+          type: integer
+          minimum: 0
+          description: Punkte auf der aktuellen Stufe.
+        goal:
+          type: integer
+          minimum: 0
+          description: Punkte bis zur nächsten Stufe.
+        top_contributions:
+          type: array
+          description: Größter Beitrag je Beitragsart, die den Hype Train begonnen hat; kann leer sein.
+          items:
+            $ref: '#/components/schemas/HypeTrainBeginContribution'
+        level:
+          type: integer
+          minimum: 1
+        all_time_high_level:
+          type: integer
+          minimum: 1
+        all_time_high_total:
+          type: integer
+          minimum: 0
+        shared_train_participants:
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/SharedTrainParticipant'
+            - type: 'null'
+        started_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        type:
+          type: string
+          enum: [treasure, golden_kappa, mythic, regular]
+          description: Art des Hype Trains.
+        is_shared_train:
+          type: boolean
+
+    HypeTrainEndEvent:
+      type: object
+      additionalProperties: true
+      description: |
+        Nutzdaten von Twitch für `channel.hype_train.end` Version 2. Die Regie meldet ausschließlich aggregierte Werte;
+        sie leitet keine einzelnen Namen aus `top_contributions` ab.
+      required:
+        - id
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - total
+        - top_contributions
+        - level
+        - shared_train_participants
+        - started_at
+        - cooldown_ends_at
+        - ended_at
+        - type
+        - is_shared_train
+      properties:
+        id:
+          type: string
+          description: ID des Hype Trains.
+        broadcaster_user_id:
+          $ref: '#/components/schemas/BroadcasterUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+        total:
+          type: integer
+          minimum: 0
+          description: Gesamtpunkte des Hype Trains.
+        top_contributions:
+          type: array
+          description: Größter Beitrag je Art für den beendeten Hype Train; kann leer sein.
+          items:
+            $ref: '#/components/schemas/HypeTrainEndContribution'
+        level:
+          type: integer
+          minimum: 1
+        shared_train_participants:
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/SharedTrainParticipant'
+            - type: 'null'
+        started_at:
+          type: string
+          format: date-time
+        cooldown_ends_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        type:
+          type: string
+          enum: [treasure, golden_kappa, mythic, regular]
+        is_shared_train:
+          type: boolean
+
+    HypeTrainBeginContribution:
+      type: object
+      additionalProperties: true
+      required: [user_id, user_login, user_name, type, total]
+      properties:
+        user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        user_login:
+          $ref: '#/components/schemas/UserLogin'
+        user_name:
+          $ref: '#/components/schemas/UserName'
+        type:
+          type: string
+          enum: [bits, subscription, other]
+        total:
+          type: integer
+          minimum: 0
+
+    HypeTrainEndContribution:
+      type: object
+      additionalProperties: true
+      required: [user_id, user_login, user_name, type, total]
+      properties:
+        user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        user_login:
+          $ref: '#/components/schemas/UserLogin'
+        user_name:
+          $ref: '#/components/schemas/UserName'
+        type:
+          type: string
+          enum: [bits, subscription]
+        total:
+          type: integer
+          minimum: 0
+
+    SharedTrainParticipant:
+      type: object
+      additionalProperties: true
+      required: [broadcaster_user_id, broadcaster_user_login, broadcaster_user_name]
+      properties:
+        broadcaster_user_id:
+          $ref: '#/components/schemas/TwitchUserId'
+        broadcaster_user_login:
+          $ref: '#/components/schemas/UserLogin'
+        broadcaster_user_name:
+          $ref: '#/components/schemas/UserName'
+
+    Status:
+      properties:
+        supported_types:
+          type: array
+          description: |
+            Aktivierte EventSub-Arten, unabhängig von Bühnenbelegung, Widget-Verbindung und Budget. Wenn mindestens
+            eine neue Art aktiviert ist, muss der Server diese Liste senden; sie enthält stets auch die drei Rev.-3-
+            Arten. Die Regie sendet nur Arten aus dieser Liste. Fehlt das Feld, unterstützt Topfi nur
+            `channel.subscribe`, `channel.subscription.message` und `channel.subscription.gift`. Das Feld ist optional
+            und wird nicht zu `required` hinzugefügt.
+          items:
+            type: string
+            description: Offener Name einer aktivierten Art; unbekannte Namen ignoriert die Regie.
+          examples:
+            - - channel.subscribe
+              - channel.subscription.message
+              - channel.subscription.gift
+              - channel.raid
+              - channel.follow
+              - channel.cheer
+              - channel.bits.use
+              - channel.channel_points_custom_reward_redemption.add
+              - channel.shoutout.create
+              - channel.shoutout.receive
+              - channel.hype_train.begin
+              - channel.hype_train.end
+
