@@ -600,6 +600,43 @@ describe("multichannel Worker routes", () => {
     expect(await directory().authorize(managerId, 0, channelId)).toBeNull();
   });
 
+  it("uses manual redirects for Helix requests and reports a 302 as unavailable", async () => {
+    const requests: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    const addChannel = vi.fn(async () => ({ ok: true }));
+    const fakeEnv = {
+      ADMIN_TOKEN: testEnv.ADMIN_TOKEN,
+      PUBLIC_BASE_URL: "https://alertwerk.test",
+      TWITCH_CLIENT_ID: "twitch-client-id",
+      TWITCH_CLIENT_SECRET: "twitch-client-secret",
+      DIRECTORY: { getByName: () => ({ addChannel }) }
+    } as unknown as WorkerEnvironment;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), redirect: init?.redirect });
+      return requests.length === 1
+        ? Response.json({ access_token: "access-token" })
+        : new Response(null, { status: 302, headers: { location: "https://api.twitch.tv/helix/redirected" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await handleRequest(request("/admin/channels", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${testEnv.ADMIN_TOKEN}`,
+        origin: "https://alertwerk.test",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ login: "redirected" })
+    }), fakeEnv);
+
+    expect(requests).toEqual([
+      { url: "https://id.twitch.tv/oauth2/token", redirect: "manual" },
+      { url: "https://api.twitch.tv/helix/users?login=redirected", redirect: "manual" }
+    ]);
+    expect(response.status).toBe(501);
+    expect(await response.json()).toEqual({ error: "helix_unavailable" });
+    expect(addChannel).not.toHaveBeenCalled();
+  });
+
   it("does not rotate a valid link when its signing key or public base is missing", async () => {
     const getByName = vi.fn(() => ({ rotateLink: vi.fn() }));
     const fakeEnv = {

@@ -549,6 +549,10 @@ function isHelixUser(value: unknown): value is HelixUser {
     typeof value.displayName === "string" && value.displayName.length > 0 && value.displayName.length <= 100;
 }
 
+function isSuccessfulHelixResponse(response: Response): boolean {
+  return response.status >= 200 && response.status < 300 && response.type !== "opaqueredirect";
+}
+
 function decodePathKey(value: string): string | null {
   try {
     const decoded = decodeURIComponent(value);
@@ -563,7 +567,7 @@ async function resolveTwitchLogin(login: string, env: WorkerEnvironment): Promis
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new Error("helix_unavailable");
   const tokenResponse = await fetch("https://id.twitch.tv/oauth2/token", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: env.TWITCH_CLIENT_ID,
@@ -572,20 +576,20 @@ async function resolveTwitchLogin(login: string, env: WorkerEnvironment): Promis
     }),
     signal: AbortSignal.timeout(2_000)
   });
-  if (!tokenResponse.ok) throw new Error("helix_unavailable");
+  if (!isSuccessfulHelixResponse(tokenResponse)) throw new Error("helix_unavailable");
   const tokenBody: unknown = await tokenResponse.json();
   if (!isRecord(tokenBody) || typeof tokenBody.access_token !== "string" || !tokenBody.access_token) {
     throw new Error("helix_unavailable");
   }
   const usersResponse = await fetch(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, {
-    redirect: "error",
+    redirect: "manual",
     headers: {
       "Client-Id": env.TWITCH_CLIENT_ID,
       Authorization: `Bearer ${tokenBody.access_token}`
     },
     signal: AbortSignal.timeout(2_000)
   });
-  if (!usersResponse.ok) throw new Error("helix_unavailable");
+  if (!isSuccessfulHelixResponse(usersResponse)) throw new Error("helix_unavailable");
   const usersBody: unknown = await usersResponse.json();
   if (!isRecord(usersBody) || !Array.isArray(usersBody.data)) throw new Error("helix_unavailable");
   const user = usersBody.data[0];
