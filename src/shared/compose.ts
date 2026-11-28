@@ -4,7 +4,8 @@ import type {
   EventRenderContext,
   RenderState,
   ResolvedLayer,
-  ResolvedScene
+  ResolvedScene,
+  TextLayer
 } from "./types";
 
 export interface CompositionIssue {
@@ -19,10 +20,13 @@ export interface CompositionValidation {
 
 export interface ResolveSceneOptions {
   canvas?: CanvasSize;
-  visibleMs?: number;
+  visualMs?: number;
   ttsAt?: number;
   ttsMs?: number;
   mediaDurations?: ReadonlyMap<number, number>;
+  mediaUrls?: ReadonlyMap<number, { url: string; kind: "image" | "video" }>;
+  soundUrl?: string | null;
+  ttsUrl?: string | null;
   textOverride?: string | null;
   aiText?: string | null;
   availableMediaIds?: ReadonlySet<number>;
@@ -34,6 +38,13 @@ const ID_PATTERN = /^[a-z0-9_]{1,12}$/u;
 const STATES = new Set<RenderState>(["normal", "neutral"]);
 const ANIMATION_TYPES = new Set(["none", "fade", "slide", "scale"]);
 const SLIDE_DIRECTIONS = new Set(["left", "right", "top", "bottom"]);
+const LAYER_TYPES = new Set(["video", "image", "text", "avatar", "speaking"]);
+const DURATION_MODES = new Set(["media", "fixed"]);
+const SHAPES = new Set(["square", "circle", "rounded"]);
+const FITS = new Set(["cover", "contain"]);
+const ALIGNMENTS = new Set(["left", "center", "right"]);
+const VERTICAL_ALIGNMENTS = new Set(["top", "middle", "bottom"]);
+const SPEAKING_STYLES = new Set(["bars", "pulse", "ring"]);
 
 export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<number, string>): CompositionValidation {
   const errors: CompositionIssue[] = [];
@@ -51,7 +62,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   if (!isRecord(value.ai) || typeof value.ai.enabled !== "boolean" || typeof value.ai.prompt !== "string") add("ai", "shape");
   if (!isRecord(value.tts) || typeof value.tts.enabled !== "boolean" || value.tts.provider !== "google" ||
       typeof value.tts.voice !== "string" || typeof value.tts.read_user_text !== "boolean") add("tts", "shape");
-  if (!isRecord(value.duration) || !["media", "fixed"].includes(String(value.duration.mode)) ||
+  if (!isRecord(value.duration) || !isStringMember(value.duration.mode, DURATION_MODES) ||
       !positiveInteger(value.duration.min_ms) || !positiveInteger(value.duration.max_ms) ||
       (typeof value.duration.min_ms === "number" && typeof value.duration.max_ms === "number" &&
         value.duration.min_ms > value.duration.max_ms)) add("duration", "shape");
@@ -77,7 +88,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
     if (typeof candidate.id !== "string" || !ID_PATTERN.test(candidate.id)) add(`${path}.id`, "id");
     else if (ids.has(candidate.id)) add(`${path}.id`, "duplicate_id");
     else ids.add(candidate.id);
-    if (!new Set(["video", "image", "text", "avatar", "speaking"]).has(String(candidate.type))) {
+    if (!isStringMember(candidate.type, LAYER_TYPES)) {
       add(`${path}.type`, "type");
       continue;
     }
@@ -100,14 +111,14 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
         if (candidate.audio === true) audibleVideoCount += 1;
         if (typeof candidate.audio !== "boolean" || typeof candidate.loop !== "boolean") add(path, "video_options");
       }
-      if (candidate.type === "avatar" && !["square", "circle", "rounded"].includes(String(candidate.shape))) {
+      if (candidate.type === "avatar" && !isStringMember(candidate.shape, SHAPES)) {
         add(`${path}.shape`, "shape");
       }
       if (candidate.type !== "avatar" && !positiveInteger(candidate.media_id)) add(`${path}.media_id`, "media_id");
       else if (candidate.type !== "avatar" && mediaKinds) {
         if (mediaKinds.get(candidate.media_id as number) !== candidate.type) add(`${path}.media_id`, "media_kind");
       }
-      if (!["cover", "contain"].includes(String(candidate.fit))) add(`${path}.fit`, "fit");
+      if (!isStringMember(candidate.fit, FITS)) add(`${path}.fit`, "fit");
     }
     if (candidate.type === "text") {
       if (typeof candidate.text !== "string" || candidate.text.length > 200) add(`${path}.text`, "text_length");
@@ -124,15 +135,15 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
       if (!isColor(candidate.color)) add(`${path}.color`, "color");
       if (!validStroke(candidate.stroke)) add(`${path}.stroke`, "stroke");
       if (!validShadow(candidate.shadow)) add(`${path}.shadow`, "shadow");
-      if (!["left", "center", "right"].includes(String(candidate.align))) add(`${path}.align`, "align");
-      if (!["top", "middle", "bottom"].includes(String(candidate.valign))) add(`${path}.valign`, "valign");
+      if (!isStringMember(candidate.align, ALIGNMENTS)) add(`${path}.align`, "align");
+      if (!isStringMember(candidate.valign, VERTICAL_ALIGNMENTS)) add(`${path}.valign`, "valign");
       if (!Number.isInteger(candidate.max_lines) || (candidate.max_lines as number) < 1 || (candidate.max_lines as number) > 6) {
         add(`${path}.max_lines`, "range");
       }
       if (!validBackground(candidate.bg)) add(`${path}.bg`, "background");
     }
     if (candidate.type === "speaking") {
-      if (!["bars", "pulse", "ring"].includes(String(candidate.style))) add(`${path}.style`, "style");
+      if (!isStringMember(candidate.style, SPEAKING_STYLES)) add(`${path}.style`, "style");
       if (!isColor(candidate.color)) add(`${path}.color`, "color");
     }
   }
@@ -156,25 +167,23 @@ export function resolveScene(
   for (const [key, value] of Object.entries(event.placeholders ?? {})) {
     placeholders[key] = value == null ? "" : String(value);
   }
-  placeholders.name = state === "neutral" ? "" : placeholders.name ?? "";
-  const eventTemplate = event.phrase ?? placeholders.event ?? eventPhrase(event.type, placeholders);
-  placeholders.event = renderTemplate(eventTemplate, placeholders);
-  placeholders.channel = placeholders.channel ?? "";
   if (state === "neutral") {
+    placeholders.name = "";
     placeholders.message = "";
     placeholders.args = "";
     placeholders.command = "";
     placeholders.category = "";
+  } else {
+    placeholders.name = placeholders.name ?? "";
   }
+  placeholders.channel = placeholders.channel ?? "";
+  const eventTemplate = event.phrase ?? placeholders.event ?? eventPhrase(event.type, placeholders);
+  placeholders.event = renderTemplate(eventTemplate, placeholders);
 
-  const visualMs = options.visibleMs ?? resolveDuration(doc, options.mediaDurations);
+  const visualMs = options.visualMs ?? resolveDuration(doc, options.mediaDurations);
   const ttsAt = options.ttsAt ?? 0;
-  const durationMs = options.visibleMs ?? (doc.tts.enabled && (options.ttsMs ?? 0) > 0
-    ? Math.max(visualMs, ttsAt + (options.ttsMs ?? 0) + 2_000)
-    : visualMs);
-  const exitWindow = Math.max(0, ...doc.layers.map((layer) => layer.exit.delay_ms + layer.exit.duration_ms));
   const hasViewerText = state === "neutral";
-  const layers: ResolvedLayer[] = [];
+  const layers: Array<{ layer: ResolvedLayer; arrayIndex: number }> = [];
   for (const [arrayIndex, layer] of doc.layers.entries()) {
     if (!layer.states.includes(state)) continue;
     if (state === "neutral" && layer.type === "avatar") continue;
@@ -182,34 +191,70 @@ export function resolveScene(
     if (layer.type === "avatar" && (!event.avatarUrl || event.blocked || state === "neutral")) continue;
     if ((layer.type === "video" || layer.type === "image") && options.availableMediaIds &&
         !options.availableMediaIds.has(layer.media_id)) continue;
+    if ((layer.type === "video" || layer.type === "image") && options.mediaUrls &&
+        !options.mediaUrls.has(layer.media_id)) continue;
 
-    let text: string | undefined;
+    const resolved: ResolvedLayer = {
+      id: layer.id,
+      type: layer.type,
+      x: layer.x,
+      y: layer.y,
+      w: layer.w,
+      h: layer.h,
+      z: layer.z,
+      opacity: layer.opacity,
+      enter: layer.enter,
+      exit: layer.exit
+    };
+    if (layer.type === "video" || layer.type === "image") {
+      resolved.fit = layer.fit;
+      resolved.media = options.mediaUrls?.get(layer.media_id) ?? null;
+    }
+    if (layer.type === "video") {
+      resolved.audio = layer.audio;
+      resolved.loop = layer.loop;
+    }
+    if (layer.type === "avatar") {
+      resolved.shape = layer.shape;
+      if (state === "normal" && event.avatarUrl) resolved.avatar_url = event.avatarUrl;
+    }
     if (layer.type === "text") {
       let template = layer.text;
       if (state === "normal" && layer.role === "main" && options.textOverride != null) template = options.textOverride;
       if (state === "normal" && layer.role === "main" && doc.ai.enabled && options.aiText != null) template = options.aiText;
-      text = renderTemplate(template, placeholders);
+      resolved.text = renderTemplate(template, placeholders);
+      resolved.style = textStyle(layer);
     }
-    const resolved: ResolvedLayer = {
-      ...layer,
-      arrayIndex,
-      ...(text === undefined ? {} : { text }),
-      ...(layer.type === "avatar" && event.avatarUrl && state === "normal" ? { avatar_url: event.avatarUrl } : {}),
-      ...(layer.type === "speaking" && doc.tts.enabled && (options.ttsMs ?? 0) > 0
-        ? { tts_active: { start_ms: ttsAt, end_ms: ttsAt + (options.ttsMs ?? 0) } }
-        : {})
-    };
-    layers.push(resolved);
+    if (layer.type === "speaking") resolved.speaking = { style: layer.style, color: layer.color };
+    layers.push({ layer: resolved, arrayIndex });
   }
-  layers.sort((a, b) => a.z - b.z || a.arrayIndex - b.arrayIndex);
+  layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
   return {
     canvas: { ...canvas },
     state,
-    layers,
-    visible_ms: durationMs,
-    exit_window: exitWindow,
-    t_exit: durationMs - exitWindow
+    visual_ms: visualMs,
+    volume: doc.volume,
+    sound: doc.sound_media_id !== null && options.soundUrl ? { url: options.soundUrl } : null,
+    tts: doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
+      ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
+      : null,
+    layers: layers.map(({ layer }) => layer)
+  };
+}
+
+function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]> {
+  return {
+    font: layer.font,
+    weight: layer.weight,
+    size_pct: layer.size_pct,
+    color: layer.color,
+    stroke: layer.stroke,
+    shadow: layer.shadow,
+    align: layer.align,
+    valign: layer.valign,
+    max_lines: layer.max_lines,
+    bg: layer.bg
   };
 }
 
@@ -235,7 +280,7 @@ function eventPhrase(type: string, values: Record<string, string>): string {
   switch (type) {
     case "channel.raid": return `raidet mit {viewers} Zuschauer${amount === 1 ? "" : "n"}`;
     case "channel.follow": return "folgt jetzt";
-    case "channel.subscribe": return `hat abonniert (Stufe ${values.tier ?? ""})`;
+    case "channel.subscribe": return values.tier ? `hat abonniert (${values.tier})` : "hat abonniert";
     case "channel.subscription.gift": return amount === 1 ? "verschenkt einen Sub" : "verschenkt {amount} Subs";
     case "channel.subscription.message": return months === 1 ? "ist seit einem Monat dabei" : "ist seit {months} Monaten dabei";
     case "channel.cheer": return "schenkt {amount} Bits";
@@ -279,6 +324,10 @@ function validBackground(value: unknown): boolean {
 
 function isColor(value: unknown): boolean {
   return typeof value === "string" && COLOR_PATTERN.test(value);
+}
+
+function isStringMember(value: unknown, values: ReadonlySet<string>): value is string {
+  return typeof value === "string" && values.has(value);
 }
 
 function inRange(value: unknown, min: number, max: number): value is number {

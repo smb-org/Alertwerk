@@ -218,18 +218,34 @@ export interface EventRenderContext {
   isAnonymous?: boolean;
 }
 
-export type ResolvedLayer = CompositionLayer & {
-  arrayIndex: number;
+export interface ResolvedLayer {
+  id: string;
+  type: CompositionLayer["type"];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  z: number;
+  opacity: number;
+  enter: LayerAnimation;
+  exit: LayerAnimation;
+  fit?: LayerFit;
+  media?: { url: string; kind: "image" | "video" } | null;
   text?: string;
+  style?: Pick<TextLayer, "font" | "weight" | "size_pct" | "color" | "stroke" | "shadow" | "align" | "valign" | "max_lines" | "bg">;
   avatar_url?: string;
-  tts_active?: { start_ms: number; end_ms: number };
-};
+  shape?: AvatarLayer["shape"];
+  audio?: boolean;
+  loop?: boolean;
+  speaking?: { style: SpeakingLayer["style"]; color: string };
+}
 
 export interface ResolvedScene {
   canvas: CanvasSize;
   state: RenderState;
+  visual_ms: number;
+  volume: number;
+  sound: { url: string } | null;
+  tts: { url: string; start_ms: number; ms: number } | null;
   layers: ResolvedLayer[];
-  visible_ms: number;
-  exit_window: number;
-  t_exit: number;
 }

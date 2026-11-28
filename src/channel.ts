@@ -1,10 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
-import type { AlertDocument, EventStatus, EventType, LayerAnimation, RenderState } from "./types";
+import type { AlertDocument, EventStatus, EventType, LayerAnimation, RenderState } from "./shared/types";
 import { constantTimeEqual } from "./crypto";
 
 const SCHEMA_VERSION = 3;
 const QUEUE_TTL_MS = 120_000;
-const FOLLOW_WAVE_WINDOW_MS = 60_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
 const RECENT_TTL_MS = 24 * 60 * 60_000;
@@ -38,7 +37,7 @@ const EVENT_VERSIONS: Record<EventType, string> = {
 };
 
 const SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS media (
+  `CREATE TABLE media (
     id INTEGER PRIMARY KEY,
     r2_key TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL CHECK (kind IN ('image','video','audio')),
@@ -50,18 +49,18 @@ const SCHEMA_STATEMENTS = [
     name TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS alert (
+  `CREATE TABLE alert (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     doc TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS user_list (
+  `CREATE TABLE user_list (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     system INTEGER NOT NULL DEFAULT 0
   )`,
-  `CREATE TABLE IF NOT EXISTS list_member (
+  `CREATE TABLE list_member (
     user_id TEXT NOT NULL,
     list_id INTEGER NOT NULL REFERENCES user_list(id) ON DELETE CASCADE,
     login TEXT NOT NULL,
@@ -69,8 +68,8 @@ const SCHEMA_STATEMENTS = [
     added_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, list_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS list_member_list ON list_member(list_id)`,
-  `CREATE TABLE IF NOT EXISTS rule (
+  `CREATE INDEX list_member_list ON list_member(list_id)`,
+  `CREATE TABLE rule (
     id INTEGER PRIMARY KEY,
     event_type TEXT NOT NULL,
     position INTEGER NOT NULL,
@@ -88,19 +87,19 @@ const SCHEMA_STATEMENTS = [
     tts_user_text INTEGER,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS rule_type_pos ON rule(event_type, position)`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS rule_one_fallback ON rule(event_type) WHERE is_fallback = 1`,
-  `CREATE TABLE IF NOT EXISTS cooldown (
+  `CREATE INDEX rule_type_pos ON rule(event_type, position)`,
+  `CREATE UNIQUE INDEX rule_one_fallback ON rule(event_type) WHERE is_fallback = 1`,
+  `CREATE TABLE cooldown (
     rule_id INTEGER NOT NULL REFERENCES rule(id) ON DELETE CASCADE,
     scope_key TEXT NOT NULL,
     until_ms INTEGER NOT NULL,
     PRIMARY KEY (rule_id, scope_key)
   )`,
-  `CREATE TABLE IF NOT EXISTS seen_id (
+  `CREATE TABLE seen_id (
     message_id TEXT PRIMARY KEY,
     seen_at INTEGER NOT NULL
   ) WITHOUT ROWID`,
-  `CREATE TABLE IF NOT EXISTS event (
+  `CREATE TABLE event (
     seq INTEGER PRIMARY KEY,
     message_id TEXT NOT NULL UNIQUE,
     event_type TEXT NOT NULL,
@@ -132,46 +131,46 @@ const SCHEMA_STATEMENTS = [
     plan TEXT,
     render TEXT
   )`,
-  `CREATE INDEX IF NOT EXISTS event_queue ON event(status, priority DESC, seq)`,
-  `CREATE INDEX IF NOT EXISTS event_fx ON event(fx_due_at) WHERE fx_pending = 1`,
-  `CREATE INDEX IF NOT EXISTS event_recent ON event(received_at)`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS event_one_holder ON event((CASE WHEN deadline_at IS NOT NULL THEN 1 END)) WHERE deadline_at IS NOT NULL`,
-  `CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS counter (
+  `CREATE INDEX event_queue ON event(status, priority DESC, seq)`,
+  `CREATE INDEX event_fx ON event(fx_due_at) WHERE fx_pending = 1`,
+  `CREATE INDEX event_recent ON event(received_at)`,
+  `CREATE UNIQUE INDEX event_one_holder ON event((CASE WHEN deadline_at IS NOT NULL THEN 1 END)) WHERE deadline_at IS NOT NULL`,
+  `CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE counter (
     name TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     value INTEGER NOT NULL DEFAULT 0,
     goal INTEGER,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS session (
+  `CREATE TABLE session (
     id INTEGER PRIMARY KEY,
     started_at INTEGER NOT NULL,
     ended_at INTEGER
   )`,
-  `CREATE TABLE IF NOT EXISTS stat (
+  `CREATE TABLE stat (
     session_id INTEGER NOT NULL,
     event_type TEXT NOT NULL,
     n INTEGER NOT NULL DEFAULT 0,
     amount INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, event_type)
   )`,
-  `CREATE TABLE IF NOT EXISTS raider (
+  `CREATE TABLE raider (
     user_id TEXT PRIMARY KEY,
     raids INTEGER NOT NULL,
     first_at INTEGER NOT NULL,
     last_at INTEGER NOT NULL,
     last_viewers INTEGER NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS sub_seen (user_id TEXT PRIMARY KEY, first_at INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS sub_merge (
+  `CREATE TABLE sub_seen (user_id TEXT PRIMARY KEY, first_at INTEGER NOT NULL)`,
+  `CREATE TABLE sub_merge (
     user_id TEXT PRIMARY KEY,
     first_received_at INTEGER NOT NULL,
     message_id TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS recent (event_type TEXT NOT NULL, user_id TEXT, at_ms INTEGER NOT NULL)`,
-  `CREATE INDEX IF NOT EXISTS recent_type_at ON recent(event_type, at_ms)`,
-  `CREATE TABLE IF NOT EXISTS user_cache (
+  `CREATE TABLE recent (event_type TEXT NOT NULL, user_id TEXT, at_ms INTEGER NOT NULL)`,
+  `CREATE INDEX recent_type_at ON recent(event_type, at_ms)`,
+  `CREATE TABLE user_cache (
     user_id TEXT PRIMARY KEY,
     login TEXT,
     display_name TEXT,
@@ -181,6 +180,36 @@ const SCHEMA_STATEMENTS = [
     fetched_at INTEGER NOT NULL
   )`
 ] as const;
+
+interface SchemaMigration {
+  version: number;
+  statements: readonly string[];
+}
+
+const TABLE_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE TABLE"));
+const INDEX_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE INDEX") ||
+  statement.startsWith("CREATE UNIQUE INDEX"));
+const MIGRATIONS: readonly SchemaMigration[] = [
+  { version: 1, statements: TABLE_STATEMENTS },
+  { version: 2, statements: INDEX_STATEMENTS.slice(0, 4) },
+  { version: 3, statements: INDEX_STATEMENTS.slice(4) }
+  // Future schema changes start at version 4.
+];
+
+export function runVersionedMigrations(
+  currentVersion: number,
+  migrations: readonly SchemaMigration[],
+  applyStep: (migration: SchemaMigration) => void
+): number {
+  let version = currentVersion;
+  for (const migration of migrations) {
+    if (version < migration.version) {
+      applyStep(migration);
+      version = migration.version;
+    }
+  }
+  return version;
+}
 
 export interface AlarmWork {
   holderDeadline?: number | null;
@@ -213,6 +242,9 @@ interface FixtureEventOptions {
   nextTryAt?: number | null;
   fxPending?: boolean;
   fxDueAt?: number | null;
+  receivedAt?: number;
+  phase?: string | null;
+  startedSeen?: boolean;
 }
 
 export function computeNextAlarm(now: number, work: AlarmWork): number | null {
@@ -259,22 +291,35 @@ export class ChannelObject extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    this.advanceDueTransitions(now);
     this.trimRows(now);
     this.writeKv("cleanup_next_at", String(now + CLEANUP_INTERVAL_MS));
     await this.nextWake(now);
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
-    if (typeof message !== "string" || message.length > 4_096) return;
+    if (typeof message !== "string" || message.length > 4_096) {
+      closeSocket(socket, "invalid_message");
+      return;
+    }
     let value: unknown;
-    try { value = JSON.parse(message) as unknown; } catch { return; }
-    if (!isRecord(value) || value.t !== "hello") {
-      const attachment = readAttachment(socket);
-      if (attachment.role !== "stage" || !this.isOwner(socket, attachment.role) || !isValidTopfiRelay(value)) return;
-      // L0 validates the stage role and message envelope; job transitions arrive in the later Topfi slice.
+    try { value = JSON.parse(message) as unknown; } catch {
+      closeSocket(socket, "invalid_message");
       return;
     }
     const attachment = readAttachment(socket);
+    if (!isAllowedSocketMessage(attachment.role, value)) {
+      closeSocket(socket, "foreign_message");
+      return;
+    }
+    if (!isRecord(value) || value.t !== "hello") {
+      if (attachment.role !== "stage" || !this.isOwner(socket, attachment.role)) {
+        closeSocket(socket, "not_owner");
+        return;
+      }
+      // L0 validates the stage role and message envelope; job transitions arrive in the later Topfi slice.
+      return;
+    }
     const latestHello = this.getWebSockets(attachment.role)
       .map((candidate) => readAttachment(candidate))
       .reduce((max, item) => Math.max(max, item.helloAt), 0);
@@ -288,9 +333,8 @@ export class ChannelObject extends DurableObject<Env> {
     this.ctx.waitUntil(this.nextWake());
   }
 
-  webSocketClose(socket: WebSocket): void {
-    const attachment = readAttachment(socket);
-    if (this.isOwner(socket, attachment.role)) this.ctx.waitUntil(this.nextWake());
+  webSocketClose(): void {
+    this.ctx.waitUntil(this.nextWake());
   }
 
   webSocketError(socket: WebSocket): void {
@@ -334,6 +378,27 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray().map((row) => `${row.seq}:${row.status}`);
   }
 
+  async scheduleAlarmForTest(at: number): Promise<void> {
+    this.requireTestMode();
+    await this.ctx.storage.setAlarm(at);
+  }
+
+  async getAlarmForTest(): Promise<number | null> {
+    this.requireTestMode();
+    return this.ctx.storage.getAlarm();
+  }
+
+  async deleteAlarmForTest(): Promise<void> {
+    this.requireTestMode();
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  ownerHelloAtForTest(role: SocketAttachment["role"]): number | null {
+    this.requireTestMode();
+    const owner = this.getOwner(role);
+    return owner ? readAttachment(owner).helloAt : null;
+  }
+
   async trim(now: number): Promise<number> {
     return this.trimRows(now);
   }
@@ -352,7 +417,6 @@ export class ChannelObject extends DurableObject<Env> {
       const waveId = this.insertAlert("Follow-Welle", followWaveDocument(), now);
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO user_list (name, system) VALUES ('blocklist', 1)");
       this.seedFallbackRules(now, standardId, raidId, waveId);
-      this.writeKv("schema_version", String(SCHEMA_VERSION));
       this.writeKv("config", JSON.stringify({
         install_at: now,
         timezone: "Europe/Berlin",
@@ -382,6 +446,10 @@ export class ChannelObject extends DurableObject<Env> {
     fallbackCounts: Record<string, number>;
     alertNames: string[];
     schemaVersion: string | null;
+    seededAlerts: Array<{ name: string; doc: string }>;
+    soundMetadata: { mime: string; duration_ms: number | null } | null;
+    eventColumns: string[];
+    ruleColumns: string[];
   }> {
     this.requireTestMode();
     const tables = this.ctx.storage.sql.exec<{ name: string }>(
@@ -403,8 +471,23 @@ export class ChannelObject extends DurableObject<Env> {
       fallbackCounts: Object.fromEntries(fallbackRows.map((row) => [row.event_type, row.count])),
       alertNames: this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM alert ORDER BY id")
         .toArray().map((row) => row.name),
-      schemaVersion: this.readKv("schema_version")
+      schemaVersion: this.readKv("schema_version"),
+      seededAlerts: this.ctx.storage.sql.exec<{ name: string; doc: string }>(
+        "SELECT name, doc FROM alert ORDER BY id"
+      ).toArray(),
+      soundMetadata: this.ctx.storage.sql.exec<{ mime: string; duration_ms: number | null }>(
+        "SELECT mime, duration_ms FROM media WHERE r2_key = 'default/standard.mp3'"
+      ).toArray()[0] ?? null,
+      eventColumns: this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(event)")
+        .toArray().map((row) => row.name),
+      ruleColumns: this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)")
+        .toArray().map((row) => row.name)
     };
+  }
+
+  async runMigrationsForTest(): Promise<void> {
+    this.requireTestMode();
+    this.runMigrations();
   }
 
   async insertFixtureEvents(options: FixtureEventOptions): Promise<{ seqs: number[]; rejected: boolean }> {
@@ -419,10 +502,11 @@ export class ChannelObject extends DurableObject<Env> {
           ).toArray()[0]?.next_seq ?? 1;
           const messageId = `fixture-${nextSeq}`;
           this.ctx.storage.sql.exec(
-            `INSERT INTO event (seq, message_id, event_type, event_version, received_at, occurred_at, status,
-              deadline_at, next_try_at, fx_pending, fx_due_at, payload)
-             VALUES (?, ?, 'alertwerk.test', '1', 0, 0, ?, ?, ?, ?, ?, '{}')`,
-            nextSeq, messageId, options.status, options.deadlineAt ?? null, options.nextTryAt ?? null,
+          `INSERT INTO event (seq, message_id, event_type, event_version, received_at, occurred_at, status, phase,
+              started_seen, deadline_at, next_try_at, fx_pending, fx_due_at, payload)
+             VALUES (?, ?, 'alertwerk.test', '1', ?, 0, ?, ?, ?, ?, ?, ?, ?, '{}')`,
+            nextSeq, messageId, options.receivedAt ?? 0, options.status, options.phase ?? null,
+            options.startedSeen ? 1 : 0, options.deadlineAt ?? null, options.nextTryAt ?? null,
             options.fxPending ? 1 : 0, options.fxDueAt ?? null
           );
           seqs.push(nextSeq);
@@ -435,9 +519,19 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private runMigrations(): void {
-    for (const statement of SCHEMA_STATEMENTS) this.ctx.storage.sql.exec(statement);
-    const version = Number(this.readKv("schema_version") ?? 0);
-    if (version < SCHEMA_VERSION) this.writeKv("schema_version", String(SCHEMA_VERSION));
+    const kvExists = this.ctx.storage.sql.exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'"
+    ).toArray().length > 0;
+    const storedVersion = Number(kvExists ? this.readKv("schema_version") ?? 0 : 0);
+    if (!Number.isSafeInteger(storedVersion) || storedVersion < 0 || storedVersion > SCHEMA_VERSION) {
+      throw new Error("invalid_schema_version");
+    }
+    runVersionedMigrations(storedVersion, MIGRATIONS, (migration) => {
+      this.ctx.storage.transactionSync(() => {
+        for (const statement of migration.statements) this.ctx.storage.sql.exec(statement);
+        this.writeKv("schema_version", String(migration.version));
+      });
+    });
   }
 
   private seedMedia(now: number, imageBytes: number, soundBytes: number): void {
@@ -447,7 +541,7 @@ export class ChannelObject extends DurableObject<Env> {
     );
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO media (id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-       VALUES (2, 'default/standard.mp3', 'audio', 'audio/mpeg', ?, 250, NULL, NULL, 'Standard-Sound', ?)`, soundBytes, now
+       VALUES (2, 'default/standard.mp3', 'audio', 'audio/mpeg', ?, 600, NULL, NULL, 'Standard-Sound', ?)`, soundBytes, now
     );
   }
 
@@ -505,22 +599,11 @@ export class ChannelObject extends DurableObject<Env> {
 
   private async nextWake(now = Date.now()): Promise<void> {
     const holder = this.readStageHolder();
-    const followWave = parseJson<{ active?: boolean; below_since?: number | null }>(this.readKv("follow_wave"));
-    const followWaveEnd = followWave?.active && followWave.below_since != null
-      ? followWave.below_since + FOLLOW_WAVE_WINDOW_MS
-      : null;
-    const retryAt = this.minNumber("SELECT MIN(next_try_at) AS value FROM event WHERE next_try_at IS NOT NULL");
-    const fxAt = this.minNumber("SELECT MIN(fx_due_at) AS value FROM event WHERE fx_pending = 1 AND fx_due_at IS NOT NULL");
-    const hasPendingEval = this.count("SELECT COUNT(*) AS value FROM event WHERE status = 'pending_eval'") > 0;
     const queue = this.queuedWork();
     const cleanupAt = Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS;
     const next = computeNextAlarm(now, {
       holderDeadline: holder?.deadline_at,
-      followWaveEnd,
-      retryAt,
-      fxAt,
-      hasPendingEval,
-      queued: queue,
+      queued: queue ? { oldestReceivedAt: queue.oldestReceivedAt, deliverable: false } : null,
       cleanupAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
@@ -528,20 +611,37 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private queuedWork(): AlarmWork["queued"] {
-    const rows = this.ctx.storage.sql.exec<{ received_at: number; plan: string | null }>(
-      "SELECT received_at, plan FROM event WHERE status = 'queued' ORDER BY received_at ASC"
+    const oldest = this.ctx.storage.sql.exec<{ received_at: number }>(
+      "SELECT received_at FROM event WHERE status = 'queued' ORDER BY received_at ASC LIMIT 1"
     ).toArray();
-    if (rows.length === 0) return null;
-    const holder = this.readStageHolder();
-    const hasTopfi = rows.some((row) => {
-      const plan = parseJson<{ actions?: Array<{ type?: string }> }>(row.plan);
-      return plan?.actions?.some((action) => action.type === "topfi") === true;
-    });
-    const hasOverlayOwner = this.getOwner("overlay") !== null;
+    if (oldest.length === 0) return null;
     return {
-      oldestReceivedAt: rows[0]!.received_at,
-      deliverable: holder === null && (hasTopfi || hasOverlayOwner)
+      oldestReceivedAt: oldest[0]!.received_at,
+      deliverable: false
     };
+  }
+
+  private advanceDueTransitions(now: number): void {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "UPDATE event SET status = 'expired' WHERE status = 'queued' AND received_at <= ?",
+        now - QUEUE_TTL_MS
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE event
+         SET status = CASE
+           WHEN status = 'playing' AND started_seen = 1 THEN 'failed'
+           WHEN status = 'playing' THEN 'expired'
+           WHEN status = 'delegating' THEN 'failed'
+           ELSE status
+         END,
+         phase = NULL,
+         deadline_at = NULL,
+         next_try_at = NULL
+         WHERE deadline_at IS NOT NULL AND deadline_at <= ?`,
+        now
+      );
+    });
   }
 
   private trimRows(now: number): number {
@@ -571,15 +671,6 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray()[0] ?? null;
   }
 
-  private minNumber(query: string): number | null {
-    const value = this.ctx.storage.sql.exec<{ value: number | null }>(query).toArray()[0]?.value;
-    return typeof value === "number" ? value : null;
-  }
-
-  private count(query: string): number {
-    return this.ctx.storage.sql.exec<{ value: number }>(query).toArray()[0]?.value ?? 0;
-  }
-
   private readKv(key: string): string | null {
     return this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
@@ -593,7 +684,10 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private getOwner(role: SocketAttachment["role"]): WebSocket | null {
-    const sockets = this.getWebSockets(role).filter((socket) => socket.readyState === WebSocket.OPEN);
+    const sockets = this.getWebSockets(role).filter((socket) => {
+      const attachment = readAttachment(socket);
+      return socket.readyState === WebSocket.OPEN && attachment.role === role && attachment.helloAt > 0;
+    });
     sockets.sort((a, b) => readAttachment(b).helloAt - readAttachment(a).helloAt);
     return sockets[0] ?? null;
   }
@@ -636,7 +730,9 @@ function raidDocument(): AlertDocument {
   const doc = standardDocument();
   doc.ai = { enabled: true, prompt: "Begrüße den Raider freundlich." };
   doc.tts = { enabled: true, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false };
-  doc.layers.push(textLayer("viewers", "Zuschauer", "{viewers} Zuschauer", null, ["normal"], 4));
+  const viewers = textLayer("viewers", "Zuschauer", "{viewers} Zuschauer", null, ["normal"], 4);
+  viewers.y = 68;
+  doc.layers.push(viewers);
   doc.layers.push({
     id: "speaking", type: "speaking", name: "Sprechanzeige", style: "bars", color: "#e9a23b",
     x: 88, y: 40, w: 6, h: 16, z: 5, opacity: 1, enter: noAnimation(), exit: noAnimation(), states: ["normal"]
@@ -676,7 +772,7 @@ function textLayer(
   return {
     id, type: "text", name, text, role, font: "Schibsted Grotesk", weight: role === "main" ? 500 : 700,
     size_pct: role === "main" ? 6 : 9, color: "#ffffff", stroke: null, shadow: null, align: "left",
-    valign: "middle", max_lines: 2, bg: null, x: id === "bg" ? 0 : 24, y: id === "event" ? 44 : 28,
+    valign: "middle", max_lines: 2, bg: null, x: id === "bg" ? 0 : 24, y: id === "event" ? 48 : 28,
     w: 60, h: 18, z, opacity: 1, enter: noAnimation(), exit: noAnimation(), states
   };
 }
@@ -703,7 +799,8 @@ function isEventType(value: unknown): value is EventType {
 }
 
 function isValidTopfiRelay(value: unknown): boolean {
-  if (!isRecord(value) || value.t !== "topfi_msg" || !["ready", "offline", "accepted", "speaking", "done", "discarded"].includes(String(value.type))) {
+  if (!isRecord(value) || value.t !== "topfi_msg" || typeof value.type !== "string" ||
+      !["ready", "offline", "accepted", "speaking", "done", "discarded"].includes(value.type)) {
     return false;
   }
   if (value.event_id !== undefined && (typeof value.event_id !== "string" || value.event_id.length > 128)) return false;
@@ -714,13 +811,37 @@ function isValidTopfiRelay(value: unknown): boolean {
   return value.type !== "discarded" || typeof value.sent_to_widget === "boolean";
 }
 
-function send(socket: WebSocket, value: unknown): void {
-  try { socket.send(JSON.stringify(value)); } catch { /* Hibernated sockets can close during a send. */ }
+function isAllowedSocketMessage(role: SocketAttachment["role"], value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.t === "hello") return isValidHello(role, value);
+  if (role === "stage") return isValidTopfiRelay(value);
+  if (role === "overlay") {
+    if (value.t === "started" || value.t === "done") {
+      return typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+        typeof value.delivery_id === "string" && value.delivery_id.length > 0 && value.delivery_id.length <= 128;
+    }
+    return value.t === "fx_result" && typeof value.id === "string" && value.id.length > 0 &&
+      value.id.length <= 128 && typeof value.ok === "boolean" &&
+      (value.error === undefined || typeof value.error === "string");
+  }
+  return false;
 }
 
-function parseJson<T>(value: string | null): T | null {
-  if (value === null) return null;
-  try { return JSON.parse(value) as T; } catch { return null; }
+function isValidHello(role: SocketAttachment["role"], value: Record<string, unknown>): boolean {
+  if (value.v !== 1) return false;
+  if (role === "goal") return value.w === undefined && value.h === undefined;
+  if (!Number.isSafeInteger(value.w) || !Number.isSafeInteger(value.h) ||
+      (value.w as number) < 1 || (value.w as number) > 4_096 ||
+      (value.h as number) < 1 || (value.h as number) > 4_096) return false;
+  return role !== "stage" || (value.w === 1920 && value.h === 1080);
+}
+
+function closeSocket(socket: WebSocket, reason: string): void {
+  try { socket.close(1008, reason); } catch { /* The socket may already be closed. */ }
+}
+
+function send(socket: WebSocket, value: unknown): void {
+  try { socket.send(JSON.stringify(value)); } catch { /* Hibernated sockets can close during a send. */ }
 }
 
 function addCandidate(values: number[], value: number | null | undefined): void {

@@ -16,6 +16,8 @@ SESSION_KEY=replace-me-random-32-bytes-base64
 TOKEN_ENC_KEYS=v1:replace-me-base64-32-bytes
 # Öffentliche Basis-URL des Workers (lokal http://localhost:22173)
 PUBLIC_BASE_URL=http://localhost:22173
+# Aktiviert den lokalen Durable-Object-Namen, wenn BROADCASTER_ID fehlt.
+ENVIRONMENT=development
 # Cloudflare AI Gateway (Claude)
 CF_ACCOUNT_ID=replace-me
 AI_GATEWAY_ID=replace-me
@@ -25,7 +27,8 @@ ANTHROPIC_API_KEY=replace-me
 GOOGLE_TTS_API_KEY=replace-me
 # Alternative, falls der API-Schlüssel nicht genügt (Service-Konto-JSON, base64):
 # GOOGLE_SA_KEY_B64=replace-me
-# Topfi (sensitron/Topfi): Ursprung (nur https://<topfi-host>, im Deploy fixiert, nicht in der UI änderbar),
+# Topfi (sensitron/Topfi): nur HTTPS-Origin https://<topfi-host>; API hängt /api/v1/... an, Stage hängt /widget an.
+# Im Deploy fixiert, nicht in der UI änderbar.
 # API-Schlüssel (Header X-API-Key, nur aus dem Worker) und Widget-Schlüssel (nur serverseitig im Fragment des Stage-iframes)
 TOPFI_BASE_URL=https://replace-me.example
 TOPFI_API_KEY=replace-me

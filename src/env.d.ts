@@ -8,4 +8,5 @@ interface Env {
   TOPFI_WIDGET_KEY?: string;
   BROADCASTER_ID?: string;
   TEST_MODE?: string;
+  ENVIRONMENT?: string;
 }
