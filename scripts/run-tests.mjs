@@ -1,0 +1,16 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+
+mkdirSync(".wrangler/logs", { recursive: true });
+const env = {
+  ...process.env,
+  WRANGLER_LOG_PATH: resolve(".wrangler/logs/wrangler.log"),
+  WRANGLER_REGISTRY_PATH: resolve(".wrangler/registry"),
+  MINIFLARE_REGISTRY_PATH: resolve(".wrangler/registry")
+};
+const result = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.worker.config.ts"], {
+  env,
+  stdio: "inherit"
+});
+process.exit(result.status ?? 1);

@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "alertwerk",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-25",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "dev": { "port": 22173 },
+  "durable_objects": {
+    "bindings": [{ "name": "CHANNEL", "class_name": "ChannelObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChannelObject"] }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "alertwerk-media" }],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./assets",
+    "run_worker_first": [
+      "/health",
+      "/o/*",
+      "/goal/*",
+      "/stage/*",
+      "/ws",
+      "/media/*",
+      "/api/*",
+      "/auth/*",
+      "/admin/*",
+      "/eventsub"
+    ]
+  }
+}
