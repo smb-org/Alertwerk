@@ -1,0 +1,925 @@
+openapi: 3.1.0
+info:
+  title: Alertwerk to Topfi Delegation API
+  version: "1"
+  description: >-
+    API hosted by Topfi and called by Alertwerk. Alertwerk delegates an event only
+    when the cached Topfi status is active, the event type appears in accepts,
+    and the streamer enabled delegation for that type in Alertwerk. Topfi queues
+    and renders delegated alerts itself; Alertwerk's own queue does not wait for
+    Topfi. Topfi should acknowledge events within 3 seconds and perform slow AI
+    and text-to-speech work asynchronously after replying 202.
+servers:
+  - url: https://topfi.example.com
+    description: Replace with the Topfi HTTPS origin.
+security:
+  - AlertwerkSignature: []
+tags:
+  - name: Delegation
+    description: Endpoints Topfi implements for Alertwerk.
+paths:
+  /v1/status:
+    get:
+      tags: [Delegation]
+      operationId: getDelegationStatus
+      summary: Report whether Topfi is accepting delegated event types
+      description: >-
+        Alertwerk calls this endpoint using a 1.5 second timeout and caches a
+        successful response for 30 seconds. Any error, timeout, or non-200
+        response is treated by Alertwerk as inactive, so the alert is rendered
+        locally. Alertwerk sends a random request UUID in Alertwerk-Event-Id.
+        Example request headers are Alertwerk-Event-Id: 11111111-1111-4111-8111-111111111111,
+        Alertwerk-Timestamp: 2026-11-28T12:00:00Z, and Alertwerk-Signature:
+        sha256=<64 lowercase hex characters>.
+      parameters:
+        - $ref: '#/components/parameters/AlertwerkEventId'
+        - $ref: '#/components/parameters/AlertwerkTimestamp'
+      responses:
+        '200':
+          description: Current Topfi status. Only list event types Topfi can render.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              examples:
+                active:
+                  summary: Topfi is active and accepts raids and follows
+                  value:
+                    active: true
+                    accepts:
+                      - channel.raid
+                      - channel.follow
+                    api_version: "1"
+                    topfi_version: 0.0.0-placeholder
+                    message: Ready to accept delegated alerts.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /v1/events:
+    post:
+      tags: [Delegation]
+      operationId: postDelegatedEvent
+      summary: Accept one delegated event for Topfi to render
+      description: >-
+        One event per request. Alertwerk sends an event only if its cached status
+        is active, this event type appears in accepts, and the streamer enabled
+        delegation for this type in Alertwerk settings. On 202, Topfi takes over
+        rendering and queues the alert in its own queue; Alertwerk's queue does
+        not wait for Topfi. Return 202 within 3 seconds after accepting the event
+        for asynchronous work. Do not wait for AI or text-to-speech generation
+        before replying. Alertwerk does not retry: any non-2xx response, network
+        error, or lack of a response within 3 seconds makes Alertwerk render the
+        alert locally. Duplicate event IDs must return 202 without rendering
+        twice. Requests over 64 KB must receive 413.
+      parameters:
+        - $ref: '#/components/parameters/AlertwerkEventId'
+        - $ref: '#/components/parameters/AlertwerkTimestamp'
+      requestBody:
+        required: true
+        description: One JSON event envelope; maximum raw body size is 64 KB.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventEnvelope'
+            examples:
+              channel_raid:
+                summary: A raid to the example channel
+                value:
+                  id: 11111111-1111-4111-8111-111111111111
+                  type: channel.raid
+                  version: "1"
+                  occurred_at: '2026-11-28T12:00:00Z'
+                  channel:
+                    id: "123456789"
+                    login: nightowl_tv
+                  twitch:
+                    from_broadcaster_user_id: "987654321"
+                    from_broadcaster_user_login: raider_tv
+                    from_broadcaster_user_name: Raider_TV
+                    to_broadcaster_user_id: "123456789"
+                    to_broadcaster_user_login: nightowl_tv
+                    to_broadcaster_user_name: Nightowl_TV
+                    viewers: 42
+                  enrichment:
+                    user:
+                      id: "987654321"
+                      login: raider_tv
+                      display_name: Raider_TV
+                      profile_image_url: https://example.com/avatar.png
+                    category: null
+                    blocked: false
+                    is_test: false
+      responses:
+        '202':
+          description: >-
+            Accepted for Topfi rendering. The response body may be empty or may
+            contain {"accepted":true}. This acknowledges queueing, not completion
+            of AI, text-to-speech, or display work.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptedResponse'
+              examples:
+                accepted:
+                  value:
+                    accepted: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+components:
+  securitySchemes:
+    AlertwerkSignature:
+      type: apiKey
+      in: header
+      name: Alertwerk-Signature
+      description: >-
+        Every request, including GET /v1/status, must carry this header as
+        sha256= followed by the lowercase hexadecimal HMAC-SHA256 digest. The
+        HMAC key is the shared secret configured in Alertwerk and Topfi. Compute
+        HMAC-SHA256(secret, UTF8(Alertwerk-Event-Id + Alertwerk-Timestamp +
+        uppercase HTTP method + URL path + raw request body)); concatenate the
+        values exactly in that order with no separators. The GET body is empty.
+        Sign the exact timestamp header text and exact raw body bytes. Reject a
+        timestamp older than 10 minutes and compare the supplied digest in
+        constant time. The companion required headers are Alertwerk-Event-Id
+        (UUID) and Alertwerk-Timestamp (RFC 3339 UTC).
+  parameters:
+    AlertwerkEventId:
+      name: Alertwerk-Event-Id
+      in: header
+      required: true
+      description: >-
+        UUID identifying this request. For POST /v1/events it must equal the
+        JSON envelope id. For GET /v1/status it is a fresh random request UUID.
+      schema:
+        type: string
+        format: uuid
+      example: 11111111-1111-4111-8111-111111111111
+    AlertwerkTimestamp:
+      name: Alertwerk-Timestamp
+      in: header
+      required: true
+      description: RFC 3339 UTC timestamp included verbatim in the signature.
+      schema:
+        type: string
+        format: date-time
+        pattern: 'Z$'
+      example: '2026-11-28T12:00:00Z'
+  responses:
+    BadRequest:
+      description: Malformed JSON or invalid event envelope.
+    Unauthorized:
+      description: Missing or invalid signature, or timestamp older than 10 minutes.
+    PayloadTooLarge:
+      description: Request body exceeds 64 KB.
+    ServerError:
+      description: Topfi server error. Alertwerk treats this as inactive or falls back locally.
+  schemas:
+    StatusResponse:
+      type: object
+      additionalProperties: false
+      required: [active, accepts, api_version, topfi_version]
+      properties:
+        active:
+          type: boolean
+          description: Whether Topfi is ready to accept delegated alerts now.
+        accepts:
+          type: array
+          description: Event types Topfi will render. List only supported event types.
+          items:
+            $ref: '#/components/schemas/SupportedEventType'
+        api_version:
+          type: string
+          const: "1"
+        topfi_version:
+          type: string
+          description: Topfi implementation version.
+        message:
+          type: string
+          description: Optional human-readable status detail.
+    SupportedEventType:
+      type: string
+      enum:
+        - channel.raid
+        - channel.follow
+        - channel.subscribe
+        - channel.subscription.gift
+        - channel.subscription.message
+        - channel.cheer
+        - channel.bits.use
+        - channel.channel_points_custom_reward_redemption.add
+        - channel.shoutout.create
+        - channel.shoutout.receive
+        - channel.hype_train.begin
+        - channel.hype_train.progress
+        - channel.hype_train.end
+        - alertwerk.test
+    AcceptedResponse:
+      type: object
+      additionalProperties: false
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
+          const: true
+    EventEnvelope:
+      description: >-
+        One delegated event. Known EventSub types have event-specific twitch
+        schemas. Unknown future type strings are structurally allowed so clients
+        can safely skip types not listed in accepts; Alertwerk will not send
+        types Topfi does not list in accepts.
+      oneOf:
+        - $ref: '#/components/schemas/ChannelRaidEnvelope'
+        - $ref: '#/components/schemas/ChannelFollowEnvelope'
+        - $ref: '#/components/schemas/ChannelSubscribeEnvelope'
+        - $ref: '#/components/schemas/ChannelSubscriptionGiftEnvelope'
+        - $ref: '#/components/schemas/ChannelSubscriptionMessageEnvelope'
+        - $ref: '#/components/schemas/ChannelCheerEnvelope'
+        - $ref: '#/components/schemas/ChannelBitsUseEnvelope'
+        - $ref: '#/components/schemas/ChannelPointsRedemptionEnvelope'
+        - $ref: '#/components/schemas/ChannelShoutoutCreateEnvelope'
+        - $ref: '#/components/schemas/ChannelShoutoutReceiveEnvelope'
+        - $ref: '#/components/schemas/HypeTrainBeginEnvelope'
+        - $ref: '#/components/schemas/HypeTrainProgressEnvelope'
+        - $ref: '#/components/schemas/HypeTrainEndEnvelope'
+        - $ref: '#/components/schemas/AlertwerkTestEnvelope'
+        - $ref: '#/components/schemas/UnknownEventEnvelope'
+      discriminator:
+        propertyName: type
+        mapping:
+          channel.raid: '#/components/schemas/ChannelRaidEnvelope'
+          channel.follow: '#/components/schemas/ChannelFollowEnvelope'
+          channel.subscribe: '#/components/schemas/ChannelSubscribeEnvelope'
+          channel.subscription.gift: '#/components/schemas/ChannelSubscriptionGiftEnvelope'
+          channel.subscription.message: '#/components/schemas/ChannelSubscriptionMessageEnvelope'
+          channel.cheer: '#/components/schemas/ChannelCheerEnvelope'
+          channel.bits.use: '#/components/schemas/ChannelBitsUseEnvelope'
+          channel.channel_points_custom_reward_redemption.add: '#/components/schemas/ChannelPointsRedemptionEnvelope'
+          channel.shoutout.create: '#/components/schemas/ChannelShoutoutCreateEnvelope'
+          channel.shoutout.receive: '#/components/schemas/ChannelShoutoutReceiveEnvelope'
+          channel.hype_train.begin: '#/components/schemas/HypeTrainBeginEnvelope'
+          channel.hype_train.progress: '#/components/schemas/HypeTrainProgressEnvelope'
+          channel.hype_train.end: '#/components/schemas/HypeTrainEndEnvelope'
+          alertwerk.test: '#/components/schemas/AlertwerkTestEnvelope'
+    EventEnvelopeBase:
+      type: object
+      required: [id, type, version, occurred_at, channel, twitch, enrichment]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Same UUID as the Alertwerk-Event-Id request header.
+        type:
+          type: string
+          description: Twitch EventSub subscription type, or alertwerk.test.
+        version:
+          type: string
+          description: EventSub version string; alertwerk.test uses "1".
+        occurred_at:
+          type: string
+          format: date-time
+          description: RFC 3339 timestamp of the event.
+        channel:
+          $ref: '#/components/schemas/Channel'
+        twitch:
+          type: object
+          description: Raw Twitch EventSub event object, passed through unchanged.
+          additionalProperties: true
+        enrichment:
+          $ref: '#/components/schemas/Enrichment'
+    Channel:
+      type: object
+      additionalProperties: false
+      required: [id, login]
+      properties:
+        id:
+          type: string
+          description: Twitch broadcaster user ID.
+          example: "123456789"
+        login:
+          type: string
+          description: Twitch broadcaster login.
+          example: nightowl_tv
+    Enrichment:
+      type: object
+      additionalProperties: false
+      required: [user, category, blocked, is_test]
+      properties:
+        user:
+          anyOf:
+            - $ref: '#/components/schemas/EnrichedUser'
+            - type: 'null'
+        category:
+          anyOf:
+            - $ref: '#/components/schemas/Category'
+            - type: 'null'
+        blocked:
+          type: boolean
+          description: >-
+            True when the user's name matched Alertwerk's blocklist. When true,
+            Topfi must not display or speak the user's name.
+        is_test:
+          type: boolean
+          description: True for an Alertwerk test event.
+    EnrichedUser:
+      type: object
+      additionalProperties: false
+      required: [id, login, display_name, profile_image_url]
+      properties:
+        id:
+          type: string
+          example: "987654321"
+        login:
+          type: string
+          example: raider_tv
+        display_name:
+          type: string
+          example: Raider_TV
+        profile_image_url:
+          type: string
+          format: uri
+          example: https://example.com/avatar.png
+    Category:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          example: "123456789"
+        name:
+          type: string
+          example: Example Category
+    ChannelRaidEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.raid }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelRaidEvent' }
+    ChannelFollowEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.follow }
+            version: { const: "2" }
+            twitch: { $ref: '#/components/schemas/ChannelFollowEvent' }
+    ChannelSubscribeEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.subscribe }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelSubscribeEvent' }
+    ChannelSubscriptionGiftEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.subscription.gift }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelSubscriptionGiftEvent' }
+    ChannelSubscriptionMessageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.subscription.message }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelSubscriptionMessageEvent' }
+    ChannelCheerEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.cheer }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelCheerEvent' }
+    ChannelBitsUseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.bits.use }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelBitsUseEvent' }
+    ChannelPointsRedemptionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.channel_points_custom_reward_redemption.add }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelPointsRedemptionEvent' }
+    ChannelShoutoutCreateEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.shoutout.create }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelShoutoutCreateEvent' }
+    ChannelShoutoutReceiveEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.shoutout.receive }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/ChannelShoutoutReceiveEvent' }
+    HypeTrainBeginEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.hype_train.begin }
+            version: { const: "2" }
+            twitch: { $ref: '#/components/schemas/HypeTrainBeginEvent' }
+    HypeTrainProgressEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.hype_train.progress }
+            version: { const: "2" }
+            twitch: { $ref: '#/components/schemas/HypeTrainProgressEvent' }
+    HypeTrainEndEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: channel.hype_train.end }
+            version: { const: "2" }
+            twitch: { $ref: '#/components/schemas/HypeTrainEndEvent' }
+    AlertwerkTestEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type: { const: alertwerk.test }
+            version: { const: "1" }
+            twitch: { $ref: '#/components/schemas/AlertwerkTestEvent' }
+    UnknownEventEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelopeBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              not:
+                enum:
+                  - channel.raid
+                  - channel.follow
+                  - channel.subscribe
+                  - channel.subscription.gift
+                  - channel.subscription.message
+                  - channel.cheer
+                  - channel.bits.use
+                  - channel.channel_points_custom_reward_redemption.add
+                  - channel.shoutout.create
+                  - channel.shoutout.receive
+                  - channel.hype_train.begin
+                  - channel.hype_train.progress
+                  - channel.hype_train.end
+                  - alertwerk.test
+            version:
+              type: string
+            twitch:
+              type: object
+              additionalProperties: true
+    ChannelRaidEvent:
+      type: object
+      description: Twitch channel.raid v1 event object.
+      additionalProperties: true
+      required:
+        - from_broadcaster_user_id
+        - from_broadcaster_user_login
+        - from_broadcaster_user_name
+        - to_broadcaster_user_id
+        - to_broadcaster_user_login
+        - to_broadcaster_user_name
+        - viewers
+      properties:
+        from_broadcaster_user_id: { type: string }
+        from_broadcaster_user_login: { type: string }
+        from_broadcaster_user_name: { type: string }
+        to_broadcaster_user_id: { type: string }
+        to_broadcaster_user_login: { type: string }
+        to_broadcaster_user_name: { type: string }
+        viewers: { type: integer, minimum: 0 }
+    ChannelFollowEvent:
+      type: object
+      description: Twitch channel.follow v2 event object.
+      additionalProperties: true
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - followed_at
+      properties:
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        followed_at: { type: string, format: date-time }
+    ChannelSubscribeEvent:
+      type: object
+      description: Twitch channel.subscribe v1 event object.
+      additionalProperties: true
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - tier
+        - is_gift
+      properties:
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        tier:
+          type: string
+          enum: ["1000", "2000", "3000"]
+        is_gift: { type: boolean }
+    ChannelSubscriptionGiftEvent:
+      type: object
+      description: Twitch channel.subscription.gift v1 event object.
+      additionalProperties: true
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - total
+        - tier
+        - cumulative_total
+        - is_anonymous
+      properties:
+        user_id: { type: [string, 'null'] }
+        user_login: { type: [string, 'null'] }
+        user_name: { type: [string, 'null'] }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        total: { type: integer, minimum: 1 }
+        tier:
+          type: string
+          enum: ["1000", "2000", "3000"]
+        cumulative_total: { type: [integer, 'null'], minimum: 0 }
+        is_anonymous: { type: boolean }
+    ChannelSubscriptionMessageEvent:
+      type: object
+      description: Twitch channel.subscription.message v1 event object.
+      additionalProperties: true
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - tier
+        - message
+        - cumulative_months
+        - streak_months
+        - duration_months
+      properties:
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        tier:
+          type: string
+          enum: ["1000", "2000", "3000"]
+        message:
+          type: object
+          required: [text, emotes]
+          properties:
+            text: { type: string }
+            emotes:
+              type: [array, 'null']
+              items:
+                type: object
+                required: [begin, end, id]
+                properties:
+                  begin: { type: integer, minimum: 0 }
+                  end: { type: integer, minimum: 0 }
+                  id: { type: string }
+        cumulative_months: { type: integer, minimum: 0 }
+        streak_months: { type: [integer, 'null'], minimum: 0 }
+        duration_months: { type: integer, minimum: 1 }
+    ChannelCheerEvent:
+      type: object
+      description: Twitch channel.cheer v1 event object.
+      additionalProperties: true
+      required:
+        - is_anonymous
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - message
+        - bits
+      properties:
+        is_anonymous: { type: boolean }
+        user_id: { type: [string, 'null'] }
+        user_login: { type: [string, 'null'] }
+        user_name: { type: [string, 'null'] }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        message: { type: string }
+        bits: { type: integer, minimum: 1 }
+    ChannelBitsUseEvent:
+      type: object
+      description: Twitch channel.bits.use v1 event object.
+      additionalProperties: true
+      required:
+        - user_id
+        - user_login
+        - user_name
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - bits
+        - type
+        - power_up
+        - custom_power_up
+        - message
+      properties:
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        bits: { type: integer, minimum: 1 }
+        type:
+          type: string
+          enum: [cheer, power_up, custom_power_up]
+        power_up:
+          anyOf:
+            - type: object
+              required: [type, emote, message_effect_id]
+              properties:
+                type:
+                  type: string
+                  enum: [message_effect, celebration, gigantify_an_emote]
+                emote:
+                  anyOf:
+                    - type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                    - type: 'null'
+                message_effect_id: { type: [string, 'null'] }
+            - type: 'null'
+        custom_power_up:
+          anyOf:
+            - type: object
+              required: [title, reward_id]
+              properties:
+                title: { type: string }
+                reward_id: { type: string }
+            - type: 'null'
+        message:
+          type: object
+          required: [text, fragments]
+          properties:
+            text: { type: string }
+            fragments:
+              type: array
+              items:
+                type: object
+                required: [type, text, cheermote, emote]
+                properties:
+                  type:
+                    type: string
+                    enum: [text, cheermote, emote]
+                  text: { type: string }
+                  cheermote:
+                    anyOf:
+                      - type: object
+                        required: [prefix, bits, tier]
+                        properties:
+                          prefix: { type: string }
+                          bits: { type: integer }
+                          tier: { type: integer }
+                      - type: 'null'
+                  emote:
+                    anyOf:
+                      - type: object
+                        properties:
+                          id: { type: string }
+                          emote_set_id: { type: string }
+                          owner_id: { type: string }
+                          format:
+                            type: array
+                            items: { type: string }
+                      - type: 'null'
+    ChannelPointsRedemptionEvent:
+      type: object
+      description: Twitch channel.channel_points_custom_reward_redemption.add v1 event object.
+      additionalProperties: true
+      required:
+        - id
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - user_id
+        - user_login
+        - user_name
+        - user_input
+        - status
+        - reward
+        - redeemed_at
+      properties:
+        id: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        user_input: { type: string }
+        status:
+          type: string
+          enum: [unfulfilled, fulfilled, canceled]
+        reward:
+          type: object
+          required: [id, title, cost, prompt]
+          properties:
+            id: { type: string }
+            title: { type: string }
+            cost: { type: integer, minimum: 0 }
+            prompt: { type: string }
+        redeemed_at: { type: string, format: date-time }
+    ChannelShoutoutCreateEvent:
+      type: object
+      description: Twitch channel.shoutout.create v1 event object.
+      additionalProperties: true
+      required:
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - to_broadcaster_user_id
+        - to_broadcaster_user_login
+        - to_broadcaster_user_name
+        - moderator_user_id
+        - moderator_user_login
+        - moderator_user_name
+        - viewer_count
+        - started_at
+        - cooldown_ends_at
+        - target_cooldown_ends_at
+      properties:
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        to_broadcaster_user_id: { type: string }
+        to_broadcaster_user_login: { type: string }
+        to_broadcaster_user_name: { type: string }
+        moderator_user_id: { type: string }
+        moderator_user_login: { type: string }
+        moderator_user_name: { type: string }
+        viewer_count: { type: integer, minimum: 0 }
+        started_at: { type: string, format: date-time }
+        cooldown_ends_at: { type: string, format: date-time }
+        target_cooldown_ends_at: { type: string, format: date-time }
+    ChannelShoutoutReceiveEvent:
+      type: object
+      description: Twitch channel.shoutout.receive v1 event object.
+      additionalProperties: true
+      required:
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - from_broadcaster_user_id
+        - from_broadcaster_user_login
+        - from_broadcaster_user_name
+        - viewer_count
+        - started_at
+      properties:
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        from_broadcaster_user_id: { type: string }
+        from_broadcaster_user_login: { type: string }
+        from_broadcaster_user_name: { type: string }
+        viewer_count: { type: integer, minimum: 0 }
+        started_at: { type: string, format: date-time }
+    HypeTrainContribution:
+      type: object
+      required: [user_id, user_login, user_name, type, total]
+      properties:
+        user_id: { type: string }
+        user_login: { type: string }
+        user_name: { type: string }
+        type:
+          type: string
+          enum: [bits, subscription]
+        total: { type: integer, minimum: 0 }
+    HypeTrainParticipant:
+      type: object
+      required: [broadcaster_user_id, broadcaster_user_login, broadcaster_user_name]
+      properties:
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+    HypeTrainCommonEvent:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - broadcaster_user_id
+        - broadcaster_user_login
+        - broadcaster_user_name
+        - total
+        - top_contributions
+        - shared_train_participants
+        - level
+        - started_at
+        - is_shared_train
+        - type
+      properties:
+        id: { type: string }
+        broadcaster_user_id: { type: string }
+        broadcaster_user_login: { type: string }
+        broadcaster_user_name: { type: string }
+        total: { type: integer, minimum: 0 }
+        top_contributions:
+          type: array
+          items: { $ref: '#/components/schemas/HypeTrainContribution' }
+        shared_train_participants:
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/HypeTrainParticipant' }
+        level: { type: integer, minimum: 1 }
+        started_at: { type: string, format: date-time }
+        is_shared_train: { type: boolean }
+        type:
+          type: string
+          enum: [treasure, golden_kappa, mythic, regular]
+    HypeTrainBeginEvent:
+      allOf:
+        - $ref: '#/components/schemas/HypeTrainCommonEvent'
+        - type: object
+          required: [progress, goal, expires_at]
+          properties:
+            progress: { type: integer, minimum: 0 }
+            goal: { type: integer, minimum: 0 }
+            expires_at: { type: string, format: date-time }
+            all_time_high_level: { type: integer, minimum: 0 }
+            all_time_high_total: { type: integer, minimum: 0 }
+    HypeTrainProgressEvent:
+      allOf:
+        - $ref: '#/components/schemas/HypeTrainCommonEvent'
+        - type: object
+          required: [progress, goal, expires_at]
+          properties:
+            progress: { type: integer, minimum: 0 }
+            goal: { type: integer, minimum: 0 }
+            expires_at: { type: string, format: date-time }
+            all_time_high_level: { type: integer, minimum: 0 }
+            all_time_high_total: { type: integer, minimum: 0 }
+    HypeTrainEndEvent:
+      allOf:
+        - $ref: '#/components/schemas/HypeTrainCommonEvent'
+        - type: object
+          required: [ended_at, cooldown_ends_at]
+          properties:
+            ended_at: { type: string, format: date-time }
+            cooldown_ends_at: { type: string, format: date-time }
+    AlertwerkTestEvent:
+      type: object
+      description: Small synthetic payload used by Alertwerk's settings-page test.
+      additionalProperties: true
+      properties:
+        message:
+          type: string
+          example: Test alert from Alertwerk settings.

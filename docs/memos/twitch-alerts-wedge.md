@@ -23,7 +23,7 @@ Festgelegte Prämissen:
 - **Events:** Twitch EventSub per Webhook ist die einzige Quelle. SA/SE sind keine Datenquelle. SE-Tips (Astro-WebSocket `channel.tips`) vorerst nicht (2026-11-28).
 - **TTS:** Alle Anbieter hinter einer gemeinsamen Schnittstelle, pro Alert wählbar: Google Cloud TTS (4 Mio. Zeichen im Monat frei), Azure F0 (0,5 Mio.), ElevenLabs (bezahlt), Workers AI Aura (nur EN). Erzeugte Clips werden in R2 per Hash gecacht.
 - **KI:** Claude `claude-haiku-5-5` über Cloudflare AI Gateway. Grund: Forenberichte über 503/Error 1200 beim direkten Fetch aus Workers. Kosten pro Antwort etwa $0,0001.
-- **Topfi:** später, nicht im ersten Schnitt (2026-11-28). Möglicherweise designen wir die Schnittstelle selbst.
+- **Topfi:** Die Schnittstelle designen wir selbst: `docs/api/topfi-openapi.yaml` + `docs/api/topfi.md` (2026-11-28). Der Client auf Alertwerk-Seite kommt in den Wedge: Status-Abfrage mit 30-s-Cache, Weitergabe pro Event-Typ, bei Fehler oder Timeout spielt Alertwerk lokal.
 - **Secrets:** Disziplin ab Commit 1, so als wäre das Repo schon öffentlich. Open-Sourcing ist möglich. Secrets gibt es nur über `wrangler secret` bzw. `.dev.vars` (gitignored), dazu `.dev.vars.example` mit Platzhaltern. Kanal- und Account-IDs stehen nie hart im Code oder in Fixtures.
 
 Verworfen: Events über das SE/SA-Widget (keine Kanalpunkte und Shoutouts, Abhängigkeit bleibt) und „Erst Nachfragetest per Mockup“ (überzeugt schlechter als ein echter Clip, und der eigene Bedarf würde warten).
@@ -66,7 +66,6 @@ Was ausgeliefert wird:
 
 Später, nicht im ersten Schnitt:
 - weitere Events (Subs, Gifts, Bits, Kanalpunkte, Follows, Shoutouts)
-- Topfi-Anbindung (Schnittstelle ggf. selbst designen)
 - SE-Tips über Astro
 - Einbettung in SE/SA-Widgets
 - Shoutout-Clip-Wiedergabe (Get Clips Download)
@@ -539,6 +538,10 @@ Aus den Findings dieser Review abgeleitet. Umsetzung durch Luna (`gpt-6-luna`, x
   - Surfaced by: Outside Voice 5, Scope-Finding 2, Architecture 9
   - Files: keine
   - Verify: `/admin/status` grün, hörbare Claude-Begrüßung in OBS
+- [ ] **T10 (P1, human: ~1d / CC: ~20min)** — topfi.ts — Topfi-Client nach `docs/api/topfi-openapi.yaml`: `GET /v1/status` (30-s-Cache, 1,5 s), signierter `POST /v1/events` (3 s, kein Retry), lokaler Fallback, Einstellungsfelder für Topfi-URL, Secret (`TOPFI_SECRET`) und einen Schalter pro Typ
+  - Surfaced by: Entscheidung von sb 2026-11-28 (Topfi priorisiert)
+  - Files: `src/topfi.ts`, `src/channel.ts` (Weiche vor dem lokalen Enqueue), `settings/`
+  - Verify: `tests/worker/topfi.test.ts`. Value: protects=delegierte Events werden nicht doppelt abgespielt, und bei Topfi-Ausfall gibt es trotzdem einen Alert; fails_when=Cache, Typ-Filter, Signatur oder Fallback regredieren; why_new=neues Modul; seam=topfi.ts mit Mock-Fetcher; no_claim=Topfis echte Implementierung. Signatur gegen den Test-Vektor aus `docs/api/topfi.md`.
 - [ ] **T9 (P2, human: ~15min / CC: ~2min)** — Doku — `TODOS.md` (R4), Ports 22173/22174 in die globale Port-Tabelle
   - Surfaced by: D7, Scope-Finding zu den Ports
   - Files: `TODOS.md`, `~/.claude/CLAUDE.md`
