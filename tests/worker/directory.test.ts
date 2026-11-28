@@ -1,0 +1,123 @@
+import { env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+
+interface DirectoryRpc {
+  touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
+  authorize(userId: string, epoch: number, channelId: string): Promise<"owner" | "manager" | "admin" | null>;
+  channelsFor(userId: string, epoch: number): Promise<Array<{
+    channelId: string; login: string; displayName: string; status: string; role: "owner" | "manager" | "admin"
+  }>>;
+  addChannel(input: {
+    broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number
+  }): Promise<{ ok: boolean; error?: string }>;
+  setStatus(channelId: string, status: "invited" | "active" | "suspended", afterChannelUnsuspended?: boolean):
+    Promise<{ ok: boolean; error?: string }>;
+  addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
+    addedAt?: number): Promise<boolean>;
+  removeMember(channelId: string, userId: string): Promise<boolean>;
+  bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
+  isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
+  claimChatSlot(channelId: string): Promise<boolean>;
+  releaseChatSlot(channelId: string): Promise<boolean>;
+  schemaVersionForTest(): Promise<number>;
+}
+
+let nextDirectoryName = 0;
+
+function directory(): DirectoryRpc {
+  return env.DIRECTORY.getByName(`directory-test-${nextDirectoryName++}`) as unknown as DirectoryRpc;
+}
+
+describe("DirectoryObject", () => {
+  it("authorizes only current sessions with channel membership and an allowed status", async () => {
+    const store = directory();
+    await store.touchUser("1001", "owner", 1);
+    await store.touchUser("1002", "manager", 1);
+    await store.touchUser("2001", "channel", 1);
+    expect(await store.addChannel({
+      broadcasterId: "2001", login: "channel", displayName: "Channel", createdBy: "1001", createdAt: 1
+    })).toEqual({ ok: true });
+    expect(await store.authorize("2001", 0, "2001")).toBe("owner");
+    expect(await store.authorize("1002", 0, "2001")).toBeNull();
+    expect(await store.setStatus("2001", "active")).toEqual({ ok: true });
+    expect(await store.addMember("2001", "1003", "not_owner", "owner", "1001", 2)).toBe(false);
+    expect(await store.addMember("2001", "1002", "manager", "manager", "1001", 2)).toBe(true);
+    expect(await store.authorize("1002", 0, "2001")).toBe("manager");
+    expect(await store.authorize("1002", 1, "2001")).toBeNull();
+    expect(await store.channelsFor("1002", 0)).toMatchObject([{ channelId: "2001", role: "manager", status: "active" }]);
+    expect(await store.bumpEpoch("1002")).toBe(1);
+    expect(await store.authorize("1002", 0, "2001")).toBeNull();
+    expect(await store.removeMember("2001", "1002")).toBe(true);
+    expect(await store.authorize("1002", 1, "2001")).toBeNull();
+    expect(await store.setStatus("2001", "suspended")).toEqual({ ok: true });
+    expect(await store.authorize("2001", 0, "2001")).toBeNull();
+    expect(await store.setStatus("2001", "active")).toEqual({ ok: false, error: "channel_suspended" });
+  });
+
+  it("grants admin on every channel to configured super-admins", async () => {
+    const store = directory();
+    await store.touchUser("9001", "admin", 1);
+    await store.addChannel({ broadcasterId: "2002", login: "another", displayName: "Another", createdBy: "admin", createdAt: 1 });
+
+    expect(await store.authorize("9001", 0, "2002")).toBe("admin");
+    expect(await store.channelsFor("9001", 0)).toMatchObject([{ channelId: "2002", role: "admin" }]);
+  });
+
+  it("checks broadcaster ownership separately from effective super-admin role", async () => {
+    const store = directory();
+    await store.touchUser("9001", "admin", 1);
+    await store.addChannel({ broadcasterId: "9001", login: "admin", displayName: "Admin", createdBy: "9001", createdAt: 1 });
+    await store.addChannel({ broadcasterId: "2012", login: "other", displayName: "Other", createdBy: "9001", createdAt: 1 });
+
+    expect(await store.authorize("9001", 0, "9001")).toBe("admin");
+    expect(await store.isOwner("9001", 0, "9001")).toBe(true);
+    expect(await store.isOwner("9001", 0, "2012")).toBe(false);
+    expect(await store.setStatus("9001", "suspended")).toEqual({ ok: true });
+    expect(await store.authorize("9001", 0, "9001")).toBe("admin");
+    expect(await store.isOwner("9001", 0, "9001")).toBe(false);
+  });
+
+  it("uses stable broadcaster IDs as channel identity instead of cached logins", async () => {
+    const store = directory();
+    expect(await store.addChannel({ broadcasterId: "2010", login: "renamed", displayName: "Renamed", createdBy: "9001" }))
+      .toEqual({ ok: true });
+    expect(await store.addChannel({ broadcasterId: "2011", login: "renamed", displayName: "Reused", createdBy: "9001" }))
+      .toEqual({ ok: true });
+  });
+
+  it("runs the Directory schema migration for atomic two-channel chat claims", async () => {
+    const store = directory();
+    const ids = ["3001", "3002", "3003", "3004"];
+    for (const [index, broadcasterId] of ids.entries()) {
+      await store.addChannel({
+        broadcasterId,
+        login: `channel${index}`,
+        displayName: `Channel ${index}`,
+        createdBy: "9001",
+        createdAt: index
+      });
+    }
+    expect(await Promise.all(ids.slice(0, 3).map((id) => store.setStatus(id, "active")))).toEqual([
+      { ok: true }, { ok: true }, { ok: true }
+    ]);
+    expect(await store.setStatus(ids[3]!, "active")).toEqual({ ok: false, error: "active_channel_limit" });
+    expect(await store.schemaVersionForTest()).toBe(2);
+
+    expect(await store.claimChatSlot(ids[0]!)).toBe(true);
+    expect(await store.claimChatSlot(ids[1]!)).toBe(true);
+    expect(await store.claimChatSlot(ids[0]!)).toBe(true);
+    expect(await Promise.all([store.claimChatSlot(ids[2]!), store.claimChatSlot(ids[2]!)]))
+      .toEqual([false, false]);
+    expect(await store.releaseChatSlot(ids[0]!)).toBe(true);
+    expect(await store.claimChatSlot(ids[2]!)).toBe(true);
+    expect(await store.setStatus(ids[1]!, "suspended")).toEqual({ ok: true });
+    expect(await store.claimChatSlot(ids[0]!)).toBe(true);
+    expect(await store.setStatus(ids[1]!, "active"))
+      .toEqual({ ok: false, error: "channel_suspended" });
+    expect(await store.setStatus(ids[1]!, "active", true)).toEqual({ ok: true });
+    expect(await store.claimChatSlot(ids[1]!)).toBe(false);
+    expect(await store.releaseChatSlot(ids[0]!)).toBe(true);
+    expect(await store.claimChatSlot(ids[1]!)).toBe(true);
+    expect(await store.releaseChatSlot(ids[2]!)).toBe(true);
+  });
+});

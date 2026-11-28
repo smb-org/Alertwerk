@@ -1,0 +1,175 @@
+import { env } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
+import { encryptAesGcm, signLink } from "../../src/crypto";
+import type { WorkerEnvironment } from "../../src/index";
+import { decryptTopfiSecret, parseAllowedHttpsOrigin } from "../../src/channel";
+
+interface ChannelRpc {
+  fetch(request: Request): Promise<Response>;
+  activate(channelId: string): Promise<boolean>;
+  checkLink(channelId: string, role: "o" | "g" | "s", generation: number): Promise<boolean>;
+  rotateLink(role: "overlay" | "goal" | "stage"): Promise<number | null>;
+  setSuspended(suspended: boolean): Promise<void>;
+  scheduleAlarmForTest(at: number): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
+  deleteAlarmForTest(): Promise<void>;
+  ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown,
+    event: unknown, opts?: unknown): Promise<string>;
+  setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
+    Promise<{ ok: boolean; error?: string }>;
+  stageConfig(generation: number): Promise<{
+    origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean }
+  } | null>;
+  topfiStatus(): Promise<{ status: number; body: { reason?: unknown; error?: string } }>;
+}
+
+function channel(channelId: string): ChannelRpc {
+  return env.CHANNEL.getByName(channelId) as unknown as ChannelRpc;
+}
+
+describe("ChannelObject multichannel RPCs", () => {
+  it("stores link generations, rotates per role, and rejects suspended channel links", async () => {
+    const object = channel("5001");
+    await object.activate("5001");
+
+    expect(await object.checkLink("5001", "o", 0)).toBe(true);
+    expect(await object.checkLink("5002", "o", 0)).toBe(false);
+    expect(await object.rotateLink("overlay")).toBe(1);
+    expect(await object.checkLink("5001", "o", 0)).toBe(false);
+    expect(await object.checkLink("5001", "o", 1)).toBe(true);
+    await object.setSuspended(true);
+    expect(await object.checkLink("5001", "o", 1)).toBe(false);
+    await object.setSuspended(false);
+    expect(await object.checkLink("5001", "o", 1)).toBe(true);
+  });
+
+  it("refuses activation while suspended and recomputes the scheduler when activated", async () => {
+    const channelId = "5011";
+    const object = channel(channelId);
+    await object.activate(channelId);
+    await object.deleteAlarmForTest();
+
+    await object.activate(channelId);
+    expect(await object.getAlarmForTest()).not.toBeNull();
+    await object.setSuspended(true);
+    await expect(object.activate(channelId)).resolves.toBe(false);
+    expect(await object.checkLink(channelId, "o", 0)).toBe(false);
+    expect(await object.getAlarmForTest()).toBeNull();
+    await object.setSuspended(false);
+    expect(await object.getAlarmForTest()).not.toBeNull();
+  });
+
+  it("rejects channel A's signed websocket credential when fetched directly by channel B", async () => {
+    const channelA = channel("5012");
+    const channelB = channel("5013");
+    await channelA.activate("5012");
+    await channelB.activate("5013");
+    const tokenA = await signLink((env as unknown as WorkerEnvironment).LINK_KEY!, "5012", "o", 0);
+
+    const response = await channelB.fetch(new Request("https://alertwerk.test/ws?r=overlay", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${tokenA}` }
+    }));
+
+    expect(response.status).toBe(404);
+  });
+
+  it("closes existing sockets on link rotation and refuses rotations while suspended", async () => {
+    const channelId = "5005";
+    const object = channel(channelId);
+    await object.activate(channelId);
+    const token = await signLink((env as unknown as WorkerEnvironment).LINK_KEY!, channelId, "o", 0);
+    const upgraded = await object.fetch(new Request("https://alertwerk.test/ws?r=overlay", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+    }));
+    const socket = (upgraded as Response & { webSocket: WebSocket }).webSocket;
+    socket.accept();
+
+    expect(await object.rotateLink("overlay")).toBe(1);
+
+    await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED));
+    expect(await object.checkLink(channelId, "o", 0)).toBe(false);
+    expect(await object.checkLink(channelId, "o", 1)).toBe(true);
+    await object.setSuspended(true);
+    expect(await object.rotateLink("overlay")).toBeNull();
+  });
+
+  it("accepts only allowlisted Topfi origins and supplies the stage configuration", async () => {
+    const object = channel("5003");
+    await object.activate("5003");
+
+    await expect(object.setTopfiSecret({
+      origin: "https://elsewhere.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
+    })).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
+    await expect(object.setTopfiSecret({
+      origin: "https://topfi.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
+    })).resolves.toEqual({ ok: true });
+    await expect(object.stageConfig(0)).resolves.toMatchObject({
+      origin: "https://topfi.example",
+      widgetKey: "private-widget-key",
+      embed: { x: 1245, foot: 818, size: 510, subtitles: true }
+    });
+    expect(await object.stageConfig(1)).toBeNull();
+  });
+
+  it("rejects non-default Topfi ports when writing secrets", async () => {
+    const object = channel("5014");
+
+    expect(parseAllowedHttpsOrigin("https://topfi.example:8443", "https://topfi.example:8443")).toBeNull();
+    await expect(object.setTopfiSecret({
+      origin: "https://topfi.example:8443", apiKey: "private-api-key", widgetKey: "private-widget-key"
+    })).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
+    expect(parseAllowedHttpsOrigin("https://topfi.example:443", "https://topfi.example")).toBe("https://topfi.example");
+  });
+
+  it("rejects a stored Topfi secret with a non-default port when reading it for use", async () => {
+    const key = new Uint8Array(32).fill(9);
+    const stored = await encryptAesGcm(key, JSON.stringify({
+      origin: "https://topfi.example:8443", apiKey: "private-api-key", widgetKey: "private-widget-key"
+    }), "5014|topfi_secret");
+
+    await expect(decryptTopfiSecret(key, stored, "5014", "https://topfi.example:8443")).resolves.toBeNull();
+  });
+
+  it("sanitizes undocumented Topfi status reasons without returning upstream text", async () => {
+    const object = channel("5015");
+    await object.activate("5015");
+    await object.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" });
+    let reason: unknown = "internal upstream diagnostic";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      ready: false,
+      reason,
+      busy: false,
+      budget: { available: false }
+    })));
+
+    const result = await object.topfiStatus();
+    reason = 42;
+    const nonStringReason = await object.topfiStatus();
+
+    expect(result.status).toBe(200);
+    expect(result.body.reason).toBeNull();
+    expect(JSON.stringify(result.body)).not.toContain("internal upstream diagnostic");
+    expect(nonStringReason.status).toBe(200);
+    expect(nonStringReason.body.reason).toBeNull();
+  });
+
+  it("closes playback sockets, clears the alarm, and rejects ingest while suspended", async () => {
+    const channelId = "5004";
+    const object = channel(channelId);
+    await object.activate(channelId);
+    const token = await signLink((env as unknown as WorkerEnvironment).LINK_KEY!, channelId, "o", 0);
+    const upgraded = await object.fetch(new Request("https://alertwerk.test/ws?r=overlay", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+    }));
+    const socket = (upgraded as Response & { webSocket: WebSocket }).webSocket;
+    socket.accept();
+    await object.scheduleAlarmForTest(Date.now() + 60_000);
+
+    await object.setSuspended(true);
+
+    await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED));
+    expect(await object.getAlarmForTest()).toBeNull();
+    expect(await object.ingest("channel.follow", "2", "message-id", Date.now(), { broadcaster_user_id: channelId }))
+      .toBe("suspended");
+  });
+});

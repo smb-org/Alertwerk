@@ -1,23 +1,20 @@
 # Twitch-App (dev.twitch.tv), Redirect-URI = PUBLIC_BASE_URL + /auth/callback
 TWITCH_CLIENT_ID=replace-me
 TWITCH_CLIENT_SECRET=replace-me
-# Twitch-User-ID des eigenen Kanals (nur dieses Konto darf sich anmelden)
-BROADCASTER_ID=replace-me
 # Zufallswert, 32+ Zeichen: EventSub-Signatur
 EVENTSUB_SECRET=replace-me-random-32-chars-min
-# Zufallswerte, je Rolle eigenes Token (in der URL): Alert-Box, Zielleiste, Stage (nur Topfi)
-OVERLAY_TOKEN=replace-me-random-24-chars-min
-GOAL_TOKEN=replace-me-random-24-chars-min
-STAGE_TOKEN=replace-me-random-24-chars-min
-# Zufallswerte: Admin-Bearer, Session-HMAC
+# Twitch-IDs der Super-Admins, kommasepariert
+SUPER_ADMIN_IDS=replace-me
+# Geheimnisse: min. 32 Zeichen, z. B. `openssl rand -hex 32`
 ADMIN_TOKEN=replace-me-random-32-chars-min
+LINK_KEY=replace-me-random-32-bytes-base64
 SESSION_KEY=replace-me-random-32-bytes-base64
 # Schlüsselbund, neuester zuerst: kid:base64(32 Bytes) (Komma-getrennt)
 TOKEN_ENC_KEYS=v1:replace-me-base64-32-bytes
 # Öffentliche Basis-URL des Workers (lokal http://localhost:22173)
 PUBLIC_BASE_URL=http://localhost:22173
-# Aktiviert den lokalen Durable-Object-Namen, wenn BROADCASTER_ID fehlt.
-ENVIRONMENT=development
+# Aktiviert lokale HTTP-Ausnahmen nur in `wrangler dev`; nicht für Deployments setzen.
+DEV_MODE=1
 # Cloudflare AI Gateway (Claude)
 CF_ACCOUNT_ID=replace-me
 AI_GATEWAY_ID=replace-me
@@ -27,9 +24,5 @@ ANTHROPIC_API_KEY=replace-me
 GOOGLE_TTS_API_KEY=replace-me
 # Alternative, falls der API-Schlüssel nicht genügt (Service-Konto-JSON, base64):
 # GOOGLE_SA_KEY_B64=replace-me
-# Topfi (sensitron/Topfi): nur HTTPS-Origin https://<topfi-host>; API hängt /api/v1/... an, Stage hängt /widget an.
-# Im Deploy fixiert, nicht in der UI änderbar.
-# API-Schlüssel (Header X-API-Key, nur aus dem Worker) und Widget-Schlüssel (nur serverseitig im Fragment des Stage-iframes)
-TOPFI_BASE_URL=https://replace-me.example
-TOPFI_API_KEY=replace-me
-TOPFI_WIDGET_KEY=replace-me
+# Zulässige Topfi-Origins, kommasepariert; kanalbezogene Secrets werden verschlüsselt im Channel-DO gespeichert.
+TOPFI_ALLOWED_ORIGINS=https://replace-me.example

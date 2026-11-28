@@ -7,13 +7,13 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
-          ADMIN_TOKEN: "test-admin-token",
-          STAGE_TOKEN: "test-stage-token",
-          OVERLAY_TOKEN: "test-overlay-token",
-          GOAL_TOKEN: "test-goal-token",
-          TOPFI_BASE_URL: "https://topfi.example",
-          TOPFI_API_KEY: "test-topfi-api-key",
-          TOPFI_WIDGET_KEY: "test-widget-key",
+          ADMIN_TOKEN: "test-admin-token-for-worker-tests-32",
+          SUPER_ADMIN_IDS: "9001",
+          LINK_KEY: "test-link-key-for-worker-tests-32",
+          SESSION_KEY: "test-session-key-for-worker-tests-32",
+          TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+          TOPFI_ALLOWED_ORIGINS: "https://topfi.example",
+          PUBLIC_BASE_URL: "https://alertwerk.test",
           TEST_MODE: "1"
         }
       }

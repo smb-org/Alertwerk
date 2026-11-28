@@ -1,0 +1,341 @@
+import { DurableObject } from "cloudflare:workers";
+import { isConfiguredSuperAdmin } from "./shared/auth";
+
+export type DirectoryChannelStatus = "invited" | "active" | "suspended";
+export type DirectoryMemberRole = "owner" | "manager";
+export type DirectoryRole = DirectoryMemberRole | "admin";
+
+export interface DirectoryChannelInput {
+  broadcasterId: string;
+  login: string;
+  displayName: string;
+  createdBy: string;
+  createdAt?: number;
+}
+
+export interface DirectoryChannelRow {
+  channelId: string;
+  login: string;
+  displayName: string;
+  status: DirectoryChannelStatus;
+  role: DirectoryRole;
+}
+
+interface ChannelSqlRow extends Record<string, string | number | null> {
+  broadcaster_id: string;
+  login: string;
+  display_name: string;
+  status: DirectoryChannelStatus;
+  role: string | null;
+}
+
+interface UserSqlRow extends Record<string, string | number | null> {
+  epoch: number;
+}
+
+export const MAX_ACTIVE_CHANNELS = 3;
+export const MAX_CHAT_RULE_CHANNELS = 2;
+const DIRECTORY_SCHEMA_VERSION = 2;
+
+export class DirectoryObject extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.runMigrations();
+    });
+  }
+
+  touchUser(userId: string, login: string, now = Date.now()): { epoch: number } {
+    if (!isChannelId(userId) || !isLogin(login) || !Number.isSafeInteger(now) || now < 0) {
+      throw new TypeError("invalid_user");
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO "user" (user_id, login, epoch, last_login_at) VALUES (?, ?, 0, ?)
+       ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, last_login_at = excluded.last_login_at`,
+      userId, login, now
+    );
+    return { epoch: this.readUserEpoch(userId)! };
+  }
+
+  authorize(userId: string, epoch: number, channelId: string): DirectoryRole | null {
+    if (!this.isCurrentSession(userId, epoch) || !isChannelId(channelId)) return null;
+    const channel = this.ctx.storage.sql.exec<ChannelSqlRow>(
+      "SELECT broadcaster_id, login, display_name, status FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0];
+    if (!channel) return null;
+    if (isConfiguredSuperAdmin(userId, this.env.SUPER_ADMIN_IDS)) return "admin";
+    if (channel.status === "suspended") return null;
+    const member = this.ctx.storage.sql.exec<{ role: DirectoryMemberRole }>(
+      "SELECT role FROM member WHERE channel_id = ? AND user_id = ?", channelId, userId
+    ).toArray()[0];
+    if (!member) return null;
+    if (channel.status === "invited" && member.role !== "owner") return null;
+    return member.role;
+  }
+
+  channelsFor(userId: string, epoch: number): DirectoryChannelRow[] {
+    if (!this.isCurrentSession(userId, epoch)) return [];
+    if (isConfiguredSuperAdmin(userId, this.env.SUPER_ADMIN_IDS)) {
+      return this.ctx.storage.sql.exec<ChannelSqlRow>(
+        "SELECT broadcaster_id, login, display_name, status FROM channel ORDER BY login COLLATE NOCASE"
+      ).toArray().map((row) => ({
+        channelId: row.broadcaster_id,
+        login: row.login,
+        displayName: row.display_name,
+        status: row.status,
+        role: "admin"
+      }));
+    }
+    return this.ctx.storage.sql.exec<ChannelSqlRow>(
+      `SELECT c.broadcaster_id, c.login, c.display_name, c.status, m.role
+       FROM channel c JOIN member m ON m.channel_id = c.broadcaster_id
+       WHERE m.user_id = ? AND c.status != 'suspended'
+         AND (c.status = 'active' OR m.role = 'owner')
+       ORDER BY c.login COLLATE NOCASE`, userId
+    ).toArray().map((row) => ({
+      channelId: row.broadcaster_id,
+      login: row.login,
+      displayName: row.display_name,
+      status: row.status,
+      role: row.role as DirectoryMemberRole
+    }));
+  }
+
+  sessionIsCurrent(userId: string, epoch: number): boolean {
+    return this.isCurrentSession(userId, epoch);
+  }
+
+  isOwner(userId: string, epoch: number, channelId: string): boolean {
+    if (userId !== channelId || !this.isCurrentSession(userId, epoch) || !isChannelId(channelId)) return false;
+    const row = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
+      `SELECT c.status FROM channel c
+       JOIN member m ON m.channel_id = c.broadcaster_id
+       WHERE c.broadcaster_id = ? AND m.user_id = ? AND m.role = 'owner'`, channelId, userId
+    ).toArray()[0];
+    return row !== undefined && row.status !== "suspended";
+  }
+
+  allChannels(): DirectoryChannelRow[] {
+    return this.ctx.storage.sql.exec<ChannelSqlRow>(
+      "SELECT broadcaster_id, login, display_name, status FROM channel ORDER BY login COLLATE NOCASE"
+    ).toArray().map((row) => ({
+      channelId: row.broadcaster_id,
+      login: row.login,
+      displayName: row.display_name,
+      status: row.status,
+      role: "admin"
+    }));
+  }
+
+  addChannel(input: DirectoryChannelInput): { ok: boolean; error?: string } {
+    const createdAt = input.createdAt ?? Date.now();
+    if (!isChannelId(input.broadcasterId) || !isLogin(input.login) || !isDisplayName(input.displayName) ||
+        !isIdentifier(input.createdBy) || !Number.isSafeInteger(createdAt) || createdAt < 0) {
+      return { ok: false, error: "invalid_channel" };
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const duplicate = this.ctx.storage.sql.exec<{ broadcaster_id: string }>(
+        "SELECT broadcaster_id FROM channel WHERE broadcaster_id = ? LIMIT 1",
+        input.broadcasterId
+      ).toArray()[0];
+      if (duplicate) return { ok: false, error: "channel_exists" };
+      this.ctx.storage.sql.exec(
+        `INSERT INTO channel (broadcaster_id, login, display_name, status, created_by, created_at)
+         VALUES (?, ?, ?, 'invited', ?, ?)`,
+        input.broadcasterId, input.login, input.displayName, input.createdBy, createdAt
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO member (channel_id, user_id, login, role, added_by, added_at)
+         VALUES (?, ?, ?, 'owner', ?, ?)`,
+        input.broadcasterId, input.broadcasterId, input.login, input.createdBy, createdAt
+      );
+      return { ok: true };
+    });
+  }
+
+  setStatus(channelId: string, status: DirectoryChannelStatus, afterChannelUnsuspended = false):
+    { ok: boolean; error?: string } {
+    if (!isChannelId(channelId) || !isChannelStatus(status)) return { ok: false, error: "invalid_channel_status" };
+    // Resuming a suspended row is only valid after ChannelObject.setSuspended(false) succeeds.
+    return this.ctx.storage.transactionSync(() => {
+      const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
+        "SELECT status FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel) return { ok: false, error: "channel_not_found" };
+      if (status === "active" && channel.status !== "active") {
+        if (channel.status === "suspended" && !afterChannelUnsuspended) {
+          return { ok: false, error: "channel_suspended" };
+        }
+        const count = this.ctx.storage.sql.exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM channel WHERE status = 'active'"
+        ).one().count;
+        if (count >= MAX_ACTIVE_CHANNELS) return { ok: false, error: "active_channel_limit" };
+      }
+      this.ctx.storage.sql.exec(
+        `UPDATE channel SET status = ?,
+           chat_enabled = CASE WHEN ? = 'active' THEN chat_enabled ELSE 0 END
+         WHERE broadcaster_id = ?`, status, status, channelId
+      );
+      return { ok: true };
+    });
+  }
+
+  addMember(channelId: string, userId: string, login: string, role: DirectoryMemberRole, addedBy: string,
+    addedAt = Date.now()): boolean {
+    if (!isChannelId(channelId) || !isChannelId(userId) || !isLogin(login) || !isMemberRole(role) ||
+        (role === "owner" && userId !== channelId) || !isIdentifier(addedBy) ||
+        !Number.isSafeInteger(addedAt) || addedAt < 0) return false;
+    const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
+      "SELECT status FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0];
+    if (!channel || channel.status !== "active") return false;
+    return this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO member (channel_id, user_id, login, role, added_by, added_at)
+       VALUES (?, ?, ?, ?, ?, ?)`, channelId, userId, login, role, addedBy, addedAt
+    ).rowsWritten > 0;
+  }
+
+  removeMember(channelId: string, userId: string): boolean {
+    if (!isChannelId(channelId) || !isChannelId(userId)) return false;
+    return this.ctx.storage.sql.exec(
+      "DELETE FROM member WHERE channel_id = ? AND user_id = ? AND role = 'manager'", channelId, userId
+    ).rowsWritten > 0;
+  }
+
+  bumpEpoch(userId: string, expectedEpoch?: number): number {
+    if (!isChannelId(userId)) return 0;
+    if (expectedEpoch === undefined) {
+      this.ctx.storage.sql.exec("UPDATE \"user\" SET epoch = epoch + 1 WHERE user_id = ?", userId);
+    } else if (Number.isSafeInteger(expectedEpoch) && expectedEpoch >= 0) {
+      this.ctx.storage.sql.exec(
+        "UPDATE \"user\" SET epoch = epoch + 1 WHERE user_id = ? AND epoch = ?", userId, expectedEpoch
+      );
+    }
+    return this.readUserEpoch(userId) ?? 0;
+  }
+
+  claimChatSlot(channelId: string): boolean {
+    if (!isChannelId(channelId)) return false;
+    return this.ctx.storage.transactionSync(() => {
+      const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus; chat_enabled: number }>(
+        "SELECT status, chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel || channel.status !== "active") return false;
+      if (channel.chat_enabled === 1) return true;
+      const count = this.ctx.storage.sql.exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM channel WHERE status = 'active' AND chat_enabled = 1"
+      ).one().count;
+      if (count >= MAX_CHAT_RULE_CHANNELS) return false;
+      this.ctx.storage.sql.exec("UPDATE channel SET chat_enabled = 1 WHERE broadcaster_id = ?", channelId);
+      return true;
+    });
+  }
+
+  releaseChatSlot(channelId: string): boolean {
+    if (!isChannelId(channelId)) return false;
+    return this.ctx.storage.transactionSync(() => {
+      const channel = this.ctx.storage.sql.exec<{ broadcaster_id: string }>(
+        "SELECT broadcaster_id FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel) return false;
+      this.ctx.storage.sql.exec("UPDATE channel SET chat_enabled = 0 WHERE broadcaster_id = ?", channelId);
+      return true;
+    });
+  }
+
+  schemaVersionForTest(): number {
+    if (this.env.TEST_MODE !== "1") throw new Error("Unavailable");
+    return Number(this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM directory_meta WHERE key = 'schema_version'"
+    ).toArray()[0]?.value ?? 0);
+  }
+
+  private isCurrentSession(userId: string, epoch: number): boolean {
+    if (!isChannelId(userId) || !Number.isSafeInteger(epoch) || epoch < 0) return false;
+    return this.readUserEpoch(userId) === epoch;
+  }
+
+  private runMigrations(): void {
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS directory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    let version = Number(this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM directory_meta WHERE key = 'schema_version'"
+    ).toArray()[0]?.value ?? 0);
+    if (!Number.isSafeInteger(version) || version < 0 || version > DIRECTORY_SCHEMA_VERSION) {
+      throw new Error("invalid_directory_schema_version");
+    }
+    const migrations: ReadonlyArray<() => void> = [
+      () => {
+        this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS channel (
+          broadcaster_id TEXT PRIMARY KEY,
+          login TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('invited','active','suspended')),
+          created_by TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )`);
+        this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS member (
+          channel_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          login TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('owner','manager')),
+          added_by TEXT NOT NULL,
+          added_at INTEGER NOT NULL,
+          PRIMARY KEY (channel_id, user_id)
+        )`);
+        this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS "user" (
+          user_id TEXT PRIMARY KEY,
+          login TEXT NOT NULL,
+          epoch INTEGER NOT NULL DEFAULT 0,
+          last_login_at INTEGER NOT NULL
+        )`);
+        this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS member_user ON member(user_id)");
+      },
+      () => this.ctx.storage.sql.exec(
+        "ALTER TABLE channel ADD COLUMN chat_enabled INTEGER NOT NULL DEFAULT 0 CHECK (chat_enabled IN (0,1))"
+      )
+    ];
+    while (version < DIRECTORY_SCHEMA_VERSION) {
+      const next = version + 1;
+      this.ctx.storage.transactionSync(() => {
+        migrations[next - 1]!();
+        this.ctx.storage.sql.exec(
+          `INSERT INTO directory_meta (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`, String(next)
+        );
+      });
+      version = next;
+    }
+  }
+
+  private readUserEpoch(userId: string): number | null {
+    return this.ctx.storage.sql.exec<UserSqlRow>("SELECT epoch FROM \"user\" WHERE user_id = ?", userId)
+      .toArray()[0]?.epoch ?? null;
+  }
+
+}
+
+function isChannelId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
+}
+
+function isLogin(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9_]{1,25}$/u.test(value);
+}
+
+function isDisplayName(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 100;
+}
+
+function isIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
+}
+
+function isMemberRole(value: unknown): value is DirectoryMemberRole {
+  return value === "owner" || value === "manager";
+}
+
+function isChannelStatus(value: unknown): value is DirectoryChannelStatus {
+  return value === "invited" || value === "active" || value === "suspended";
+}

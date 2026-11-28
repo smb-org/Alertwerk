@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AlertDocument, EventStatus, EventType, LayerAnimation, RenderState } from "./shared/types";
-import { constantTimeEqual } from "./crypto";
+import { decryptAesGcm, encryptAesGcm, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 
 const SCHEMA_VERSION = 3;
 const QUEUE_TTL_MS = 120_000;
@@ -247,6 +247,40 @@ interface FixtureEventOptions {
   startedSeen?: boolean;
 }
 
+interface EncryptedTopfiSecret extends AesGcmEnvelope {
+  kid: string;
+}
+
+interface TopfiSecret {
+  origin: string;
+  apiKey: string;
+  widgetKey: string;
+}
+
+interface TopfiStatusBody {
+  ready?: boolean;
+  reason?: TopfiStatusReason | null;
+  busy?: boolean;
+  budget?: { available: boolean };
+  error?: string;
+  latency_ms?: number;
+}
+
+type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted";
+
+interface ValidTopfiStatusPayload {
+  ready: boolean;
+  reason?: unknown;
+  busy: boolean;
+  budget: { available: boolean };
+}
+
+interface LinkGenerations {
+  overlay: number;
+  goal: number;
+  stage: number;
+}
+
 export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   const candidates: number[] = [];
   addCandidate(candidates, work.holderDeadline);
@@ -274,7 +308,9 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return Response.json({ error: "not_implemented" }, { status: 501, headers: { "Cache-Control": "no-store" } });
+    }
     const role = new URL(request.url).searchParams.get("r");
     if (!isSocketRole(role) || !await this.requestHasRoleCredential(request, role)) return new Response(null, { status: 404 });
     const pair = new WebSocketPair();
@@ -290,6 +326,10 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    if (this.isSuspended()) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     const now = Date.now();
     this.advanceDueTransitions(now);
     this.trimRows(now);
@@ -346,6 +386,127 @@ export class ChannelObject extends DurableObject<Env> {
     return this.readStageHolder();
   }
 
+  async activate(channelId: string): Promise<boolean> {
+    if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
+    if (this.isSuspended()) return false;
+    const current = this.readKv("channel_id");
+    if (current && current !== channelId) throw new Error("channel_id_mismatch");
+    this.writeKv("channel_id", channelId);
+    if (this.readKv("link_gen") === null) {
+      this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0, stage: 0 } satisfies LinkGenerations));
+    }
+    await this.nextWake();
+    return true;
+  }
+
+  checkLink(channelId: string, role: LinkRole, generation: number): boolean {
+    if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || this.isSuspended()) return false;
+    if (!Number.isSafeInteger(generation) || generation < 0) return false;
+    const generations = this.readLinkGenerations();
+    return generations[linkRoleName(role)] === generation;
+  }
+
+  getLinkGenerations(): LinkGenerations {
+    return this.readLinkGenerations();
+  }
+
+  rotateLink(role: SocketAttachment["role"]): number | null {
+    const channelId = this.readKv("channel_id");
+    if (!channelId || !isSocketRole(role) || this.isSuspended()) return null;
+    const generations = this.readLinkGenerations();
+    generations[role] += 1;
+    this.writeKv("link_gen", JSON.stringify(generations));
+    for (const socket of this.ctx.getWebSockets(role)) closeSocket(socket, "link_rotated");
+    return generations[role];
+  }
+
+  async setSuspended(suspended: boolean): Promise<void> {
+    if (typeof suspended !== "boolean") throw new TypeError("invalid_suspended_state");
+    const admin = this.readAdminConfig();
+    admin.suspended = suspended;
+    this.writeKv("admin", JSON.stringify(admin));
+    if (suspended) {
+      for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.nextWake();
+  }
+
+  async setTopfiSecret(secret: TopfiSecret): Promise<{ ok: boolean; error?: string }> {
+    const origin = isRecord(secret) ? parseAllowedHttpsOrigin(secret.origin, this.env.TOPFI_ALLOWED_ORIGINS) : null;
+    if (!origin) return { ok: false, error: "topfi_origin_not_allowed" };
+    if (typeof secret.apiKey !== "string" || secret.apiKey.length < 1 || secret.apiKey.length > 2_048 ||
+        typeof secret.widgetKey !== "string" || secret.widgetKey.length < 1 || secret.widgetKey.length > 2_048) {
+      return { ok: false, error: "invalid_topfi_secret" };
+    }
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return { ok: false, error: "channel_not_active" };
+    const activeKey = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
+    if (!activeKey) return { ok: false, error: "token_encryption_not_configured" };
+    const encrypted = await encryptAesGcm(activeKey.bytes,
+      JSON.stringify({ ...secret, origin } satisfies TopfiSecret), `${channelId}|topfi_secret`);
+    this.writeKv("topfi_secret", JSON.stringify({ kid: activeKey.kid, ...encrypted } satisfies EncryptedTopfiSecret));
+    return { ok: true };
+  }
+
+  async stageConfig(generation: number): Promise<{
+    origin: string;
+    widgetKey: string;
+    embed: { x: number; foot: number; size: number; subtitles: boolean };
+  } | null> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId || !this.checkLink(channelId, "s", generation)) return null;
+    const secret = await this.readTopfiSecret();
+    if (!secret || !this.checkLink(channelId, "s", generation)) return null;
+    const topfi = parseJson(this.readKv("topfi")) as Record<string, unknown> | null;
+    const embed = isRecord(topfi?.embed) ? topfi.embed : {};
+    const x = numberInRange(embed.x, -4_000, 6_000) ? embed.x : 1_245;
+    const foot = numberInRange(embed.foot, -4_000, 6_000) ? embed.foot : 818;
+    const size = numberInRange(embed.size, 20, 6_000) ? embed.size : 510;
+    const subtitles = typeof embed.subtitles === "boolean" ? embed.subtitles : true;
+    return { origin: secret.origin, widgetKey: secret.widgetKey, embed: { x, foot, size, subtitles } };
+  }
+
+  async topfiStatus(): Promise<{ status: number; body: TopfiStatusBody }> {
+    if (!this.claimTopfiStatusSlot(Date.now())) return { status: 429, body: { error: "rate_limited" } };
+    const secret = await this.readTopfiSecret();
+    if (!secret) return { status: 503, body: { error: "topfi_not_configured" } };
+    const startedAt = performance.now();
+    try {
+      const response = await fetch(`${secret.origin}/api/v1/status`, {
+        method: "GET",
+        headers: { "X-API-Key": secret.apiKey },
+        redirect: "manual",
+        signal: AbortSignal.timeout(3_000)
+      });
+      if (response.status !== 200 || response.type === "opaqueredirect") {
+        return { status: 502, body: invalidTopfiStatusBody(performance.now() - startedAt) };
+      }
+      let data: unknown;
+      try { data = await response.json() as unknown; } catch {
+        return { status: 502, body: invalidTopfiStatusBody(performance.now() - startedAt) };
+      }
+      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+      if (!isTopfiStatusPayload(data)) return { status: 502, body: invalidTopfiStatusBody(latencyMs) };
+      return {
+        status: 200,
+        body: {
+          ready: data.ready,
+          reason: normalizeTopfiStatusReason(data.reason),
+          busy: data.busy,
+          budget: { available: data.budget.available },
+          latency_ms: latencyMs
+        }
+      };
+    } catch {
+      return {
+        status: 502,
+        body: { error: "topfi_status_failed", latency_ms: Math.max(0, Math.round(performance.now() - startedAt)) }
+      };
+    }
+  }
+
   async ingest(
     type: unknown,
     version: unknown,
@@ -353,7 +514,7 @@ export class ChannelObject extends DurableObject<Env> {
     firstDeliveryTs: unknown,
     event: unknown,
     opts: unknown = {}
-  ): Promise<"invalid_input" | "not_implemented"> {
+  ): Promise<"invalid_input" | "suspended" | "not_implemented"> {
     if (!isEventType(type) || version !== EVENT_VERSIONS[type] || typeof messageId !== "string" ||
         messageId.length === 0 || messageId.length > 256 || !Number.isSafeInteger(firstDeliveryTs) ||
         (firstDeliveryTs as number) <= 0 || !isRecord(event) || !isRecord(opts)) return "invalid_input";
@@ -364,6 +525,7 @@ export class ChannelObject extends DurableObject<Env> {
         Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "runFx"].includes(key))) {
       return "invalid_input";
     }
+    if (this.isSuspended()) return "suspended";
     // TODO(#2): The ingest pipeline will use CtxSnapshot; isTest skips system filters, cooldowns, sub_merge, and history.
     // runFx defaults to false for simulations; alert actions still run, while Topfi remains local unless explicitly enabled.
     return "not_implemented";
@@ -432,7 +594,6 @@ export class ChannelObject extends DurableObject<Env> {
       this.writeKv("topfi", JSON.stringify({ enabled: true, embed: { x: 1245, foot: 818, size: 510, subtitles: true } }));
       this.writeKv("topfi_posts", "[]");
       this.writeKv("webhook_targets", "[]");
-      this.writeKv("session_epoch", "0");
       this.writeKv("follow_wave", JSON.stringify({ active: false, ignored: 0, started_at: now, below_since: null }));
       this.writeKv("cleanup_next_at", String(now + CLEANUP_INTERVAL_MS));
       this.writeKv("seeded", "true");
@@ -598,6 +759,10 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async nextWake(now = Date.now()): Promise<void> {
+    if (this.isSuspended()) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     const holder = this.readStageHolder();
     const queue = this.queuedWork();
     const cleanupAt = Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS;
@@ -675,8 +840,54 @@ export class ChannelObject extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
 
+  private readAdminConfig(): Record<string, unknown> & { suspended: boolean } {
+    const parsed = parseJson(this.readKv("admin"));
+    const admin = isRecord(parsed) ? parsed : {};
+    return { ...admin, suspended: admin.suspended === true };
+  }
+
+  private isSuspended(): boolean {
+    return this.readAdminConfig().suspended;
+  }
+
+  private readLinkGenerations(): LinkGenerations {
+    const parsed = parseJson(this.readKv("link_gen"));
+    const value = isRecord(parsed) ? parsed : {};
+    return {
+      overlay: validGeneration(value.overlay),
+      goal: validGeneration(value.goal),
+      stage: validGeneration(value.stage)
+    };
+  }
+
+  private async readTopfiSecret(): Promise<TopfiSecret | null> {
+    const parsed = parseJson(this.readKv("topfi_secret"));
+    if (!isRecord(parsed) || typeof parsed.kid !== "string" || typeof parsed.iv !== "string" ||
+        typeof parsed.ct !== "string") return null;
+    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS).find((candidate) => candidate.kid === parsed.kid);
+    if (!key) return null;
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return null;
+    return decryptTopfiSecret(key.bytes, { iv: parsed.iv, ct: parsed.ct }, channelId,
+      this.env.TOPFI_ALLOWED_ORIGINS);
+  }
+
   private writeKv(key: string, value: string): void {
     this.ctx.storage.sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  }
+
+  private claimTopfiStatusSlot(now: number): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const stored = parseJson(this.readKv("topfi_status_rate"));
+      const window = isRecord(stored) && Number.isSafeInteger(stored.startedAt) &&
+        Number.isSafeInteger(stored.count) && (stored.count as number) >= 0
+        ? { startedAt: stored.startedAt as number, count: stored.count as number }
+        : { startedAt: now, count: 0 };
+      const current = now - window.startedAt >= 60_000 ? { startedAt: now, count: 0 } : window;
+      if (current.count >= 6) return false;
+      this.writeKv("topfi_status_rate", JSON.stringify({ startedAt: current.startedAt, count: current.count + 1 }));
+      return true;
+    });
   }
 
   private getWebSockets(role: SocketAttachment["role"]): WebSocket[] {
@@ -700,8 +911,10 @@ export class ChannelObject extends DurableObject<Env> {
     const requested = request.headers.get("Sec-WebSocket-Protocol")?.split(",").map((part) => part.trim()) ?? [];
     if (!requested.includes("alertwerk.v1")) return false;
     const token = requested.find((part) => part.startsWith("tok."))?.slice(4);
-    const expected = role === "overlay" ? this.env.OVERLAY_TOKEN : role === "stage" ? this.env.STAGE_TOKEN : this.env.GOAL_TOKEN;
-    return typeof expected === "string" && typeof token === "string" && await constantTimeEqual(expected, token);
+    if (!this.env.LINK_KEY || this.env.LINK_KEY.length < 32 || !token) return false;
+    const roleCode = linkRoleCode(role);
+    const verified = await verifyLink(this.env.LINK_KEY, token, roleCode);
+    return verified !== null && this.checkLink(verified.channelId, verified.role, verified.generation);
   }
 
   private requireTestMode(): void {
@@ -846,6 +1059,93 @@ function send(socket: WebSocket, value: unknown): void {
 
 function addCandidate(values: number[], value: number | null | undefined): void {
   if (typeof value === "number" && Number.isFinite(value)) values.push(value);
+}
+
+function parseJson(value: string | null): unknown | null {
+  if (value === null) return null;
+  try { return JSON.parse(value) as unknown; } catch { return null; }
+}
+
+function validGeneration(value: unknown): number {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
+}
+
+function linkRoleName(role: LinkRole): keyof LinkGenerations {
+  return role === "o" ? "overlay" : role === "g" ? "goal" : "stage";
+}
+
+function linkRoleCode(role: SocketAttachment["role"]): LinkRole {
+  return role === "overlay" ? "o" : role === "goal" ? "g" : "s";
+}
+
+function isTwitchId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
+}
+
+function numberInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: string | undefined): string | null {
+  if (typeof candidate !== "string" || !allowedOrigins) return null;
+  const origin = normalizeHttpsOrigin(candidate);
+  if (!origin) return null;
+  const allowed = allowedOrigins.split(",").map((value) => normalizeHttpsOrigin(value.trim())).filter(Boolean);
+  return allowed.includes(origin) ? origin : null;
+}
+
+export async function decryptTopfiSecret(keyBytes: Uint8Array, envelope: AesGcmEnvelope, channelId: string,
+  allowedOrigins: string | undefined): Promise<TopfiSecret | null> {
+  try {
+    const value: unknown = JSON.parse(await decryptAesGcm(keyBytes, envelope, `${channelId}|topfi_secret`));
+    if (!isRecord(value) || typeof value.apiKey !== "string" || typeof value.widgetKey !== "string") return null;
+    const origin = parseAllowedHttpsOrigin(value.origin, allowedOrigins);
+    return origin ? { origin, apiKey: value.apiKey, widgetKey: value.widgetKey } : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeHttpsOrigin(candidate: string): string | null {
+  let url: URL;
+  try { url = new URL(candidate); } catch { return null; }
+  const withoutDefaultPort = candidate.endsWith(":443") ? candidate.slice(0, -4) : candidate;
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password || url.pathname !== "/" ||
+      url.search || url.hash || url.origin !== withoutDefaultPort) return null;
+  return url.origin;
+}
+
+function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: string; bytes: Uint8Array }> {
+  if (!value) return [];
+  const keys: Array<{ kid: string; bytes: Uint8Array }> = [];
+  for (const item of value.split(",")) {
+    const separator = item.indexOf(":");
+    if (separator < 1) continue;
+    const kid = item.slice(0, separator).trim();
+    const encoded = item.slice(separator + 1).trim();
+    if (!/^[A-Za-z0-9_-]{1,32}$/u.test(kid) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) continue;
+    try {
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      if (bytes.byteLength === 32) keys.push({ kid, bytes });
+    } catch { /* Malformed stale keys are ignored; a valid older key may still decrypt values. */ }
+  }
+  return keys;
+}
+
+function invalidTopfiStatusBody(elapsedMs: number): TopfiStatusBody {
+  return {
+    error: "invalid_status_payload",
+    latency_ms: Math.max(0, Math.round(elapsedMs))
+  };
+}
+
+function normalizeTopfiStatusReason(reason: unknown): TopfiStatusReason | null {
+  return reason === "busy" || reason === "no_widget" || reason === "budget_exhausted" ? reason : null;
+}
+
+function isTopfiStatusPayload(value: unknown): value is ValidTopfiStatusPayload {
+  return isRecord(value) && typeof value.ready === "boolean" && typeof value.busy === "boolean" &&
+    isRecord(value.budget) && typeof value.budget.available === "boolean";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
