@@ -1,4 +1,6 @@
 import type { LayerAnimation } from "./shared/types";
+import { obsAuthentication } from "./actions/obs_scene";
+import { isCounterName } from "./actions/counter";
 
 export interface StageEmbed {
   x: number;
@@ -50,7 +52,7 @@ export function renderOverlayHtml(token: string, workerOrigin: string): { body: 
   const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}#root{position:fixed;inset:0;display:block;overflow:hidden}#canvas{position:absolute;left:50%;top:50%;overflow:hidden;transform-origin:center center}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
 }
 
@@ -161,16 +163,47 @@ function socketClientRuntime(): string {
 function overlayScript(token: string): string {
   return `(()=>{
     const token=${safeScriptJson(token)};
+    const __name=(fn,name)=>{try{Object.defineProperty(fn,'name',{value:name,configurable:true});}catch{}return fn;};
     const overlayTiming=${overlayTiming.toString()};
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
     const overlayCanvasFit=${overlayCanvasFit.toString()};
+    const obsAuthentication=${obsAuthentication.toString()};
     const canvas=document.getElementById('canvas');
     let client=null,pendingDone=null,canvasSize={w:1920,h:1080},active=null;
+    const obsSettings=(()=>{try{const fragment=new URLSearchParams(location.hash.slice(1));const raw=fragment.get('obs');if(!raw)return null;const endpoint=new URL('ws://'+raw);if(endpoint.username||endpoint.password||endpoint.pathname!=='/'||endpoint.search||endpoint.hash)return null;return{url:endpoint.href,password:fragment.get('pw')||''};}catch{return null;}})();
     const send=(value)=>{
       if(client&&client.send(value))return true;
       if(value&&value.t==='done')pendingDone=value;
       return false;
+    };
+    const changeObsScene=(message)=>{
+      if(!obsSettings){send({t:'fx_result',id:message.id,ok:false,error:'obs_not_configured'});return;}
+      let socket;let settled=false;let acknowledged=false;let returning=false;let returnTimer=null;let requestId='aw-'+message.id;
+      const fail=(error)=>{if(settled)return;settled=true;send({t:'fx_result',id:message.id,ok:false,error});try{socket&&socket.close();}catch{}};
+      const timer=setTimeout(()=>fail('obs_timeout'),2600);
+      try{socket=new WebSocket(obsSettings.url);}catch{clearTimeout(timer);fail('obs_unavailable');return;}
+      socket.onerror=()=>{if(acknowledged){try{socket.close();}catch{}}else fail('obs_unavailable');};
+      socket.onclose=()=>{if(!acknowledged)fail('obs_disconnected');};
+      socket.onmessage=async(event)=>{
+        let packet;try{packet=JSON.parse(event.data);}catch{fail('obs_protocol');return;}
+        if(packet.op===0){
+          const authData=packet.d&&packet.d.authentication;
+          let authentication;
+          try{if(authData&&authData.challenge&&authData.salt)authentication=await obsAuthentication(obsSettings.password,authData.salt,authData.challenge);}catch{}
+          socket.send(JSON.stringify({op:1,d:{rpcVersion:1,...(authentication?{authentication}:{}),eventSubscriptions:0}}));
+        }else if(packet.op===2){
+          socket.send(JSON.stringify({op:6,d:{requestType:'SetCurrentProgramScene',requestId,requestData:{sceneName:message.scene}}}));
+        }else if(packet.op===7&&packet.d&&packet.d.requestId===requestId){
+          clearTimeout(timer);const status=packet.d.requestStatus;
+          if(returning){if(returnTimer!==null)clearTimeout(returnTimer);try{socket.close();}catch{}return;}
+          if(!status||status.result!==true){fail(status&&status.comment?'obs_rejected':'obs_request_failed');return;}
+          if(!acknowledged){acknowledged=true;settled=true;send({t:'fx_result',id:message.id,ok:true});}
+          if(message.return_scene&&Number.isSafeInteger(message.after_ms)&&message.after_ms>=0){
+            returning=true;requestId='aw-return-'+message.id;setTimeout(()=>{try{socket.send(JSON.stringify({op:6,d:{requestType:'SetCurrentProgramScene',requestId,requestData:{sceneName:message.return_scene}}}));returnTimer=setTimeout(()=>{try{socket.close();}catch{}},2600);}catch{try{socket.close();}catch{}}},Math.min(10*60*1000,message.after_ms));
+          }else try{socket.close();}catch{}
+        }
+      };
     };
     const sizeCanvas=(size)=>{
       if(Number.isFinite(size.w)&&Number.isFinite(size.h)&&size.w>0&&size.h>0)canvasSize={w:size.w,h:size.h};
@@ -262,6 +295,7 @@ function overlayScript(token: string): string {
         if(value.t==='alert')playAlert(value);
         else if(value.t==='stop'&&active&&active.deliveryId===value.delivery_id)finish(active,'stopped');
         else if(value.t==='prefetch'&&Array.isArray(value.media))prefetch(value.media);
+         else if(value.t==='obs'&&typeof value.id==='string'&&typeof value.scene==='string')changeObsScene(value);
       }
     });
   })();`;
@@ -274,11 +308,19 @@ export function renderGoalHtml(token: string, workerOrigin: string, counter: str
   const nonce = makeNonce();
   const safeToken = safeScriptJson(token);
   const safeCounter = safeScriptJson(counter ?? "");
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}body{display:grid;place-items:center}#goal{white-space:pre-wrap}</style></head><body><div id="goal"></div><script nonce="${nonce}">${socketClientRuntime()}(()=>{const token=${safeToken};const counter=${safeCounter};createSocketClient(token,'goal&c='+encodeURIComponent(counter),{onOpen:(_socket,send)=>send({t:'hello',v:1}),onMessage:event=>{let value;try{value=JSON.parse(event.data)}catch{return}if(value&&value.t==='counter')document.getElementById('goal').textContent=String(value.label||value.name)+': '+String(value.value)+(value.goal===null?'':' / '+String(value.goal));}});})();</script></body></html>`;
+  const counterScript = counter !== null && isCounterName(counter)
+    ? `${socketClientRuntime()}(()=>{const goalValueText=(value,goal)=>goal===null?String(value):String(value)+' / '+String(goal);const token=${safeToken};const counter=${safeCounter};const label=document.getElementById('goal-label');const valueLabel=document.getElementById('goal-value');const track=document.getElementById('goal-track');const fill=document.getElementById('goal-fill');createSocketClient(token,'goal&c='+encodeURIComponent(counter),{onOpen:(_socket,send)=>send({t:'hello',v:1}),onMessage:event=>{let value;try{value=JSON.parse(event.data)}catch{return}if(!value||value.t!=='counter'||value.name!==counter)return;const current=Number.isFinite(value.value)?value.value:0;const goal=Number.isFinite(value.goal)&&value.goal>0?value.goal:null;label.textContent=String(value.label||value.name);valueLabel.textContent=goalValueText(current,goal);track.hidden=goal===null;track.setAttribute('aria-valuenow',String(current));if(goal!==null)track.setAttribute('aria-valuemax',String(goal));fill.style.transform='scaleX('+String(goal===null?0:Math.max(0,Math.min(1,current/goal)))+')';}});})();`
+    : "";
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}#goal{position:fixed;left:8%;right:8%;bottom:8%;height:18vh;box-sizing:border-box;display:grid;grid-template-rows:1fr 22%;gap:1.2vh;align-items:center;text-shadow:0 2px 8px #0008}#goal-label{min-height:1.1em;max-height:1.2em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:7vh}#goal-track{height:100%;position:relative;overflow:hidden;border-radius:999px;background:#ffffff55}#goal-fill{position:absolute;inset:0 auto 0 0;width:100%;transform:scaleX(0);transform-origin:left center;border-radius:inherit;background:#e9a23b;transition:transform 250ms ease}#goal-value{position:absolute;right:0;bottom:calc(22% + 1.2vh);font-size:4vh;font-variant-numeric:tabular-nums}#goal-track[hidden]{visibility:hidden}</style></head><body><section id="goal" aria-live="polite"><div id="goal-label"></div><div id="goal-track" role="progressbar" aria-valuemin="0" aria-valuenow="0"><div id="goal-fill"></div></div><div id="goal-value"></div></section>${counterScript ? `<script nonce="${nonce}">${counterScript}</script>` : ""}</body></html>`;
   return {
     body,
     contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
   };
+}
+
+export function goalValueText(value: number, goal: number | null): string {
+  const current = Number.isFinite(value) ? String(value) : "0";
+  return goal !== null && Number.isFinite(goal) && goal > 0 ? `${current} / ${goal}` : current;
 }
 
 function makeWidgetSrc(origin: string, widgetKey: string, embed: StageEmbed): string {

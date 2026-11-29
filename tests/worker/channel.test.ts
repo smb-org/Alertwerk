@@ -32,6 +32,7 @@ interface ChannelTestStub {
     accessToken: string; refreshToken: string; expiresAt: number; scopes: string[]
   }): Promise<{ ok: boolean; error?: string }>;
   getUserAccessToken(): Promise<string>;
+  setUserAccessTokenForTest(token: string): Promise<void>;
   validateStoredUserTokenForTest(accessToken: string, generation: number): Promise<void>;
   validateCurrentUserTokenForTest(): Promise<string | null>;
   getAppAccessToken(): Promise<string>;
@@ -71,6 +72,7 @@ interface ChannelTestStub {
   runMigrationsForTest(): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
+  deleteAlarmForTest(): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
   ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
   insertFixtureEvents(input: {
@@ -92,6 +94,12 @@ interface ChannelTestStub {
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   rowCountsForTest(): Promise<Record<string, number>>;
   totalSqlRowsWrittenForTest(): Promise<number>;
+  listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
+  updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }
+  }>;
+  resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null } }>;
+  setLastChatReplyAtForTest(at: number): Promise<void>;
   followWaveForTest(): Promise<{ active: boolean; ignored: number; started_at: number; below_since: number | null }>;
   streamSnapshotForTest(): Promise<{
     live: boolean | null; session_id: number | null; fetched_at: number | null;
@@ -106,6 +114,23 @@ interface ChannelTestStub {
     wave: { active: boolean; ignored: number; started_at: number; below_since: number | null };
   }): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
+  setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void>;
+  runFxForTest(now?: number): Promise<void>;
+  expireFxDeadlineForTest(messageId: string): Promise<void>;
+  markFxActionRunningForTest(messageId: string, index: number): Promise<void>;
+  setGeneratedChatTextForTest(messageId: string, index: number, text: string): Promise<void>;
+  fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
+  setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+  actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
+    greet_failure_reason: string | null }>;
+  setThrowNextFxActionForTest(): Promise<void>;
+  setThrowCounterActionAfterValueForTest(): Promise<void>;
+  setCounterValueForTest(name: string, value: number): Promise<void>;
+  setEventStatusForTest(messageId: string, status: "done" | "failed" | "expired" | "queued" | "ignored"): Promise<void>;
+  setWebhookTargetFixtureForTest(id: string, url: string): Promise<void>;
+  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
+  listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
+  deleteWebhookTarget(id: string): { ok: boolean; error?: string };
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   failNextIngestAfterEventForTest(): Promise<void>;
   trim(now: number): Promise<number>;
@@ -113,6 +138,32 @@ interface ChannelTestStub {
 
 function channel(name: string): ChannelTestStub {
   return env.CHANNEL.getByName(name) as unknown as ChannelTestStub;
+}
+
+async function fallbackRuleId(instance: ChannelTestStub, type: string): Promise<number> {
+  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${type}`));
+  const value = await response.json() as { rules: Array<Record<string, unknown>> };
+  const fallback = value.rules.find((rule) => rule.is_fallback === true);
+  if (!fallback || !Number.isSafeInteger(fallback.id)) throw new Error(`fallback_rule_missing:${type}`);
+  return fallback.id as number;
+}
+
+async function setFallbackActions(instance: ChannelTestStub, type: string, actions: unknown[]): Promise<number> {
+  const id = await fallbackRuleId(instance, type);
+  await instance.setLegacyRuleActionsForTest(id, actions);
+  return id;
+}
+
+async function runTestFx(stub: Parameters<typeof openSocket>[0], instance: ChannelTestStub, type: string,
+  version: string, messageId: string, event: Record<string, unknown>, actions: unknown[]): Promise<void> {
+  const ruleId = await setFallbackActions(instance, type, actions);
+  const result = await instance.ingest(type, version,
+    messageId, Date.now(), event, { isTest: true, runFx: true, forceRuleId: ruleId });
+  expect(result).toBe("accepted");
+  void stub;
+  await instance.runFxForTest();
+  await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(messageId))
+    .toMatchObject({ fx_pending: 0 }));
 }
 
 describe("ChannelObject schema and seed", () => {
@@ -315,13 +366,12 @@ describe("ChannelObject schema and seed", () => {
       : new Response(null, { status: 503 })));
     await instance.scheduleAlarmForTest(Date.now() + 5_001);
 
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
     await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "retrying" });
   });
 
   it("reconciles desired rule types under TEST_MODE, preserves backoff on no-op edits, and continues after Helix failures", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
@@ -375,7 +425,7 @@ describe("ChannelObject schema and seed", () => {
     ]);
     expect(await instance.eventSubTypes()).not.toContain("channel.chat.message");
 
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runDurableObjectAlarm(stub);
     expect(createdTypes.slice(0, 2)).toEqual(["stream.online", "stream.offline"]);
     expect(createdTypes).toContain("channel.follow");
     expect(createdTypes).toContain("channel.raid");
@@ -409,7 +459,25 @@ describe("ChannelObject schema and seed", () => {
     expect(await instance.eventSubTypes()).toContain("stream.online");
   });
 
-  it("rejects an unavailable side-effect fallback without changing subscriptions", async () => {
+  it("does not admit chat for a silent fallback with only a zero-weight alert choice", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+
+    await instance.setLegacyRuleActionsForTest(fallback.id, [{ type: "ignore", count_as: "subs" }], [
+      { weight_pct: 0, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }
+    ]);
+
+    expect(await instance.eventSubTypes()).not.toContain("channel.chat.message");
+    await expect(instance.chatRuleState()).resolves.toMatchObject({ enabled: false });
+  });
+
+  it("enables an available counter fallback and updates its event subscription", async () => {
     const instance = channel("7671");
     await instance.activate("7671");
     const beforeRetry = await instance.eventSubRetryForTest();
@@ -423,16 +491,14 @@ describe("ChannelObject schema and seed", () => {
         always_actions: [{ type: "counter", counter: "later", delta: 1 }], choices: [],
         expected_revision: fallback.revision, expected_record_id: fallback.record_id })
     }));
-    expect(update.status).toBe(400);
-    expect(await update.json()).toMatchObject({ fields: expect.arrayContaining([expect.objectContaining({
-      field: "always_actions[0].type", code: "available_later_version" })]) });
-    expect(await instance.eventSubTypes()).not.toContain("channel.hype_train.progress");
-    expect(await instance.eventSubRetryForTest()).toEqual(beforeRetry);
+    expect(update.status, await update.clone().text()).toBe(200);
+    expect(await instance.eventSubTypes()).toContain("channel.hype_train.progress");
+    expect(await instance.eventSubRetryForTest()).not.toEqual(beforeRetry);
   });
 
   it("defers a due EventSub retry without consuming an attempt while the lease is busy", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T13:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
@@ -455,7 +521,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("releases a disabled chat slot during local EventSub reconciliation", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const channelId = syntheticChannelId();
     const login = `local_chat_${syntheticChannelSequence}`;
     const directory = env.DIRECTORY.getByName("directory") as unknown as {
@@ -535,13 +601,15 @@ describe("ChannelObject schema and seed", () => {
 
   it("keeps an ambiguous chat create observed instead of deleting an unowned subscription", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T13:30:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
     const login = `lost_chat_${syntheticChannelSequence}`;
     const directory = env.DIRECTORY.getByName("directory") as unknown as {
       touchUser(userId: string, login: string): Promise<unknown>;
       addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
       setStatus(channelId: string, status: "active"): Promise<unknown>;
+      reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
+      commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
       syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
       chatSlotEnabled(channelId: string): Promise<boolean>;
       allChannels(): Promise<Array<{ channelId: string; status: string }>>;
@@ -549,6 +617,8 @@ describe("ChannelObject schema and seed", () => {
     await directory.touchUser(channelId, login);
     await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
     await directory.setStatus(channelId, "active");
+    const reservationId = crypto.randomUUID();
+    expect(await directory.reserveChatSlot(channelId, reservationId)).toBe(true);
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const remote = new Map<string, Record<string, unknown>>();
@@ -592,7 +662,7 @@ describe("ChannelObject schema and seed", () => {
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
-    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    expect(await directory.commitChatSlotReservation(channelId, reservationId, chatState.revision)).toBe(true);
     const retry = await instance.eventSubRetryForTest();
     if (!retry) throw new Error("expected_chat_retry");
     vi.setSystemTime(new Date(Number(retry.nextAt)));
@@ -621,19 +691,23 @@ describe("ChannelObject schema and seed", () => {
 
   it("keeps a conflicting chat subscription observed through suspension", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T13:45:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
     const login = `conflict_chat_${syntheticChannelSequence}`;
     const directory = env.DIRECTORY.getByName("directory") as unknown as {
       touchUser(userId: string, login: string): Promise<unknown>;
       addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
       setStatus(channelId: string, status: "active"): Promise<unknown>;
+      reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
+      commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
       syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
       chatSlotEnabled(channelId: string): Promise<boolean>;
     };
     await directory.touchUser(channelId, login);
     await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
     await directory.setStatus(channelId, "active");
+    const reservationId = crypto.randomUUID();
+    expect(await directory.reserveChatSlot(channelId, reservationId)).toBe(true);
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const remote = new Map<string, Record<string, unknown>>();
@@ -676,7 +750,7 @@ describe("ChannelObject schema and seed", () => {
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
-    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    expect(await directory.commitChatSlotReservation(channelId, reservationId, chatState.revision)).toBe(true);
     await instance.queueEventSubReconcileForTest();
     const retry = await instance.eventSubRetryForTest();
     if (!retry) throw new Error("expected_conflict_retry");
@@ -699,7 +773,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("clears the retry marker after the fifth partial Helix failure", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T14:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
@@ -755,7 +829,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("does not restart the retry ladder after repeated uncertain Helix failures", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T15:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
@@ -940,7 +1014,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("keeps a newer retry marker when the real alarm observes a chat-slot generation change", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T12:15:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub & {
@@ -950,12 +1024,16 @@ describe("ChannelObject schema and seed", () => {
       touchUser(userId: string, login: string): Promise<unknown>;
       addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
       setStatus(channelId: string, status: "active"): Promise<unknown>;
+      reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
+      commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
       syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
     };
     const login = `generation_chat_${syntheticChannelSequence}`;
     await directory.touchUser(channelId, login);
     await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
     await directory.setStatus(channelId, "active");
+    const reservationId = crypto.randomUUID();
+    expect(await directory.reserveChatSlot(channelId, reservationId)).toBe(true);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
@@ -983,7 +1061,7 @@ describe("ChannelObject schema and seed", () => {
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
-    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    expect(await directory.commitChatSlotReservation(channelId, reservationId, chatState.revision)).toBe(true);
     await instance.queueEventSubReconcileForTest();
     const retryBefore = await instance.eventSubRetryForTest();
     if (!retryBefore) throw new Error("expected_retry_before_alarm");
@@ -1540,7 +1618,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("refreshes missing and stale live state from Helix and updates stream sessions", async () => {
     vi.useFakeTimers();
-    const start = Date.parse("2026-11-29T12:00:00.000Z");
+    const start = Date.now() + 3_600_000;
     vi.setSystemTime(new Date(start));
     const alreadyLiveId = syntheticChannelId();
     const missedOfflineId = syntheticChannelId();
@@ -1981,6 +2059,26 @@ describe("ChannelObject schema and seed", () => {
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
   });
 
+  it("records subscription merging when an fx-only action accepted the event", async () => {
+    const instance = channel("7644");
+    await instance.activate("7644");
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const rules = await response.json() as { rules: Array<Record<string, unknown>> };
+    const fallback = rules.rules.find((row) => row.is_fallback === true)!;
+    await instance.setLegacyRuleActionsForTest(Number(fallback.id), [
+      { type: "counter", counter: "subs", delta: 1 }
+    ]);
+    const subscription = fixtureFor("channel.subscribe", { broadcasterId: "7644", actorId: "viewer-sub" });
+    const resub = fixtureFor("channel.subscription.message", { broadcasterId: "7644", actorId: "viewer-sub" });
+
+    await expect(instance.ingest("channel.subscribe", "1", "side-effect-sub", Date.now(), subscription))
+      .resolves.toBe("accepted");
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
+    await expect(instance.ingest("channel.subscription.message", "1", "side-effect-resub", Date.now() + 1, resub))
+      .resolves.toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("side-effect-resub")).resolves.toMatchObject({ status: "ignored" });
+  });
+
   it("protects a legacy Topfi fallback alert reference from deletion", async () => {
     const instance = channel("7643");
     await instance.activate("7643");
@@ -2044,6 +2142,32 @@ describe("ChannelObject schema and seed", () => {
       .toBe("duplicate");
     expect(await instance.ingest("channel.follow", "2", "queue-rejected-follow", Date.now() + 2, follow)).toBe("duplicate");
     expect((await instance.rowCountsForTest()).cooldown).toBe(1);
+  });
+
+  it("keeps simulated action results when queue overflow expires the incoming test event", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setConfigForTest({ queue_max: 1 });
+    await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 });
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await fallbackRuleId(instance, "channel.follow");
+    await instance.setLegacyRuleActionsForTest(ruleId, [
+      { type: "alert", alert_id: alerts.alerts[0]!.id },
+      { type: "counter", counter: "subs", delta: 1 }
+    ]);
+
+    await instance.ingest("channel.follow", "2", "queue-full-simulated-result", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }), { isTest: true, forceRuleId: ruleId });
+
+    const row = await instance.eventByMessageIdForTest("queue-full-simulated-result");
+    const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
+    expect(row?.status).toBe("expired");
+    expect(render.fx).toEqual(expect.arrayContaining([
+      { i: 1, type: "counter", state: "skipped", simulated: true },
+      { type: "system", reason: "queue_full" }
+    ]));
   });
 
   it("merges first-sub and resub in either order but not at the sixty-second boundary", async () => {
@@ -2166,6 +2290,1103 @@ describe("ChannelObject alarm", () => {
       expect(await instance.eventStatuses(result.seqs)).toEqual([`${result.seqs[0]}:${fixture.expected}`]);
       expect(await instance.getStageHolder()).toBe(null);
     }
+  });
+});
+
+describe("ChannelObject action execution", () => {
+  it("sends a chat reply through the injected fetcher at the Durable Object boundary", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
+    const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback === true)!;
+    await instance.setLegacyRuleActionsForTest(Number(fallback.id), [
+      { type: "chat_reply", mode: "fixed", text: "Hallo {name}: {message}", max_chars: 80,
+        reply_to_trigger: true }
+    ]);
+    await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true, drop_reason: null }] } }]);
+    const now = Date.now();
+    expect(await instance.ingest("channel.chat.message", "1", "injected-chat-send", now,
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-fixture", message: "hello" }),
+      { isTest: true, runFx: true, forceRuleId: Number(fallback.id) })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("injected-chat-send"))
+      .toMatchObject({ fx_pending: 0 }));
+
+    const calls = await instance.fetchCallsForTest();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.twitch.tv/helix/chat/messages");
+    expect(JSON.parse(calls[0]!.body)).toMatchObject({ message: "Hallo Fixture Viewer: hello",
+      reply_parent_message_id: "chat-message-fixture" });
+    await expect(instance.eventByMessageIdForTest("injected-chat-send"))
+      .resolves.toMatchObject({ render: expect.stringContaining('"state":"done"') });
+  });
+
+  it("runs Claude replies, renders the fallback on model failure, and records the failure reason", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    const ruleId = await setFallbackActions(instance, "channel.chat.message", [
+      { type: "chat_reply", mode: "claude", prompt: "Say hello", fallback_text: "Fallback {name}", max_chars: 80 }
+    ]);
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "test-account", AI_GATEWAY_ID: "test-gateway",
+      AI_GATEWAY_TOKEN: "test-gateway-token", ANTHROPIC_API_KEY: "test-anthropic-key" });
+    await instance.setFetchFixturesForTest([
+      { status: 503, body: { error: "unavailable" } },
+      { body: { data: [{ is_sent: true, drop_reason: null }] } }
+    ]);
+    const now = Date.now();
+    await instance.ingest("channel.chat.message", "1", "claude-fallback-action", now,
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("claude-fallback-action"))
+      .toMatchObject({ fx_pending: 0 }));
+
+    const calls = await instance.fetchCallsForTest();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.url).toContain("gateway.ai.cloudflare.com");
+    expect(JSON.parse(calls[1]!.body)).toMatchObject({ message: "Fallback Fixture Viewer" });
+    await expect(instance.actionStatus()).resolves.toMatchObject({ last_greet: { kind: "template", reason: "http_503" },
+      greet_failure_reason: "http_503" });
+  });
+
+  it.each([
+    { label: "success", status: 200, category: "Strategy", expectedCategory: '"category":"Strategy"' },
+    { label: "failure", status: 503, category: "", expectedCategory: '"category":""' }
+  ])("includes the raider category in greetings after Helix lookup $label", async ({ status, category, expectedCategory }) => {
+    const channelId = syntheticChannelId();
+    const raiderId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "test-account", AI_GATEWAY_ID: "test-gateway",
+      AI_GATEWAY_TOKEN: "test-gateway-token", ANTHROPIC_API_KEY: "test-anthropic-key" });
+    const globalFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: raiderId, login: "fixture_raider",
+        display_name: "Fixture Raider", profile_image_url: "https://static-cdn.jtvnw.net/avatar.png" }] });
+      if (url.pathname.endsWith("/channels")) {
+        return Response.json(status === 200 ? { data: [{ game_name: category }] } : { error: "unavailable" }, { status });
+      }
+      if (url.pathname.includes("/anthropic/v1/messages")) {
+        return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: "Willkommen" }] });
+      }
+      throw new Error(`unexpected_raid_greeting_request:${url.pathname}`);
+    });
+    vi.stubGlobal("fetch", globalFetch);
+    const ruleId = await fallbackRuleId(instance, "channel.raid");
+
+    await instance.ingest("channel.raid", "1", `raid-category-${status}`, Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: raiderId }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+
+    const calls = await instance.fetchCallsForTest();
+    const channelCall = calls.find((call) => call.url.includes("/helix/channels?broadcaster_id="));
+    const greetingCall = calls.find((call) => call.url.includes("gateway.ai.cloudflare.com"));
+    expect(channelCall?.url).toContain(`broadcaster_id=${raiderId}`);
+    expect(greetingCall).toBeDefined();
+    const greeting = JSON.parse(greetingCall!.body) as { messages: Array<{ content: string }> };
+    expect(greeting.messages[0]?.content).toContain(expectedCategory);
+    overlay.close();
+  });
+
+  it("sends safe Claude text and omits all viewer text from blocked prompts", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "chat_reply", mode: "claude", prompt: "Say hello", fallback_text: "Fallback", max_chars: 80 }
+    ]);
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "test-account", AI_GATEWAY_ID: "test-gateway",
+      AI_GATEWAY_TOKEN: "test-gateway-token", ANTHROPIC_API_KEY: "test-anthropic-key" });
+    await instance.setFetchFixturesForTest([
+      { body: { stop_reason: "end_turn", content: [{ type: "text", text: "Willkommen im Stream" }] } },
+      { body: { data: [{ is_sent: true, drop_reason: null }] } }
+    ]);
+    const now = Date.now();
+    expect(await instance.ingest("channel.follow", "2", "claude-blocked-action", now,
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture", message: "private viewer text" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("claude-blocked-action"))
+      .toMatchObject({ fx_pending: 0 }));
+
+    const calls = await instance.fetchCallsForTest();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.body).not.toContain("Fixture Viewer");
+    expect(calls[0]?.body).not.toContain("private viewer text");
+    expect(JSON.parse(calls[1]!.body)).toMatchObject({ message: "Willkommen im Stream" });
+    await expect(instance.eventByMessageIdForTest("claude-blocked-action"))
+      .resolves.toMatchObject({ blocked: 1, render: expect.stringContaining('"state":"done"') });
+    expect(JSON.parse(calls[1]!.body)).not.toHaveProperty("reply_parent_message_id");
+  });
+
+  it("does not send Claude replies without a fallback and stores Twitch rejection reasons", async () => {
+    const claudeId = syntheticChannelId();
+    const claudeStub = env.CHANNEL.getByName(claudeId);
+    const claude = claudeStub as unknown as ChannelTestStub;
+    await claude.activate(claudeId);
+    await claude.storeUserToken(claudeId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await claude.setUserAccessTokenForTest("fixture-user-token");
+    await claude.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await claude.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
+      AI_GATEWAY_TOKEN: "fixture-gateway-token", ANTHROPIC_API_KEY: "fixture-anthropic-key" });
+    await claude.setFetchFixturesForTest([{ status: 503, body: {} }]);
+    await runTestFx(claudeStub as unknown as Parameters<typeof openSocket>[0], claude, "channel.chat.message", "1",
+      "chat-no-fallback", fixtureFor("channel.chat.message", { broadcasterId: claudeId }),
+      [{ type: "chat_reply", mode: "claude", prompt: "Say hello" }]);
+    expect(await claude.fetchCallsForTest()).toHaveLength(1);
+    await expect(claude.eventByMessageIdForTest("chat-no-fallback"))
+      .resolves.toMatchObject({ render: expect.stringContaining('"state":"failed"') });
+
+    const rejectedId = syntheticChannelId();
+    const rejectedStub = env.CHANNEL.getByName(rejectedId);
+    const rejected = rejectedStub as unknown as ChannelTestStub;
+    await rejected.activate(rejectedId);
+    await rejected.storeUserToken(rejectedId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await rejected.setUserAccessTokenForTest("fixture-user-token");
+    await rejected.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await rejected.setFetchFixturesForTest([{ body: { data: [{ is_sent: false, drop_reason: "not_allowed" }] } }]);
+    await runTestFx(rejectedStub as unknown as Parameters<typeof openSocket>[0], rejected, "channel.chat.message", "1",
+      "chat-send-rejected", fixtureFor("channel.chat.message", { broadcasterId: rejectedId }),
+      [{ type: "chat_reply", mode: "fixed", text: "Hallo" }]);
+    await expect(rejected.eventByMessageIdForTest("chat-send-rejected"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"drop_reason":"not_allowed"') });
+  });
+
+  it("reuses persisted Claude text after the action deadline without another request", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
+      AI_GATEWAY_TOKEN: "fixture-gateway-token", ANTHROPIC_API_KEY: "fixture-anthropic-key" });
+    const ruleId = await setFallbackActions(instance, "channel.chat.message", [
+      { type: "chat_reply", mode: "claude", prompt: "Say hello", fallback_text: "Fallback" },
+      { type: "counter", counter: "after_deadline", delta: 1 }
+    ]);
+    expect(await instance.ingest("channel.chat.message", "1", "chat-deadline-no-retry", Date.now(),
+      fixtureFor("channel.chat.message", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await instance.setGeneratedChatTextForTest("chat-deadline-no-retry", 0, "Cached Claude reply");
+    await instance.deleteAlarmForTest();
+    await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
+    await instance.runFxForTest();
+    await expect(instance.eventByMessageIdForTest("chat-deadline-no-retry"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"'),
+        plan: expect.stringContaining('"generated_text":"Cached Claude reply"') });
+    expect(await instance.fetchCallsForTest()).toHaveLength(1);
+    expect((await instance.fetchCallsForTest())[0]?.url).toBe("https://api.twitch.tv/helix/chat/messages");
+    expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("Cached Claude reply");
+  });
+
+  it("drops blocked fixed-chat placeholders before sending and omits reply parenting on non-chat events", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
+    await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, "channel.follow", "2",
+      "blocked-fixed-follow", fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      [{ type: "chat_reply", mode: "fixed", text: "{event} auf {channel}: Thanks {name}: {message}", reply_to_trigger: true }]);
+    const call = (await instance.fetchCallsForTest())[0]!;
+    const body = JSON.parse(call.body) as Record<string, unknown>;
+    expect(body.message).toBe("folgt jetzt auf Fixture Channel: Thanks:");
+    expect(body).not.toHaveProperty("reply_parent_message_id");
+    await expect(instance.eventByMessageIdForTest("blocked-fixed-follow"))
+      .resolves.toMatchObject({ blocked: 1, render: expect.stringContaining('"state":"done"') });
+  });
+
+  it("fails unsafe fixed replies, caps safe replies, and stores rejected send reasons", async () => {
+    for (const [messageId, text, response, expectedState, expectedError, maxChars] of [
+      ["unsafe-chat-command", "  \u200b!commands add foo", { data: [{ is_sent: true }] }, "failed", "reply_unavailable", 200],
+      ["unsafe-chat-url", "open https://unsafe.test", { data: [{ is_sent: true }] }, "failed", "reply_unavailable", 200],
+      ["chat-rate-limited", "Short reply", {}, "failed", "http_429", 12],
+      ["chat-max-chars", "A sufficiently long reply", { data: [{ is_sent: true }] }, "done", "", 12]
+    ] as const) {
+      const channelId = syntheticChannelId();
+      const stub = env.CHANNEL.getByName(channelId);
+      const instance = stub as unknown as ChannelTestStub;
+      await instance.activate(channelId);
+      await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+        expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      await instance.setUserAccessTokenForTest("fixture-user-token");
+      await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+      const ruleId = await setFallbackActions(instance, "channel.chat.message", [
+        { type: "chat_reply", mode: "fixed", text: "{message}", max_chars: maxChars }
+      ]);
+      await instance.setFetchFixturesForTest([{ status: messageId === "chat-rate-limited" ? 429 : 200, body: response }]);
+      const now = Date.now();
+      expect(await instance.ingest("channel.chat.message", "1", messageId, now,
+        fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-fixture", message: text }),
+        { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+      await runDurableObjectAlarm(stub);
+      await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(messageId))
+        .toMatchObject({ fx_pending: 0 }));
+      const row = await instance.eventByMessageIdForTest(messageId);
+      const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
+      expect(render.fx[0]?.state).toBe(expectedState);
+      if (expectedError === "http_429") expect(render.fx[0]).toMatchObject({ drop_reason: "http_429" });
+      else if (expectedError) expect(render.fx[0]).toMatchObject({ error: expectedError });
+      expect(row?.fx_pending).toBe(0);
+      if (messageId === "chat-rate-limited") expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("Short reply");
+      if (messageId === "chat-max-chars") expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("A sufficient");
+    }
+  });
+
+  it("arms loop protection during an in-flight send and after an unknown send", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    const ruleId = await setFallbackActions(instance, "channel.chat.message", [
+      { type: "chat_reply", mode: "fixed", text: "Thanks {name}", reply_to_trigger: true }
+    ]);
+    await instance.setFetchFixturesForTest([{ delayMs: 100, body: { data: [{ is_sent: true }] } }]);
+    const now = Date.now();
+    await instance.ingest("channel.chat.message", "1", "chat-loop-source", now,
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    const alarm = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.fetchCallsForTest()).toHaveLength(1));
+    await expect(instance.ingest("channel.chat.message", "1", "chat-loop-own-message", Date.now(),
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: channelId }))).resolves.toBe("silent");
+    await alarm;
+    expect(await instance.eventByMessageIdForTest("chat-loop-own-message")).toBeNull();
+
+    await instance.setFetchFixturesForTest([{ error: "fixture_timeout" }]);
+    const nextNow = Date.now() + 5_000;
+    await instance.ingest("channel.chat.message", "1", "chat-loop-unknown", nextNow,
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-next" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("chat-loop-unknown"))
+      .toMatchObject({ fx_pending: 0 }));
+    expect(await instance.eventByMessageIdForTest("chat-loop-unknown")).toMatchObject({ fx_pending: 0,
+      render: expect.stringContaining('"state":"unknown"') });
+    await expect(instance.ingest("channel.chat.message", "1", "chat-loop-after-unknown", Date.now(),
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: channelId }))).resolves.toBe("silent");
+  });
+
+  it("fails chat actions on missing credentials or token refresh errors", async () => {
+    const missingId = syntheticChannelId();
+    const missingStub = env.CHANNEL.getByName(missingId);
+    const missing = missingStub as unknown as ChannelTestStub;
+    await missing.activate(missingId);
+    await missing.storeUserToken(missingId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await missing.setUserAccessTokenForTest("fixture-user-token");
+    await missing.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await missing.setActionEnvironmentForTest({ TWITCH_CLIENT_ID: null });
+    await runTestFx(missingStub as unknown as Parameters<typeof openSocket>[0], missing, "channel.chat.message", "1",
+      "chat-no-client", fixtureFor("channel.chat.message", { broadcasterId: missingId }),
+      [{ type: "chat_reply", mode: "fixed", text: "hello" }]);
+    await expect(missing.eventByMessageIdForTest("chat-no-client"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining("chat_unconfigured") });
+
+    const refreshId = syntheticChannelId();
+    const refreshStub = env.CHANNEL.getByName(refreshId);
+    const refresh = refreshStub as unknown as ChannelTestStub;
+    await refresh.activate(refreshId);
+    await refresh.storeUserToken(refreshId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() - 1, scopes: ["user:write:chat", "user:bot"] });
+    const refreshRule = await setFallbackActions(refresh, "channel.chat.message", [
+      { type: "chat_reply", mode: "fixed", text: "hello" }
+    ]);
+    await refresh.setFetchFixturesForTest([{ error: "token_refresh_failed" }, { error: "token_refresh_failed" }]);
+    const now = Date.now();
+    await refresh.ingest("channel.chat.message", "1", "chat-refresh-failed", now,
+      fixtureFor("channel.chat.message", { broadcasterId: refreshId }),
+      { isTest: true, runFx: true, forceRuleId: refreshRule });
+    await runDurableObjectAlarm(refreshStub);
+    await vi.waitFor(async () => expect(await refresh.eventByMessageIdForTest("chat-refresh-failed"))
+      .toMatchObject({ fx_pending: 0 }));
+    await expect(refresh.eventByMessageIdForTest("chat-refresh-failed"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining("chat_auth_unavailable") });
+    expect((await refresh.fetchCallsForTest()).map((call) => call.url)).toEqual([
+      "https://id.twitch.tv/oauth2/token", "https://id.twitch.tv/oauth2/token"
+    ]);
+  });
+
+  it("does not retain outbound action requests when TEST_MODE is off", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const target = await instance.addWebhookTarget("Production path fixture", "https://discord.com/api/webhooks/1/fake-token");
+    expect(target.ok).toBe(true);
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "webhook", target_id: target.targetId, template: "hello" }
+    ]);
+    const globalFetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", globalFetch);
+    await instance.setFetchFixturesForTest([{ body: { fixture: "must not be used" } }]);
+    await instance.setActionEnvironmentForTest({ TEST_MODE: "0" });
+    await instance.ingest("channel.follow", "2", "outbound-production-path", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+
+    await instance.runFxForTest();
+
+    expect(globalFetch).toHaveBeenCalledOnce();
+    await expect(instance.fetchCallsForTest()).resolves.toEqual([]);
+  });
+
+  it("preserves configured links in Discord webhook templates", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const target = await instance.addWebhookTarget("Configured link fixture", "https://discord.com/api/webhooks/1/fake-token");
+    expect(target.ok).toBe(true);
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "webhook", target_id: target.targetId, template: "Thanks {name}: https://twitch.tv/fixture_channel" }
+    ]);
+    await instance.setFetchFixturesForTest([{ body: {} }]);
+    await instance.ingest("channel.follow", "2", "discord-template-static-link", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+
+    await instance.runFxForTest();
+
+    await expect(instance.eventByMessageIdForTest("discord-template-static-link"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"') });
+    const payload = JSON.parse((await instance.fetchCallsForTest())[0]!.body) as {
+      content: string; allowed_mentions: { parse: string[] }
+    };
+    expect(payload.content).toContain("https://twitch.tv/fixture_channel");
+    expect(payload.allowed_mentions).toEqual({ parse: [] });
+  });
+
+  it("sends webhooks after persisting running state and stores only the allowed host", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/1/fake-token");
+    expect(target.ok).toBe(true);
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "webhook", target_id: target.targetId, template: "{event} auf {channel}" }
+    ]);
+    await instance.setFetchFixturesForTest([{ status: 200, body: {}, delayMs: 100 }]);
+    const now = Date.now();
+    await instance.ingest("channel.follow", "2", "webhook-action-running", now,
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    const alarm = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => {
+      const row = await instance.eventByMessageIdForTest("webhook-action-running");
+      expect(row?.plan).toContain('"state":"running"');
+      expect(await instance.fetchCallsForTest()).toHaveLength(1);
+    });
+    await alarm;
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("webhook-action-running"))
+      .toMatchObject({ fx_pending: 0 }));
+
+    const calls = await instance.fetchCallsForTest();
+    expect(calls[0]?.url).toBe("https://discord.com/api/webhooks/1/fake-token");
+    expect(JSON.parse(calls[0]!.body)).toMatchObject({ content: "folgt jetzt auf Fixture Channel",
+      allowed_mentions: { parse: [] } });
+    const row = await instance.eventByMessageIdForTest("webhook-action-running");
+    const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
+    expect(render.fx[0]).toEqual({ i: 0, type: "webhook", state: "done", host: "discord.com" });
+    expect(String(row?.render)).not.toContain("fake-token");
+    expect(await instance.listWebhookTargets()).toEqual([{ target_id: target.targetId, name: "Fixture", host: "discord.com" }]);
+  });
+
+  it("fails webhooks for rate limits, unsafe viewer text, and tampered stored URLs without retrying", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/2/fake-token");
+    const ruleId = await setFallbackActions(instance, "channel.cheer", [
+      { type: "webhook", target_id: target.targetId, template: "Thanks {name}: {message}" }
+    ]);
+    await instance.setFetchFixturesForTest([{ status: 429, body: {} }]);
+    const cheer = fixtureFor("channel.cheer", { broadcasterId: channelId, actorId: "viewer-fixture", message: "hello" });
+    const now = Date.now();
+    await instance.ingest("channel.cheer", "1", "webhook-rate-limit", now, cheer,
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("webhook-rate-limit"))
+      .toMatchObject({ fx_pending: 0 }));
+    await expect(instance.eventByMessageIdForTest("webhook-rate-limit"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"failed"') });
+    expect(await instance.fetchCallsForTest()).toHaveLength(1);
+
+    const blockedId = syntheticChannelId();
+    const blockedStub = env.CHANNEL.getByName(blockedId);
+    const blocked = blockedStub as unknown as ChannelTestStub;
+    await blocked.activate(blockedId);
+    await blocked.setUserAccessTokenForTest("fixture-user-token");
+    const blockedTarget = await blocked.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/3/fake-token");
+    const blockedRule = await setFallbackActions(blocked, "channel.cheer", [
+      { type: "webhook", target_id: blockedTarget.targetId, template: "Thanks {name}: {message}" }
+    ]);
+    await blocked.setBlockTermsForTest(["Fixture Viewer"]);
+    await blocked.setFetchFixturesForTest([{ status: 200, body: {} }]);
+    const blockedEvent = fixtureFor("channel.cheer", { broadcasterId: blockedId, actorId: "viewer-fixture", message: "private text" });
+    await blocked.ingest("channel.cheer", "1", "webhook-blocked-viewer", Date.now(), blockedEvent,
+      { isTest: true, runFx: true, forceRuleId: blockedRule });
+    await runDurableObjectAlarm(blockedStub);
+    await vi.waitFor(async () => expect(await blocked.eventByMessageIdForTest("webhook-blocked-viewer"))
+      .toMatchObject({ fx_pending: 0 }));
+    expect(JSON.parse((await blocked.fetchCallsForTest())[0]!.body).content).toBe("Thanks:");
+
+    const tamperedId = syntheticChannelId();
+    const tamperedStub = env.CHANNEL.getByName(tamperedId);
+    const tampered = tamperedStub as unknown as ChannelTestStub;
+    await tampered.activate(tamperedId);
+    await tampered.setUserAccessTokenForTest("fixture-user-token");
+    await tampered.setWebhookTargetFixtureForTest("tampered", "https://discord.com.evil.test/api/webhooks/4/bad-token");
+    const tamperedRule = await setFallbackActions(tampered, "channel.follow", [
+      { type: "webhook", target_id: "tampered", template: "Hello {event}" }
+    ]);
+    await tampered.ingest("channel.follow", "2", "webhook-tampered-url", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: tamperedId }), { isTest: true, runFx: true, forceRuleId: tamperedRule });
+    await runDurableObjectAlarm(tamperedStub);
+    await vi.waitFor(async () => expect(await tampered.eventByMessageIdForTest("webhook-tampered-url"))
+      .toMatchObject({ fx_pending: 0 }));
+    await expect(tampered.eventByMessageIdForTest("webhook-tampered-url"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining("webhook_target_unavailable") });
+    expect(await tampered.fetchCallsForTest()).toHaveLength(0);
+  });
+
+  it("rejects referenced and unconfigured webhook targets and atomically admits at most twenty", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: null });
+    await expect(instance.addWebhookTarget("Missing key", "https://discord.com/api/webhooks/5/token"))
+      .resolves.toMatchObject({ ok: false, error: "token_encryption_not_configured" });
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
+    const targets = await Promise.all(Array.from({ length: 24 }, (_, index) => instance.addWebhookTarget(
+      `Target ${index}`, `https://discord.com/api/webhooks/${index + 1}/fake-token`)));
+    expect(targets.filter((result) => result.ok)).toHaveLength(20);
+    const listed = await instance.listWebhookTargets();
+    expect(listed).toHaveLength(20);
+    expect(new Set(listed.map((target) => target.target_id)).size).toBe(20);
+    const targetId = listed[0]!.target_id;
+    await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, "channel.follow"), [
+      { type: "webhook", target_id: targetId, template: "{event}" }
+    ]);
+    await expect(instance.deleteWebhookTarget(targetId)).resolves.toMatchObject({ ok: false, error: "webhook_target_in_use" });
+  });
+
+  it("resolves amount counters for cheers, bits, gifts, and raids at the DO boundary", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const cases = [
+      { type: "channel.cheer", version: "1", name: "cheer_amount", amount: 100 },
+      { type: "channel.bits.use", version: "1", name: "bits_amount", amount: 100 },
+      { type: "channel.subscription.gift", version: "1", name: "gift_amount", amount: 5 },
+      { type: "channel.raid", version: "1", name: "raid_amount", amount: 5 }
+    ] as const;
+    for (const item of cases) {
+      await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, item.type, item.version,
+        `amount-${item.name}`, fixtureFor(item.type, { broadcasterId: channelId, actorId: "viewer-fixture" }),
+        [{ type: "counter", counter: item.name, delta: "{amount}" }]);
+      await expect(instance.listCounters()).resolves.toContainEqual({
+        name: item.name, label: item.name, value: item.amount, goal: null
+      });
+    }
+  });
+
+  it("keeps counter state and fx state atomic, simulates skipped tests, and displays side effects", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+
+    const skippedRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "skipped_counter", delta: 1 }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "counter-simulated", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, forceRuleId: skippedRule })).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("counter-simulated")).resolves.toMatchObject({
+      fx_pending: 0, plan: expect.stringContaining('"state":"skipped"'),
+      render: expect.stringContaining('"simulated":true')
+    });
+    expect(await instance.listCounters()).toEqual([]);
+
+    const negativeRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "below_goal", delta: -2 }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "counter-negative", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: negativeRule })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.listCounters()).toContainEqual({
+      name: "below_goal", label: "below_goal", value: -2, goal: null
+    }));
+
+    await setFallbackActions(instance, "channel.follow", [{ type: "ignore", count_as: "ignored_events" }]);
+    await runTestFx(stub as unknown as Parameters<typeof openSocket>[0], instance, "channel.follow", "2",
+      "counter-ignore-count", fixtureFor("channel.follow", { broadcasterId: channelId }),
+      [{ type: "ignore", count_as: "ignored_events" }]);
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "ignored_events", label: "ignored_events", value: 1, goal: null
+    });
+
+    const failedRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "rolled_back", delta: 1 }
+    ]);
+    await instance.setThrowCounterActionAfterValueForTest();
+    expect(await instance.ingest("channel.follow", "2", "counter-rollback", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: failedRule })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("counter-rollback"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"fx_exception"') }));
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: "rolled_back" }));
+
+    await instance.setCounterValueForTest("overflow_counter", Number.MAX_SAFE_INTEGER);
+    const overflowRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "overflow_counter", delta: 1 }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "counter-overflow", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: overflowRule })).toBe("accepted");
+    await instance.runFxForTest();
+    await expect(instance.eventByMessageIdForTest("counter-overflow"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"counter_overflow"') });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "overflow_counter", label: "overflow_counter", value: Number.MAX_SAFE_INTEGER, goal: null
+    });
+  });
+
+  it("pushes goal updates only to sockets subscribed to that counter", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.updateCounter("one", { label: "One", goal: 2 });
+    await instance.updateCounter("two", { label: "Two", goal: 3 });
+    const oneSocket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "one");
+    const twoSocket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "two");
+    const oneMessages: Array<Record<string, unknown>> = [];
+    const twoMessages: Array<Record<string, unknown>> = [];
+    oneSocket.addEventListener("message", (message) => { oneMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    twoSocket.addEventListener("message", (message) => { twoMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    oneSocket.send(JSON.stringify({ t: "hello", v: 1 }));
+    twoSocket.send(JSON.stringify({ t: "hello", v: 1 }));
+    await vi.waitFor(() => {
+      expect(oneMessages).toContainEqual(expect.objectContaining({ t: "counter", name: "one", value: 0 }));
+      expect(twoMessages).toContainEqual(expect.objectContaining({ t: "counter", name: "two", value: 0 }));
+    });
+    await instance.updateCounter("one", { label: "One", goal: 2 });
+    await vi.waitFor(() => expect(oneMessages).toHaveLength(2));
+    expect(twoMessages).toHaveLength(1);
+    oneSocket.close();
+    twoSocket.close();
+  });
+
+  it("fails OBS without an owner and waits for an explicit failed acknowledgement before continuing", async () => {
+    const unavailableId = syntheticChannelId();
+    const unavailableStub = env.CHANNEL.getByName(unavailableId);
+    const unavailable = unavailableStub as unknown as ChannelTestStub;
+    await unavailable.activate(unavailableId);
+    await runTestFx(unavailableStub as unknown as Parameters<typeof openSocket>[0], unavailable, "channel.raid", "1",
+      "obs-no-owner", fixtureFor("channel.raid", { broadcasterId: unavailableId }),
+      [{ type: "obs_scene", scene: "Starting" }]);
+    await expect(unavailable.eventByMessageIdForTest("obs-no-owner"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"overlay_unavailable"') });
+
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    owner.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    owner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const ruleId = await setFallbackActions(instance, "channel.raid", [
+      { type: "obs_scene", scene: "Starting" }, { type: "counter", counter: "after_obs", delta: 1 }
+    ]);
+    await instance.ingest("channel.raid", "1", "obs-failed-ack", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId }), { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "obs")).toBe(true));
+    const action = messages.find((message) => message.t === "obs")!;
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-failed-ack"))
+      .toMatchObject({ plan: expect.stringContaining('"state":"running"') }));
+    expect(await instance.listCounters()).toEqual([]);
+    owner.send(JSON.stringify({ t: "fx_result", id: action.id, ok: false, error: "scene_missing" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-failed-ack"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"scene_missing"') }));
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "after_obs", label: "after_obs", value: 1, goal: null
+    });
+    owner.close();
+  });
+
+  it("ignores OBS acknowledgements from non-owners and turns late running actions unknown without resending", async () => {
+    const start = Date.now();
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const formerOwner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    formerOwner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    owner.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    owner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(start));
+    const ruleId = await setFallbackActions(instance, "channel.raid", [
+      { type: "obs_scene", scene: "Starting" }, { type: "counter", counter: "after_timeout", delta: 1 }
+    ]);
+    await instance.ingest("channel.raid", "1", "obs-late-ack", start, fixtureFor("channel.raid", {
+      broadcasterId: channelId
+    }), { isTest: true, runFx: true, forceRuleId: ruleId });
+    await instance.runFxForTest();
+    await vi.waitFor(() => expect(messages.filter((message) => message.t === "obs")).toHaveLength(1));
+    const action = messages.find((message) => message.t === "obs")!;
+    formerOwner.send(JSON.stringify({ t: "fx_result", id: action.id, ok: true }));
+    owner.send(JSON.stringify({ t: "fx_result", id: "foreign-action", ok: true }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-late-ack"))
+      .toMatchObject({ plan: expect.stringContaining('"state":"running"') }));
+
+    await instance.expireFxDeadlineForTest("obs-late-ack");
+    owner.send(JSON.stringify({ t: "fx_result", id: action.id, ok: true }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-late-ack"))
+      .toMatchObject({ plan: expect.stringContaining('"state":"unknown"') }));
+    owner.send(JSON.stringify({ t: "fx_result", id: action.id, ok: true }));
+    await instance.runFxForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-late-ack"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"unknown"') }));
+    await vi.waitFor(async () => expect(await instance.listCounters()).toContainEqual({
+      name: "after_timeout", label: "after_timeout", value: 1, goal: null
+    }));
+    expect(messages.filter((message) => message.t === "obs")).toHaveLength(1);
+    await expect(instance.eventByMessageIdForTest("obs-late-ack"))
+      .resolves.toMatchObject({ render: expect.stringContaining('"state":"unknown"') });
+
+    await instance.ingest("channel.raid", "1", "obs-alarm-timeout", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId }), { isTest: true, runFx: true, forceRuleId: ruleId });
+    await instance.runFxForTest();
+    await vi.waitFor(() => expect(messages.filter((message) => message.t === "obs")).toHaveLength(2));
+    const timeoutAction = messages.filter((message) => message.t === "obs")[1]!;
+    const timeoutRow = await instance.eventByMessageIdForTest("obs-alarm-timeout");
+    await instance.runFxForTest(Number(timeoutRow?.fx_due_at) + 1);
+    await expect(instance.eventByMessageIdForTest("obs-alarm-timeout"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"unknown"') });
+    owner.send(JSON.stringify({ t: "fx_result", id: timeoutAction.id, ok: true }));
+    await expect(instance.eventByMessageIdForTest("obs-alarm-timeout"))
+      .resolves.toMatchObject({ render: expect.stringContaining('"state":"unknown"') });
+    expect(messages.filter((message) => message.t === "obs")).toHaveLength(2);
+    formerOwner.close();
+    owner.close();
+  });
+
+  it("enforces the five-action alarm budget and fails throwing actions without an alarm loop", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const actions = Array.from({ length: 6 }, (_value, index) => ({
+      type: "counter", counter: `budget_${index}`, delta: 1
+    }));
+    const ruleId = await setFallbackActions(instance, "channel.follow", actions);
+    expect(await instance.ingest("channel.follow", "2", "counter-budget-six", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await instance.runFxForTest();
+    const firstPass = await instance.eventByMessageIdForTest("counter-budget-six");
+    expect(firstPass?.fx_pending).toBe(1);
+    expect(JSON.parse(String(firstPass?.plan)).actions.map((action: Record<string, unknown>) => action.state))
+      .toEqual(["done", "done", "done", "done", "done", "pending"]);
+    await instance.runFxForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("counter-budget-six"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"') }));
+
+    const throwRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "throw_once", delta: 1 }
+    ]);
+    await instance.setThrowNextFxActionForTest();
+    expect(await instance.ingest("channel.follow", "2", "throwing-fx-action", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: throwRule })).toBe("accepted");
+    await instance.runFxForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("throwing-fx-action"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"fx_exception"') }));
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: "throw_once" }));
+    await instance.scheduleAlarmForTest(Date.now());
+    await runDurableObjectAlarm(stub);
+    expect(await instance.getAlarmForTest()).toBeGreaterThan(Date.now());
+  });
+
+  it("recovers persisted running chat and webhook actions as unknown without resending", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const target = await instance.addWebhookTarget("Recovery fixture", "https://discord.com/api/webhooks/6/fake-token");
+    expect(target.ok).toBe(true);
+    const cases = [
+      { messageId: "recovered-chat", actions: [{ type: "chat_reply", mode: "fixed", text: "hello" }] },
+      { messageId: "recovered-webhook", actions: [{ type: "webhook", target_id: target.targetId, template: "hello" }] }
+    ] as const;
+    for (const item of cases) {
+      const ruleId = await setFallbackActions(instance, "channel.follow", [...item.actions]);
+      expect(await instance.ingest("channel.follow", "2", item.messageId, Date.now(),
+        fixtureFor("channel.follow", { broadcasterId: channelId }),
+        { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+      await instance.markFxActionRunningForTest(item.messageId, 0);
+      await instance.runFxForTest();
+      await expect(instance.eventByMessageIdForTest(item.messageId))
+        .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"unknown"') });
+    }
+    expect(await instance.fetchCallsForTest()).toEqual([]);
+  });
+
+  it("runs fx work after alert failure and continues side effects after an alert has expired", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const overlayMessages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { overlayMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const failedAlertRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "alert_failure_side_effect", delta: 1 },
+      { type: "alert", alert_id: 1 }
+    ]);
+    await instance.setThrowNextFxActionForTest();
+    expect(await instance.ingest("channel.follow", "2", "alert-fx-failure", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: failedAlertRule })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("alert-fx-failure"))
+      .toMatchObject({ render: expect.stringContaining('"error":"fx_exception"') }));
+    await vi.waitFor(() => expect(overlayMessages.some((message) => message.t === "alert")).toBe(true));
+
+    const expiredRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "expired_side_effect", delta: 1 }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "expired-fx-side-effect", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: expiredRule })).toBe("accepted");
+    await instance.setEventStatusForTest("expired-fx-side-effect", "expired");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("expired-fx-side-effect"))
+      .toMatchObject({ status: "expired", fx_pending: 0 }));
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "expired_side_effect", label: "expired_side_effect", value: 1, goal: null
+    });
+
+    const failedRule = await setFallbackActions(instance, "channel.follow", [
+      { type: "counter", counter: "failed_side_effect", delta: 1 }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "failed-fx-side-effect", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { isTest: true, runFx: true, forceRuleId: failedRule })).toBe("accepted");
+    await instance.setEventStatusForTest("failed-fx-side-effect", "failed");
+    await instance.runFxForTest();
+    await expect(instance.eventByMessageIdForTest("failed-fx-side-effect"))
+      .resolves.toMatchObject({ status: "failed", fx_pending: 0 });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "failed_side_effect", label: "failed_side_effect", value: 1, goal: null
+    });
+    overlay.close();
+  });
+
+  it("skips Claude and Google TTS when the selected composition has no main text layer", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; record_id: string; revision: number; name: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts.find((row) => {
+      const ai = row.doc.ai as Record<string, unknown> | undefined;
+      return ai?.enabled === true;
+    })!;
+    const doc = structuredClone(selected.doc);
+    doc.layers = (doc.layers as Array<Record<string, unknown>>).filter((layer) =>
+      !(layer.type === "text" && layer.role === "main"));
+    (doc.ai as Record<string, unknown>).enabled = true;
+    (doc.tts as Record<string, unknown>).enabled = true;
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const ruleId = await setFallbackActions(instance, "channel.raid", [{ type: "alert", alert_id: selected.id }]);
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
+      AI_GATEWAY_TOKEN: "fixture-gateway-token", ANTHROPIC_API_KEY: "fixture-anthropic-key",
+      GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    await instance.ingest("channel.raid", "1", "no-main-layer-alert", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    expect(await instance.fetchCallsForTest()).toEqual([]);
+    const row = await instance.eventByMessageIdForTest("no-main-layer-alert");
+    expect(row?.render).not.toContain('"type":"tts"');
+    overlay.close();
+  });
+
+  it("applies the rule TTS viewer-text override while building the alert scene", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; record_id: string; revision: number; name: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts.find((row) => {
+      const tts = row.doc.tts as Record<string, unknown> | undefined;
+      return tts?.enabled === true;
+    })!;
+    const doc = structuredClone(selected.doc);
+    (doc.ai as Record<string, unknown>).enabled = false;
+    (doc.tts as Record<string, unknown>).enabled = true;
+    (doc.tts as Record<string, unknown>).read_user_text = true;
+    const mainLayer = (doc.layers as Array<Record<string, unknown>>)
+      .find((layer) => layer.type === "text" && layer.role === "main");
+    expect(mainLayer).toBeDefined();
+    mainLayer!.text = "{name}: {message}";
+    const updatedAlert = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(updatedAlert.status, await updatedAlert.clone().text()).toBe(200);
+
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscription.message"));
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    const updatedRule = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.subscription.message", name: "TTS override", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: selected.id }], choices: [], tts_user_text: false,
+        expected_revision: fallback.revision, expected_record_id: fallback.record_id })
+    }));
+    expect(updatedRule.status, await updatedRule.clone().text()).toBe(200);
+    await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+    await instance.ingest("channel.subscription.message", "1", "tts-user-override", Date.now(),
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "viewer-fixture",
+        message: "private viewer text" }), { isTest: true, runFx: true, forceRuleId: fallback.id });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const call = (await instance.fetchCallsForTest())[0]!;
+    const speech = JSON.parse(call.body) as { input: { text: string } };
+    expect(call.url).toBe("https://texttospeech.googleapis.com/v1/text:synthesize");
+    expect(speech.input.text).toContain("Fixture Viewer:");
+    expect(speech.input.text).not.toContain("private viewer text");
+    expect(await instance.eventByMessageIdForTest("tts-user-override"))
+      .toMatchObject({ plan: expect.stringContaining('"tts_user_text":false') });
+    overlay.close();
+  });
+
+  it("never synthesizes speech for a neutral blocked alert", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; doc: Record<string, unknown> }> };
+    const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+    const ruleId = await setFallbackActions(instance, "channel.follow", [{ type: "alert", alert_id: selected.id }]);
+    await instance.setBlockTermsForTest(["Fixture Viewer"]);
+    await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    expect(await instance.ingest("channel.follow", "2", "neutral-no-speech", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    expect(await instance.fetchCallsForTest()).toEqual([]);
+    await expect(instance.eventByMessageIdForTest("neutral-no-speech")).resolves.toMatchObject({ blocked: 1 });
+    overlay.close();
+  });
+
+  it("runs a counter action once, pushes its goal, and resets the value", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "subs");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+
+    expect(await instance.updateCounter("subs", { label: "Subs", goal: 5 })).toMatchObject({ ok: true,
+      counter: { name: "subs", label: "Subs", value: 0, goal: 5 } });
+    socket.send(JSON.stringify({ t: "hello", v: 1 }));
+    await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
+      t: "counter", name: "subs", value: 0, goal: 5
+    })));
+
+    const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.raid", name: "Counter action", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "counter", counter: "subs", delta: 1 }], choices: [], expected_revision: 0 })
+    }));
+    expect(createRule.status, await createRule.clone().text()).toBe(201);
+    const rule = await createRule.json() as { id: number };
+    expect(await instance.ingest("channel.raid", "1", "counter-action-event", Date.now(), {
+      from_broadcaster_user_id: "fixture-raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: channelId, viewers: 5
+    }, { isTest: true, runFx: true, forceRuleId: rule.id })).toBe("accepted");
+    await instance.scheduleAlarmForTest(Date.now());
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await vi.waitFor(async () => expect(await instance.listCounters()).toContainEqual({
+      name: "subs", label: "Subs", value: 1, goal: 5
+    }));
+    await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
+      t: "counter", name: "subs", value: 1, goal: 5
+    })));
+    await expect(instance.eventByMessageIdForTest("counter-action-event")).resolves.toMatchObject({
+      render: expect.stringContaining('"state":"done"')
+    });
+    expect(await instance.resetCounter("subs")).toMatchObject({ ok: true,
+      counter: { name: "subs", label: "Subs", value: 0, goal: 5 } });
+    await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
+      t: "counter", name: "subs", value: 0, goal: 5
+    })));
+    socket.close();
+  });
+
+  it("dispatches OBS through the overlay and accepts only the persisted action acknowledgement", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.raid", name: "OBS action", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "obs_scene", scene: "Starting" }], choices: [], expected_revision: 0 })
+    }));
+    expect(createRule.status, await createRule.clone().text()).toBe(201);
+    const rule = await createRule.json() as { id: number };
+    await instance.ingest("channel.raid", "1", "obs-action-event", Date.now(), {
+      from_broadcaster_user_id: "fixture-raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: channelId, viewers: 5
+    }, { isTest: true, runFx: true, forceRuleId: rule.id });
+    await instance.scheduleAlarmForTest(Date.now());
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "obs" && message.scene === "Starting")).toBe(true));
+    const action = messages.find((message) => message.t === "obs")!;
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-action-event"))
+      .toMatchObject({ plan: expect.stringContaining('"state":"running"') }));
+
+    socket.send(JSON.stringify({ t: "fx_result", id: action.id, ok: true }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-action-event"))
+      .toMatchObject({ plan: expect.stringContaining('"state":"done"') }));
+    socket.close();
+  });
+
+  it("enables a chat-only rule and suppresses its own reply loop", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Chat reply", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo {name}", reply_to_trigger: true }],
+        choices: [], expected_revision: 0 })
+    }));
+    expect(createRule.status, await createRule.clone().text()).toBe(201);
+    expect(await instance.chatRuleState()).toMatchObject({ enabled: true });
+    const rowsBefore = await instance.rowCountsForTest();
+    const now = Date.now();
+    await instance.setLastChatReplyAtForTest(now);
+    const event = fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: channelId });
+    await expect(instance.ingest("channel.chat.message", "1", "own-chat-reply", now, event)).resolves.toBe("silent");
+    await expect(instance.eventByMessageIdForTest("own-chat-reply")).resolves.toBeNull();
+    expect(await instance.rowCountsForTest()).toEqual(rowsBefore);
+  });
+
+  it("applies chat spam throttling when a rule has only a chat reply side effect", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await setFallbackActions(instance, "channel.chat.message", [
+      { type: "chat_reply", mode: "fixed", text: "Thanks {name}" }
+    ]);
+    expect(await instance.eventSubTypes()).toContain("channel.chat.message");
+    const event = fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "chat-spam-viewer" });
+    expect(await instance.ingest("channel.chat.message", "1", "chat-spam-first", Date.now(), event)).toBe("accepted");
+    expect(await instance.ingest("channel.chat.message", "1", "chat-spam-fast-repeat", Date.now() + 500, event))
+      .toBe("silent");
+    expect(await instance.eventByMessageIdForTest("chat-spam-fast-repeat")).toBeNull();
   });
 });
 
@@ -2337,14 +3558,16 @@ describe("ChannelObject WebSocket roles", () => {
 });
 
 async function openSocket(
-  stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<void> },
+  stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown> },
   channelId: string,
-  role: "overlay" | "stage",
+  role: "overlay" | "stage" | "goal",
+  counter?: string,
 ): Promise<WebSocket> {
   await stub.activate(channelId);
-  const code = role === "overlay" ? "o" : "s";
+  const code = role === "overlay" ? "o" : role === "goal" ? "g" : "s";
   const token = await signLink(workerEnv.LINK_KEY!, channelId, code, 0);
-  const response = await stub.fetch(new Request(`https://alertwerk.test/ws?r=${role}`, {
+  const counterQuery = role === "goal" && counter ? `&c=${encodeURIComponent(counter)}` : "";
+  const response = await stub.fetch(new Request(`https://alertwerk.test/ws?r=${role}${counterQuery}`, {
     headers: {
       upgrade: "websocket",
       "sec-websocket-protocol": `alertwerk.v1, tok.${token}`

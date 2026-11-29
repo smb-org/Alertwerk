@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  overlayAnimationStyle, overlayCanvasFit, overlayCanFinish, overlayTiming,
+  goalValueText, overlayAnimationStyle, overlayCanvasFit, overlayCanFinish, overlayTiming,
   renderGoalHtml, renderOverlayHtml, renderStageHtml
 } from "../../src/stage";
+import { obsAuthentication } from "../../src/actions/obs_scene";
 
 describe("overlay rendering helpers", () => {
   it("renders a transparent responsive canvas with scene playback and reconnect support", () => {
@@ -48,7 +49,7 @@ describe("overlay rendering helpers", () => {
   it("shares the socket heartbeat and recovery client across overlay, goal, and stage", () => {
     const pages = [
       renderOverlayHtml("overlay-token", "https://alertwerk.test").body,
-      renderGoalHtml("goal-token", "https://alertwerk.test").body,
+      renderGoalHtml("goal-token", "https://alertwerk.test", "subs").body,
       renderStageHtml("https://widget.example", "widget-key", "stage-token", false, "https://alertwerk.test").body
     ];
 
@@ -64,6 +65,32 @@ describe("overlay rendering helpers", () => {
       expect(body).toContain("event.reason==='link_rotated'||event.reason==='channel_suspended'");
     }
     expect(pages[2]).toContain("#debug{position:fixed");
+  });
+
+  it("renders a goal bar in fixed label and value areas and updates a progress fill", () => {
+    const rendered = renderGoalHtml("goal-token", "https://alertwerk.test", "subs");
+    expect(rendered.body).toContain("id=\"goal-label\"");
+    expect(rendered.body).toContain("id=\"goal-value\"");
+    expect(rendered.body).toContain("id=\"goal-fill\"");
+    expect(rendered.body).toContain("fill.style.transform='scaleX('");
+    expect(rendered.body).toContain("valueLabel.textContent");
+    expect(rendered.body).toContain("goal&c='+encodeURIComponent(counter)");
+  });
+
+  it("keeps signed counter values in the goal label and avoids socket code for an invalid counter", () => {
+    expect(goalValueText(-2, 10)).toBe("-2 / 10");
+    const rendered = renderGoalHtml("goal-token", "https://alertwerk.test", "bad counter");
+    expect(rendered.body).not.toContain("createSocketClient(token,'goal&c='+encodeURIComponent(counter)");
+  });
+
+  it("handles OBS websocket authentication from the local URL fragment and reports action results", () => {
+    const rendered = renderOverlayHtml("overlay-token", "https://alertwerk.test");
+    expect(rendered.body).toContain("location.hash.slice(1)");
+    expect(rendered.body).toContain("SetCurrentProgramScene");
+    expect(rendered.body).toContain("authentication");
+    expect(rendered.body).toContain("const obsAuthentication=" + obsAuthentication.toString());
+    expect(rendered.body).toContain("t:'fx_result'");
+    expect(rendered.contentSecurityPolicy).toContain("connect-src 'self' wss://alertwerk.test ws:");
   });
 
   it("starts every exit animation in the shared visible-time exit window", () => {

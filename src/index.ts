@@ -99,6 +99,17 @@ interface ChannelRpc {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     error?: string; latency_ms?: number
   } }>;
+  actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null }>;
+  listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
+  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
+  deleteWebhookTarget(id: string): Promise<{ ok: boolean; error?: string }>;
+  listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
+  updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }>;
+  resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
+    error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }>;
   getAppAccessToken(): Promise<string>;
   invalidateAppAccessToken(accessToken: string): Promise<boolean>;
@@ -771,6 +782,72 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   const role = await directory(env).authorize(session.uid, session.epoch, channelId);
   if (!role) return new Response(null, { status: 404, headers: noStoreHeaders() });
 
+  if (channelPath === "/status" && request.method === "GET") {
+    return Response.json(await env.CHANNEL.getByName(channelId).actionStatus(), { headers: noStoreHeaders() });
+  }
+
+  if (channelPath === "/webhook-targets" && request.method === "GET") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    return Response.json({ targets: await env.CHANNEL.getByName(channelId).listWebhookTargets() }, {
+      headers: noStoreHeaders()
+    });
+  }
+
+  if (channelPath === "/webhook-targets" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 4_096);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || typeof parsed.value.name !== "string" || typeof parsed.value.url !== "string") {
+      return errorResponse("invalid_webhook_target", 400);
+    }
+    const result = await env.CHANNEL.getByName(channelId).addWebhookTarget(parsed.value.name, parsed.value.url);
+    return result.ok ? Response.json({ target_id: result.targetId }, { status: 201, headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "invalid_webhook_target", 400);
+  }
+
+  const webhookTargetMatch = channelPath.match(/^\/webhook-targets\/([A-Za-z0-9_-]{1,64})$/u);
+  if (webhookTargetMatch && request.method === "DELETE") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const result = await env.CHANNEL.getByName(channelId).deleteWebhookTarget(webhookTargetMatch[1]!);
+    return result.ok ? new Response(null, { status: 204, headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "webhook_target_not_found", result.error === "webhook_target_in_use" ? 409 : 404);
+  }
+
+  const counterMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})$/u);
+  if (channelPath === "/counters" && request.method === "GET") {
+    return Response.json({ counters: await env.CHANNEL.getByName(channelId).listCounters() }, {
+      headers: noStoreHeaders()
+    });
+  }
+  if (counterMatch && request.method === "PUT") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 2_048);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || Object.keys(parsed.value).some((key) => !["label", "goal"].includes(key)) ||
+        (parsed.value.label !== undefined && typeof parsed.value.label !== "string") ||
+        (parsed.value.goal !== undefined && parsed.value.goal !== null && typeof parsed.value.goal !== "number")) {
+      return errorResponse("invalid_counter", 400);
+    }
+    const input: { label?: string; goal?: number | null } = {};
+    if (typeof parsed.value.label === "string") input.label = parsed.value.label;
+    if (typeof parsed.value.goal === "number" || parsed.value.goal === null) input.goal = parsed.value.goal;
+    const result = await env.CHANNEL.getByName(channelId).updateCounter(counterMatch[1]!, input);
+    return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "invalid_counter", 400);
+  }
+
+  const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
+  if (counterResetMatch && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!);
+    return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "invalid_counter", 400);
+  }
+
   if (channelPath === "/links" && request.method === "GET") {
     const linkConfig = getLinkConfig(env);
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
@@ -1019,23 +1096,29 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
 }
 
 function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {
-  const isAlert = (action: unknown): boolean => isRecord(action) && action.type === "alert" &&
-    Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0;
-  return Array.isArray(value.always_actions) && value.always_actions.some(isAlert) ||
+  const admitsEventSub = (action: unknown): boolean => isRecord(action) && (
+    action.type === "alert" && Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0 ||
+    ["topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
+    action.type === "ignore" && typeof action.count_as === "string");
+  return Array.isArray(value.always_actions) && value.always_actions.some(admitsEventSub) ||
     Array.isArray(value.choices) && value.choices.some((choice) => isRecord(choice) &&
       Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 &&
-      Array.isArray(choice.actions) && choice.actions.some(isAlert));
+      Array.isArray(choice.actions) && choice.actions.some(admitsEventSub));
 }
 
 function chatOutputField(value: Record<string, unknown>): string {
   if (Array.isArray(value.always_actions)) {
-    const index = value.always_actions.findIndex((action) => isRecord(action) && action.type === "alert");
+    const index = value.always_actions.findIndex((action) => isRecord(action) &&
+      ["alert", "topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
+      isRecord(action) && action.type === "ignore" && typeof action.count_as === "string");
     if (index >= 0) return `always_actions[${index}]`;
   }
   if (Array.isArray(value.choices)) {
     for (const [choiceIndex, choice] of value.choices.entries()) {
       if (!isRecord(choice) || !Array.isArray(choice.actions)) continue;
-      const actionIndex = choice.actions.findIndex((action) => isRecord(action) && action.type === "alert");
+      const actionIndex = choice.actions.findIndex((action) => isRecord(action) &&
+        ["alert", "topfi", "chat_reply", "webhook", "obs_scene", "counter"].includes(String(action.type)) ||
+        isRecord(action) && action.type === "ignore" && typeof action.count_as === "string");
       if (actionIndex >= 0) return `choices[${choiceIndex}].actions[${actionIndex}]`;
     }
   }
@@ -1090,13 +1173,16 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   const key = decodePathKey(url.pathname.slice("/media/".length));
   if (!key) return new Response(null, { status: 404, headers: noStoreHeaders() });
   const segments = key.split("/");
-  const channelId = segments[0] === "c" ? segments[1] : null;
+  const channelId = segments[0] === "c" || segments[0] === "tts" ? segments[1] : null;
   const token = url.searchParams.get("t");
   if (token) {
     if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
     const verified = await verifyLink(env.LINK_KEY ?? "", token, "o");
     if (!verified || (channelId !== null && verified.channelId !== channelId) ||
-        (segments[0] !== "c" && segments[0] !== "default")) return new Response(null, { status: 404 });
+        (segments[0] !== "c" && segments[0] !== "default" &&
+          !(segments[0] === "tts" && segments.length >= 3 && channelId !== undefined))) {
+      return new Response(null, { status: 404 });
+    }
     const stub = env.CHANNEL.getByName(verified.channelId);
     if (!await stub.checkLink(verified.channelId, verified.role, verified.generation)) {
       return new Response(null, { status: 404 });

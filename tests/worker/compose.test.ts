@@ -67,6 +67,16 @@ describe("alert composition", () => {
     expect(scene.canvas).toEqual({ w: 1920, h: 1080 });
   });
 
+  it("renders accepted Claude text literally without expanding placeholder syntax", () => {
+    const aiDoc = { ...doc, ai: { enabled: true, prompt: "Begrüße" } };
+    const scene = resolveScene(aiDoc, "normal", {
+      type: "channel.chat.message",
+      placeholders: { name: "Mira", message: "viewer message" }
+    }, { aiText: "Claude says {message} to {user}" });
+
+    expect(scene.layers.find((layer) => layer.id === "event")?.text).toBe("Claude says {message} to {user}");
+  });
+
   it("removes personal and viewer text from neutral scenes", () => {
     const scene = resolveScene(doc, "neutral", {
       type: "channel.cheer",

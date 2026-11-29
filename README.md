@@ -38,6 +38,20 @@ Der Test-Endpunkt akzeptiert jeden Typ aus `GET /api/c/<channel_id>/catalog`. Di
 
 Alert-Vorlagen und Nutzerlisten verwenden `/api/c/<channel_id>/alerts` beziehungsweise `/api/c/<channel_id>/lists`. Neue Dokumente senden `expected_revision: 0`; Änderungen und Löschungen senden die zuletzt gelesene `revision` als `expected_revision` und `record_id` als `expected_record_id`. Reorders senden die erwarteten Revisionen und Record-IDs aller Regeln als `expected_revisions` und `expected_record_ids`. Eine veraltete Revision wird mit `409 revision_conflict`, eine ersetzte Regel, Vorlage oder Liste mit `409 record_identity_conflict` abgelehnt. Bedingungen akzeptieren nur Katalogfelder und typisierte Operatoren; Fehler enthalten Feldpfade. Listen oder Alerts, die noch referenziert werden, können nicht gelöscht werden.
 
+## Aktionen, Zielleiste und OBS
+
+`GET /api/c/<channel_id>/status` zeigt, welche Aktionsdienste eingerichtet sind und was noch fehlt. Für Claude setzt du `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN` und `ANTHROPIC_API_KEY`; fehlt ein Wert oder schlägt die Anfrage fehl, verwendet Alertwerk den lokalen Fallback-Text. Für Stimme setzt du entweder `GOOGLE_TTS_API_KEY` oder `GOOGLE_SA_KEY_B64` (base64-kodiertes Google-Service-Konto-JSON). Ohne TTS-Konfiguration läuft der Alert ohne Stimme. Die Variablen sind in `.dev.vars.example` aufgeführt.
+
+Chat-Antworten senden mit dem gespeicherten Broadcaster-Benutzer-Token als Broadcaster (`sender_id`). Die Autorisierung muss `user:write:chat` und `user:bot` enthalten; bei fehlender Konfiguration oder fehlenden Scopes bleibt die Aktion ohne Chat-Ausgabe und der Status meldet sie.
+
+Discord-Ziele legst du mit `POST /api/c/<channel_id>/webhook-targets` an, zum Beispiel mit `{ "name": "Discord", "url": "https://discord.com/api/webhooks/<webhook_id>/<webhook_token>" }`. Die Antwort liefert eine Ziel-ID. Vollständige URLs werden verschlüsselt gespeichert; `GET /api/c/<channel_id>/webhook-targets` gibt nur Name und Host zurück. Regeln verwenden diese Ziel-ID in einer `webhook`-Aktion mit `template` und Platzhaltern.
+
+Für eine Zielleiste konfigurierst du den Zähler und sein Ziel mit `PUT /api/c/<channel_id>/counters/subs` und JSON `{ "label": "Subs", "goal": 50 }`. `GET /api/c/<channel_id>/links` liefert den Goal-Link; hänge `?counter=subs` an und füge ihn als OBS-Browserquelle hinzu. Eine `counter`-Aktion mit `{ "counter": "subs", "delta": 1 }` erhöht den Stand live. `POST /api/c/<channel_id>/counters/subs/reset` setzt ihn zurück.
+
+Für den TTS-Cache richte in R2 eine einzelne Lifecycle-Regel für das Präfix `tts/` ein, die Objekte nach sieben Tagen löscht. Die Cache-Schlüssel liegen unter `tts/<channel>/…`, daher deckt diese Regel alle Kanäle ab.
+
+Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_scene": "Main", "return_after_ms": 8000 }`. Füge den Overlay-Link als direkte OBS-Browserquelle hinzu und ergänze lokal sein Fragment um `#obs=127.0.0.1:4455&pw=<obs_websocket_password>`. Aktiviere den OBS-WebSocket-Server in OBS. Host, Port und Passwort bleiben im URL-Fragment des lokalen Browsers und werden nicht an Alertwerk gesendet; OBS-Szenenwechsel funktionieren nur, wenn das Overlay direkt in OBS läuft.
+
 ## Lokal starten
 
 `pnpm dev` startet Wrangler auf Port 22173.

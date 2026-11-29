@@ -15,6 +15,13 @@ export interface UserToken {
   generation: number;
 }
 
+export interface ChatSendResult {
+  sent: boolean;
+  status: number;
+  dropReason?: string;
+  unknown?: boolean;
+}
+
 export interface EventSubSubscription {
   id: string;
   type: string;
@@ -474,6 +481,51 @@ export async function refreshUserToken(input: {
   }
   const body = await responseJson(response, [200]);
   return parseUserToken(body, input.generation + 1, input.refreshToken);
+}
+
+export async function sendChatMessage(input: {
+  broadcasterId: string;
+  senderId: string;
+  token: string;
+  clientId: string;
+  message: string;
+  replyParentMessageId?: string;
+  fetcher?: TwitchFetch;
+  timeoutMs?: number;
+}): Promise<ChatSendResult> {
+  const timeoutMs = Number.isSafeInteger(input.timeoutMs)
+    ? Math.min(2_000, Math.max(1, input.timeoutMs!)) : 2_000;
+  try {
+    const response = await (input.fetcher ?? fetch)(`${TWITCH_API}/chat/messages`, {
+      method: "POST", redirect: "manual",
+      headers: {
+        "Client-Id": input.clientId,
+        Authorization: `Bearer ${input.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        broadcaster_id: input.broadcasterId,
+        sender_id: input.senderId,
+        message: input.message,
+        ...(input.replyParentMessageId ? { reply_parent_message_id: input.replyParentMessageId } : {})
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (response.status !== 200) {
+      return { sent: false, status: response.status, dropReason: `http_${response.status}` };
+    }
+    const body: unknown = await response.json();
+    if (!isRecord(body) || !Array.isArray(body.data) || !isRecord(body.data[0])) {
+      return { sent: false, status: response.status, dropReason: "invalid_helix_response" };
+    }
+    const result = body.data[0];
+    if (result.is_sent === true) return { sent: true, status: response.status };
+    const drop = isRecord(result.drop_reason) ? result.drop_reason.message : result.drop_reason;
+    return { sent: false, status: response.status,
+      dropReason: typeof drop === "string" ? drop.slice(0, 200) : "not_sent" };
+  } catch {
+    return { sent: false, status: 0, dropReason: "send_unknown", unknown: true };
+  }
 }
 
 async function helixData(path: string, token: string, clientId: string, fetcher: TwitchFetch): Promise<unknown[]> {

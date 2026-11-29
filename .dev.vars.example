@@ -20,9 +20,9 @@ CF_ACCOUNT_ID=replace-me
 AI_GATEWAY_ID=replace-me
 AI_GATEWAY_TOKEN=replace-me
 ANTHROPIC_API_KEY=replace-me
-# Google Cloud TTS: Auth-Art am Tag 1 prüfen (API-Schlüssel oder OAuth/Service-Konto, Abschnitt 14).
+# Google Cloud TTS: setze entweder den API-Schlüssel oder das Service-Konto.
 GOOGLE_TTS_API_KEY=replace-me
-# Alternative, falls der API-Schlüssel nicht genügt (Service-Konto-JSON, base64):
+# Alternative: base64-kodiertes Service-Konto-JSON.
 # GOOGLE_SA_KEY_B64=replace-me
 # Zulässige Topfi-Origins, kommasepariert; kanalbezogene Secrets werden verschlüsselt im Channel-DO gespeichert.
 TOPFI_ALLOWED_ORIGINS=https://replace-me.example
