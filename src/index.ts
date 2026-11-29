@@ -1019,7 +1019,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
         isTest: true,
         ...(typeof parsed.value.force_choice === "number" ? { forceChoice: parsed.value.force_choice } : {}),
         ...(typeof parsed.value.force_rule_id === "number" ? { forceRuleId: parsed.value.force_rule_id } : {}),
-        ...(typeof parsed.value.run_fx === "boolean" ? { runFx: parsed.value.run_fx } : {})
+        ...(typeof parsed.value.run_fx === "boolean" ? { runFx: parsed.value.run_fx } : {}),
+        ...(isRecord(parsed.value.fields) ? { fields: parsed.value.fields } : {})
       }
     );
     if (result === "force_choice_range") return Response.json({ error: "validation_failed",

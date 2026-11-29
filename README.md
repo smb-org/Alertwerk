@@ -38,6 +38,8 @@ Der Test-Endpunkt akzeptiert jeden Typ aus `GET /api/c/<channel_id>/catalog`. Di
 
 Alert-Vorlagen und Nutzerlisten verwenden `/api/c/<channel_id>/alerts` beziehungsweise `/api/c/<channel_id>/lists`. Neue Dokumente senden `expected_revision: 0`; Änderungen und Löschungen senden die zuletzt gelesene `revision` als `expected_revision` und `record_id` als `expected_record_id`. Reorders senden die erwarteten Revisionen und Record-IDs aller Regeln als `expected_revisions` und `expected_record_ids`. Eine veraltete Revision wird mit `409 revision_conflict`, eine ersetzte Regel, Vorlage oder Liste mit `409 record_identity_conflict` abgelehnt. Bedingungen akzeptieren nur Katalogfelder und typisierte Operatoren; Fehler enthalten Feldpfade. Listen oder Alerts, die noch referenziert werden, können nicht gelöscht werden.
 
+Entfernte Bedingungen wie Kontoalter, Rollen, aktuelle Kategorie und Spielvergleich werden im nächsten begrenzten Tick mit Twitch-Daten ausgewertet. Bei einem fehlgeschlagenen Abruf fällt die Regel weiter; das Event-Protokoll markiert das betroffene Feld mit `enrich_failed`.
+
 ## Aktionen, Zielleiste und OBS
 
 `GET /api/c/<channel_id>/status` zeigt, welche Aktionsdienste eingerichtet sind und was noch fehlt. Für Claude setzt du `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN` und `ANTHROPIC_API_KEY`; fehlt ein Wert oder schlägt die Anfrage fehl, verwendet Alertwerk den lokalen Fallback-Text. Für Stimme setzt du entweder `GOOGLE_TTS_API_KEY` oder `GOOGLE_SA_KEY_B64` (base64-kodiertes Google-Service-Konto-JSON). Ohne TTS-Konfiguration läuft der Alert ohne Stimme. Die Variablen sind in `.dev.vars.example` aufgeführt.

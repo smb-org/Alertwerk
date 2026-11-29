@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { parseEvent } from "../../src/events";
+import { getChatBadgeRoles, parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
-import { evaluate, matchesCondition, type EvalEnv } from "../../src/rules";
+import { evaluate, matchesCondition, remoteFieldsForEvaluation, type EvalEnv } from "../../src/rules";
 import type { CtxSnapshot, EventType, Rule, RuleCondition } from "../../src/shared/types";
 
 function rule(type: EventType, conditions: RuleCondition[], overrides: Partial<Rule> = {}): Rule {
@@ -35,6 +35,52 @@ function parsed(type: EventType, event: Record<string, unknown> = fixtureFor(typ
 }
 
 describe("derived rule conditions", () => {
+  it("maps founder and lead-mod chat badges to subscriber and moderator roles", () => {
+    expect(getChatBadgeRoles({ badges: [{ set_id: "founder" }, { set_id: "lead_mod" }] }))
+      .toEqual(["sub", "mod"]);
+  });
+
+  it("matches each remote context field against resolved values", () => {
+    const event = parsed("channel.raid");
+    const snapshot = { blocked: false };
+    const conditions: Array<[RuleCondition, unknown, boolean]> = [
+      [{ field: "ctx.account_age_days", op: "gte", value: 18 }, 20, true],
+      [{ field: "ctx.account_age_days", op: "lte", value: 10 }, 20, false],
+      [{ field: "ctx.role", op: "in", value: ["vip"] }, ["vip", "mod"], true],
+      [{ field: "ctx.role", op: "in", value: ["vip"] }, ["mod"], false],
+      [{ field: "ctx.role", op: "nin", value: ["vip"] }, ["vip", "mod"], false],
+      [{ field: "ctx.role", op: "nin", value: ["vip"] }, ["mod"], true],
+      [{ field: "ctx.category_id", op: "eq", value: "fixture-game" }, "fixture-game", true],
+      [{ field: "ctx.category_id", op: "eq", value: "fixture-game" }, "other-game", false],
+      [{ field: "ctx.category_name", op: "contains", value: "strategy" }, "Fixture Strategy", true],
+      [{ field: "ctx.category_name", op: "contains", value: "strategy" }, "Fixture Music", false],
+      [{ field: "ctx.same_game", op: "eq", value: true }, true, true],
+      [{ field: "ctx.same_game", op: "eq", value: true }, false, false]
+    ];
+
+    for (const [condition, value, expected] of conditions) {
+      expect(matchesCondition(condition, event, snapshot, environment([], snapshot), {
+        [condition.field]: value
+      })).toBe(expected);
+    }
+  });
+
+  it("only requests remote values after every local condition in a rule passes", () => {
+    const event = parsed("channel.follow");
+    const snapshot = { blocked: false };
+    const remoteRule = rule("channel.follow", [
+      { field: "twitch.user_login", op: "eq", value: event.raw.user_login as string },
+      { field: "ctx.account_age_days", op: "gte", value: 1 }
+    ]);
+    const localMiss = rule("channel.follow", [
+      { field: "twitch.user_login", op: "eq", value: "someone-else" },
+      { field: "ctx.role", op: "in", value: ["vip"] }
+    ], { id: 2, position: 1 });
+
+    expect(remoteFieldsForEvaluation(event, [remoteRule, localMiss], snapshot, environment([], snapshot)))
+      .toEqual(["ctx.account_age_days"]);
+  });
+
   it("matches local time inclusively at both boundaries in the supplied timezone snapshot", () => {
     const event = parsed("channel.follow");
     const fridayAtOpen = { blocked: false, local_time: { time: "22:00", day: 5 } };

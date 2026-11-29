@@ -160,9 +160,35 @@ export async function createAppAccessToken(
 }
 
 export async function getUsers(accessToken: string, clientId: string, ids: string[], fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  if (ids.length < 1 || ids.length > 100 || ids.some((id) => !/^[0-9]{1,25}$/u.test(id))) {
+    throw new TypeError("invalid_user_batch");
+  }
   const params = new URLSearchParams();
   for (const id of ids) params.append("id", id);
   return helixData(`/users?${params}`, accessToken, clientId, fetcher);
+}
+
+export async function getModerators(accessToken: string, clientId: string, broadcasterId: string, userIds: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  return helixData(userFilteredPath("/moderation/moderators", broadcasterId, userIds), accessToken, clientId, fetcher,
+    "user");
+}
+
+export async function getVips(accessToken: string, clientId: string, broadcasterId: string, userIds: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  return helixData(userFilteredPath("/channels/vips", broadcasterId, userIds), accessToken, clientId, fetcher, "user");
+}
+
+export async function getSubscriptions(accessToken: string, clientId: string, broadcasterId: string, userIds: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  return helixData(userFilteredPath("/subscriptions", broadcasterId, userIds), accessToken, clientId, fetcher, "user");
+}
+
+export async function getChannelFollowers(accessToken: string, clientId: string, broadcasterId: string, userIds: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  if (userIds.length !== 1) throw new TypeError("invalid_user_filter");
+  return helixData(userFilteredPath("/channels/followers", broadcasterId, userIds), accessToken, clientId, fetcher,
+    "user");
 }
 
 export async function getUserByLogin(accessToken: string, clientId: string, login: string,
@@ -183,9 +209,17 @@ export async function getUsersByLogins(accessToken: string, clientId: string, lo
 
 export async function getChannelInfo(accessToken: string, clientId: string, broadcasterId: string,
   fetcher: TwitchFetch = fetch): Promise<unknown | null> {
-  const data = await helixData(`/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`,
-    accessToken, clientId, fetcher);
+  const data = await getChannels(accessToken, clientId, [broadcasterId], fetcher);
   return data[0] ?? null;
+}
+
+export async function getChannels(accessToken: string, clientId: string, broadcasterIds: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  if (broadcasterIds.length < 1 || broadcasterIds.length > 100 ||
+      broadcasterIds.some((id) => !/^[0-9]{1,25}$/u.test(id))) throw new TypeError("invalid_channel_batch");
+  const params = new URLSearchParams();
+  for (const id of broadcasterIds) params.append("broadcaster_id", id);
+  return helixData(`/channels?${params}`, accessToken, clientId, fetcher);
 }
 
 export async function getStreams(accessToken: string, clientId: string, broadcasterIds: string[],
@@ -528,8 +562,17 @@ export async function sendChatMessage(input: {
   }
 }
 
-async function helixData(path: string, token: string, clientId: string, fetcher: TwitchFetch): Promise<unknown[]> {
-  const body = await helixJson(path, token, clientId, fetcher, [200]);
+function userFilteredPath(path: string, broadcasterId: string, userIds: string[]): string {
+  if (!/^[0-9]{1,25}$/u.test(broadcasterId) || userIds.length < 1 || userIds.length > 100 ||
+      userIds.some((id) => !/^[0-9]{1,25}$/u.test(id))) throw new TypeError("invalid_user_filter");
+  const params = new URLSearchParams({ broadcaster_id: broadcasterId });
+  for (const id of userIds) params.append("user_id", id);
+  return `${path}?${params}`;
+}
+
+async function helixData(path: string, token: string, clientId: string, fetcher: TwitchFetch,
+  tokenKind: "app" | "user" = "app"): Promise<unknown[]> {
+  const body = await helixJson(path, token, clientId, fetcher, [200], "GET", undefined, tokenKind);
   if (!isRecord(body) || !Array.isArray(body.data)) throw new Error("invalid_helix_response");
   return body.data;
 }
@@ -546,7 +589,7 @@ export async function deleteEventSubSubscription(id: string, token: string, clie
 }
 
 async function helixJson(path: string, token: string, clientId: string, fetcher: TwitchFetch,
-  statuses: number[], method = "GET", body?: unknown): Promise<unknown> {
+  statuses: number[], method = "GET", body?: unknown, tokenKind: "app" | "user" = "app"): Promise<unknown> {
   const response = await fetcher(`${TWITCH_API}${path}`, {
     method,
     redirect: "manual",
@@ -558,7 +601,8 @@ async function helixJson(path: string, token: string, clientId: string, fetcher:
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(2_000)
   });
-  if (response.status === 401) throw new Error("twitch_app_token_rejected");
+  if (response.status === 401) throw new Error(tokenKind === "user"
+    ? "twitch_user_token_rejected" : "twitch_app_token_rejected");
   if (response.type === "opaqueredirect" || !statuses.includes(response.status)) {
     if (response.status === 409 && method === "POST") throw new Error("eventsub_subscription_conflict");
     if (method === "POST" && path === "/eventsub/subscriptions" &&

@@ -15,8 +15,10 @@ import {
 } from "./shared/types";
 import { resolveScene, validateComposition } from "./shared/compose";
 import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from "./shared/catalog";
-import { parseEvent, parsePersistedEvent, getEventActor as parseEventActor, type ParsedEvent } from "./events";
-import { evaluate, matchesCondition, ruleNeedsRemote, validateRule, type Decision, type EvalEnv } from "./rules";
+import { parseEvent, parsePersistedEvent, getChatBadgeRoles, getEventActor as parseEventActor, type ParsedEvent } from "./events";
+import {
+  evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision, type EvalEnv
+} from "./rules";
 import { fixtureFor } from "./fixtures";
 import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "./actions/counter";
@@ -28,19 +30,26 @@ import { matchesBlockTerms } from "./text-policy";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
   createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
-  getChannelInfo, getStreams, refreshUserToken, sendChatMessage,
+  getChannelInfo, getChannels, getStreams, getModerators, getVips, getSubscriptions, getChannelFollowers, refreshUserToken, sendChatMessage,
   deleteEventSubSubscription, listEventSubSubscriptions, reconcileEventSubSubscriptions, isValidEventSubSecret,
   subscriptionMatches, validateUserToken, OAUTH_REQUIRED_SCOPES, type EventSubCreateIntent, type SubscriptionState,
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 7;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
 const RECENT_TTL_MS = 24 * 60 * 60_000;
 const PENDING_EVAL_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
+const ACCOUNT_AGE_CACHE_TTL_MS = 24 * 60 * 60_000;
+const ROLE_CACHE_TTL_MS = 60 * 60_000;
+const CATEGORY_CACHE_TTL_MS = 60_000;
+const PENDING_EVAL_LIMIT = 10;
+const PENDING_CHAT_EVAL_LIMIT = 10;
+const PENDING_CHAT_WORK_WINDOW_MS = 60_000;
+const REMOTE_FETCH_CONCURRENCY = 6;
 const ALERT_LIMIT = 100;
 const USER_LIST_LIMIT = 100;
 const LIST_MEMBER_LIMIT = 5_000;
@@ -263,6 +272,13 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     "CREATE UNIQUE INDEX rule_record_identity ON rule(record_id)",
     "CREATE UNIQUE INDEX alert_record_identity ON alert(record_id)",
     "CREATE UNIQUE INDEX list_record_identity ON user_list(record_id)"
+  ] },
+  { version: 6, statements: ["ALTER TABLE user_cache ADD COLUMN account_age_fetched_at INTEGER"] },
+  { version: 7, statements: [
+    "ALTER TABLE user_cache ADD COLUMN roles_fetched_at INTEGER",
+    `UPDATE user_cache SET roles_fetched_at = CASE WHEN json_valid(roles) THEN MAX(
+       COALESCE(CAST(json_extract(roles, '$.at') AS INTEGER), 0),
+       COALESCE(CAST(json_extract(roles, '$.follower_at') AS INTEGER), 0)) ELSE fetched_at END WHERE roles IS NOT NULL`
   ] }
 ];
 
@@ -364,6 +380,37 @@ interface EventSqlRow extends Record<string, string | number | null> {
   plan: string | null;
   render: string | null;
 }
+
+interface PendingEvalWork {
+  row: EventSqlRow;
+  planJson: string | null;
+  event: ParsedEvent;
+  snapshot: CtxSnapshot;
+  options: Record<string, unknown>;
+  rules: Rule[];
+  fields: string[];
+}
+
+interface RemoteFetchTask {
+  kind: "users" | "own_channel" | "actor_channel" | "channels" | "moderators" | "vips" | "subscriptions" | "followers";
+  userIds: string[];
+  actorId?: string;
+  seqs: number[];
+  run(): Promise<unknown>;
+  ok?: boolean;
+  deferred?: boolean;
+  error?: string;
+  value?: unknown;
+}
+
+interface TickFetchBudget {
+  requestCount: number;
+  deadlineAt: number;
+  activeConnections: number;
+  connectionWaiters: Array<() => void>;
+}
+
+type RoleSource = "vip" | "mod" | "sub" | "follower";
 
 interface RuleSqlRow extends Record<string, string | number | null> {
   id: number;
@@ -504,8 +551,11 @@ export function socketAutoResponseIsFresh(timestamp: Date | null, now = Date.now
 }
 
 export class ChannelObject extends DurableObject<Env> {
-  private appTokenPromise: Promise<string> | null = null;
+  private readonly appTokenPromises = new Map<typeof fetch, Promise<string>>();
   private userTokenPromise: Promise<string> | null = null;
+  private userTokenPromiseFetcher: typeof fetch | null = null;
+  private userRefreshPromise: Promise<UserToken> | null = null;
+  private userRefreshPromiseFetcher: typeof fetch | null = null;
   private eventSubReconcileOwner: EventSubLeaseRecord & { persistent: boolean; released: Promise<void>;
     resolve: () => void } | null = null;
   private overlayMediaTokenWrites = 0;
@@ -515,13 +565,17 @@ export class ChannelObject extends DurableObject<Env> {
   private readonly chatSeenIds = new Map<string, number>();
   private readonly chatActionAt: number[] = [];
   private readonly chatRecent: Array<{ at: number; userId: string | null }> = [];
+  private comboWindowReadCount = 0;
   private chatSilentSessionId: number | null = null;
   private chatSilentCount = 0;
   private lastChatReplyAt = 0;
   private testAfterChatSlotSync = false;
   private readonly appTokenOnly: boolean;
-  private fetchFixtures: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }> = [];
+  private fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }> = [];
   private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
+  private userCacheCleanupRowsExamined = 0;
+  private lastTickRequestCount = 0;
+  private testTokenRequestCount = 0;
   private actionEnvOverrides: Record<string, string | null> = {};
   private throwNextFxActionForTest = false;
   private throwCounterActionAfterValueForTest = false;
@@ -995,12 +1049,13 @@ export class ChannelObject extends DurableObject<Env> {
           snapshot.combo.by_minutes[key] = count;
           return count;
         },
-        remote: (target) => ({ state: "failed", fields: target.conditions.all.filter((condition) =>
-          fieldsForEvent(type).find((field) => field.field === condition.field)?.source === "remote"
-        ).map((condition) => condition.field) })
+        remote: (target) => this.remoteConditionValues(target, parsed.event, now, true, new Set(), {}, undefined,
+          isRecord(value.fields) ? value.fields : {})
       };
+      const remoteValues = env.remote(rule, parsed.event);
       const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
-        op: condition.op, matched: matchesCondition(condition, parsed.event, snapshot, env) }));
+        op: condition.op, matched: matchesCondition(condition, parsed.event, snapshot, env,
+          remoteValues.state === "ok" ? remoteValues.values : {}) }));
       const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: id,
         skipConditions: false, ...(typeof forceChoice === "number" ? { forceChoice } : {}) });
       const alertId = decision.kind === "match"
@@ -1366,6 +1421,14 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
+      activeConnections: 0, connectionWaiters: [] };
+    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    try { await this.alarmTick(fetcher, budget); }
+    finally { this.lastTickRequestCount = budget.requestCount; }
+  }
+
+  private async alarmTick(fetcher: typeof fetch, budget: TickFetchBudget): Promise<void> {
     const now = Date.now();
     const invalidationComplete = await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
@@ -1376,7 +1439,7 @@ export class ChannelObject extends DurableObject<Env> {
         : recoveryRecord && recoveryRecord.expiresAt <= Date.now() ? recoveryRecord.leaseId : null;
     if (expiredLease) await this.expireEventSubReconcileLease(expiredLease);
     if (this.isSuspensionCleanupPending()) {
-      try { await this.completeSuspensionCleanup(false); }
+      try { await this.completeSuspensionCleanup(false, fetcher); }
       catch { await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!); }
     }
     if (this.isSuspended()) {
@@ -1385,27 +1448,31 @@ export class ChannelObject extends DurableObject<Env> {
       else await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
       return;
     }
-    let tokenCheckCompleted = false;
+    const actionDeadlineAt = budget.deadlineAt;
     try {
-      await this.getUserAccessToken();
-      tokenCheckCompleted = true;
-    } catch { /* Other scheduled work stays independent of Twitch auth. */ }
-    await this.retryEventSubReconcile(Date.now());
-    await this.refreshLiveState(Date.now());
-    this.advanceDueTransitions(now);
-    await this.completeFollowWave(now);
-    this.trimRows(now);
-    const validatedAt = Number(this.readKv("user_token_validated_at")) || 0;
-    const cleanupAt = tokenCheckCompleted && validatedAt > 0
-      ? Math.max(now, validatedAt + TOKEN_REVALIDATION_INTERVAL_MS)
-      : now + CLEANUP_INTERVAL_MS;
-    this.writeKv("cleanup_next_at", String(cleanupAt));
-    const actionDeadlineAt = Date.now() + 8_000;
-    await Promise.allSettled([
-      this.processFx(Date.now(), actionDeadlineAt),
-      this.processQueuedAlert(Date.now(), actionDeadlineAt)
-    ]);
-    await this.nextWake(now);
+      this.advanceDueTransitions(now);
+      await this.completeFollowWave(now);
+      this.trimRows(Date.now());
+      const maintenance = async (): Promise<void> => {
+        let tokenCheckCompleted = false;
+        try { await this.getUserAccessToken(fetcher, budget); tokenCheckCompleted = true; }
+        catch { /* Scheduled work stays independent of Twitch auth. */ }
+        await Promise.allSettled([this.retryEventSubReconcile(Date.now(), fetcher), this.refreshLiveState(Date.now(), fetcher)]);
+        const validatedAt = Number(this.readKv("user_token_validated_at")) || 0;
+        const cleanupAt = tokenCheckCompleted && validatedAt > 0
+          ? Math.max(Date.now(), validatedAt + TOKEN_REVALIDATION_INTERVAL_MS)
+          : Date.now() + CLEANUP_INTERVAL_MS;
+        this.writeKv("cleanup_next_at", String(cleanupAt));
+      };
+      await Promise.allSettled([
+        Promise.resolve().then(() => this.processPendingEvaluations(Date.now(), fetcher, budget)),
+        Promise.resolve().then(() => this.processFx(Date.now(), actionDeadlineAt, fetcher, budget)),
+        Promise.resolve().then(() => this.processQueuedAlert(Date.now(), actionDeadlineAt, fetcher)),
+        Promise.resolve().then(maintenance)
+      ]);
+    } finally {
+      await this.nextWake(Date.now());
+    }
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
@@ -1546,7 +1613,7 @@ export class ChannelObject extends DurableObject<Env> {
     } finally { await lease.release(); }
   }
 
-  private async completeSuspensionCleanup(waitForLease: boolean): Promise<void> {
+  private async completeSuspensionCleanup(waitForLease: boolean, fetcher: typeof fetch = this.fetcher): Promise<void> {
     await runSuspensionUnderEventSubLease(() => this.acquireEventSubReconcileLease(waitForLease),
       () => this.readAdminConfig().suspended, async () => {
         await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS);
@@ -1554,7 +1621,7 @@ export class ChannelObject extends DurableObject<Env> {
         this.writeKv("eventsub_reconcile_generation",
           String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
         try {
-          await this.removeOwnedChatEventSubSubscriptions();
+          await this.removeOwnedChatEventSubSubscriptions(fetcher);
           const channelId = this.readKv("channel_id");
           if (channelId) {
             const result = await this.env.DIRECTORY.getByName("directory").setStatus(channelId, "suspended");
@@ -1577,7 +1644,7 @@ export class ChannelObject extends DurableObject<Env> {
       });
   }
 
-  private async removeOwnedChatEventSubSubscriptions(): Promise<void> {
+  private async removeOwnedChatEventSubSubscriptions(fetcher: typeof fetch = this.fetcher): Promise<void> {
     const channelId = this.readKv("channel_id");
     if (!channelId) return;
     const state = this.getEventSubState();
@@ -1586,21 +1653,21 @@ export class ChannelObject extends DurableObject<Env> {
     if (state.ids.length === 0 && !hasPendingIntent) return;
     if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
     await this.withAppAccessToken(async (appToken) => {
-      await this.resolvePendingChatCreateIntentWith(() => true, appToken);
+      await this.resolvePendingChatCreateIntentWith(() => true, appToken, fetcher);
       const ownedIds = new Set(this.getEventSubState().ids);
       if (ownedIds.size === 0) return;
-      const subscriptions = await listEventSubSubscriptions(appToken, this.env.TWITCH_CLIENT_ID!);
+      const subscriptions = await listEventSubSubscriptions(appToken, this.env.TWITCH_CLIENT_ID!, fetcher);
       const ownedChat = subscriptions.filter((subscription) => ownedIds.has(subscription.id) &&
         subscription.type === "channel.chat.message");
       for (const subscription of ownedChat) {
         if (subscription.status === "enabled" ||
             subscription.status === "webhook_callback_verification_pending") {
-          await deleteEventSubSubscription(subscription.id, appToken, this.env.TWITCH_CLIENT_ID!, fetch);
+          await deleteEventSubSubscription(subscription.id, appToken, this.env.TWITCH_CLIENT_ID!, fetcher);
         }
         const current = this.getEventSubState();
         this.writeEventSubState(removeEventSubIds(current, new Set([subscription.id])));
       }
-    });
+    }, fetcher);
   }
 
   async setTopfiSecret(secret: TopfiSecret): Promise<{ ok: boolean; error?: string }> {
@@ -1664,27 +1731,59 @@ export class ChannelObject extends DurableObject<Env> {
     return { ok: true };
   }
 
-  async getUserAccessToken(): Promise<string> {
+  async getUserAccessToken(fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<string> {
     if (this.env.TEST_MODE === "1" && this.userAccessTokenOverrideForTest) return this.userAccessTokenOverrideForTest;
-    if (this.userTokenPromise) return this.userTokenPromise;
-    this.userTokenPromise = this.getValidatedUserAccessToken();
-    try { return await this.userTokenPromise; } finally { this.userTokenPromise = null; }
+    if (this.userTokenPromise) {
+      const pending = this.userTokenPromise;
+      if (this.userTokenPromiseFetcher === fetcher) return pending;
+      try { return await this.awaitTickScoped(pending, budget); } catch {
+        if (budget && Date.now() >= budget.deadlineAt) throw new Error("tick_deadline_exceeded");
+        /* Retry with the caller's own fetch scope. */
+      }
+    }
+    const pending = this.getValidatedUserAccessToken(fetcher, budget);
+    this.userTokenPromise = pending;
+    this.userTokenPromiseFetcher = fetcher;
+    try { return await pending; } finally {
+      if (this.userTokenPromise === pending) {
+        this.userTokenPromise = null;
+        this.userTokenPromiseFetcher = null;
+      }
+    }
   }
 
-  async getAppAccessToken(): Promise<string> {
-    if (this.appTokenPromise) return this.appTokenPromise;
-    this.appTokenPromise = this.refreshAppAccessToken();
-    try { return await this.appTokenPromise; } finally { this.appTokenPromise = null; }
+  async getAppAccessToken(fetcher: typeof fetch = this.fetcher): Promise<string> {
+    const existing = this.appTokenPromises.get(fetcher);
+    if (existing) return existing;
+    const pending = this.refreshAppAccessToken(fetcher);
+    this.appTokenPromises.set(fetcher, pending);
+    try { return await pending; } finally {
+      if (this.appTokenPromises.get(fetcher) === pending) this.appTokenPromises.delete(fetcher);
+    }
+  }
+
+  private async awaitTickScoped<T>(pending: Promise<T>, budget?: TickFetchBudget): Promise<T> {
+    if (!budget) return pending;
+    const remaining = budget.deadlineAt - Date.now();
+    if (remaining <= 0) throw new Error("tick_deadline_exceeded");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([pending, new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("tick_deadline_exceeded")), remaining);
+      })]);
+      if (Date.now() >= budget.deadlineAt) throw new Error("tick_deadline_exceeded");
+      return result;
+    } finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
   async getUserByLogin(login: string): Promise<unknown | null> {
     if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
-    return this.withAppAccessToken((token) => getUserByLogin(token, this.env.TWITCH_CLIENT_ID!, login));
+    return this.withAppAccessToken((token) => getUserByLogin(token, this.env.TWITCH_CLIENT_ID!, login, this.fetcher));
   }
 
   async getUsersByLogins(logins: string[]): Promise<unknown[]> {
     if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
-    return this.withAppAccessToken((token) => getUsersByLogins(token, this.env.TWITCH_CLIENT_ID!, logins));
+    return this.withAppAccessToken((token) => getUsersByLogins(token, this.env.TWITCH_CLIENT_ID!, logins, this.fetcher));
   }
 
   async invalidateAppAccessToken(accessToken: string): Promise<boolean> {
@@ -1923,14 +2022,14 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async resolvePendingChatCreateIntentWith(isCurrent: () => Promise<boolean> | boolean,
-    suppliedToken?: string): Promise<boolean> {
+    suppliedToken?: string, fetcher: typeof fetch = this.fetcher): Promise<boolean> {
     const value = this.readKv("eventsub_pending_chat_create");
     if (!value || value === "null") return true;
     const intent = parseJson(value);
     if (!isPendingChatCreateIntent(intent)) throw new Error("invalid_pending_chat_create_intent");
     if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
-    const token = suppliedToken ?? await this.getAppAccessToken();
-    const subscriptions = await listEventSubSubscriptions(token, this.env.TWITCH_CLIENT_ID);
+    const token = suppliedToken ?? await this.getAppAccessToken(fetcher);
+    const subscriptions = await listEventSubSubscriptions(token, this.env.TWITCH_CLIENT_ID, fetcher);
     if (!await isCurrent()) return false;
     const baselineIds = new Set(intent.baselineIds);
     const discovered = subscriptions.filter((subscription) => !baselineIds.has(subscription.id) &&
@@ -2171,9 +2270,10 @@ export class ChannelObject extends DurableObject<Env> {
         (opts.runFx !== undefined && typeof opts.runFx !== "boolean") ||
         (opts.forceChoice !== undefined && (!Number.isInteger(opts.forceChoice) || (opts.forceChoice as number) < 0)) ||
         (opts.forceRuleId !== undefined && (!Number.isInteger(opts.forceRuleId) || (opts.forceRuleId as number) <= 0)) ||
+      (opts.fields !== undefined && !isRecord(opts.fields)) ||
       (opts.eventSub !== undefined && (!isRecord(opts.eventSub) || typeof opts.eventSub.subscriptionId !== "string" ||
         !isRecord(opts.eventSub.condition))) ||
-      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "runFx", "eventSub"].includes(key))) {
+      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "runFx", "eventSub", "fields"].includes(key))) {
       return "invalid_input";
     }
     if (this.isSuspended()) return "suspended";
@@ -2202,7 +2302,8 @@ export class ChannelObject extends DurableObject<Env> {
       isTest,
       runFx: opts.runFx === true,
       ...(typeof opts.forceChoice === "number" ? { forceChoice: opts.forceChoice } : {}),
-      ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {})
+      ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {}),
+      ...(isRecord(opts.fields) ? { fields: opts.fields } : {})
     };
     const actor = getEventActor(event, type);
     if (!isTest && type === "channel.chat.message" && !this.hasEnabledChatRule()) return "silent";
@@ -2236,13 +2337,34 @@ export class ChannelObject extends DurableObject<Env> {
       if (!isTest && !isStreamStatus && type !== "channel.follow" && type !== "channel.chat.message" && !systemReason) {
         this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)", type, actor.id, now);
       }
-      const decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      let decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      const cooldownScope = decision?.kind === "match" ? decision.cooldownWrite?.key
+        : decision?.kind === "cooldown" ? decision.scopeKey : undefined;
+      if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownScope &&
+          this.hasEarlierPendingCooldownEvent(type, cooldownScope)) {
+        const selectedRule = decision.rule;
+        decision = { kind: "needs", fields: selectedRule.conditions.all
+          .filter((condition) => fieldsForEvent(type).some((field) => field.field === condition.field &&
+            field.source === "remote"))
+          .map((condition) => condition.field), snapshot: decision.kind === "match"
+            ? decision.plan.ctx : decision.snapshot };
+      }
       if (decision?.kind === "silent" && type === "channel.chat.message") {
         shouldTrackChat = true;
         outcome = "silent";
         return;
       }
-      if (!isTest && type === "channel.chat.message" && decision && !this.consumeChatActionCapacity(now)) {
+      if (!isTest && type === "channel.chat.message" &&
+          (decision?.kind === "match" || decision?.kind === "cooldown") &&
+          !this.consumeChatActionCapacity(now)) {
+        shouldTrackChat = true;
+        outcome = "silent";
+        return;
+      }
+      if (!isTest && type === "channel.chat.message" && decision?.kind === "needs" &&
+          (this.ctx.storage.sql.exec<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM event WHERE status = 'pending_eval' AND event_type = 'channel.chat.message'").one().n >=
+            PENDING_CHAT_EVAL_LIMIT || !this.consumePendingChatWorkCapacity(now))) {
         shouldTrackChat = true;
         outcome = "silent";
         return;
@@ -2271,9 +2393,11 @@ export class ChannelObject extends DurableObject<Env> {
       } else if (!decision || decision.kind === "silent") {
         render = { fx: [{ type: "system", reason: "no_fallback" }] };
       } else if (decision.kind === "needs") {
-        // Keep old, unresolved remote rules from holding an event ahead of fallback rules.
-        status = "ignored";
-        render = { fx: [{ type: "system", reason: "remote_unavailable" }] };
+        status = "pending_eval";
+        plan = { ctx: decision.snapshot, pending_fields: decision.fields };
+        if (!isTest && (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
+          mergeSubscription = { actorId: actor.id, messageId };
+        }
       } else if (decision.kind === "cooldown") {
         status = "cooldown";
         ruleId = decision.rule.id;
@@ -2328,7 +2452,13 @@ export class ChannelObject extends DurableObject<Env> {
       const acceptedStatus = this.ctx.storage.sql.exec<{ status: string }>(
         "SELECT status FROM event WHERE seq = ?", seq
       ).toArray()[0]?.status;
-      if (mergeSubscription && acceptedStatus && ["queued", "done"].includes(acceptedStatus)) {
+      if (status === "pending_eval" && mergeSubscription) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at, message_id = excluded.message_id`,
+          mergeSubscription.actorId, now, mergeSubscription.messageId
+        );
+      } else if (mergeSubscription && acceptedStatus && ["queued", "done"].includes(acceptedStatus)) {
         this.ctx.storage.sql.exec(
           `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at, message_id = excluded.message_id`,
@@ -2452,9 +2582,10 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
-  async setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void> {
+  async setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void> {
     this.requireTestMode();
     if (!Array.isArray(responses) || !responses.every((item) => isRecord(item) &&
+        (item.path === undefined || typeof item.path === "string" && /^\/[a-z0-9/_-]+$/u.test(item.path)) &&
         (item.status === undefined || Number.isSafeInteger(item.status) && item.status >= 100 && item.status <= 599) &&
         (item.error === undefined || typeof item.error === "string") &&
         (item.delayMs === undefined || Number.isSafeInteger(item.delayMs) && item.delayMs >= 0 && item.delayMs <= 10_000))) {
@@ -2467,6 +2598,11 @@ export class ChannelObject extends DurableObject<Env> {
   async runFxForTest(now = Date.now()): Promise<void> {
     this.requireTestMode();
     await this.processFx(now, now + 8_000);
+  }
+
+  async processPendingEvaluationsForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    await this.processPendingEvaluations(now);
   }
 
   async expireFxDeadlineForTest(messageId: string): Promise<void> {
@@ -2508,6 +2644,21 @@ export class ChannelObject extends DurableObject<Env> {
   async fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>> {
     this.requireTestMode();
     return this.fetchCalls.map((call) => ({ ...call, headers: { ...call.headers } }));
+  }
+
+  async lastTickRequestCountForTest(): Promise<number> {
+    this.requireTestMode();
+    return this.lastTickRequestCount;
+  }
+
+  async tokenRequestsForTest(): Promise<number> {
+    this.requireTestMode();
+    return this.testTokenRequestCount;
+  }
+
+  async clearAppTokenForTest(): Promise<void> {
+    this.requireTestMode();
+    this.writeKv("app_token", "null");
   }
 
   async setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void> {
@@ -2609,6 +2760,32 @@ export class ChannelObject extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
+  async suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void> {
+    this.requireTestMode();
+    this.writeKv("test_pending_eval_alarm_suppressed", suppress ? "true" : "false");
+  }
+
+  async suppressFxAlarmForTest(suppress: boolean): Promise<void> {
+    this.requireTestMode();
+    this.writeKv("test_fx_alarm_suppressed", suppress ? "true" : "false");
+  }
+
+  async expireCategoryCacheForTest(): Promise<void> {
+    this.requireTestMode();
+    const state = parseJson(this.readKv("channel_state"));
+    if (!isRecord(state) || !isRecord(state.category)) throw new TypeError("category_cache_missing");
+    this.writeKv("channel_state", JSON.stringify({ ...state, category_fetched_at: Date.now() - CATEGORY_CACHE_TTL_MS - 1 }));
+  }
+
+  async expireAccountAgeCacheForTest(userId: string): Promise<void> {
+    this.requireTestMode();
+    if (!isTwitchId(userId)) throw new TypeError("invalid_user_id_fixture");
+    const result = this.ctx.storage.sql.exec(
+      "UPDATE user_cache SET account_age_fetched_at = ? WHERE user_id = ?",
+      Date.now() - ACCOUNT_AGE_CACHE_TTL_MS - 1, userId);
+    if (result.rowsWritten === 0) throw new TypeError("account_age_cache_missing");
+  }
+
   ownerHelloAtForTest(role: SocketAttachment["role"]): number | null {
     this.requireTestMode();
     const owner = this.getOwner(role);
@@ -2617,6 +2794,16 @@ export class ChannelObject extends DurableObject<Env> {
 
   async trim(now: number): Promise<number> {
     return this.trimRows(now);
+  }
+
+  async userCacheCleanupRowsExaminedForTest(): Promise<number> {
+    this.requireTestMode();
+    return this.userCacheCleanupRowsExamined;
+  }
+
+  async comboWindowReadsForTest(): Promise<number> {
+    this.requireTestMode();
+    return this.comboWindowReadCount;
   }
 
   async ensureSeeded(): Promise<void> {
@@ -2894,12 +3081,16 @@ export class ChannelObject extends DurableObject<Env> {
       this.readEventSubLeaseRecord("eventsub_reconcile_lease")?.expiresAt ?? Number.POSITIVE_INFINITY,
       this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
-    const fxAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+    const fxAlarmSuppressed = this.env.TEST_MODE === "1" && this.readKv("test_fx_alarm_suppressed") === "true";
+    const fxAt = fxAlarmSuppressed ? null : this.ctx.storage.sql.exec<{ at: number | null }>(
       "SELECT MIN(COALESCE(fx_due_at, ?)) AS at FROM event WHERE fx_pending = 1", now
     ).toArray()[0]?.at ?? null;
+    const pendingEvalAlarmSuppressed = this.env.TEST_MODE === "1" &&
+      this.readKv("test_pending_eval_alarm_suppressed") === "true";
     const next = computeNextAlarm(now, {
       holderDeadline: holder?.deadline_at,
       followWaveEnd: this.followWaveEndAt(),
+      hasPendingEval: typeof pending === "number" && !pendingEvalAlarmSuppressed,
       queued: queue,
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
@@ -2959,7 +3150,7 @@ export class ChannelObject extends DurableObject<Env> {
     this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now() });
   }
 
-  private async retryEventSubReconcile(now: number): Promise<void> {
+  private async retryEventSubReconcile(now: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     const retry = parseJson(this.readKv("eventsub_reconcile_retry"));
     if (!isRecord(retry) || !Number.isSafeInteger(retry.attempt) || !Number.isSafeInteger(retry.nextAt) ||
         (retry.nextAt as number) > now || this.appTokenOnly || !this.isActivated() || this.isSuspended()) return;
@@ -2987,7 +3178,7 @@ export class ChannelObject extends DurableObject<Env> {
         const chatState = this.chatRuleState();
         const localResult = await reconcileLocalEventSubChatSlot({
           enabled: chatState.enabled,
-          removeOwnedChat: () => this.removeOwnedChatEventSubSubscriptions(),
+          removeOwnedChat: () => this.removeOwnedChatEventSubSubscriptions(fetcher),
           syncSlot: () => this.syncReconciledChatSlot(chatState),
           isCurrent: () => readGeneration(this.readKv("eventsub_retry_generation")) === retryGeneration &&
             this.isEventSubReconcileCurrent(reconciliation.generation)
@@ -3041,7 +3232,8 @@ export class ChannelObject extends DurableObject<Env> {
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
       const chatCapacityMissing = desiredTypes.includes("channel.chat.message") && !chatHasSlot;
       const result = await this.withAppAccessToken(async (appToken) => {
-        if (!await this.resolvePendingChatCreateIntent(activeReconciliation.generation)) {
+        if (!await this.resolvePendingChatCreateIntentWith(
+          () => this.isEventSubReconcileCurrent(activeReconciliation.generation), appToken, fetcher)) {
           throw new Error("eventsub_reconcile_superseded");
         }
         return reconcileEventSubSubscriptions({
@@ -3066,9 +3258,10 @@ export class ChannelObject extends DurableObject<Env> {
           onCreatePersisted: (intent) => {
             if (intent.type === "channel.chat.message" && !this.clearPendingChatCreateIntent(
               activeReconciliation.generation, intent)) throw new Error("eventsub_reconcile_superseded");
-          }
+          },
+          fetcher
         });
-      });
+      }, fetcher);
       if (readGeneration(this.readKv("eventsub_retry_generation")) !== retryGeneration ||
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
       const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
@@ -3178,10 +3371,17 @@ export class ChannelObject extends DurableObject<Env> {
   private trimRows(now: number): number {
     let removed = 0;
     this.ctx.storage.transactionSync(() => {
+      const expiringSubscriptions = this.ctx.storage.sql.exec<{ message_id: string }>(
+        `SELECT message_id FROM event WHERE status = 'pending_eval' AND received_at <= ? AND event_type IN
+         ('channel.subscribe', 'channel.subscription.message')`, now - PENDING_EVAL_TTL_MS
+      ).toArray();
       this.ctx.storage.sql.exec(
         "UPDATE event SET status = 'expired', plan = NULL, render = ? WHERE status = 'pending_eval' AND received_at <= ?",
         JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], at: now }), now - PENDING_EVAL_TTL_MS
       );
+      for (const { message_id } of expiringSubscriptions) {
+        this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", message_id);
+      }
       removed = this.ctx.storage.sql.exec(
         `DELETE FROM event
          WHERE seq NOT IN (SELECT seq FROM event ORDER BY seq DESC LIMIT 500)
@@ -3194,10 +3394,453 @@ export class ChannelObject extends DurableObject<Env> {
       this.ctx.storage.sql.exec(
         "DELETE FROM recent WHERE rowid IN (SELECT rowid FROM recent ORDER BY at_ms DESC LIMIT -1 OFFSET 5000)"
       );
-      this.ctx.storage.sql.exec("DELETE FROM user_cache WHERE fetched_at < ?", now - USER_CACHE_TTL_MS);
+      const cacheRows = this.ctx.storage.sql.exec<{ user_id: string }>(
+        `SELECT user_id FROM user_cache WHERE fetched_at < ?
+         AND (account_age_fetched_at IS NULL OR account_age_fetched_at <= ?)
+         AND (roles_fetched_at IS NULL OR roles_fetched_at <= ?)`, now - USER_CACHE_TTL_MS,
+        now - ACCOUNT_AGE_CACHE_TTL_MS, now - ROLE_CACHE_TTL_MS).toArray();
+      this.userCacheCleanupRowsExamined = cacheRows.length;
+      for (const cache of cacheRows) this.ctx.storage.sql.exec("DELETE FROM user_cache WHERE user_id = ?", cache.user_id);
       this.ctx.storage.sql.exec("DELETE FROM cooldown WHERE until_ms < ?", now);
     });
     return removed;
+  }
+
+  private async processPendingEvaluations(now: number, fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<void> {
+    const rows = this.ctx.storage.sql.exec<EventSqlRow>(
+      "SELECT * FROM event WHERE status = 'pending_eval' ORDER BY seq LIMIT ?", PENDING_EVAL_LIMIT
+    ).toArray();
+    if (rows.length === 0) return;
+    const works: PendingEvalWork[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+        const plan = parseJson(row.plan);
+        if (!parsed.ok || !isRecord(plan)) {
+          this.failPendingEvaluation(row.seq, row.plan, "remote_eval_invalid", Date.now());
+          continue;
+        }
+        const snapshot = isRecord(plan.ctx) ? plan.ctx as CtxSnapshot : { blocked: row.blocked === 1 };
+        const storedOptions = parseJson(row.opts);
+        const options = isRecord(storedOptions) ? storedOptions : {};
+        const rules = this.readRules(row.event_type);
+        const env: EvalEnv = {
+          now,
+          rulesFor: (type) => type === parsed.event.type ? rules : [],
+          random: () => Math.random(),
+          snapshot: () => snapshot,
+          inBlocklist: (userId) => this.isBlocklistedId(userId),
+          nameHitsTerms: (actor) => this.nameHitsBlockTerms(actor),
+          listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+            "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+          ).toArray().length > 0,
+          cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
+            "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
+          ).toArray()[0]?.until_ms ?? 0,
+          remote: (rule) => this.remoteConditionValues(rule, parsed.event, now, row.is_test === 1, new Set(), {},
+            undefined, isRecord(options.fields) ? options.fields : {})
+        };
+        works.push({ row, planJson: row.plan, event: parsed.event, snapshot, options, rules,
+          fields: remoteFieldsForEvaluation(parsed.event, rules, snapshot, env) });
+      } catch {
+        this.failPendingEvaluation(row.seq, row.plan, "remote_eval_failed", Date.now());
+      }
+    }
+    if (works.length === 0) return;
+
+    const failures = new Map<number, Set<string>>();
+    const overrides = new Map<number, Record<string, unknown>>();
+    const markFailure = (seq: number, field: string): void => {
+      const fields = failures.get(seq) ?? new Set<string>();
+      fields.add(field);
+      failures.set(seq, fields);
+    };
+    const valuesFor = (seq: number): Record<string, unknown> => {
+      const values = overrides.get(seq) ?? {};
+      overrides.set(seq, values);
+      return values;
+    };
+    const fieldWorks = (field: string): PendingEvalWork[] => works.filter((work) => work.fields.includes(field));
+    const actorId = (work: PendingEvalWork): string | null => work.event.actor?.id ?? null;
+    const uniqueIds = (items: PendingEvalWork[]): string[] => [...new Set(items.map(actorId)
+      .filter((id): id is string => id !== null && isTwitchId(id)))];
+    const tasks: RemoteFetchTask[] = [];
+    const ageWorks = fieldWorks("ctx.account_age_days");
+    const validAgeIds = uniqueIds(ageWorks);
+    for (const work of ageWorks) if (!actorId(work) || !isTwitchId(actorId(work))) markFailure(work.row.seq, "ctx.account_age_days");
+    if (ageWorks.length > 0 && validAgeIds.length > 0) {
+      if (!this.env.TWITCH_CLIENT_ID) ageWorks.forEach((work) => markFailure(work.row.seq, "ctx.account_age_days"));
+      else tasks.push({ kind: "users", userIds: validAgeIds, seqs: ageWorks.map((work) => work.row.seq),
+        run: async () => this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, validAgeIds,
+          fetcher), fetcher) });
+    }
+
+    const categoryWorks = fieldWorks("ctx.category_id").concat(fieldWorks("ctx.category_name"));
+    const categoryConditionWorks = works.filter((work) => work.rules.some((rule) => rule.enabled &&
+      rule.conditions.all.some((condition) => condition.field === "ctx.category_id" ||
+        condition.field === "ctx.category_name")));
+    const sameGameWorks = fieldWorks("ctx.same_game");
+    const cachedCategory = this.readCachedCategory(now);
+    const channelId = this.readKv("channel_id");
+    const needsOwnCategory = !cachedCategory.fresh && (categoryWorks.length > 0 || sameGameWorks.length > 0);
+    const actorChannelWorks = new Map<string, PendingEvalWork[]>();
+    for (const work of sameGameWorks) {
+      const id = actorId(work);
+      if (!id || !isTwitchId(id)) { markFailure(work.row.seq, "ctx.same_game"); continue; }
+      const group = actorChannelWorks.get(id) ?? [];
+      group.push(work);
+      actorChannelWorks.set(id, group);
+    }
+    const channelIds = [...new Set([...(needsOwnCategory && channelId && isTwitchId(channelId) ? [channelId] : []),
+      ...actorChannelWorks.keys()])];
+    const channelWorks = [...categoryWorks, ...sameGameWorks];
+    if ((needsOwnCategory && (!channelId || !isTwitchId(channelId))) ||
+        channelWorks.length > 0 && !this.env.TWITCH_CLIENT_ID) {
+      for (const work of channelWorks) {
+        for (const field of work.fields.filter((item) => ["ctx.category_id", "ctx.category_name", "ctx.same_game"].includes(item))) {
+          markFailure(work.row.seq, field);
+        }
+      }
+    } else if (channelIds.length > 0) {
+      const channelSeqs = [...new Set(channelWorks.map((work) => work.row.seq))];
+      tasks.push({ kind: "channels", userIds: channelIds, seqs: channelSeqs,
+        run: async () => this.withAppAccessToken((token) => getChannels(token, this.env.TWITCH_CLIENT_ID!, channelIds,
+          fetcher), fetcher) });
+    }
+
+    const roleWorks = fieldWorks("ctx.role");
+    const nonChatRoleWorks = roleWorks.filter((work) => work.event.type !== "channel.chat.message");
+    const roleIds = uniqueIds(roleWorks);
+    const storedUserToken = channelId ? await this.readUserToken(channelId) : null;
+    const testTokenAvailable = this.env.TEST_MODE === "1" && this.userAccessTokenOverrideForTest !== null;
+    const roleScopes: Record<RoleSource, string> = {
+      follower: "moderator:read:followers",
+      sub: "channel:read:subscriptions",
+      mod: "moderation:read",
+      vip: "channel:read:vips"
+    };
+    const roleSourcesFor = (work: PendingEvalWork): RoleSource[] => [...new Set(work.rules
+      .filter((rule) => rule.enabled)
+      .flatMap((rule) => rule.conditions.all.filter((condition) => condition.field === "ctx.role" &&
+        Array.isArray(condition.value)).flatMap((condition) => condition.value as unknown[])
+        .filter((role): role is RoleSource => role === "follower" || role === "sub" || role === "mod" || role === "vip")))];
+    const roleSourceAvailable = (source: RoleSource): boolean => testTokenAvailable ||
+      storedUserToken?.scopes.includes(roleScopes[source]) === true;
+    const markRoleUnavailable = (work: PendingEvalWork, source: RoleSource): void => {
+      if (work.event.type !== "channel.chat.message" || source === "follower") {
+        markFailure(work.row.seq, `ctx.role:${source}`);
+      }
+    };
+    for (const work of roleWorks) if (!actorId(work) || !isTwitchId(actorId(work))) {
+      for (const source of roleSourcesFor(work)) markRoleUnavailable(work, source);
+    }
+    if (roleWorks.length > 0 && roleIds.length > 0) {
+      if (!this.env.TWITCH_CLIENT_ID || !channelId || !isTwitchId(channelId)) {
+        for (const work of roleWorks) {
+          for (const source of roleSourcesFor(work)) markRoleUnavailable(work, source);
+        }
+      } else {
+        for (const source of ["follower", "mod", "vip", "sub"] as const) {
+          const sourceWorks = (source === "follower" ? roleWorks : nonChatRoleWorks)
+            .filter((work) => roleSourcesFor(work).includes(source));
+          const sourceIds = uniqueIds(sourceWorks);
+          if (sourceWorks.length === 0) continue;
+          if (!roleSourceAvailable(source)) {
+            for (const work of sourceWorks) markRoleUnavailable(work, source);
+            continue;
+          }
+          if (source === "follower") {
+            for (const id of sourceIds) {
+              const idWorks = sourceWorks.filter((work) => actorId(work) === id);
+              tasks.push({ kind: "followers", userIds: [id], seqs: idWorks.map((work) => work.row.seq),
+                run: async () => this.withUserAccessToken((token) => getChannelFollowers(token,
+                  this.env.TWITCH_CLIENT_ID!, channelId, [id], fetcher), fetcher, budget) });
+            }
+          } else {
+            const kind = source === "mod" ? "moderators" : source === "vip" ? "vips" : "subscriptions";
+            const run = (token: string): Promise<unknown> => source === "mod"
+              ? getModerators(token, this.env.TWITCH_CLIENT_ID!, channelId, sourceIds, fetcher)
+              : source === "vip" ? getVips(token, this.env.TWITCH_CLIENT_ID!, channelId, sourceIds, fetcher)
+                : getSubscriptions(token, this.env.TWITCH_CLIENT_ID!, channelId, sourceIds, fetcher);
+            tasks.push({ kind, userIds: sourceIds, seqs: sourceWorks.map((work) => work.row.seq),
+              run: async () => this.withUserAccessToken(run, fetcher, budget) });
+          }
+        }
+      }
+    }
+
+    let taskIndex = 0;
+    await Promise.all(Array.from({ length: Math.min(REMOTE_FETCH_CONCURRENCY, tasks.length) }, async () => {
+      while (taskIndex < tasks.length) {
+        const task = tasks[taskIndex++]!;
+        try {
+          const value = await task.run();
+          task.ok = task.seqs.some((seq) => {
+            const work = works.find((candidate) => candidate.row.seq === seq);
+            return work !== undefined && this.pendingEvalIsCurrent(work);
+          });
+          task.value = value;
+        } catch (error) {
+          task.error = error instanceof Error ? error.message : "unknown_error";
+          if (error instanceof Error && (error.message === "tick_subrequest_budget_exceeded" ||
+              error.message === "tick_deadline_exceeded" ||
+              budget !== undefined && Date.now() >= budget.deadlineAt)) {
+            task.deferred = true;
+          } else task.ok = false;
+        }
+      }
+    }));
+
+    const resolvedAt = Date.now();
+    const deferredSeqs = new Set(tasks.filter((task) => task.deferred).flatMap((task) => task.seqs));
+    for (const task of tasks) {
+      if (task.deferred) continue;
+      if (!task.ok) {
+        for (const seq of task.seqs) {
+          const work = works.find((candidate) => candidate.row.seq === seq);
+          if (!work || !this.pendingEvalIsCurrent(work)) continue;
+          const fields = task.kind === "users" ? ["ctx.account_age_days"] : task.kind === "actor_channel"
+            ? ["ctx.same_game"] : task.kind === "own_channel"
+              ? work.fields.filter((field) => ["ctx.category_id", "ctx.category_name", "ctx.same_game"].includes(field))
+              : task.kind === "channels"
+                ? work.fields.filter((field) => ["ctx.category_id", "ctx.category_name", "ctx.same_game"].includes(field))
+              : task.kind === "followers" ? ["ctx.role:follower"] : task.kind === "moderators"
+                ? ["ctx.role:mod"] : task.kind === "vips" ? ["ctx.role:vip"] : ["ctx.role:sub"];
+          fields.forEach((field) => markFailure(seq, field));
+        }
+        continue;
+      }
+      const active = task.seqs.some((seq) => {
+        const work = works.find((candidate) => candidate.row.seq === seq);
+        return work !== undefined && this.pendingEvalIsCurrent(work);
+      });
+      if (!active) continue;
+      if (task.kind === "users") this.cacheAccountAgeUsers(task.userIds, Array.isArray(task.value) ? task.value : [], resolvedAt);
+      const roleSource: RoleSource | null = task.kind === "followers" ? "follower" :
+        task.kind === "moderators" ? "mod" : task.kind === "vips" ? "vip" :
+          task.kind === "subscriptions" ? "sub" : null;
+      if (roleSource) {
+        const returnedIds = new Set(asRecords(task.value).map((item) => item.user_id));
+        for (const id of task.userIds) this.cacheUserRoles(id, { [roleSource]: returnedIds.has(id) }, resolvedAt, roleSource);
+      }
+      if (task.kind === "own_channel") this.cacheChannelCategory(task.value, now);
+      if (task.kind === "channels" && channelId && needsOwnCategory) {
+        const records = asRecords(task.value);
+        const owner = records.find((item) => item.broadcaster_id === channelId) ??
+          (task.userIds.length === 1 ? records[0] : null);
+        this.cacheChannelCategory(owner ?? null, resolvedAt);
+      }
+    }
+
+    const actorCategories = new Map<string, { ok: boolean; category: { id: string | null; name: string | null } | null }>();
+    for (const task of tasks.filter((item) => item.kind === "actor_channel")) {
+      if (!task.actorId) continue;
+      actorCategories.set(task.actorId, { ok: task.ok === true, category: categoryFromHelix(task.value) });
+    }
+    const batchedChannelTask = tasks.find((task) => task.kind === "channels");
+    if (batchedChannelTask) {
+      const records = asRecords(batchedChannelTask.value);
+      for (const id of actorChannelWorks.keys()) {
+        const record = records.find((item) => item.broadcaster_id === id) ??
+          (batchedChannelTask.userIds.length === 1 ? records[0] : null);
+        actorCategories.set(id, { ok: batchedChannelTask.ok === true, category: categoryFromHelix(record ?? null) });
+      }
+    }
+    const ownCategory = this.readCachedCategory(resolvedAt);
+    if (cachedCategory.fresh && !ownCategory.fresh) {
+      for (const work of categoryConditionWorks) deferredSeqs.add(work.row.seq);
+    }
+    for (const work of sameGameWorks) {
+      const id = actorId(work);
+      const actorCategory = id ? actorCategories.get(id) : undefined;
+      if (!actorCategory?.ok) {
+        if (!failures.get(work.row.seq)?.has("ctx.same_game")) markFailure(work.row.seq, "ctx.same_game");
+        continue;
+      }
+      if (!ownCategory.fresh) {
+        deferredSeqs.add(work.row.seq);
+        continue;
+      }
+      const same = actorCategory.category?.id !== null && actorCategory.category?.id !== undefined &&
+        ownCategory.value?.id !== null && ownCategory.value?.id !== undefined &&
+        actorCategory.category.id === ownCategory.value.id;
+      valuesFor(work.row.seq)["ctx.same_game"] = same;
+    }
+
+    for (const work of works) {
+      if (deferredSeqs.has(work.row.seq) || !this.pendingEvalIsCurrent(work)) continue;
+      try {
+        this.resolvePendingEval(work, resolvedAt, failures.get(work.row.seq) ?? new Set(),
+          overrides.get(work.row.seq) ?? {});
+      } catch {
+        this.failPendingEvaluation(work.row.seq, work.planJson, "remote_eval_failed", resolvedAt);
+      }
+    }
+  }
+
+  private failPendingEvaluation(seq: number, plan: string | null, reason: string, now: number): void {
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET status = 'failed', plan = NULL, fx_pending = 0, render = ?
+       WHERE seq = ? AND status = 'pending_eval' AND plan IS ?`,
+      JSON.stringify({ fx: [{ type: "system", reason }], at: now }), seq, plan
+    );
+  }
+
+  private pendingEvalIsCurrent(work: PendingEvalWork): boolean {
+    const current = this.ctx.storage.sql.exec<{ status: string; plan: string | null }>(
+      "SELECT status, plan FROM event WHERE seq = ?", work.row.seq
+    ).toArray()[0];
+    return current?.status === "pending_eval" && current.plan === work.planJson;
+  }
+
+  private cacheAccountAgeUsers(userIds: string[], users: unknown[], now: number): void {
+    const records = asRecords(users);
+    for (const userId of userIds) {
+      const user = records.find((candidate) => candidate.id === userId);
+      const profile = user && typeof user.profile_image_url === "string" ? safeAvatarUrl(user.profile_image_url) : null;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO user_cache (user_id, login, display_name, profile_image_url, created_at_twitch, roles, fetched_at,
+          account_age_fetched_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET login = COALESCE(excluded.login, user_cache.login),
+          display_name = COALESCE(excluded.display_name, user_cache.display_name),
+          profile_image_url = COALESCE(excluded.profile_image_url, user_cache.profile_image_url),
+          created_at_twitch = excluded.created_at_twitch, fetched_at = MAX(user_cache.fetched_at, excluded.fetched_at),
+          account_age_fetched_at = excluded.account_age_fetched_at`,
+        userId,
+        typeof user?.login === "string" ? user.login : null,
+        typeof user?.display_name === "string" ? user.display_name : null,
+        profile,
+        typeof user?.created_at === "string" ? user.created_at : null,
+        now, now
+      );
+    }
+  }
+
+  private cacheChannelCategory(value: unknown, now: number): void {
+    const current = parseJson(this.readKv("channel_state"));
+    const state = isRecord(current) ? current : {};
+    const category = categoryFromHelix(value);
+    this.writeKv("channel_state", JSON.stringify({ ...state, category, category_fetched_at: now }));
+  }
+
+  private cacheUserRoles(userId: string, roles: Partial<Record<RoleSource, boolean>>, now: number,
+    source: RoleSource | "all"): void {
+    const cached = this.readRemoteUserCache(userId);
+    const existing = parseJson(cached?.roles ?? null);
+    const prior = isRecord(existing) ? existing : {};
+    const updated = source === "all"
+      ? { ...prior, ...roles, at: now, vip_at: now, mod_at: now, sub_at: now, follower_at: now }
+      : { ...prior, ...roles, [`${source}_at`]: now };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO user_cache (user_id, profile_image_url, created_at_twitch, roles, fetched_at,
+        account_age_fetched_at, roles_fetched_at)
+       VALUES (?, NULL, NULL, ?, ?, NULL, ?)
+       ON CONFLICT(user_id) DO UPDATE SET roles = excluded.roles, roles_fetched_at = excluded.roles_fetched_at`,
+      userId, JSON.stringify(updated), cached?.fetched_at ?? 0, now
+    );
+  }
+
+  private resolvePendingEval(work: PendingEvalWork, now: number, failures: Set<string>,
+    overrides: Record<string, unknown>): void {
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", work.row.seq).toArray()[0];
+    if (!row || row.status !== "pending_eval" || row.plan !== work.planJson) return;
+    if (row.received_at + PENDING_EVAL_TTL_MS <= now) {
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          "UPDATE event SET status = 'expired', plan = NULL, render = ? WHERE seq = ? AND status = 'pending_eval'",
+          JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], at: now }), row.seq);
+        if (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") {
+          this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", row.message_id);
+        }
+      });
+      return;
+    }
+    const actor = work.event.actor ?? { id: row.user_id, login: row.user_login, name: row.user_name };
+    const encounteredFailures = new Set<string>();
+    const decision = this.evaluateEvent(work.event, actor, row.blocked === 1, now, work.options,
+      work.snapshot, true, failures, overrides, encounteredFailures, work.rules);
+    this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+      if (!current || current.status !== "pending_eval" || current.plan !== work.planJson) return;
+      if (decision.kind === "match" || decision.kind === "cooldown") {
+        const selectedRule = this.ctx.storage.sql.exec<{ record_id: string }>(
+          "SELECT record_id FROM rule WHERE id = ?", decision.rule.id
+        ).toArray()[0];
+        if (!selectedRule || selectedRule.record_id !== decision.rule.record_id) return;
+      }
+      const cooldownScope = decision.kind === "match" ? decision.cooldownWrite?.key
+        : decision.kind === "cooldown" ? decision.scopeKey : undefined;
+      if (cooldownScope && this.hasEarlierPendingCooldownEventBefore(current.event_type as EventType,
+        cooldownScope, current.seq)) return;
+      if (row.event_type === "channel.chat.message" && decision.kind === "silent") {
+        this.ctx.storage.sql.exec("DELETE FROM event WHERE seq = ? AND status = 'pending_eval' AND plan = ?",
+          row.seq, work.planJson);
+        return;
+      }
+      if (row.event_type === "channel.chat.message" && row.is_test !== 1 &&
+          (decision.kind === "match" || decision.kind === "cooldown") &&
+          !this.consumeChatActionCapacity(Date.now())) {
+        this.ctx.storage.sql.exec("DELETE FROM event WHERE seq = ? AND status = 'pending_eval' AND plan = ?",
+          row.seq, work.planJson);
+        return;
+      }
+      let status: EventStatus = "ignored";
+      let ruleId: number | null = null;
+      let choiceIndex: number | null = null;
+      let priority = 0;
+      let fxPending = 0;
+      let plan: Record<string, unknown> | null = null;
+      const render: Record<string, unknown> = { fx: [], at: now };
+      if (decision.kind === "cooldown") {
+        status = "cooldown";
+        ruleId = decision.rule.id;
+        render.fx = [{ type: "system", reason: "cooldown" }];
+      } else if (decision.kind === "match") {
+        ruleId = decision.rule.id;
+        choiceIndex = decision.plan.choice_index;
+        priority = decision.priority;
+        const actions = decision.plan.actions;
+        plan = { ...decision.plan, actions, tts_user_text: decision.rule.tts_user_text,
+          ...(work.options.isTest === true ? { opts: work.options } : {}) };
+        const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
+        const onlyIgnore = actions.length > 0 && actions.every((action) => action.type === "ignore");
+        status = onlyIgnore ? "ignored" : hasAlert ? "queued" : "done";
+        if (actions.some((action) => action.state === "pending" && requiresFx(action))) fxPending = 1;
+        if (decision.cooldownWrite) this.writeCooldown({ ruleId: decision.cooldownWrite.ruleId,
+          scopeKey: decision.cooldownWrite.key, untilMs: decision.cooldownWrite.untilMs });
+      } else {
+        render.fx = [{ type: "system", reason: "no_fallback" }];
+      }
+      if (encounteredFailures.size > 0) {
+        const fx = Array.isArray(render.fx) ? render.fx : [];
+        for (const field of encounteredFailures) fx.push({ type: "system", reason: `enrich_failed:${field}` });
+        render.fx = fx;
+      }
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET status = ?, rule_id = ?, choice_index = ?, priority = ?, fx_pending = ?, plan = ?, render = ?
+         WHERE seq = ? AND status = 'pending_eval'`,
+        status, ruleId, choiceIndex, priority, fxPending, plan ? JSON.stringify(plan) : null,
+        Array.isArray(render.fx) && render.fx.length === 0 ? null : JSON.stringify(render), row.seq
+      );
+      if (status === "queued") this.enforceQueueLimit(row.seq, priority, now);
+      const finalStatus = this.ctx.storage.sql.exec<{ status: string }>(
+        "SELECT status FROM event WHERE seq = ?", row.seq
+      ).toArray()[0]?.status;
+      if (!current.is_test && (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") &&
+          row.user_id) {
+        const hasOutput = decision.kind === "match" && decision.plan.actions.some((action) => action.type !== "ignore");
+        if (hasOutput && finalStatus && ["queued", "done"].includes(finalStatus)) {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at,
+              message_id = excluded.message_id WHERE sub_merge.message_id = excluded.message_id`,
+            row.user_id, row.received_at, row.message_id
+          );
+        } else this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE user_id = ? AND message_id = ?",
+          row.user_id, row.message_id);
+      }
+    });
   }
 
   private readStageHolder(): StageHolderRow | null {
@@ -3318,13 +3961,36 @@ export class ChannelObject extends DurableObject<Env> {
     } catch { return null; }
   }
 
-  private async refreshUserAccessToken(): Promise<UserToken> {
+  private async refreshUserAccessToken(force = false, fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<UserToken> {
+    if (this.userRefreshPromise) {
+      const pending = this.userRefreshPromise;
+      if (this.userRefreshPromiseFetcher === fetcher) return pending;
+      try { return await this.awaitTickScoped(pending, budget); } catch {
+        if (budget && Date.now() >= budget.deadlineAt) throw new Error("tick_deadline_exceeded");
+        /* Retry with the caller's own fetch scope. */
+      }
+    }
+    const pending = this.refreshUserAccessTokenOnce(force, undefined, fetcher);
+    this.userRefreshPromise = pending;
+    this.userRefreshPromiseFetcher = fetcher;
+    try { return await pending; } finally {
+      if (this.userRefreshPromise === pending) {
+        this.userRefreshPromise = null;
+        this.userRefreshPromiseFetcher = null;
+      }
+    }
+  }
+
+  private async refreshUserAccessTokenOnce(force = false, rejectedAccessToken?: string,
+    fetcher: typeof fetch = this.fetcher): Promise<UserToken> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !this.env.TWITCH_CLIENT_ID || !this.env.TWITCH_CLIENT_SECRET) {
       throw new Error("user_token_unavailable");
     }
     const before = await this.readUserToken(channelId);
     if (!before) throw new Error("user_token_unavailable");
+    if (rejectedAccessToken && before.accessToken !== rejectedAccessToken) return before;
     if (readGeneration(this.readKv("user_token_generation")) !== before.generation) {
       const latest = await this.readUserToken(channelId);
       if (!latest || readGeneration(this.readKv("user_token_generation")) !== latest.generation) {
@@ -3332,7 +3998,7 @@ export class ChannelObject extends DurableObject<Env> {
       }
       return latest;
     }
-    if (before.expiresAt > Date.now() + 60_000) return before;
+    if (!force && before.expiresAt > Date.now() + 60_000) return before;
     let refreshed: UserToken;
     try {
       refreshed = await refreshUserToken({
@@ -3340,7 +4006,7 @@ export class ChannelObject extends DurableObject<Env> {
         clientSecret: this.env.TWITCH_CLIENT_SECRET,
         refreshToken: before.refreshToken,
         generation: before.generation,
-        fetcher: this.fetcher
+        fetcher
       });
     } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
@@ -3382,13 +4048,14 @@ export class ChannelObject extends DurableObject<Env> {
     return latest;
   }
 
-  private async getValidatedUserAccessToken(): Promise<string> {
+  private async getValidatedUserAccessToken(fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<string> {
     const channelId = this.readKv("channel_id");
     if (!channelId) throw new Error("user_token_unavailable");
-    const token = await this.refreshUserAccessToken();
+    const token = await this.refreshUserAccessToken(false, fetcher, budget);
     const validatedAt = Number(this.readKv("user_token_validated_at")) || 0;
     if (Date.now() - validatedAt >= TOKEN_REVALIDATION_INTERVAL_MS) {
-      await this.validateStoredUserToken(token.accessToken, token.generation);
+      await this.validateStoredUserToken(token.accessToken, token.generation, fetcher);
     }
     const latest = await this.readUserToken(channelId);
     if (latest && readGeneration(this.readKv("user_token_generation")) === latest.generation) {
@@ -3397,7 +4064,8 @@ export class ChannelObject extends DurableObject<Env> {
     return token.accessToken;
   }
 
-  private async validateStoredUserToken(accessToken: string, generation: number): Promise<void> {
+  private async validateStoredUserToken(accessToken: string, generation: number,
+    fetcher: typeof fetch = this.fetcher): Promise<void> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
     const token = await this.readUserToken(channelId);
@@ -3405,7 +4073,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (token.generation !== generation || token.accessToken !== accessToken ||
         readGeneration(this.readKv("user_token_generation")) !== generation) return;
     let validation: Awaited<ReturnType<typeof validateUserToken>>;
-    try { validation = await validateUserToken(accessToken, this.fetcher); } catch (error) {
+    try { validation = await validateUserToken(accessToken, fetcher); } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
         if (!await this.invalidateStoredUserToken(channelId, generation)) return;
       }
@@ -3442,13 +4110,13 @@ export class ChannelObject extends DurableObject<Env> {
     return true;
   }
 
-  private async refreshAppAccessToken(): Promise<string> {
+  private async refreshAppAccessToken(fetcher: typeof fetch = this.fetcher): Promise<string> {
     if (!this.env.TWITCH_CLIENT_ID || !this.env.TWITCH_CLIENT_SECRET) throw new Error("twitch_credentials_missing");
     const cached = await this.readAppToken();
     if (cached && cached.clientId === this.env.TWITCH_CLIENT_ID && cached.expiresAt > Date.now() + 60_000) {
       return cached.accessToken;
     }
-    const token = await createAppAccessToken(this.env.TWITCH_CLIENT_ID, this.env.TWITCH_CLIENT_SECRET);
+    const token = await createAppAccessToken(this.env.TWITCH_CLIENT_ID, this.env.TWITCH_CLIENT_SECRET, fetcher);
     const channelId = this.readKv("channel_id") ?? "application";
     const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
     if (!key) throw new Error("token_encryption_not_configured");
@@ -3458,15 +4126,74 @@ export class ChannelObject extends DurableObject<Env> {
     return token.accessToken;
   }
 
-  private async withAppAccessToken<T>(operation: (token: string) => Promise<T>): Promise<T> {
+  private async withAppAccessToken<T>(operation: (token: string) => Promise<T>,
+    fetcher: typeof fetch = this.fetcher): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = await this.getAppAccessToken();
+      const token = await this.getAppAccessToken(fetcher);
       try { return await operation(token); } catch (error) {
         if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
         await this.invalidateAppAccessToken(token);
       }
     }
     throw new Error("twitch_app_token_rejected");
+  }
+
+  private async withUserAccessToken<T>(operation: (token: string) => Promise<T>,
+    fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<T> {
+    let token = await this.getUserAccessToken(fetcher, budget);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try { return await operation(token); } catch (error) {
+        if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_user_token_rejected") throw error;
+        token = (await this.refreshUserAccessTokenForRejection(token, fetcher, budget)).accessToken;
+      }
+    }
+    throw new Error("twitch_user_token_rejected");
+  }
+
+  private async refreshUserAccessTokenForRejection(rejectedAccessToken: string,
+    fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<UserToken> {
+    const startForcedRefresh = async (): Promise<UserToken> => {
+      const pending = this.refreshUserAccessTokenOnce(true, rejectedAccessToken, fetcher);
+      this.userRefreshPromise = pending;
+      this.userRefreshPromiseFetcher = fetcher;
+      try { return await pending; } finally {
+        if (this.userRefreshPromise === pending) {
+          this.userRefreshPromise = null;
+          this.userRefreshPromiseFetcher = null;
+        }
+      }
+    };
+    const existing = this.userRefreshPromise;
+    if (!existing) return startForcedRefresh();
+    try {
+      const result = await this.awaitTickScoped(existing, budget);
+      if (result.accessToken !== rejectedAccessToken) return result;
+    } catch {
+      if (budget && Date.now() >= budget.deadlineAt) throw new Error("tick_deadline_exceeded");
+      /* A rejected background refresh still allows a forced refresh. */
+    }
+    const channelId = this.readKv("channel_id");
+    const latest = channelId ? await this.readUserToken(channelId) : null;
+    if (latest && latest.accessToken !== rejectedAccessToken) return latest;
+    const newerRefresh = this.userRefreshPromise;
+    if (newerRefresh && newerRefresh !== existing) {
+      const result = await this.awaitTickScoped(newerRefresh, budget);
+      if (result.accessToken !== rejectedAccessToken) return result;
+    }
+    if (this.userRefreshPromise && this.userRefreshPromise !== existing) {
+      return this.awaitTickScoped(this.userRefreshPromise, budget);
+    }
+    return startForcedRefresh();
+  }
+
+  async refreshUserAccessTokenForTest(force = false): Promise<UserToken> {
+    this.requireTestMode();
+    return this.refreshUserAccessToken(force);
+  }
+
+  async refreshUserAccessTokenAfterRejectionForTest(accessToken: string): Promise<UserToken> {
+    this.requireTestMode();
+    return this.refreshUserAccessTokenForRejection(accessToken);
   }
 
   private async readAppToken(storedValue = this.readKv("app_token")): Promise<StoredAppToken | null> {
@@ -3494,20 +4221,77 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv("last_greet", JSON.stringify({ at: Date.now(), kind: result.kind, reason: result.reason }));
   }
 
-  private async fetchActionNetwork(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  private async fetchActionNetwork(input: RequestInfo | URL, init?: RequestInit,
+    budget?: TickFetchBudget): Promise<Response> {
+    let release: (() => void) | null = null;
+    if (budget) {
+      if (budget.requestCount >= 40) throw new Error("tick_subrequest_budget_exceeded");
+      budget.requestCount += 1;
+      release = await this.acquireTickConnection(budget);
+      const remaining = budget.deadlineAt - Date.now();
+      if (remaining <= 0) {
+        release();
+        throw new Error("tick_deadline_exceeded");
+      }
+      const sourceSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const deadlineSignal = AbortSignal.timeout(Math.max(1, remaining));
+      init = { ...init, signal: sourceSignal ? AbortSignal.any([sourceSignal, deadlineSignal]) : deadlineSignal };
+    }
+    try { return await this.performActionNetwork(input, init); }
+    finally { release?.(); }
+  }
+
+  private async acquireTickConnection(budget: TickFetchBudget): Promise<() => void> {
+    if (budget.activeConnections < REMOTE_FETCH_CONCURRENCY) budget.activeConnections += 1;
+    else await new Promise<void>((resolve) => budget.connectionWaiters.push(resolve));
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = budget.connectionWaiters.shift();
+      if (next) next();
+      else budget.activeConnections = Math.max(0, budget.activeConnections - 1);
+    };
+  }
+
+  private async performActionNetwork(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     if ((this.actionEnvOverrides.TEST_MODE ?? this.env.TEST_MODE) !== "1") return fetch(input, init);
     const request = input instanceof Request ? input : null;
     const headers = new Headers(request?.headers);
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
     const body = typeof init?.body === "string" ? init.body : request?.body ? "[request-body]" : "";
-    this.fetchCalls.push({
-      url: input instanceof Request ? input.url : String(input),
-      method: (init?.method ?? request?.method ?? "GET").toUpperCase(),
-      headers: Object.fromEntries(headers.entries()), body
-    });
-    const fixture = this.fetchFixtures.shift();
+    const requestUrl = input instanceof Request ? input.url : String(input);
+    const requestPath = new URL(requestUrl).pathname;
+    const isTokenRequest = requestPath === "/oauth2/token";
+    if (isTokenRequest) this.testTokenRequestCount += 1;
+    if (!isTokenRequest && requestPath !== "/helix/streams") {
+      this.fetchCalls.push({
+        url: requestUrl,
+        method: (init?.method ?? request?.method ?? "GET").toUpperCase(),
+        headers: Object.fromEntries(headers.entries()), body
+      });
+    }
+    if (requestPath === "/helix/streams") return fetch(input, init);
+    const fixtureIndex = this.fetchFixtures.findIndex((item) => item.path === requestPath);
+    const fixture = fixtureIndex >= 0
+      ? this.fetchFixtures.splice(fixtureIndex, 1)[0]
+      : isTokenRequest
+        ? undefined
+        : this.fetchFixtures.findIndex((item) => item.path === undefined) >= 0
+          ? this.fetchFixtures.splice(this.fetchFixtures.findIndex((item) => item.path === undefined), 1)[0]
+          : undefined;
+    if (isTokenRequest && !fixture) {
+      const bodyValue = init?.body ?? (request ? request.body : null);
+      const form = bodyValue instanceof URLSearchParams ? bodyValue :
+        typeof bodyValue === "string" ? new URLSearchParams(bodyValue) : new URLSearchParams();
+      const grantType = form.get("grant_type");
+      return grantType === "refresh_token"
+        ? Response.json({ access_token: "fixture-user-access-token", refresh_token: "fixture-user-refresh-token",
+          expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] })
+        : Response.json({ access_token: "fixture-app-access-token", expires_in: 3600 });
+    }
     if (!fixture) return fetch(input, init);
-    if (fixture.delayMs) await new Promise((resolve) => setTimeout(resolve, fixture.delayMs));
+    if (fixture.delayMs) await waitWithSignal(fixture.delayMs, init?.signal);
     if (fixture.error) throw new Error(fixture.error);
     return Response.json(fixture.body ?? {}, { status: fixture.status ?? 200 });
   }
@@ -3619,8 +4403,9 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
-  private async processFx(now: number, deadlineAt: number): Promise<void> {
-    let budget = 5;
+  private async processFx(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<void> {
+    let actionBudget = 5;
     const rows = this.ctx.storage.sql.exec<EventSqlRow>(
       `SELECT * FROM event WHERE fx_pending = 1 AND (fx_due_at IS NULL OR fx_due_at <= ?)
        ORDER BY received_at, seq LIMIT 20`, now
@@ -3634,16 +4419,16 @@ export class ChannelObject extends DurableObject<Env> {
       let actions = plan.actions.filter(isRecord);
       const runningIndex = actions.findIndex((action) => requiresFx(action) && action.state === "running");
       if (runningIndex >= 0) {
-        if (budget <= 0) return;
-        budget -= 1;
+        if (actionBudget <= 0) return;
+        actionBudget -= 1;
         this.saveFxAction(row.seq, runningIndex, { state: "unknown", error: "outcome_unknown" });
         actions = this.readPlanActions(row.seq);
       }
       for (let index = 0; index < actions.length; index += 1) {
         const action = actions[index]!;
             if (!requiresFx(action) || action.state !== "pending") continue;
-        if (budget <= 0 || Date.now() >= deadlineAt) return;
-        budget -= 1;
+        if (actionBudget <= 0 || Date.now() >= deadlineAt) return;
+        actionBudget -= 1;
         try {
           if (this.throwNextFxActionForTest) {
             this.throwNextFxActionForTest = false;
@@ -3666,10 +4451,10 @@ export class ChannelObject extends DurableObject<Env> {
             break;
           }
           if (action.type === "chat_reply") {
-            await this.executeChatReply(row, index, action, deadlineAt);
+            await this.executeChatReply(row, index, action, deadlineAt, fetcher, budget);
             continue;
           }
-          if (action.type === "webhook") await this.executeWebhook(row, index, action, deadlineAt);
+          if (action.type === "webhook") await this.executeWebhook(row, index, action, deadlineAt, fetcher);
         } catch {
           this.saveFxAction(row.seq, index, { state: "failed", error: "fx_exception" });
         }
@@ -3678,7 +4463,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async executeChatReply(row: EventSqlRow, index: number, action: Record<string, unknown>,
-    deadlineAt: number): Promise<void> {
+    deadlineAt: number, fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<void> {
     const channelId = this.readKv("channel_id");
     const actionEnv = this.actionEnvironment();
     if (!channelId || !actionEnv.TWITCH_CLIENT_ID) {
@@ -3713,7 +4498,7 @@ export class ChannelObject extends DurableObject<Env> {
           blockTerms: terms,
           blocked,
           timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
-        }, actionEnv, this.fetcher);
+        }, actionEnv, fetcher);
         this.recordGreetResult(result);
         if (result.kind === "claude") replyText = renderSafeChatReply(result.text, {}, blocked, terms, maxChars);
         else if (typeof action.fallback_text === "string") {
@@ -3740,7 +4525,7 @@ export class ChannelObject extends DurableObject<Env> {
       return;
     }
     let token: string;
-    try { token = await this.getUserAccessToken(); } catch {
+    try { token = await this.getUserAccessToken(fetcher, budget); } catch {
       this.saveFxAction(row.seq, index, { state: "failed", error: "chat_auth_unavailable" });
       return;
     }
@@ -3755,7 +4540,7 @@ export class ChannelObject extends DurableObject<Env> {
       isRecord(event) && typeof event.message_id === "string" ? event.message_id : undefined;
     this.lastChatReplyAt = Date.now();
     const result = await sendChatMessage({ broadcasterId: channelId, senderId: channelId, token,
-      clientId: actionEnv.TWITCH_CLIENT_ID!, message: replyText, fetcher: this.fetcher,
+      clientId: actionEnv.TWITCH_CLIENT_ID!, message: replyText, fetcher,
       ...(replyParentMessageId ? { replyParentMessageId } : {}), timeoutMs: Math.min(2_000,
         Math.max(1, deadlineAt - Date.now())) });
     if (result.sent) {
@@ -3767,7 +4552,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async executeWebhook(row: EventSqlRow, index: number, action: Record<string, unknown>,
-    deadlineAt: number): Promise<void> {
+    deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     if (typeof action.target_id !== "string" || typeof action.template !== "string") {
       this.saveFxAction(row.seq, index, { state: "failed", error: "invalid_action" });
       return;
@@ -3793,7 +4578,7 @@ export class ChannelObject extends DurableObject<Env> {
       return;
     }
     this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
-    const result = await sendDiscordWebhook(target.url, content, this.fetcher,
+    const result = await sendDiscordWebhook(target.url, content, fetcher,
       Math.min(3_000, Math.max(1, deadlineAt - Date.now())));
     this.saveFxAction(row.seq, index, { state: result.state, host: target.host });
   }
@@ -3901,7 +4686,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (counter) send(socket, { t: "counter", ...counter });
   }
 
-  private async processQueuedAlert(now: number, deadlineAt: number): Promise<void> {
+  private async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     if (this.readStageHolder()) return;
     const owner = this.getOwner("overlay");
     if (!owner) return;
@@ -3927,7 +4712,7 @@ export class ChannelObject extends DurableObject<Env> {
     });
     if (!reserved) return;
     let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null };
-    try { built = await this.buildAlertScene(row, deadlineAt); } catch {
+    try { built = await this.buildAlertScene(row, deadlineAt, fetcher); } catch {
       this.ctx.storage.sql.exec(
         "UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL WHERE seq = ? AND phase = 'prep'",
         row.seq
@@ -3967,7 +4752,7 @@ export class ChannelObject extends DurableObject<Env> {
     await this.sendNextAlertPrefetch(owner);
   }
 
-  private async buildAlertScene(row: EventSqlRow, deadlineAt: number): Promise<{
+  private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
     scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null
   }> {
     const planValue = parseJson(row.plan);
@@ -4012,8 +4797,8 @@ export class ChannelObject extends DurableObject<Env> {
     const actor = getEventActor(event, row.event_type);
     const raiderId = typeof event.from_broadcaster_user_id === "string" ? event.from_broadcaster_user_id : null;
     const [avatarUrl, raidCategory] = await Promise.all([
-      neutral ? Promise.resolve(null) : this.resolveAvatar(actor.id),
-      row.event_type === "channel.raid" && !neutral ? this.resolveRaidCategory(raiderId, deadlineAt) : Promise.resolve("")
+      neutral ? Promise.resolve(null) : this.resolveAvatar(actor.id, fetcher),
+      row.event_type === "channel.raid" && !neutral ? this.resolveRaidCategory(raiderId, deadlineAt, fetcher) : Promise.resolve("")
     ]);
     const config = parseJson(this.readKv("config"));
     const alertBox = isRecord(config) && isRecord(config.alert_box) ? config.alert_box : {};
@@ -4041,7 +4826,7 @@ export class ChannelObject extends DurableObject<Env> {
         prompt: doc.ai.prompt, fallbackText, data: { event: parsedEvent.event.phrase, ...aiPlaceholders },
         blockTerms: this.blockTerms(), blocked: false,
         timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
-      }, actionEnv, this.fetcher);
+      }, actionEnv, fetcher);
       this.recordGreetResult(greeting);
       if (greeting.kind === "claude") aiText = greeting.text;
     }
@@ -4062,7 +4847,7 @@ export class ChannelObject extends DurableObject<Env> {
       else if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
         const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
           voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
-          timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher: this.fetcher });
+          timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher });
         if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; }
         else ttsIssue = "unavailable";
       } else ttsIssue = "unconfigured";
@@ -4090,14 +4875,15 @@ export class ChannelObject extends DurableObject<Env> {
     return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue };
   }
 
-  private async resolveAvatar(userId: string | null): Promise<string | null> {
+  private async resolveAvatar(userId: string | null, fetcher: typeof fetch = this.fetcher): Promise<string | null> {
     if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return null;
     const cached = this.ctx.storage.sql.exec<{ profile_image_url: string | null; fetched_at: number }>(
       "SELECT profile_image_url, fetched_at FROM user_cache WHERE user_id = ?", userId
     ).toArray()[0];
     if (cached && cached.fetched_at > Date.now() - USER_CACHE_TTL_MS) return safeAvatarUrl(cached.profile_image_url);
     try {
-      const users = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, [userId]));
+      const users = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, [userId],
+        fetcher), fetcher);
       const user = users[0];
       if (!isRecord(user)) return null;
       const image = safeAvatarUrl(typeof user.profile_image_url === "string" ? user.profile_image_url : null);
@@ -4117,14 +4903,15 @@ export class ChannelObject extends DurableObject<Env> {
     } catch { return null; }
   }
 
-  private async resolveRaidCategory(userId: string | null, deadlineAt: number): Promise<string> {
+  private async resolveRaidCategory(userId: string | null, deadlineAt: number,
+    fetcher: typeof fetch = this.fetcher): Promise<string> {
     if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return "";
     const timeoutMs = Math.min(2_000, deadlineAt - Date.now());
     if (timeoutMs <= 0) return "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const channel = await Promise.race([
-        this.withAppAccessToken((token) => getChannelInfo(token, this.env.TWITCH_CLIENT_ID!, userId, this.fetcher)),
+        this.withAppAccessToken((token) => getChannelInfo(token, this.env.TWITCH_CLIENT_ID!, userId, fetcher), fetcher),
         new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })
       ]);
       return isRecord(channel) && typeof channel.game_name === "string" ? channel.game_name.slice(0, 100) : "";
@@ -4256,6 +5043,18 @@ export class ChannelObject extends DurableObject<Env> {
     return true;
   }
 
+  private consumePendingChatWorkCapacity(now: number): boolean {
+    const stored = parseJson(this.readKv("pending_chat_work_budget"));
+    const timestamps = Array.isArray(stored)
+      ? stored.filter((at): at is number => Number.isSafeInteger(at) && (at as number) > now - PENDING_CHAT_WORK_WINDOW_MS &&
+        (at as number) <= now)
+      : [];
+    if (timestamps.length >= PENDING_CHAT_EVAL_LIMIT) return false;
+    timestamps.push(now);
+    this.writeKv("pending_chat_work_budget", JSON.stringify(timestamps));
+    return true;
+  }
+
   private isBlockedActor(actor: EventActor): boolean {
     if (actor.id && this.ctx.storage.sql.exec<{ user_id: string }>(
       `SELECT lm.user_id FROM list_member lm JOIN user_list ul ON ul.id = lm.list_id
@@ -4284,6 +5083,11 @@ export class ChannelObject extends DurableObject<Env> {
     return null;
   }
 
+  private writeChannelLiveState(value: { live: boolean; session_id: number | null; fetched_at: number }): void {
+    const current = parseJson(this.readKv("channel_state"));
+    this.writeKv("channel_state", JSON.stringify({ ...(isRecord(current) ? current : {}), ...value }));
+  }
+
   private recordStreamStatus(type: EventType, event: Record<string, unknown>, now: number,
     notificationAt: number): void {
     const latestTransitionAt = Number(this.readKv("stream_transition_at")) || 0;
@@ -4309,15 +5113,15 @@ export class ChannelObject extends DurableObject<Env> {
         "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
       ).toArray()[0]?.id ?? null;
       this.writeKv("stream_transition_at", String(notificationAt));
-      this.writeKv("channel_state", JSON.stringify({ live: true, session_id: sessionId, fetched_at: now }));
+      this.writeChannelLiveState({ live: true, session_id: sessionId, fetched_at: now });
       return;
     }
     if (current) this.ctx.storage.sql.exec("UPDATE session SET ended_at = ? WHERE id = ?", now, current.id);
     this.writeKv("stream_transition_at", String(notificationAt));
-    this.writeKv("channel_state", JSON.stringify({ live: false, session_id: null, fetched_at: now }));
+    this.writeChannelLiveState({ live: false, session_id: null, fetched_at: now });
   }
 
-  private async refreshLiveState(now: number): Promise<void> {
+  private async refreshLiveState(now: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
     const channelId = this.readKv("channel_id");
     if (!channelId) return;
     if (!this.env.TWITCH_CLIENT_ID) {
@@ -4331,7 +5135,8 @@ export class ChannelObject extends DurableObject<Env> {
     if (retryAt > now || (fetchedAt !== null && fetchedAt + LIVE_STATE_REFRESH_MS > now)) return;
     const transitionAt = this.readKv("stream_transition_at");
     try {
-      const streams = await this.withAppAccessToken((token) => getStreams(token, this.env.TWITCH_CLIENT_ID!, [channelId]));
+      const streams = await this.withAppAccessToken((token) => getStreams(token, this.env.TWITCH_CLIENT_ID!, [channelId],
+        fetcher), fetcher);
       if (this.readKv("channel_state") !== stateValue || this.readKv("stream_transition_at") !== transitionAt) return;
       const liveStream = streams.find((value) => isRecord(value) && value.user_id === channelId && value.type === "live");
       const fetchedNow = Date.now();
@@ -4352,11 +5157,11 @@ export class ChannelObject extends DurableObject<Env> {
           const sessionId = this.ctx.storage.sql.exec<{ id: number }>(
             "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
           ).toArray()[0]?.id ?? null;
-          this.writeKv("channel_state", JSON.stringify({ live: true, session_id: sessionId, fetched_at: fetchedNow }));
+          this.writeChannelLiveState({ live: true, session_id: sessionId, fetched_at: fetchedNow });
         } else {
           if (current) this.ctx.storage.sql.exec("UPDATE session SET ended_at = ? WHERE id = ?",
             Math.max(fetchedNow, current.started_at), current.id);
-          this.writeKv("channel_state", JSON.stringify({ live: false, session_id: null, fetched_at: fetchedNow }));
+          this.writeChannelLiveState({ live: false, session_id: null, fetched_at: fetchedNow });
         }
         this.writeKv("channel_state_refresh_retry_at", "0");
       });
@@ -4468,10 +5273,47 @@ export class ChannelObject extends DurableObject<Env> {
     );
   }
 
+  private hasEarlierPendingCooldownEvent(eventType: EventType, scopeKey: string): boolean {
+    const row = scopeKey === "rule"
+      ? this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? ORDER BY seq LIMIT 1", eventType
+      ).toArray()[0]
+      : scopeKey === "anon"
+        ? this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL ORDER BY seq LIMIT 1",
+          eventType
+        ).toArray()[0]
+        : this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? ORDER BY seq LIMIT 1",
+          eventType, scopeKey
+        ).toArray()[0];
+    return row !== undefined;
+  }
+
+  private hasEarlierPendingCooldownEventBefore(eventType: EventType, scopeKey: string, seq: number): boolean {
+    const row = scopeKey === "rule"
+      ? this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND seq < ? ORDER BY seq LIMIT 1",
+        eventType, seq
+      ).toArray()[0]
+      : scopeKey === "anon"
+        ? this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL AND seq < ? ORDER BY seq LIMIT 1",
+          eventType, seq
+        ).toArray()[0]
+        : this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? AND seq < ? ORDER BY seq LIMIT 1",
+          eventType, scopeKey, seq
+        ).toArray()[0];
+    return row !== undefined;
+  }
+
   private evaluateEvent(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number,
-    options: Record<string, unknown>): Decision {
-    const rules = this.readRules(event.type);
-    const snapshot = this.captureContext(event, actor, blocked, now, options.isTest === true, rules);
+    options: Record<string, unknown>, snapshotOverride?: CtxSnapshot, allowRemote = false,
+    remoteFailures: Set<string> = new Set(), remoteOverrides: Record<string, unknown> = {},
+    encounteredRemoteFailures: Set<string> = new Set(), rulesOverride?: Rule[]): Decision {
+    const rules = rulesOverride ?? this.readRules(event.type);
+    const snapshot = snapshotOverride ?? this.captureContext(event, actor, blocked, now, options.isTest === true, rules);
     const env: EvalEnv = {
       now,
       rulesFor: (type) => type === event.type ? rules : [],
@@ -4482,7 +5324,7 @@ export class ChannelObject extends DurableObject<Env> {
       listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
         "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
       ).toArray().length > 0,
-      comboWindow: (minutes) => {
+      comboWindow: snapshotOverride ? undefined : (minutes) => {
         if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1_440) return undefined;
         const key = String(minutes);
         const existing = snapshot.combo?.by_minutes?.[key];
@@ -4509,22 +5351,146 @@ export class ChannelObject extends DurableObject<Env> {
       cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
         "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
       ).toArray()[0]?.until_ms ?? 0,
-      remote: (rule) => ({ state: "failed", fields: rule.conditions.all.filter((condition) =>
-        fieldsForEvent(event.type).find((field) => field.field === condition.field)?.source === "remote"
-      ).map((condition) => condition.field) })
+      remote: (rule) => this.remoteConditionValues(rule, event, now, options.isTest === true,
+        remoteFailures, remoteOverrides, encounteredRemoteFailures, isRecord(options.fields) ? options.fields : {}),
+      onRemoteFailure: (fields) => fields.forEach((field) => encounteredRemoteFailures.add(field))
     };
     const decision = evaluate(event, env, {
-      allowRemote: false,
+      allowRemote,
       snapshot,
       ...(typeof options.forceChoice === "number" ? { forceChoice: options.forceChoice } : {}),
       ...(typeof options.forceRuleId === "number" ? { forceRuleId: options.forceRuleId } : {}),
       isTest: options.isTest === true
     });
-    if (event.type === "channel.chat.message" && this.lastChatReplyAt > 0 &&
-        actor.id === this.readKv("channel_id") &&
-        now - this.lastChatReplyAt < 3_000 && decision.kind === "match" &&
+    if (event.type === "channel.chat.message" && snapshot.chat_echo_guarded === true &&
+        decision.kind === "match" &&
         decision.plan.actions.some((action) => action.type === "chat_reply")) return { kind: "silent" };
     return decision;
+  }
+
+  private remoteConditionValues(rule: Rule, event: ParsedEvent, now: number, isTest: boolean,
+    failedFields: Set<string>, overrides: Record<string, unknown>, encounteredFailures: Set<string> = new Set(),
+    fixtureValues: Record<string, unknown> = {}):
+    ReturnType<EvalEnv["remote"]> {
+    const remoteConditions = rule.conditions.all.filter((condition) =>
+      fieldsForEvent(event.type).find((field) => field.field === condition.field)?.source === "remote");
+    const values: Record<string, unknown> = {};
+    const missing: string[] = [];
+    for (const condition of remoteConditions) {
+      const field = condition.field;
+      if (field !== "ctx.role" && failedFields.has(field)) {
+        encounteredFailures.add(field);
+        return { state: "failed", fields: [field] };
+      }
+      if (Object.hasOwn(overrides, field)) {
+        values[field] = overrides[field];
+        continue;
+      }
+      if (isTest) {
+        values[field] = Object.hasOwn(fixtureValues, field) ? fixtureValues[field]
+          : field === "ctx.role" && event.type === "channel.chat.message"
+            ? getChatBadgeRoles(event.raw) : remoteFixtureValue(field);
+        continue;
+      }
+      if (field === "ctx.account_age_days") {
+        if (!event.actor?.id) { values[field] = null; continue; }
+        const cached = this.readRemoteUserCache(event.actor.id);
+        if (!cached || cached.account_age_fetched_at === null || cached.account_age_fetched_at <= now - ACCOUNT_AGE_CACHE_TTL_MS) {
+          missing.push(field);
+          continue;
+        }
+        const createdAt = cached.created_at_twitch === null ? Number.NaN : Date.parse(cached.created_at_twitch);
+        values[field] = Number.isFinite(createdAt) ? Math.max(0, Math.floor((now - createdAt) / 86_400_000)) : null;
+        continue;
+      }
+      if (field === "ctx.role") {
+        const roles = this.cachedRolesForRule(rule, event, now);
+        const unavailableRoles = rule.conditions.all.filter((item) => item.field === "ctx.role" &&
+          Array.isArray(item.value)).flatMap((item) => item.value as unknown[])
+          .filter((role): role is RoleSource => (role === "follower" || role === "sub" || role === "mod" || role === "vip") &&
+            failedFields.has(`ctx.role:${role}`));
+        if (roles === null && unavailableRoles.length > 0) {
+          encounteredFailures.add(field);
+          return { state: "failed", fields: [field] };
+        }
+        if (roles === null) missing.push(field);
+        else values[field] = roles;
+        continue;
+      }
+      if (field === "ctx.category_id" || field === "ctx.category_name") {
+        const category = this.readCachedCategory(now);
+        if (!category.fresh) missing.push(field);
+        else values[field] = field === "ctx.category_id" ? category.value?.id ?? null : category.value?.name ?? null;
+        continue;
+      }
+      if (field === "ctx.same_game") {
+        missing.push(field);
+        continue;
+      }
+      missing.push(field);
+    }
+    return missing.length > 0
+      ? { state: "missing", fields: [...new Set(missing)], values }
+      : { state: "ok", values };
+  }
+
+  private readRemoteUserCache(userId: string): {
+    created_at_twitch: string | null; account_age_fetched_at: number | null; roles: string | null; fetched_at: number
+  } | null {
+    return this.ctx.storage.sql.exec<{
+      created_at_twitch: string | null; account_age_fetched_at: number | null; roles: string | null; fetched_at: number
+    }>("SELECT created_at_twitch, account_age_fetched_at, roles, fetched_at FROM user_cache WHERE user_id = ?", userId)
+      .toArray()[0] ?? null;
+  }
+
+  private readCachedCategory(now: number): {
+    fresh: boolean; value: { id: string | null; name: string | null } | null
+  } {
+    const state = parseJson(this.readKv("channel_state"));
+    if (!isRecord(state) || !Number.isSafeInteger(state.category_fetched_at) ||
+        (state.category_fetched_at as number) <= now - CATEGORY_CACHE_TTL_MS) return { fresh: false, value: null };
+    const category = isRecord(state.category) ? state.category : null;
+    return { fresh: true, value: category ? {
+      id: typeof category.id === "string" ? category.id : null,
+      name: typeof category.name === "string" ? category.name : null
+    } : null };
+  }
+
+  private cachedRolesForRule(rule: Rule, event: ParsedEvent, now: number): string[] | null {
+    const userId = event.actor?.id;
+    const cached = userId ? this.readRemoteUserCache(userId) : null;
+    const stored = parseJson(cached?.roles ?? null);
+    const rolesRecord = isRecord(stored) ? stored : {};
+    const known = new Set<string>();
+    const covered = new Set<string>();
+    if (event.type === "channel.chat.message") {
+      for (const role of getChatBadgeRoles(event.raw)) { known.add(role); covered.add(role); }
+      for (const role of ["vip", "mod", "sub"]) covered.add(role);
+    }
+    if (event.type === "channel.subscribe" || event.type === "channel.subscription.message") {
+      known.add("sub");
+      covered.add("sub");
+    }
+    if (!userId && event.type !== "channel.chat.message") return [...known];
+    for (const role of ["vip", "mod", "sub", "follower"] as const) {
+      if (event.type === "channel.chat.message" && role !== "follower") continue;
+      const fetchedAt = Number.isSafeInteger(rolesRecord[`${role}_at`])
+        ? rolesRecord[`${role}_at`] as number
+        : rolesRecord.at;
+      if (Number.isSafeInteger(fetchedAt) && (fetchedAt as number) > now - ROLE_CACHE_TTL_MS) {
+        covered.add(role);
+        if (rolesRecord[role] === true) known.add(role);
+      }
+    }
+    for (const condition of rule.conditions.all.filter((item) => item.field === "ctx.role")) {
+      if (!Array.isArray(condition.value)) return null;
+      const expected = condition.value.filter((role): role is string => typeof role === "string");
+      const overlap = expected.some((role) => known.has(role));
+      const decisive = condition.op === "in" && overlap || condition.op === "nin" && overlap ||
+        expected.every((role) => covered.has(role));
+      if (!decisive) return null;
+    }
+    return [...known];
   }
 
   private captureContext(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number, isTest: boolean,
@@ -4532,7 +5498,9 @@ export class ChannelObject extends DurableObject<Env> {
     const conditionFields = new Set(rules.filter((rule) => includeDisabled || rule.enabled)
       .flatMap((rule) => rule.conditions.all.map((condition) => condition.field)));
     const needs = (field: string): boolean => conditionFields.has(field);
-    const snapshot: CtxSnapshot = { blocked };
+    const snapshot: CtxSnapshot = { blocked,
+      ...(event.type === "channel.chat.message" && actor.id === this.readKv("channel_id") && this.lastChatReplyAt > 0 &&
+        now - this.lastChatReplyAt < 3_000 ? { chat_echo_guarded: true } : {}) };
 
     if (needs("ctx.local_time")) {
       const config = parseJson(this.readKv("config"));
@@ -4602,6 +5570,27 @@ export class ChannelObject extends DurableObject<Env> {
         same_user: recent.same_user + (actor.id ? 1 : 0),
         by_minutes: {}
       };
+      const comboWindows = [...new Set(rules.flatMap((rule) => rule.enabled || includeDisabled ? rule.conditions.all : [])
+        .flatMap((item) => item.field === "ctx.combo" && item.op === "gte" && isRecord(item.value) &&
+          Number.isSafeInteger(item.value.minutes) && (item.value.minutes as number) >= 1 &&
+          (item.value.minutes as number) <= 1_440 ? [item.value.minutes as number] : []))];
+      for (const minutes of comboWindows) {
+        this.comboWindowReadCount += 1;
+        const cutoff = now - minutes * 60_000;
+        if (event.type === "channel.chat.message") {
+          const active = this.chatRecent.filter((entry) => entry.at >= cutoff);
+          snapshot.combo.by_minutes![String(minutes)] = { any: active.length + 1,
+            same_user: (actor.id ? active.filter((entry) => entry.userId === actor.id).length : 0) +
+              (actor.id ? 1 : 0) };
+        } else {
+          const counts = this.ctx.storage.sql.exec<{ n: number; same_user: number }>(
+            `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN user_id = ? THEN 1 ELSE 0 END), 0) AS same_user
+             FROM recent WHERE event_type = ? AND at_ms >= ?`, actor.id, event.type, cutoff
+          ).toArray()[0] ?? { n: 0, same_user: 0 };
+          snapshot.combo.by_minutes![String(minutes)] = { any: counts.n + (isTest ? 1 : 0),
+            same_user: counts.same_user + (isTest && actor.id ? 1 : 0) };
+        }
+      }
     }
     return snapshot;
   }
@@ -4809,6 +5798,44 @@ function safeAvatarUrl(value: string | null): string | null {
     const url = new URL(value);
     return url.protocol === "https:" && url.hostname === "static-cdn.jtvnw.net" ? url.toString() : null;
   } catch { return null; }
+}
+
+function categoryFromHelix(value: unknown): { id: string | null; name: string | null } | null {
+  if (!isRecord(value)) return null;
+  return {
+    id: typeof value.game_id === "string" && value.game_id ? value.game_id : null,
+    name: typeof value.game_name === "string" && value.game_name ? value.game_name.slice(0, 100) : null
+  };
+}
+
+function asRecords(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = (): void => {
+      if (timer !== null) clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = (): void => {
+      cleanup();
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("request_aborted"));
+    };
+    if (signal?.aborted) { abort(); return; }
+    timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function remoteFixtureValue(field: string): unknown {
+  if (field === "ctx.account_age_days") return 30;
+  if (field === "ctx.role") return ["vip", "mod", "sub", "follower"];
+  if (field === "ctx.category_id") return "fixture-category";
+  if (field === "ctx.category_name") return "Fixture category";
+  if (field === "ctx.same_game") return true;
+  return null;
 }
 
 function isValidTopfiRelay(value: unknown): boolean {

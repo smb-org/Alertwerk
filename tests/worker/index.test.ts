@@ -1751,6 +1751,31 @@ describe("multichannel Worker routes", () => {
     expect(await channelObject.eventByMessageIdForTest(specShapeBody.message_id)).toMatchObject({
       rule_id: forcedRule.id, choice_index: 0, payload: expect.stringContaining("2025-01-02T03:04:05Z")
     });
+    const remoteFixtureRuleResponse = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
+      event_type: "channel.follow", name: "Remote fixture override", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "lte", value: 5 }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
+    }), env);
+    expect(remoteFixtureRuleResponse.status).toBe(201);
+    const remoteFixtureRule = await remoteFixtureRuleResponse.json() as { id: number };
+    const remoteFixtureTest = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", fields: { "ctx.account_age_days": 1 },
+      run_fx: false
+    }), env);
+    expect(remoteFixtureTest.status).toBe(202);
+    const remoteFixtureBody = await remoteFixtureTest.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(remoteFixtureBody.message_id)).toMatchObject({
+      status: "ignored", rule_id: remoteFixtureRule.id
+    });
+    const remoteFixtureDefaultTest = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", run_fx: false
+    }), env);
+    expect(remoteFixtureDefaultTest.status).toBe(202);
+    const remoteFixtureDefaultBody = await remoteFixtureDefaultTest.json() as { message_id: string };
+    const remoteFixtureDefaultRow = await channelObject.eventByMessageIdForTest(remoteFixtureDefaultBody.message_id);
+    expect(remoteFixtureDefaultRow).not.toBeNull();
+    expect(remoteFixtureDefaultRow?.rule_id).not.toBe(remoteFixtureRule.id);
     const runFx = await handleRequest(json(`${firstPath}/test`, managerCookie, {
       type: "channel.follow", force_rule_id: forcedRule.id, run_fx: true
     }), env);
