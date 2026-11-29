@@ -991,7 +991,13 @@ Ein Alert ist die **Komposition des gesamten Inhalts der Alert-Box**: eine Liste
       "x": 3, "y": 8, "w": 94, "h": 84, "z": 1, "fit": "contain", "opacity": 1,
       "enter": { "type": "none", "delay_ms": 0, "duration_ms": 0 }, "exit": { "type": "none", "delay_ms": 0, "duration_ms": 0 },
       "states": ["normal", "neutral"] },
-    { "id": "ava", "type": "avatar", "name": "Profilbild", "shape": "circle",
+    { "id": "surface", "type": "shape", "name": "Fläche", "shape": "rounded", "radius_pct": 8,
+      "fill": { "gradient": { "from": "#17181bcc", "to": "#292c31cc", "angle": 150 } },
+      "border": { "color": "#e9a23b", "width_pct": 0.4 }, "glow": { "color": "#e9a23b66", "blur_pct": 2, "spread_pct": 0.5 },
+      "x": 20, "y": 20, "w": 60, "h": 60, "z": 2, "opacity": 1,
+      "enter": { "type": "fade", "delay_ms": 0, "duration_ms": 300 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 250 },
+      "states": ["normal", "neutral"] },
+    { "id": "ava", "type": "avatar", "name": "Profilbild", "shape": "circle", "ring": { "color": "#e9a23b", "width_pct": 0.4 },
       "x": 6, "y": 30, "w": 14, "h": 25, "z": 2, "fit": "cover", "opacity": 1,
       "enter": { "type": "slide", "from": "left", "delay_ms": 200, "duration_ms": 400 }, "exit": { "type": "fade", "delay_ms": 0, "duration_ms": 250 },
       "states": ["normal"] },
@@ -1019,15 +1025,16 @@ Ein Alert ist die **Komposition des gesamten Inhalts der Alert-Box**: eine Liste
 
 **Leinwand**: die Gesamtbox hat **ein** festes Seitenverhältnis aus `config.alert_box` (7.5), nicht je Alert. Alle Geometrie ist in **Prozent der Leinwand** (`x`, `y`, `w`, `h`; erlaubt -50..150, damit Ebenen überstehen und von außen hereingleiten können; Leinwand schneidet ab).
 
-**Gemeinsame Felder je Ebene**: `id` (1–12 Zeichen `[a-z0-9_]`, je Alert eindeutig), `type`, `name` (Editor), `x y w h` (%), `z` (Ganzzahl; Zeichenreihenfolge aufsteigend, Gleichstand nach Array-Position), `fit` (`cover|contain`, nur Video/Bild/Avatar), `opacity` (0..1), `enter`/`exit` (Animation), `states` (nichtleere Teilmenge von `["normal","neutral"]`: in welchem Zustand die Ebene erscheint; "hide when neutral" = `["normal"]`).
+**Gemeinsame Felder je Ebene**: `id` (1–12 Zeichen `[a-z0-9_]`, je Alert eindeutig), `type`, `name` (Editor), `x y w h` (%), `z` (Ganzzahl; Zeichenreihenfolge aufsteigend, Gleichstand nach Array-Position), `fit` (`cover|contain`, nur Video/Bild/Avatar), `opacity` (0..1), `enter`/`exit` (Animation), `states` (nichtleere Teilmenge von `["normal","neutral"]`: in welchem Zustand die Ebene erscheint; "hide when neutral" = `["normal"]`). `shape` hat kein `fit`-Feld.
 
 **Animation** `{"type":"none|fade|slide|scale","from":"left|right|top|bottom" (nur slide),"delay_ms":0,"duration_ms":400}`: `fade` blendet die Deckkraft, `slide` verschiebt von der gewählten Kante der Leinwand an die Zielposition (bzw. beim Ausgang dorthin), `scale` skaliert von 0,8 auf 1 (bzw. zurück) um die Ebenenmitte. `enter.delay_ms` zählt ab `started` (t = 0); der Ausgang beginnt für alle Ebenen im **Ausblendfenster**, das `exit_window = max(delay_ms + duration_ms)` über alle Ebenen vor dem Ende der sichtbaren Dauer beginnt (`t_exit = visible_ms - exit_window`); `exit.delay_ms` verschiebt die einzelne Ebene darin. `delay_ms + duration_ms <= 5000`.
 
 **Ebenentypen**:
 - `video`: `media_id` (kind `video`), `audio` (Video-Ton an/aus; höchstens eine Video-Ebene mit `audio:true`), `loop` (Wiederholung bis zum Ende der sichtbaren Dauer).
 - `image`: `media_id` (kind `image`). Beliebig viele Bild-Ebenen.
+- `shape`: CSS-Fläche ohne Medium; `shape` (`rect|rounded|pill|circle`), `radius_pct` (nur bei `rounded`, 0..50 % der kleineren Seitenlänge), `fill` (`null`, `{color}` oder `{gradient:{from,to,angle}}`; Farben `#rrggbb` oder `#rrggbbaa`, `angle` ganzzahlig 0..359), `border` (`null` oder `{color,width_pct}`; Breite 0.1..10 % der Leinwandhöhe), `glow` (`null` oder `{color,blur_pct,spread_pct}`; Unschärfe 0..10 % und Ausbreitung 0..5 % der Leinwandhöhe). `fill`/`border`/`glow` sind immer angegeben, aber dürfen `null` sein. Die Darstellung nutzt CSS-Fläche, Verlauf, Rand und äußeren Schatten; keine Bildressource.
 - `text`: `text` (Platzhalter, 7.2; höchstens 200 Zeichen), `role` (`"main"` oder `null`; höchstens eine `main`-Ebene, nur mit `states` ∋ `normal`; sie ist Träger von Text-Override, KI und Sprechvorlage, s. u.), `font` (feste Liste selbst gehosteter Schriften), `weight`, `size_pct` (Schriftgröße in % der **Leinwandhöhe**, 1..50), `color` (`#rrggbb` oder `#rrggbbaa`), `stroke` (`{color,width_pct}` oder `null`), `shadow` (`{color,blur_pct,dx_pct,dy_pct}` oder `null`), `align` (`left|center|right`), `valign` (`top|middle|bottom`), `max_lines` (1..6, Rest mit Auslassungszeichen), `bg` (optionale Hinterlegung `{color,radius_pct,pad_pct}` oder `null`).
-- `avatar`: Profilbild des Actors (`shape`: `square|circle|rounded`); fehlt es oder ist `blocked`/neutral, entfällt die Ebene.
+- `avatar`: Profilbild des Actors (`shape`: `square|circle|rounded`); optional `ring` (`null` oder `{color,width_pct}`, Breite 0.1..5 % der Leinwandhöhe; fehlendes Feld entspricht `null` für Kompatibilität). Fehlt das Profilbild oder ist `blocked`/neutral, entfällt die Ebene.
 - `speaking`: Sprechanzeige (`style`: `bars|pulse|ring`, `color`); sichtbar und animiert **nur** während der TTS-Wiedergabe (`t_tts .. t_tts + tts_ms`), sonst unsichtbar.
 
 **Alert-weite Felder**:
@@ -1037,7 +1044,7 @@ Ein Alert ist die **Komposition des gesamten Inhalts der Alert-Box**: eine Liste
 - `duration.mode="media"`: sichtbare Dauer = `clamp(längste Video-Ebene media.duration_ms ?? min_ms, min_ms, max_ms)`. `mode="fixed"`: exakt `min_ms` (`max_ms = min_ms`).
 - Text-Priorität im Tick: `rule.text_override` (falls gesetzt) ersetzt den Text der `main`-Ebene; danach KI (ersetzt ihn, wenn `ai.enabled` und nicht blockiert).
 
-**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 invalid_composition` mit Pfad): `v === 2`; höchstens 24 Ebenen, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt.
+**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 invalid_composition` mit Pfad): `v === 2`; höchstens 24 Ebenen einschließlich `shape`, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; `shape`-Eigenschaften samt Bedingungen für `radius_pct`, `fill`, `border` und `glow`; `avatar.ring`, wenn angegeben; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt.
 
 ### 7.2 Platzhalter
 
@@ -1184,7 +1191,7 @@ Ack-Regeln: `started`/`done` zählen nur, wenn **Besitzer-Generation und `delive
 
 **Listen**: Liste der Listen (System-Liste `blocklist` oben, markiert, nicht löschbar), Mitglieder rechts mit Suche und Seitennummer **über** der Tabelle. Hinzufügen per Login (mehrere, Komma/Zeilenumbruch): `POST /api/lists/:id/members {logins[]}` -> Get Users (je 100 pro Aufruf) -> IDs gespeichert; unbekannte Logins werden als Fehlerzeilen im Dialog gelistet. Aus dem Event-Log: Button "Zur Liste..." je Zeile (`POST /api/lists/:id/members {user_ids[]}`). Sperrbegriffe (`block_terms`) als Chip-Eingabe in "Listen > Sperrliste".
 
-**Medien**: Raster mit Upload-Zone (Drag&Drop + Dateiauswahl), Name editierbar, Art-Badge, Größe, Dauer, "Benutzt von". Upload: Fortschrittsbalken im Karten-Platzhalter; bei Videos zeigt die Karte "Kein Alpha" für MP4. Limits sichtbar (50 MB; erlaubte Typen).
+**Medien**: Raster mit Upload-Zone (Drag&Drop + Dateiauswahl), Name editierbar, Art-Badge, Größe, Dauer, "Benutzt von". Upload: Fortschrittsbalken im Karten-Platzhalter; bei Videos zeigt die Karte "Kein Alpha" für MP4. Limits sichtbar (50 MB je Datei; je Kanal höchstens 100 eigene Medien und insgesamt 500 MB; gemeinsame Standardmedien zählen nicht zum Kontingent; erlaubte Typen).
 
 **Stimme**: Standardstimme (feste Liste), Anbieter (nur Google), Test-Satz mit "Vorhören" (erzeugt einen TTS-Clip über `POST /api/voices/preview`), Hinweis zur Freimenge.
 
@@ -1350,7 +1357,7 @@ D15 begrenzt diesen Worker auf höchstens drei aktive Kanäle; höchstens zwei a
 | DO CPU | 30 s aktive CPU je Aufruf (Standard) | getrennt vom 10-ms-Worker-Limit und von der 8-s-Kettendeadline; Tick bleibt weit darunter |
 | Durable-Object-Requests | 100.000/Tag | je Webhook 1 + Tick + WS-Nachrichten (eingehende WS-Nachrichten 20:1 gewichtet) |
 | DO SQLite Schreibzeilen | 100.000/Tag; 5 Mio. Lesezeilen/Tag; 5 GB gesamt; 13.000 GB-s/Tag | **Schreibbudget**: je Nicht-Chat-Event ca. 20–40 geschriebene Zeilen inkl. Index-Updates und Statusübergänge (`seen_id`, `event`, Cooldown, `stat`, `recent`, `raider`/`sub_seen`, Übergänge queued/playing/done) und Aufräumlöschungen; das entspricht grob 2.500–5.000 Events/Tag. Chat ohne passende Regel: 0. Messung je Eventart ist Pflicht (Test `write-budget`, 12) |
-| R2 | 10 GB, 1 Mio. Klasse-A, 10 Mio. Klasse-B je Monat (Standard-Speicher) | Medien <= 50 MB je Datei, TTS-Clips (Lifecycle 7 Tage auf `tts/`). **R2 muss im Konto abonniert/eingerichtet sein; die Freimenge hat Überschreitungskosten** (Abschnitt 14) |
+| R2 | 10 GB, 1 Mio. Klasse-A, 10 Mio. Klasse-B je Monat (Standard-Speicher) | Medien <= 50 MB je Datei; je Kanal höchstens 100 eigene Medien und insgesamt 500 MB; TTS-Clips (Lifecycle 7 Tage auf `tts/`). **R2 muss im Konto abonniert/eingerichtet sein; die Freimenge hat Überschreitungskosten** (Abschnitt 14) |
 | Workers Assets | frei | Einstellungsseite, Overlay |
 
 Pro Raid ca. 2 Worker-Requests, ca. 5 DO-Requests, 6 von 50 Subrequests, <= 200 TTS-Zeichen, ca. $0,0001 Claude (Schätzwerte, vor dem Gate messen).

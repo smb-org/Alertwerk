@@ -975,6 +975,7 @@ describe("multichannel Worker routes", () => {
     }), env, managerResolver);
     await directory().touchUser(managerId, "helper");
     const managerCookie = await sessionCookie(managerId, "helper");
+    const managerList = await handleRequest(sessionRequest(`/api/c/${channelId}/members`, managerCookie), env);
     const managerAdd = await handleRequest(sessionRequest(`/api/c/${channelId}/members`, managerCookie, {
       method: "POST",
       headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
@@ -988,6 +989,7 @@ describe("multichannel Worker routes", () => {
     expect(managerResolver).toHaveBeenCalledTimes(1);
     expect(added.status, await added.clone().text()).toBe(201);
     expect(await added.json()).toMatchObject({ user_id: managerId, login: "helper", role: "manager" });
+    expect(managerList.status).toBe(403);
     expect(managerAdd.status).toBe(403);
     expect(removed.status).toBe(204);
     expect(await directory().authorize(managerId, 0, channelId)).toBeNull();
@@ -1197,8 +1199,15 @@ describe("multichannel Worker routes", () => {
     const page = await handleRequest(sessionRequest(`/settings/${channelId}`, cookie), env);
     expect(page.status).toBe(200);
     const markup = await page.text();
+    const csp = page.headers.get("content-security-policy") ?? "";
+    const nonce = /script-src 'self' 'nonce-([^']+)'/u.exec(csp)?.[1];
+    expect(csp).not.toContain("unsafe-inline");
+    expect(nonce).toBeTruthy();
+    expect([...markup.matchAll(/<(?:script|style)\b[^>]*>/gu)].every(([tag]) => tag.includes(`nonce="${nonce}"`))).toBe(true);
     expect(markup).toContain("Häufig");
     expect(markup).toContain("aria-live=\"polite\"");
+    expect(csp).toContain("media-src 'self' blob:");
+    expect(markup).toContain("Verfügbar, sobald Topfi verbunden ist");
 
     const initial = await handleRequest(sessionRequest(`/api/c/${channelId}/rules?event_type=channel.follow`, cookie), env);
     expect(initial.status).toBe(200);
@@ -1437,6 +1446,60 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(staleListIdentity.status).toBe(409);
     expect(await staleListIdentity.json()).toMatchObject({ error: "record_identity_conflict" });
+  });
+
+  it("tests partial config revisions, voice defaults, and Topfi setting validation", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const json = (path: string, method: string, body?: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method, headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const before = await handleRequest(sessionRequest(`/api/c/${channelId}/config`, cookie), env);
+    const original = await before.json() as { config: Record<string, unknown>; block_terms: string[]; revision: number };
+    const saved = await handleRequest(json("/config", "PUT", { expected_revision: original.revision, block_terms: ["blocked"] }), env);
+    expect(saved.status).toBe(200);
+    const savedData = await saved.json() as typeof original;
+    expect(savedData).toMatchObject({ block_terms: ["blocked"], revision: original.revision + 1 });
+    expect(savedData.config).toEqual(original.config);
+    const conflict = await handleRequest(json("/config", "PUT", { expected_revision: original.revision, block_terms: ["stale"] }), env);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: "revision_conflict" });
+    const unknown = await handleRequest(json("/config", "PUT", { expected_revision: savedData.revision, stale_field: true }), env);
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toMatchObject({ fields: [{ field: "stale_field", code: "unknown_key" }] });
+
+    const voice = await handleRequest(sessionRequest(`/api/c/${channelId}/voices`, cookie), env);
+    expect(await voice.json()).toMatchObject({ voice: "de-DE-Neural2-B" });
+    const updatedVoice = await handleRequest(json("/voices", "PUT", { voice: "de-DE-Neural2-A" }), env);
+    expect(await updatedVoice.json()).toMatchObject({ voice: "de-DE-Neural2-A" });
+    const invalidVoice = await handleRequest(json("/voices", "PUT", { voice: "unknown" }), env);
+    expect(invalidVoice.status).toBe(400);
+
+    const topfi = await handleRequest(json("/topfi", "PUT", { enabled: false,
+      embed: { x: 100, foot: 200, size: 300, subtitles: true } }), env);
+    expect(await topfi.json()).toMatchObject({ enabled: false, embed: { x: 100, foot: 200, size: 300, subtitles: true } });
+    const unavailableTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
+      embed: { x: 100, foot: 200, size: 300, subtitles: true } }), env);
+    expect(unavailableTopfi.status).toBe(409);
+    expect(await unavailableTopfi.json()).toMatchObject({ error: "topfi_integration_unavailable" });
+    const invalidTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
+      embed: { x: -1, foot: 200, size: 300, subtitles: true } }), env);
+    expect(invalidTopfi.status).toBe(400);
+  });
+
+  it("keeps the test session endpoint unavailable without TEST_MODE or on a remote base URL", async () => {
+    const testSession = () => new Request("https://alertwerk.test/__test/session", {
+      method: "POST", headers: { origin: "http://localhost:22175" }
+    });
+    const withoutFlag = await handleRequest(testSession(), {
+      SESSION_KEY: testEnv.SESSION_KEY, PUBLIC_BASE_URL: "http://localhost:22175"
+    } as unknown as WorkerEnvironment);
+    const remoteBase = await handleRequest(testSession(), {
+      SESSION_KEY: testEnv.SESSION_KEY, TEST_MODE: "1", PUBLIC_BASE_URL: "https://alertwerk.example"
+    } as unknown as WorkerEnvironment);
+    expect(withoutFlag.status).toBe(404);
+    expect(remoteBase.status).toBe(404);
   });
 
   it("returns record identities with alert and list collection revisions and list updates", async () => {
@@ -2097,6 +2160,8 @@ describe("multichannel Worker routes", () => {
     expect(helixCalls[0]).not.toContain("%2C");
     const firstPage = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1`, cookie), env);
     expect(await firstPage.json()).toMatchObject({ members: [{ login: "alpha" }], next_cursor: "1" });
+    const searchPage = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1&search=alpha`, cookie), env);
+    expect(await searchPage.json()).toMatchObject({ members: [{ login: "alpha" }], next_cursor: null, total: 1 });
     const secondPage = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1&after=1`, cookie), env);
     expect(await secondPage.json()).toMatchObject({ members: [{ login: "beta" }], next_cursor: null });
 

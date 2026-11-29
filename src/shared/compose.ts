@@ -38,13 +38,14 @@ const ID_PATTERN = /^[a-z0-9_]{1,12}$/u;
 const STATES = new Set<RenderState>(["normal", "neutral"]);
 const ANIMATION_TYPES = new Set(["none", "fade", "slide", "scale"]);
 const SLIDE_DIRECTIONS = new Set(["left", "right", "top", "bottom"]);
-const LAYER_TYPES = new Set(["video", "image", "text", "avatar", "speaking"]);
+const LAYER_TYPES = new Set(["video", "image", "text", "avatar", "speaking", "shape"]);
 const DURATION_MODES = new Set(["media", "fixed"]);
 const SHAPES = new Set(["square", "circle", "rounded"]);
 const FITS = new Set(["cover", "contain"]);
 const ALIGNMENTS = new Set(["left", "center", "right"]);
 const VERTICAL_ALIGNMENTS = new Set(["top", "middle", "bottom"]);
 const SPEAKING_STYLES = new Set(["bars", "pulse", "ring"]);
+const SHAPE_TYPES = new Set(["rect", "rounded", "pill", "circle"]);
 
 export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<number, string>): CompositionValidation {
   const errors: CompositionIssue[] = [];
@@ -94,7 +95,8 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
     }
     if (typeof candidate.name !== "string") add(`${path}.name`, "text_required");
     for (const property of ["x", "y", "w", "h"] as const) {
-      if (!inRange(candidate[property], -50, 150)) add(`${path}.${property}`, "geometry");
+      const minimum = property === "x" || property === "y" ? -50 : 0.1;
+      if (!inRange(candidate[property], minimum, 150)) add(`${path}.${property}`, "geometry");
     }
     if (!Number.isInteger(candidate.z)) add(`${path}.z`, "integer");
     if (!inRange(candidate.opacity, 0, 1)) add(`${path}.opacity`, "range");
@@ -114,12 +116,16 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
       if (candidate.type === "avatar" && !isStringMember(candidate.shape, SHAPES)) {
         add(`${path}.shape`, "shape");
       }
+      if (candidate.type === "avatar" && hasOwn(candidate, "ring") && !validRing(candidate.ring)) {
+        add(`${path}.ring`, "ring");
+      }
       if (candidate.type !== "avatar" && !positiveInteger(candidate.media_id)) add(`${path}.media_id`, "media_id");
       else if (candidate.type !== "avatar" && mediaKinds) {
         if (mediaKinds.get(candidate.media_id as number) !== candidate.type) add(`${path}.media_id`, "media_kind");
       }
       if (!isStringMember(candidate.fit, FITS)) add(`${path}.fit`, "fit");
     }
+    if (candidate.type === "shape") validateShape(candidate, path, add);
     if (candidate.type === "text") {
       if (typeof candidate.text !== "string" || candidate.text.length > 200) add(`${path}.text`, "text_length");
       if (candidate.role !== null && candidate.role !== "main") add(`${path}.role`, "role");
@@ -223,7 +229,15 @@ export function resolveScene(
     if (layer.type === "avatar") {
       resolved.fit = layer.fit;
       resolved.shape = layer.shape;
+      if (layer.ring !== undefined) resolved.ring = layer.ring;
       if (state === "normal" && event.avatarUrl) resolved.avatar_url = event.avatarUrl;
+    }
+    if (layer.type === "shape") {
+      resolved.shape = layer.shape;
+      if (layer.shape === "rounded") resolved.radius_pct = layer.radius_pct;
+      resolved.fill = layer.fill;
+      resolved.border = layer.border;
+      resolved.glow = layer.glow;
     }
     if (layer.type === "text") {
       let template = layer.text;
@@ -252,7 +266,7 @@ export function resolveScene(
   };
 }
 
-function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]> {
+export function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]> {
   return {
     font: layer.font,
     weight: layer.weight,
@@ -267,12 +281,12 @@ function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]> {
   };
 }
 
-function renderTemplate(template: string, values: Record<string, string>): string {
+export function renderTemplate(template: string, values: Record<string, string>): string {
   return template.replace(/\{([a-z_]+)\}/giu, (_match, name: string) => values[name] ?? "")
     .replace(/\s+/gu, " ").trim();
 }
 
-function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number, number>): number {
+export function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number, number>): number {
   if (doc.duration.mode === "fixed") return doc.duration.min_ms;
   const longestVideo = doc.layers
     .filter((layer) => layer.type === "video")
@@ -281,7 +295,7 @@ function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number
   return Math.min(doc.duration.max_ms, Math.max(doc.duration.min_ms, longestVideo));
 }
 
-function eventPhrase(type: string, values: Record<string, string>): string {
+export function eventPhrase(type: string, values: Record<string, string>): string {
   const amount = Number(values.amount ?? values.viewers ?? 0);
   const months = Number(values.months ?? 0);
   const level = values.level ?? "";
@@ -308,6 +322,11 @@ function eventPhrase(type: string, values: Record<string, string>): string {
   }
 }
 
+/** Browser source for the exact scene resolver used by the overlay worker. */
+export function resolveSceneClientSource(): string {
+  return `${textStyle.toString()};${renderTemplate.toString()};${resolveDuration.toString()};${eventPhrase.toString()};${resolveScene.toString()};`;
+}
+
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {
   if (!isRecord(value) || typeof value.type !== "string" || !ANIMATION_TYPES.has(value.type) ||
       !nonNegativeInteger(value.delay_ms) || !nonNegativeInteger(value.duration_ms) ||
@@ -329,6 +348,50 @@ function validShadow(value: unknown): boolean {
 function validBackground(value: unknown): boolean {
   return value === null || (isRecord(value) && isColor(value.color) && inRange(value.radius_pct, 0, 50) &&
     inRange(value.pad_pct, 0, 50));
+}
+
+function validateShape(
+  candidate: Record<string, unknown>,
+  path: string,
+  add: (path: string, code: string) => void
+): void {
+  if (!isStringMember(candidate.shape, SHAPE_TYPES)) {
+    add(`${path}.shape`, "shape");
+  }
+  if (candidate.shape === "rounded") {
+    if (!inRange(candidate.radius_pct, 0, 50)) add(`${path}.radius_pct`, "range");
+  } else if (hasOwn(candidate, "radius_pct")) {
+    add(`${path}.radius_pct`, "unexpected");
+  }
+  if (!validShapeFill(candidate.fill)) add(`${path}.fill`, "fill");
+  if (!validBorder(candidate.border)) add(`${path}.border`, "border");
+  if (!validGlow(candidate.glow)) add(`${path}.glow`, "glow");
+  if (hasOwn(candidate, "media_id")) add(`${path}.media_id`, "unexpected");
+  if (hasOwn(candidate, "fit")) add(`${path}.fit`, "unexpected");
+}
+
+function validShapeFill(value: unknown): boolean {
+  if (value === null) return true;
+  if (!isRecord(value)) return false;
+  if (hasOwn(value, "color")) return Object.keys(value).length === 1 && isColor(value.color);
+  if (!isRecord(value.gradient) || Object.keys(value).length !== 1) return false;
+  return Object.keys(value.gradient).length === 3 && isColor(value.gradient.from) && isColor(value.gradient.to) &&
+    Number.isInteger(value.gradient.angle) && inRange(value.gradient.angle, 0, 359);
+}
+
+function validBorder(value: unknown): boolean {
+  return value === null || (isRecord(value) && Object.keys(value).length === 2 &&
+    isColor(value.color) && inRange(value.width_pct, 0.1, 10));
+}
+
+function validGlow(value: unknown): boolean {
+  return value === null || (isRecord(value) && Object.keys(value).length === 3 && isColor(value.color) &&
+    inRange(value.blur_pct, 0, 10) && inRange(value.spread_pct, 0, 5));
+}
+
+function validRing(value: unknown): boolean {
+  return value === null || (isRecord(value) && Object.keys(value).length === 2 &&
+    isColor(value.color) && inRange(value.width_pct, 0.1, 5));
 }
 
 function isColor(value: unknown): boolean {
@@ -353,4 +416,8 @@ function nonNegativeInteger(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(value: object, property: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, property);
 }

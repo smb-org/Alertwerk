@@ -53,6 +53,71 @@ describe("alert composition", () => {
     expect(validateComposition({ ...doc, v: 1 }).valid).toBe(false);
   });
 
+  it("rejects non-positive and oversized layer dimensions at their geometry paths", () => {
+    const layer = doc.layers[1]!;
+    const zeroWidth = { ...doc, layers: [{ ...layer, w: 0 }] };
+    const oversizedHeight = { ...doc, layers: [{ ...layer, h: 151 }] };
+    expect(validateComposition(zeroWidth).errors).toContainEqual({ path: "layers[0].w", code: "geometry" });
+    expect(validateComposition(oversizedHeight).errors).toContainEqual({ path: "layers[0].h", code: "geometry" });
+  });
+
+  it("validates and resolves CSS shape layers in normal and neutral states", () => {
+    const shape = {
+      id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 12,
+      fill: { gradient: { from: "#17181bcc", to: "#292c31cc", angle: 150 } },
+      border: { color: "#e9a23b", width_pct: 0.4 },
+      glow: { color: "#e9a23b66", blur_pct: 2, spread_pct: 0.5 },
+      x: 10, y: 20, w: 70, h: 40, z: 2, opacity: 1, enter: animation, exit: animation,
+      states: ["normal", "neutral"]
+    };
+    const shapeDoc = { ...doc, layers: [shape] } as unknown as AlertDocument;
+
+    expect(validateComposition(shapeDoc).valid).toBe(true);
+    expect(resolveScene(shapeDoc, "normal", { type: "channel.follow" }).layers[0]).toMatchObject({
+      id: "surface", type: "shape", shape: "rounded", radius_pct: 12,
+      fill: shape.fill, border: shape.border, glow: shape.glow
+    });
+    expect(resolveScene(shapeDoc, "neutral", { type: "channel.cheer" }).layers.map((layer) => layer.id)).toEqual(["surface"]);
+    expect(resolveScene(shapeDoc, "normal", { type: "channel.follow" }).layers[0]).not.toHaveProperty("fit");
+  });
+
+  it("reports shape validation errors at the field paths", () => {
+    const base = {
+      id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 12,
+      fill: null, border: null, glow: null,
+      x: 10, y: 20, w: 70, h: 40, z: 2, opacity: 1, enter: animation, exit: animation,
+      states: ["normal"]
+    };
+    const validateLayer = (layer: Record<string, unknown>) => validateComposition({ ...doc, layers: [layer] });
+
+    expect(validateLayer({ ...base, radius_pct: 50.1 }).errors).toContainEqual({ path: "layers[0].radius_pct", code: "range" });
+    expect(validateLayer({ ...base, fill: { gradient: { from: "#ffffff", to: "#00000a", angle: 360 } } }).errors)
+      .toContainEqual({ path: "layers[0].fill", code: "fill" });
+    expect(validateLayer({ ...base, border: { color: "#ffffff", width_pct: 0 } }).errors)
+      .toContainEqual({ path: "layers[0].border", code: "border" });
+    expect(validateLayer({ ...base, glow: { color: "#ffffff", blur_pct: 11, spread_pct: 0 } }).errors)
+      .toContainEqual({ path: "layers[0].glow", code: "glow" });
+    expect(validateLayer({ ...base, shape: "rect", radius_pct: 2 }).errors)
+      .toContainEqual({ path: "layers[0].radius_pct", code: "unexpected" });
+    expect(validateLayer({ ...base, fit: "cover" }).errors).toContainEqual({ path: "layers[0].fit", code: "unexpected" });
+    expect(validateLayer({ ...base, media_id: 4 }).errors).toContainEqual({ path: "layers[0].media_id", code: "unexpected" });
+    const manyShapes = Array.from({ length: 25 }, (_unused, index) => ({ ...base, id: `shape_${String(index)}` }));
+    expect(validateComposition({ ...doc, layers: manyShapes }).errors).toContainEqual({ path: "layers", code: "too_many_layers" });
+  });
+
+  it("keeps avatar rings optional for existing documents and resolves configured rings", () => {
+    expect(validateComposition(doc).valid).toBe(true);
+    const avatar = doc.layers[0];
+    if (avatar?.type !== "avatar") throw new Error("avatar fixture required");
+    const ringDoc = { ...doc, layers: [{ ...avatar, ring: { color: "#e9a23b", width_pct: 0.6 } }] } as unknown as AlertDocument;
+
+    expect(validateComposition(ringDoc).valid).toBe(true);
+    expect(resolveScene(ringDoc, "normal", { type: "channel.follow", avatarUrl: "https://cdn.example/avatar.png" })
+      .layers[0]).toMatchObject({ ring: { color: "#e9a23b", width_pct: 0.6 } });
+    const invalidRingDoc = { ...ringDoc, layers: [{ ...(ringDoc.layers[0] as unknown as Record<string, unknown>), ring: { color: "#fff", width_pct: 0 } }] };
+    expect(validateComposition(invalidRingDoc).errors).toContainEqual({ path: "layers[0].ring", code: "ring" });
+  });
+
   it("resolves placeholders and sorts layers by z then source position", () => {
     const scene = resolveScene(doc, "normal", {
       type: "channel.raid",
@@ -65,6 +130,20 @@ describe("alert composition", () => {
       .toBe("Mira raidet mit 42 Zuschauern Hallo 42 Stufe 1 10");
     expect(scene.layers.find((layer) => layer.id === "avatar")?.fit).toBe("cover");
     expect(scene.canvas).toEqual({ w: 1920, h: 1080 });
+  });
+
+  it("uses the event-specific phrase in preview scenes", () => {
+    const normal = resolveScene(doc, "normal", {
+      type: "channel.raid", placeholders: { name: "Mira", viewers: 24 }
+    });
+    expect(normal.layers.find((layer) => layer.id === "event")?.text).toContain("raidet mit 24 Zuschauern");
+  });
+
+  it("reports a second main text layer with its path", () => {
+    const main = doc.layers.find((layer) => layer.type === "text" && layer.role === "main")!;
+    const duplicate = { ...main, id: "second_main" };
+    expect(validateComposition({ ...doc, layers: [...doc.layers, duplicate] }).errors)
+      .toContainEqual({ path: "layers", code: "multiple_main_layers" });
   });
 
   it("renders accepted Claude text literally without expanding placeholder syntax", () => {

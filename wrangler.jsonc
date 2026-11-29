@@ -29,6 +29,7 @@
       "/ws",
       "/media/*",
       "/api/*",
+      "/__test/*",
       "/auth/*",
       "/admin/*",
       "/eventsub"

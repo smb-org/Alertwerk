@@ -286,6 +286,14 @@ export class DirectoryObject extends DurableObject<Env> {
     ).rowsWritten > 0;
   }
 
+  membersFor(channelId: string): Array<{ userId: string; login: string; role: DirectoryMemberRole; addedAt: number }> {
+    if (!isChannelId(channelId)) return [];
+    return this.ctx.storage.sql.exec<{ user_id: string; login: string; role: DirectoryMemberRole; added_at: number }>(
+      "SELECT user_id, login, role, added_at FROM member WHERE channel_id = ? ORDER BY role, login COLLATE NOCASE",
+      channelId
+    ).toArray().map((row) => ({ userId: row.user_id, login: row.login, role: row.role, addedAt: row.added_at }));
+  }
+
   bumpEpoch(userId: string, expectedEpoch?: number): number {
     if (!isChannelId(userId)) return 0;
     if (expectedEpoch === undefined) {

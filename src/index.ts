@@ -13,7 +13,7 @@ import {
   type SessionClaims
 } from "./crypto";
 import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
-import { renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
+import { createSettingsNonce, renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
@@ -70,6 +70,7 @@ interface DirectoryRpc {
   bumpEpochOnce(userId: string, operationId: string): Promise<number>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<boolean>;
   removeMember(channelId: string, userId: string): Promise<boolean>;
+  membersFor(channelId: string): Promise<Array<{ userId: string; login: string; role: "owner" | "manager"; addedAt: number }>>;
   claimChatSlot(channelId: string): Promise<boolean>;
   releaseChatSlot(channelId: string): Promise<boolean>;
   chatSlotEnabled(channelId: string): Promise<boolean>;
@@ -180,19 +181,52 @@ export async function handleRequest(
   resolveHelixLogin: HelixLoginResolver = (login) => resolveTwitchLogin(login, env)
 ): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === "/__test/session" && request.method === "POST") {
+    if (env.TEST_MODE !== "1") return errorResponse("test_mode_disabled", 404);
+    const testOrigin = publicBaseUrl(env);
+    const testHost = testOrigin ? new URL(testOrigin).hostname : "";
+    if (!testOrigin) return errorResponse("test_base_invalid", 404);
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(testHost)) return errorResponse("test_host_rejected", 404);
+    if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
+    const channelId = "4567";
+    const login = "e2e_channel";
+    const store = directory(env);
+    const current = (await store.allChannels()).find((channel) => channel.channelId === channelId);
+    const user = await store.touchUser(channelId, login);
+    if (!await store.storeIdentityToken(channelId, "e2e-session-fixture", Date.now())) {
+      return errorResponse("test_identity_setup_failed", 503);
+    }
+    if (!current) {
+      const created = await store.addChannel({ broadcasterId: channelId, login, displayName: "E2E Channel", createdBy: channelId });
+      if (!created.ok) return errorResponse(created.error ?? "test_channel_create_failed", 500);
+      const activated = await activateChannel(env, channelId);
+      if (!activated.ok) return errorResponse(activated.error, 500);
+    } else if (current.status === "invited") {
+      const activated = await activateChannel(env, channelId);
+      if (!activated.ok) return errorResponse(activated.error, 500);
+    }
+    const now = Math.floor(Date.now() / 1_000);
+    const cookie = await createSessionCookie(env.SESSION_KEY, {
+      uid: channelId, login, epoch: user.epoch, exp: now + 24 * 60 * 60
+    }, now);
+    return Response.json({ settings: `/settings/${channelId}` }, {
+      headers: { ...noStoreHeaders(), "Set-Cookie": cookie }
+    });
+  }
   const settingsMatch = url.pathname.match(/^\/settings\/([^/]+)$/u);
   if (settingsMatch && request.method === "GET" && validSettingsChannelId(settingsMatch[1]!)) {
     const channelId = settingsMatch[1]!;
     const session = await currentSession(request, env);
-    const policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; " +
-      "base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    const nonce = createSettingsNonce();
+    const policy = `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; ` +
+      "media-src 'self' blob:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'";
     if (!session) return htmlResponse(renderRulesLoginPage(), policy);
     if (!await directory(env).authorize(session.uid, session.epoch, channelId)) {
       return new Response(null, { status: 404, headers: noStoreHeaders() });
     }
     const channel = (await directory(env).channelsFor(session.uid, session.epoch))
       .find((entry) => entry.channelId === channelId);
-    return htmlResponse(renderRulesPage(channelId, channel?.displayName ?? channel?.login ?? "Kanal"), policy);
+    return htmlResponse(renderRulesPage(channelId, channel?.displayName ?? channel?.login ?? "Kanal", nonce), policy);
   }
   if (url.pathname === "/health" && request.method === "GET") {
     return Response.json({ ok: true, version: "0.1.0" }, { headers: noStoreHeaders() });
@@ -782,6 +816,13 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   const role = await directory(env).authorize(session.uid, session.epoch, channelId);
   if (!role) return new Response(null, { status: 404, headers: noStoreHeaders() });
 
+  if (channelPath === "/media" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
+    const channel = env.CHANNEL.getByName(channelId);
+    return channel.fetch(new Request(`https://channel.internal${channelPath}`, request));
+  }
+
   if (channelPath === "/status" && request.method === "GET") {
     return Response.json(await env.CHANNEL.getByName(channelId).actionStatus(), { headers: noStoreHeaders() });
   }
@@ -883,6 +924,11 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     return Response.json({ role: linkRole, generation, url: `${linkConfig.base}/${linkRole === "overlay" ? "o" : linkRole}/${token}` }, {
       headers: noStoreHeaders()
     });
+  }
+
+  if (channelPath === "/members" && request.method === "GET") {
+    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
+    return Response.json({ members: await directory(env).membersFor(channelId) }, { headers: noStoreHeaders() });
   }
 
   if (channelPath === "/members" && request.method === "POST") {
@@ -1190,6 +1236,12 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
     }
     return serveMedia(request, env, key);
   }
+  if (!channelId && segments[0] === "default") {
+    if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
+    const session = await currentSession(request, env);
+    if (!session) return new Response(null, { status: 404, headers: noStoreHeaders() });
+    return serveMedia(request, env, key);
+  }
   if (!channelId) return new Response(null, { status: 404 });
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
   const session = await currentSession(request, env);
@@ -1270,7 +1322,11 @@ async function bearerMatches(header: string | null, expected: string | undefined
 
 function validOrigin(request: Request, env: WorkerEnvironment): boolean {
   const configured = publicBaseUrl(env);
-  return configured !== null && request.headers.get("origin") === configured;
+  if (configured === null) return false;
+  const origin = request.headers.get("origin");
+  if (origin === configured) return true;
+  if (env.TEST_MODE !== "1" || !configured.startsWith("http://localhost:")) return false;
+  try { return origin === new URL(request.url).origin; } catch { return false; }
 }
 
 function publicBaseUrl(env: WorkerEnvironment): string | null {

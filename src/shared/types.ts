@@ -143,7 +143,7 @@ export interface LayerAnimation {
 
 export interface LayerBase {
   id: string;
-  type: "video" | "image" | "text" | "avatar" | "speaking";
+  type: "video" | "image" | "text" | "avatar" | "speaking" | "shape";
   name: string;
   x: number;
   y: number;
@@ -190,6 +190,16 @@ export interface AvatarLayer extends LayerBase {
   type: "avatar";
   shape: "square" | "circle" | "rounded";
   fit: LayerFit;
+  ring?: { color: string; width_pct: number } | null;
+}
+
+export interface ShapeLayer extends LayerBase {
+  type: "shape";
+  shape: "rect" | "rounded" | "pill" | "circle";
+  radius_pct?: number;
+  fill: { color: string } | { gradient: { from: string; to: string; angle: number } } | null;
+  border: { color: string; width_pct: number } | null;
+  glow: { color: string; blur_pct: number; spread_pct: number } | null;
 }
 
 export interface SpeakingLayer extends LayerBase {
@@ -198,7 +208,7 @@ export interface SpeakingLayer extends LayerBase {
   color: string;
 }
 
-export type CompositionLayer = VideoLayer | ImageLayer | TextLayer | AvatarLayer | SpeakingLayer;
+export type CompositionLayer = VideoLayer | ImageLayer | TextLayer | AvatarLayer | SpeakingLayer | ShapeLayer;
 
 export interface AlertDocument {
   v: 2;
@@ -240,7 +250,12 @@ export interface ResolvedLayer {
   text?: string;
   style?: Pick<TextLayer, "font" | "weight" | "size_pct" | "color" | "stroke" | "shadow" | "align" | "valign" | "max_lines" | "bg">;
   avatar_url?: string;
-  shape?: AvatarLayer["shape"];
+  shape?: AvatarLayer["shape"] | ShapeLayer["shape"];
+  radius_pct?: number;
+  fill?: ShapeLayer["fill"];
+  border?: ShapeLayer["border"];
+  glow?: ShapeLayer["glow"];
+  ring?: AvatarLayer["ring"];
   audio?: boolean;
   loop?: boolean;
   speaking?: { style: SpeakingLayer["style"]; color: string };
