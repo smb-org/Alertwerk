@@ -18,10 +18,17 @@ import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from ".
 import { parseEvent, parsePersistedEvent, getEventActor as parseEventActor, type ParsedEvent } from "./events";
 import { evaluate, matchesCondition, ruleNeedsRemote, validateRule, type Decision, type EvalEnv } from "./rules";
 import { fixtureFor } from "./fixtures";
+import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
+import { isCounterName, resolveCounterDelta } from "./actions/counter";
+import { obsSceneMessage } from "./actions/obs_scene";
+import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "./actions/webhook";
+import { greet } from "./greet";
+import { speak, speakPolicy } from "./voice";
+import { matchesBlockTerms } from "./text-policy";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
   createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
-  getStreams, refreshUserToken,
+  getChannelInfo, getStreams, refreshUserToken, sendChatMessage,
   deleteEventSubSubscription, listEventSubSubscriptions, reconcileEventSubSubscriptions, isValidEventSubSecret,
   subscriptionMatches, validateUserToken, OAUTH_REQUIRED_SCOPES, type EventSubCreateIntent, type SubscriptionState,
   type UserToken
@@ -296,6 +303,7 @@ interface SocketAttachment {
   role: "overlay" | "stage" | "goal";
   helloAt: number;
   ownerGen: number;
+  counter?: string | null;
 }
 
 interface FixtureEventOptions {
@@ -349,6 +357,8 @@ interface EventSqlRow extends Record<string, string | number | null> {
   owner_gen: number | null;
   started_seen: number;
   attempts: number;
+  fx_pending: number;
+  fx_due_at: number | null;
   deadline_at: number | null;
   payload: string;
   plan: string | null;
@@ -387,6 +397,17 @@ interface TopfiSecret {
   apiKey: string;
   widgetKey: string;
 }
+
+interface StoredWebhookTarget {
+  id: string;
+  name: string;
+  host: string;
+  kid: string;
+  iv: string;
+  ct: string;
+}
+
+interface WebhookTargetInput { id: string; name: string; host: string; url: string }
 
 interface TopfiStatusBody {
   ready?: boolean;
@@ -496,8 +517,16 @@ export class ChannelObject extends DurableObject<Env> {
   private readonly chatRecent: Array<{ at: number; userId: string | null }> = [];
   private chatSilentSessionId: number | null = null;
   private chatSilentCount = 0;
+  private lastChatReplyAt = 0;
   private testAfterChatSlotSync = false;
   private readonly appTokenOnly: boolean;
+  private fetchFixtures: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }> = [];
+  private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
+  private actionEnvOverrides: Record<string, string | null> = {};
+  private throwNextFxActionForTest = false;
+  private throwCounterActionAfterValueForTest = false;
+  private userAccessTokenOverrideForTest: string | null = null;
+  private fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -518,13 +547,16 @@ export class ChannelObject extends DurableObject<Env> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return this.handleRulesCrud(request);
     }
-    const role = new URL(request.url).searchParams.get("r");
+    const url = new URL(request.url);
+    const role = url.searchParams.get("r");
     if (!isSocketRole(role) || !await this.requestHasRoleCredential(request, role)) return new Response(null, { status: 404 });
+    const counter = role === "goal" ? url.searchParams.get("c") : null;
+    if (counter !== null && !isCounterName(counter)) return new Response(null, { status: 404 });
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0 } satisfies SocketAttachment);
+    server.serializeAttachment({ role, helloAt: 0, ownerGen: 0, counter } satisfies SocketAttachment);
     return new Response(null, {
       status: 101,
       webSocket: client,
@@ -711,7 +743,13 @@ export class ChannelObject extends DurableObject<Env> {
     for (const row of this.ctx.storage.sql.exec<{ event_type: string; is_fallback: number; always_actions: string; choices: string }>(
       "SELECT event_type, is_fallback, always_actions, choices FROM rule WHERE enabled = 1"
     ).toArray()) {
-      const canFire = hasAlertAction(parseJson(row.always_actions)) || hasAlertChoice(parseJson(row.choices));
+      const alwaysActions = parseJson(row.always_actions);
+      const choices = parseJson(row.choices);
+      const choiceActions = selectableChoiceActions(choices);
+      const allActions = [...(Array.isArray(alwaysActions) ? alwaysActions : []), ...choiceActions];
+      const silentChatFallback = row.is_fallback === 1 && row.event_type === "channel.chat.message" &&
+        allActions.length > 0 && allActions.every((action) => isRecord(action) && action.type === "ignore");
+      const canFire = !silentChatFallback && (hasRuleAction(alwaysActions) || hasRuleChoice(choices));
       if (canFire) {
         useful.add(row.event_type);
         if (row.event_type === "alertwerk.follow_wave") useful.add("channel.follow");
@@ -1013,6 +1051,11 @@ export class ChannelObject extends DurableObject<Env> {
         "SELECT id FROM alert WHERE id = ?", alertId as number
       ).toArray()[0]) return { field: groupIndex === 0 ? `always_actions[${actionIndex}]` :
         `choices[${groupIndex - 1}].actions[${actionIndex}]`, code: "alert_reference" };
+      if (action.type === "webhook" && (typeof action.target_id !== "string" ||
+          !this.readWebhookTargetRows().some((target) => target.id === action.target_id))) {
+        return { field: groupIndex === 0 ? `always_actions[${actionIndex}].target_id` :
+          `choices[${groupIndex - 1}].actions[${actionIndex}].target_id`, code: "webhook_target_reference" };
+      }
     }
     return null;
   }
@@ -1289,6 +1332,11 @@ export class ChannelObject extends DurableObject<Env> {
     this.testAfterChatSlotSync = enabled;
   }
 
+  setLastChatReplyAtForTest(at: number): void {
+    this.requireTestMode();
+    this.lastChatReplyAt = at;
+  }
+
   async fillEntityLimitsForTest(listId: number): Promise<void> {
     this.requireTestMode();
     if (!this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM user_list WHERE id = ?", listId).toArray()[0]) {
@@ -1352,7 +1400,11 @@ export class ChannelObject extends DurableObject<Env> {
       ? Math.max(now, validatedAt + TOKEN_REVALIDATION_INTERVAL_MS)
       : now + CLEANUP_INTERVAL_MS;
     this.writeKv("cleanup_next_at", String(cleanupAt));
-    await this.processQueuedAlert(now);
+    const actionDeadlineAt = Date.now() + 8_000;
+    await Promise.allSettled([
+      this.processFx(Date.now(), actionDeadlineAt),
+      this.processQueuedAlert(Date.now(), actionDeadlineAt)
+    ]);
     await this.nextWake(now);
   }
 
@@ -1405,6 +1457,7 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
     socket.serializeAttachment(attachment);
     if (attachment.role === "stage") send(socket, { t: "stage_clear" });
+    if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.ctx.waitUntil(this.nextWake());
   }
@@ -1591,7 +1644,7 @@ export class ChannelObject extends DurableObject<Env> {
         !Array.isArray(token.scopes) || !token.scopes.every((scope) => typeof scope === "string")) {
       return { ok: false, error: "invalid_user_token" };
     }
-    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
+    const key = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
     if (!key) return { ok: false, error: "token_encryption_not_configured" };
     const observedGeneration = readGeneration(this.readKv("user_token_generation"));
     const current = await this.readUserToken(channelId);
@@ -1612,6 +1665,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async getUserAccessToken(): Promise<string> {
+    if (this.env.TEST_MODE === "1" && this.userAccessTokenOverrideForTest) return this.userAccessTokenOverrideForTest;
     if (this.userTokenPromise) return this.userTokenPromise;
     this.userTokenPromise = this.getValidatedUserAccessToken();
     try { return await this.userTokenPromise; } finally { this.userTokenPromise = null; }
@@ -2002,6 +2056,106 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
+  async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
+    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null }> {
+    const channelId = this.readKv("channel_id");
+    const user = channelId ? await this.readUserToken(channelId) : null;
+    const chatScopes = user?.scopes ?? [];
+    const configured = {
+      claude: Boolean(this.env.CF_ACCOUNT_ID && this.env.AI_GATEWAY_ID && this.env.AI_GATEWAY_TOKEN &&
+        this.env.ANTHROPIC_API_KEY),
+      google_tts: Boolean(this.env.GOOGLE_TTS_API_KEY || this.env.GOOGLE_SA_KEY_B64),
+      chat_reply: Boolean(this.env.TWITCH_CLIENT_ID && user && chatScopes.includes("user:write:chat") &&
+        chatScopes.includes("user:bot")),
+      webhook_encryption: Boolean(parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS).length > 0)
+    };
+    const storedGreet = parseJson(this.readKv("last_greet"));
+    const lastGreet = isRecord(storedGreet) && Number.isSafeInteger(storedGreet.at) &&
+      typeof storedGreet.kind === "string" &&
+      (storedGreet.reason === null || typeof storedGreet.reason === "string")
+      ? { at: storedGreet.at as number, kind: storedGreet.kind, reason: storedGreet.reason as string | null }
+      : null;
+    return {
+      configured,
+      unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
+      last_greet: lastGreet,
+      greet_failure_reason: lastGreet?.reason ?? null
+    };
+  }
+
+  async listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>> {
+    return this.readWebhookTargetRows().map(({ id, name, host }) => ({ target_id: id, name, host }));
+  }
+
+  async addWebhookTarget(name: string, rawUrl: string): Promise<{ ok: boolean; targetId?: string; error?: string }> {
+    if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 80 ||
+        !validateDiscordWebhookUrl(rawUrl)) return { ok: false, error: "invalid_webhook_target" };
+    const channelId = this.readKv("channel_id");
+    const key = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
+    if (!channelId || !key) return { ok: false, error: "token_encryption_not_configured" };
+    const id = crypto.randomUUID().replace(/-/gu, "");
+    const host = new URL(rawUrl).hostname;
+    let result: { ok: boolean; targetId?: string; error?: string } = { ok: false, error: "webhook_target_limit" };
+    try {
+      const envelope = await encryptAesGcm(key.bytes, rawUrl, `${channelId}|webhook|${id}`);
+      this.ctx.storage.transactionSync(() => {
+        const current = this.readWebhookTargetRows();
+        if (current.length >= 20) return;
+        current.push({ id, name: name.trim(), host, kid: key.kid, ...envelope });
+        this.writeKv("webhook_targets", JSON.stringify(current));
+        result = { ok: true, targetId: id };
+      });
+    } catch { return { ok: false, error: "webhook_target_unavailable" }; }
+    return result;
+  }
+
+  deleteWebhookTarget(id: string): { ok: boolean; error?: string } {
+    const targets = this.readWebhookTargetRows();
+    if (!targets.some((target) => target.id === id)) return { ok: false, error: "webhook_target_not_found" };
+    if (this.webhookTargetIsReferenced(id)) return { ok: false, error: "webhook_target_in_use" };
+    this.writeKv("webhook_targets", JSON.stringify(targets.filter((target) => target.id !== id)));
+    return { ok: true };
+  }
+
+  async listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>> {
+    return this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+      "SELECT name, label, value, goal FROM counter ORDER BY name"
+    ).toArray();
+  }
+
+  async updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }> {
+    if (!isCounterName(name) || (input.label !== undefined &&
+        (typeof input.label !== "string" || input.label.trim().length < 1 || input.label.length > 50)) ||
+        (input.goal !== undefined && input.goal !== null &&
+          (!Number.isSafeInteger(input.goal) || input.goal < 1 || input.goal > 1_000_000_000))) {
+      return { ok: false, error: "invalid_counter" };
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET label = COALESCE(?, counter.label),
+         goal = CASE WHEN ? = 1 THEN ? ELSE counter.goal END, updated_at = excluded.updated_at`,
+      name, input.label?.trim() ?? name, input.goal ?? null, Date.now(),
+      input.label?.trim() ?? null, input.goal !== undefined ? 1 : 0, input.goal ?? null
+    );
+    const counter = this.readCounter(name);
+    if (counter) this.broadcastCounter(counter);
+    return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
+  }
+
+  resetCounter(name: string): { ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
+    error?: string } {
+    if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)
+       ON CONFLICT(name) DO UPDATE SET value = 0, updated_at = excluded.updated_at`, name, name, Date.now()
+    );
+    const counter = this.readCounter(name);
+    if (counter) this.broadcastCounter(counter);
+    return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
+  }
+
   async ingest(
     type: unknown,
     version: unknown,
@@ -2107,6 +2261,7 @@ export class ChannelObject extends DurableObject<Env> {
       let ruleId: number | null = null;
       let choiceIndex: number | null = null;
       let priority = 0;
+      let fxPending = 0;
       let plan: Record<string, unknown> | null = null;
       let render: Record<string, unknown> | null = null;
       if (isStreamStatus) {
@@ -2127,13 +2282,22 @@ export class ChannelObject extends DurableObject<Env> {
         ruleId = decision.rule.id;
         choiceIndex = decision.plan.choice_index;
         priority = decision.priority;
-        plan = { ...decision.plan, ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
-        const actions = decision.plan.actions;
+        const actions = decision.plan.actions.map((action) => isTest && !inputOptions.runFx &&
+          action.type !== "alert" && action.type !== "topfi"
+          ? { ...action, state: "skipped" as const, simulated: true } : action);
+        plan = { ...decision.plan, actions, tts_user_text: decision.rule.tts_user_text,
+          ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
         const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
         const onlyIgnore = actions.length > 0 && actions.every((action) => action.type === "ignore");
         if (onlyIgnore) status = "ignored";
         else if (hasAlert) status = "queued";
         else status = "done";
+        const hasPendingFx = actions.some((action) => action.state === "pending" && requiresFx(action));
+        if (hasPendingFx) fxPending = 1;
+        const skippedActions = actions.map((action, index) => ({ action, index }))
+          .filter(({ action }) => action.state === "skipped")
+          .map(({ action, index }) => ({ i: index, type: action.type, state: "skipped", simulated: true }));
+        if (skippedActions.length > 0) render = { fx: skippedActions };
         if (decision.cooldownWrite) this.writeCooldown({
           ruleId: decision.cooldownWrite.ruleId, scopeKey: decision.cooldownWrite.key,
           untilMs: decision.cooldownWrite.untilMs
@@ -2149,10 +2313,10 @@ export class ChannelObject extends DurableObject<Env> {
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
           received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
           fx_pending, payload, plan, render)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         seq, messageId, type, version, actor.id, actor.login, actor.name, nowRow, firstDeliveryTs as number,
         status, null, ruleId, choiceIndex, blocked ? 1 : 0, isTest ? 1 : 0,
-        isTest ? JSON.stringify(inputOptions) : null, priority, payload,
+        isTest ? JSON.stringify(inputOptions) : null, priority, fxPending, payload,
         plan ? JSON.stringify(plan) : null, render ? JSON.stringify(render) : null
       );
       if (this.shouldFailNextIngestAfterEventForTest) {
@@ -2161,9 +2325,10 @@ export class ChannelObject extends DurableObject<Env> {
       }
       this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, now);
       if (status === "queued") this.enforceQueueLimit(seq, priority, now);
-      if (mergeSubscription && this.ctx.storage.sql.exec<{ status: string }>(
+      const acceptedStatus = this.ctx.storage.sql.exec<{ status: string }>(
         "SELECT status FROM event WHERE seq = ?", seq
-      ).toArray()[0]?.status === "queued") {
+      ).toArray()[0]?.status;
+      if (mergeSubscription && acceptedStatus && ["queued", "done"].includes(acceptedStatus)) {
         this.ctx.storage.sql.exec(
           `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at, message_id = excluded.message_id`,
@@ -2285,6 +2450,119 @@ export class ChannelObject extends DurableObject<Env> {
       throw new TypeError("invalid_block_terms_fixture");
     }
     this.writeKv("block_terms", JSON.stringify(terms));
+  }
+
+  async setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void> {
+    this.requireTestMode();
+    if (!Array.isArray(responses) || !responses.every((item) => isRecord(item) &&
+        (item.status === undefined || Number.isSafeInteger(item.status) && item.status >= 100 && item.status <= 599) &&
+        (item.error === undefined || typeof item.error === "string") &&
+        (item.delayMs === undefined || Number.isSafeInteger(item.delayMs) && item.delayMs >= 0 && item.delayMs <= 10_000))) {
+      throw new TypeError("invalid_fetch_fixture");
+    }
+    this.fetchFixtures = responses.map((item) => ({ ...item }));
+    this.fetchCalls.length = 0;
+  }
+
+  async runFxForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    await this.processFx(now, now + 8_000);
+  }
+
+  async expireFxDeadlineForTest(messageId: string): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.sql.exec("UPDATE event SET fx_due_at = ? WHERE message_id = ? AND fx_pending = 1",
+      Date.now() - 1, messageId);
+  }
+
+  async markFxActionRunningForTest(messageId: string, index: number): Promise<void> {
+    this.requireTestMode();
+    if (typeof messageId !== "string" || !Number.isSafeInteger(index) || index < 0) {
+      throw new TypeError("invalid_fx_fixture");
+    }
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ?", messageId
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!row || !isRecord(plan) || !Array.isArray(plan.actions) || !isRecord(plan.actions[index])) {
+      throw new TypeError("invalid_fx_fixture");
+    }
+    this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() }, Date.now() - 1);
+  }
+
+  async setGeneratedChatTextForTest(messageId: string, index: number, text: string): Promise<void> {
+    this.requireTestMode();
+    if (typeof messageId !== "string" || !Number.isSafeInteger(index) || index < 0 ||
+        typeof text !== "string" || text.length < 1 || text.length > 300) throw new TypeError("invalid_fx_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ?", messageId
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!row || !isRecord(plan) || !Array.isArray(plan.actions) || !isRecord(plan.actions[index]) ||
+        plan.actions[index].type !== "chat_reply" || plan.actions[index].mode !== "claude") {
+      throw new TypeError("invalid_fx_fixture");
+    }
+    this.saveFxAction(row.seq, index, { generated_text: text });
+  }
+
+  async fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>> {
+    this.requireTestMode();
+    return this.fetchCalls.map((call) => ({ ...call, headers: { ...call.headers } }));
+  }
+
+  async setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void> {
+    this.requireTestMode();
+    if (!isRecord(patch) || Object.values(patch).some((value) => value !== null && typeof value !== "string")) {
+      throw new TypeError("invalid_action_environment_fixture");
+    }
+    this.actionEnvOverrides = { ...this.actionEnvOverrides, ...patch };
+  }
+
+  async setUserAccessTokenForTest(token: string): Promise<void> {
+    this.requireTestMode();
+    if (typeof token !== "string" || !token) throw new TypeError("invalid_user_token_fixture");
+    this.userAccessTokenOverrideForTest = token;
+  }
+
+  async setThrowNextFxActionForTest(): Promise<void> {
+    this.requireTestMode();
+    this.throwNextFxActionForTest = true;
+  }
+
+  async setThrowCounterActionAfterValueForTest(): Promise<void> {
+    this.requireTestMode();
+    this.throwCounterActionAfterValueForTest = true;
+  }
+
+  async setCounterValueForTest(name: string, value: number): Promise<void> {
+    this.requireTestMode();
+    if (!isCounterName(name) || !Number.isSafeInteger(value)) throw new TypeError("invalid_counter_fixture");
+    this.ctx.storage.sql.exec(
+      `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, NULL, ?)
+       ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      name, name, value, Date.now()
+    );
+  }
+
+  async setEventStatusForTest(messageId: string, status: EventStatus): Promise<void> {
+    this.requireTestMode();
+    if (typeof messageId !== "string" || !["done", "failed", "expired", "queued", "ignored"].includes(status)) {
+      throw new TypeError("invalid_event_status_fixture");
+    }
+    this.ctx.storage.sql.exec("UPDATE event SET status = ? WHERE message_id = ?", status, messageId);
+  }
+
+  async setWebhookTargetFixtureForTest(id: string, url: string): Promise<void> {
+    this.requireTestMode();
+    const channelId = this.readKv("channel_id");
+    const key = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
+    if (!channelId || !key || !/^[A-Za-z0-9_-]{1,64}$/u.test(id)) throw new TypeError("invalid_webhook_fixture");
+    const envelope = await encryptAesGcm(key.bytes, url, `${channelId}|webhook|${id}`);
+    this.ctx.storage.transactionSync(() => {
+      const current = this.readWebhookTargetRows().filter((target) => target.id !== id);
+      current.push({ id, name: "Fixture target", host: "discord.com", kid: key.kid, ...envelope });
+      this.writeKv("webhook_targets", JSON.stringify(current));
+    });
   }
 
   async setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices: unknown[] = []): Promise<void> {
@@ -2616,11 +2894,15 @@ export class ChannelObject extends DurableObject<Env> {
       this.readEventSubLeaseRecord("eventsub_reconcile_lease")?.expiresAt ?? Number.POSITIVE_INFINITY,
       this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
+    const fxAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      "SELECT MIN(COALESCE(fx_due_at, ?)) AS at FROM event WHERE fx_pending = 1", now
+    ).toArray()[0]?.at ?? null;
     const next = computeNextAlarm(now, {
       holderDeadline: holder?.deadline_at,
       followWaveEnd: this.followWaveEndAt(),
       queued: queue,
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
+      fxAt,
       cleanupAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
@@ -2966,6 +3248,60 @@ export class ChannelObject extends DurableObject<Env> {
       this.env.TOPFI_ALLOWED_ORIGINS);
   }
 
+  private readWebhookTargetRows(): StoredWebhookTarget[] {
+    const stored = parseJson(this.readKv("webhook_targets"));
+    if (!Array.isArray(stored)) return [];
+    return stored.filter((value): value is StoredWebhookTarget => isRecord(value) &&
+      typeof value.id === "string" && /^[A-Za-z0-9_-]{1,64}$/u.test(value.id) &&
+      typeof value.name === "string" && typeof value.host === "string" &&
+      typeof value.kid === "string" && typeof value.iv === "string" && typeof value.ct === "string");
+  }
+
+  private async readWebhookTarget(id: string): Promise<WebhookTargetInput | null> {
+    const stored = this.readWebhookTargetRows().find((target) => target.id === id);
+    const channelId = this.readKv("channel_id");
+    if (!stored || !channelId) return null;
+    const key = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)
+      .find((candidate) => candidate.kid === stored.kid);
+    if (!key) return null;
+    try {
+      const url = await decryptAesGcm(key.bytes, { iv: stored.iv, ct: stored.ct }, `${channelId}|webhook|${stored.id}`);
+      if (!validateDiscordWebhookUrl(url)) return null;
+      return { id: stored.id, name: stored.name, host: new URL(url).hostname, url };
+    } catch { return null; }
+  }
+
+  private webhookTargetIsReferenced(id: string): boolean {
+    const mentions = (value: unknown): boolean => Array.isArray(value) && value.some((action) =>
+      isRecord(action) && action.type === "webhook" && action.target_id === id);
+    const rules = this.ctx.storage.sql.exec<{ always_actions: string; choices: string }>(
+      "SELECT always_actions, choices FROM rule"
+    ).toArray();
+    for (const rule of rules) {
+      const choices = parseJson(rule.choices);
+      if (mentions(parseJson(rule.always_actions)) || Array.isArray(choices) && choices.some((choice) =>
+        isRecord(choice) && mentions(choice.actions))) return true;
+    }
+    const events = this.ctx.storage.sql.exec<{ plan: string | null }>(
+      "SELECT plan FROM event WHERE fx_pending = 1 AND plan IS NOT NULL"
+    ).toArray();
+    return events.some((event) => {
+      const plan = parseJson(event.plan);
+      return isRecord(plan) && mentions(plan.actions);
+    });
+  }
+
+  private readCounter(name: string): { name: string; label: string; value: number; goal: number | null } | null {
+    return this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+      "SELECT name, label, value, goal FROM counter WHERE name = ?", name
+    ).toArray()[0] ?? null;
+  }
+
+  private blockTerms(): string[] {
+    const value = parseJson(this.readKv("block_terms"));
+    return Array.isArray(value) ? value.filter((term): term is string => typeof term === "string") : [];
+  }
+
   private async readUserToken(channelId: string): Promise<UserToken | null> {
     const parsed = parseJson(this.readKv("user_token"));
     if (!isRecord(parsed) || typeof parsed.kid !== "string" || typeof parsed.iv !== "string" ||
@@ -3003,7 +3339,8 @@ export class ChannelObject extends DurableObject<Env> {
         clientId: this.env.TWITCH_CLIENT_ID,
         clientSecret: this.env.TWITCH_CLIENT_SECRET,
         refreshToken: before.refreshToken,
-        generation: before.generation
+        generation: before.generation,
+        fetcher: this.fetcher
       });
     } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
@@ -3029,7 +3366,7 @@ export class ChannelObject extends DurableObject<Env> {
       scopes: refreshed.scopes.length > 0 ? refreshed.scopes : before.scopes,
       generation: before.generation + 1
     };
-    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
+    const key = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
     if (!key) throw new Error("token_encryption_not_configured");
     const envelope = await encryptAesGcm(key.bytes, JSON.stringify(token), `${channelId}|user_token`);
     if (readGeneration(this.readKv("user_token_generation")) === before.generation) {
@@ -3068,7 +3405,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (token.generation !== generation || token.accessToken !== accessToken ||
         readGeneration(this.readKv("user_token_generation")) !== generation) return;
     let validation: Awaited<ReturnType<typeof validateUserToken>>;
-    try { validation = await validateUserToken(accessToken); } catch (error) {
+    try { validation = await validateUserToken(accessToken, this.fetcher); } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
         if (!await this.invalidateStoredUserToken(channelId, generation)) return;
       }
@@ -3149,6 +3486,32 @@ export class ChannelObject extends DurableObject<Env> {
     } catch { return null; }
   }
 
+  private actionEnvironment(): Env {
+    return { ...this.env, ...this.actionEnvOverrides } as Env;
+  }
+
+  private recordGreetResult(result: Awaited<ReturnType<typeof greet>>): void {
+    this.writeKv("last_greet", JSON.stringify({ at: Date.now(), kind: result.kind, reason: result.reason }));
+  }
+
+  private async fetchActionNetwork(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    if ((this.actionEnvOverrides.TEST_MODE ?? this.env.TEST_MODE) !== "1") return fetch(input, init);
+    const request = input instanceof Request ? input : null;
+    const headers = new Headers(request?.headers);
+    new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+    const body = typeof init?.body === "string" ? init.body : request?.body ? "[request-body]" : "";
+    this.fetchCalls.push({
+      url: input instanceof Request ? input.url : String(input),
+      method: (init?.method ?? request?.method ?? "GET").toUpperCase(),
+      headers: Object.fromEntries(headers.entries()), body
+    });
+    const fixture = this.fetchFixtures.shift();
+    if (!fixture) return fetch(input, init);
+    if (fixture.delayMs) await new Promise((resolve) => setTimeout(resolve, fixture.delayMs));
+    if (fixture.error) throw new Error(fixture.error);
+    return Response.json(fixture.body ?? {}, { status: fixture.status ?? 200 });
+  }
+
   private writeKv(key: string, value: string): void {
     this.ctx.storage.sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
     if (key === "overlay_media_token") this.overlayMediaTokenWrites += 1;
@@ -3169,6 +3532,27 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private handleOverlayAck(socket: WebSocket, value: Record<string, unknown>): boolean {
+    if (value.t === "fx_result") {
+      if (!this.isOwner(socket, "overlay") || typeof value.id !== "string") return false;
+      const rows = this.ctx.storage.sql.exec<{ seq: number; plan: string | null; fx_due_at: number | null }>(
+        "SELECT seq, plan, fx_due_at FROM event WHERE fx_pending = 1 AND plan IS NOT NULL ORDER BY seq"
+      ).toArray();
+      for (const row of rows) {
+        const plan = parseJson(row.plan);
+        if (!isRecord(plan) || !Array.isArray(plan.actions)) continue;
+        const index = plan.actions.findIndex((action) => isRecord(action) && action.type === "obs_scene" &&
+          action.state === "running" && action.fx_id === value.id);
+        if (index < 0) continue;
+        if (row.fx_due_at === null || row.fx_due_at <= Date.now()) {
+          this.saveFxAction(row.seq, index, { state: "unknown", error: "ack_deadline_expired" });
+          return true;
+        }
+        const error = typeof value.error === "string" ? value.error.slice(0, 200) : "obs_failed";
+        this.saveFxAction(row.seq, index, value.ok === true ? { state: "done" } : { state: "failed", error });
+        return true;
+      }
+      return false;
+    }
     if (value.t !== "started" && value.t !== "done") return false;
     const attachment = readAttachment(socket);
     const holder = this.readStageHolder();
@@ -3235,7 +3619,289 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
-  private async processQueuedAlert(now: number): Promise<void> {
+  private async processFx(now: number, deadlineAt: number): Promise<void> {
+    let budget = 5;
+    const rows = this.ctx.storage.sql.exec<EventSqlRow>(
+      `SELECT * FROM event WHERE fx_pending = 1 AND (fx_due_at IS NULL OR fx_due_at <= ?)
+       ORDER BY received_at, seq LIMIT 20`, now
+    ).toArray();
+    for (const row of rows) {
+      const plan = parseJson(row.plan);
+      if (!isRecord(plan) || !Array.isArray(plan.actions)) {
+        this.ctx.storage.sql.exec("UPDATE event SET fx_pending = 0, fx_due_at = NULL WHERE seq = ?", row.seq);
+        continue;
+      }
+      let actions = plan.actions.filter(isRecord);
+      const runningIndex = actions.findIndex((action) => requiresFx(action) && action.state === "running");
+      if (runningIndex >= 0) {
+        if (budget <= 0) return;
+        budget -= 1;
+        this.saveFxAction(row.seq, runningIndex, { state: "unknown", error: "outcome_unknown" });
+        actions = this.readPlanActions(row.seq);
+      }
+      for (let index = 0; index < actions.length; index += 1) {
+        const action = actions[index]!;
+            if (!requiresFx(action) || action.state !== "pending") continue;
+        if (budget <= 0 || Date.now() >= deadlineAt) return;
+        budget -= 1;
+        try {
+          if (this.throwNextFxActionForTest) {
+            this.throwNextFxActionForTest = false;
+            throw new Error("fixture_fx_exception");
+          }
+          if (action.type === "counter" || action.type === "ignore") {
+            this.applyCounterAction(row, index, action);
+            continue;
+          }
+          if (action.type === "obs_scene") {
+            const owner = this.getOwner("overlay");
+            if (!owner) {
+              this.saveFxAction(row.seq, index, { state: "failed", error: "overlay_unavailable" });
+              continue;
+            }
+            const fxId = crypto.randomUUID();
+            this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now(), fx_id: fxId }, Date.now() + 3_000);
+            await this.nextWake();
+            send(owner, obsSceneMessage(fxId, action as RuleAction & { type: "obs_scene" }));
+            break;
+          }
+          if (action.type === "chat_reply") {
+            await this.executeChatReply(row, index, action, deadlineAt);
+            continue;
+          }
+          if (action.type === "webhook") await this.executeWebhook(row, index, action, deadlineAt);
+        } catch {
+          this.saveFxAction(row.seq, index, { state: "failed", error: "fx_exception" });
+        }
+      }
+    }
+  }
+
+  private async executeChatReply(row: EventSqlRow, index: number, action: Record<string, unknown>,
+    deadlineAt: number): Promise<void> {
+    const channelId = this.readKv("channel_id");
+    const actionEnv = this.actionEnvironment();
+    if (!channelId || !actionEnv.TWITCH_CLIENT_ID) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "chat_unconfigured" });
+      return;
+    }
+    const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+    if (!parsed.ok) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "event_payload_invalid" });
+      return;
+    }
+    const blocked = row.blocked === 1;
+    const placeholders = parsed.event.placeholders;
+    const maxChars = Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200;
+    let replyText: string | null = null;
+    if (action.mode === "fixed" && typeof action.text === "string") {
+      replyText = renderSafeChatReply(action.text, placeholders, blocked, this.blockTerms(), maxChars);
+    } else if (action.mode === "claude" && typeof action.prompt === "string") {
+      const terms = this.blockTerms();
+      if (typeof action.generated_text === "string") {
+        replyText = renderSafeChatReply(action.generated_text, {}, blocked, terms, maxChars);
+      } else if (Date.now() >= deadlineAt) {
+        this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+        return;
+      } else {
+        const result = await greet({
+          prompt: action.prompt,
+          fallbackText: typeof action.fallback_text === "string" ? action.fallback_text : "",
+          maxChars: Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200,
+          data: { event: parsed.event.placeholders.event ?? parsed.event.phrase,
+            ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) },
+          blockTerms: terms,
+          blocked,
+          timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
+        }, actionEnv, this.fetcher);
+        this.recordGreetResult(result);
+        if (result.kind === "claude") replyText = renderSafeChatReply(result.text, {}, blocked, terms, maxChars);
+        else if (typeof action.fallback_text === "string") {
+          replyText = renderSafeChatReply(action.fallback_text, placeholders, blocked, terms, maxChars);
+        }
+        if (replyText) {
+          this.saveFxAction(row.seq, index, { generated_text: replyText });
+          action.generated_text = replyText;
+        }
+      }
+    }
+    if (!replyText) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "reply_unavailable" });
+      return;
+    }
+    replyText = capChatReply(replyText, maxChars);
+    if (!replyText) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "reply_unavailable" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      if (action.mode === "claude" && typeof action.generated_text === "string") return;
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    let token: string;
+    try { token = await this.getUserAccessToken(); } catch {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "chat_auth_unavailable" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      if (action.mode === "claude" && typeof action.generated_text === "string") return;
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
+    const event = parseJson(row.payload);
+    const replyParentMessageId = action.reply_to_trigger === true && row.event_type === "channel.chat.message" &&
+      isRecord(event) && typeof event.message_id === "string" ? event.message_id : undefined;
+    this.lastChatReplyAt = Date.now();
+    const result = await sendChatMessage({ broadcasterId: channelId, senderId: channelId, token,
+      clientId: actionEnv.TWITCH_CLIENT_ID!, message: replyText, fetcher: this.fetcher,
+      ...(replyParentMessageId ? { replyParentMessageId } : {}), timeoutMs: Math.min(2_000,
+        Math.max(1, deadlineAt - Date.now())) });
+    if (result.sent) {
+      this.saveFxAction(row.seq, index, { state: "done", status: result.status });
+    } else {
+      this.saveFxAction(row.seq, index, { state: result.unknown ? "unknown" : "failed",
+        ...(result.dropReason ? { drop_reason: result.dropReason } : {}) });
+    }
+  }
+
+  private async executeWebhook(row: EventSqlRow, index: number, action: Record<string, unknown>,
+    deadlineAt: number): Promise<void> {
+    if (typeof action.target_id !== "string" || typeof action.template !== "string") {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "invalid_action" });
+      return;
+    }
+    const target = await this.readWebhookTarget(action.target_id);
+    if (!target || !validateDiscordWebhookUrl(target.url)) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "webhook_target_unavailable" });
+      return;
+    }
+    const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+    if (!parsed.ok) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "event_payload_invalid" });
+      return;
+    }
+    const content = renderDiscordWebhookTemplate(action.template, parsed.event.placeholders, row.blocked === 1,
+      this.blockTerms());
+    if (!content) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "webhook_policy" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
+    const result = await sendDiscordWebhook(target.url, content, this.fetcher,
+      Math.min(3_000, Math.max(1, deadlineAt - Date.now())));
+    this.saveFxAction(row.seq, index, { state: result.state, host: target.host });
+  }
+
+  private applyCounterAction(row: EventSqlRow, index: number, action: Record<string, unknown>): void {
+    const name = action.type === "ignore" ? action.count_as : action.counter;
+    if (name === undefined || name === null) {
+      this.saveFxAction(row.seq, index, { state: "done" });
+      return;
+    }
+    if (typeof name !== "string" || !isCounterName(name)) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "counter_name_invalid" });
+      return;
+    }
+    let delta: number | null;
+    if (action.type === "ignore") delta = 1;
+    else {
+      const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+      const amount = parsed.ok && typeof parsed.event.placeholders.amount === "number"
+        ? parsed.event.placeholders.amount : null;
+      delta = resolveCounterDelta(action.delta as number | "{amount}", amount);
+    }
+    if (delta === null) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "amount_unavailable" });
+      return;
+    }
+    let value: { name: string; label: string; value: number; goal: number | null } | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql.exec<{ value: number }>(
+        "SELECT value FROM counter WHERE name = ?", name
+      ).toArray()[0];
+      const current = existing?.value ?? 0;
+      if (!Number.isSafeInteger(current) || !Number.isSafeInteger(current + delta)) {
+        this.updateFxActionInTransaction(row.seq, index, { state: "failed", error: "counter_overflow" });
+        return;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, NULL, ?)
+         ON CONFLICT(name) DO UPDATE SET value = counter.value + excluded.value, updated_at = excluded.updated_at`,
+        name, name, delta, Date.now()
+      );
+      if (this.throwCounterActionAfterValueForTest) {
+        this.throwCounterActionAfterValueForTest = false;
+        throw new Error("fixture_counter_transaction_failure");
+      }
+      value = this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+        "SELECT name, label, value, goal FROM counter WHERE name = ?", name
+      ).toArray()[0] ?? null;
+      this.updateFxActionInTransaction(row.seq, index, { state: "done" });
+    });
+    if (value) this.broadcastCounter(value);
+  }
+
+  private saveFxAction(seq: number, index: number, patch: Record<string, unknown>, fxDueAt: number | null = null): void {
+    this.ctx.storage.transactionSync(() => this.updateFxActionInTransaction(seq, index, patch, fxDueAt));
+  }
+
+  private updateFxActionInTransaction(seq: number, index: number, patch: Record<string, unknown>,
+    fxDueAt: number | null = null): void {
+    const row = this.ctx.storage.sql.exec<{ plan: string | null; render: string | null }>(
+      "SELECT plan, render FROM event WHERE seq = ?", seq
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!isRecord(plan) || !Array.isArray(plan.actions) || !isRecord(plan.actions[index])) return;
+    const actions = plan.actions.filter(isRecord);
+    const action = actions[index];
+    if (!action) return;
+    Object.assign(action, patch);
+    const renderValue = parseJson(row?.render ?? null);
+    const render = isRecord(renderValue) ? renderValue : {};
+    const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+    const result = { i: index, type: action.type, state: action.state,
+      ...pickFxFields(patch) };
+    const existingIndex = fx.findIndex((entry) => entry.i === index);
+    if (existingIndex >= 0) fx[existingIndex] = result;
+    else fx.push(result);
+    fx.sort((left, right) => Number(left.i) - Number(right.i));
+    render.fx = fx;
+    const pending = actions.some((candidate) => requiresFx(candidate) &&
+      (candidate.state === "pending" || candidate.state === "running"));
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET plan = ?, render = ?, fx_pending = ?, fx_due_at = ? WHERE seq = ?",
+      JSON.stringify(plan), JSON.stringify(render), pending ? 1 : 0, pending ? fxDueAt : null, seq
+    );
+  }
+
+  private readPlanActions(seq: number): Record<string, unknown>[] {
+    const plan = parseJson(this.ctx.storage.sql.exec<{ plan: string | null }>(
+      "SELECT plan FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.plan ?? null);
+    return isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+  }
+
+  private broadcastCounter(counter: { name: string; label: string; value: number; goal: number | null }): void {
+    const message = { t: "counter", ...counter };
+    for (const socket of this.getWebSockets("goal")) {
+      if (readAttachment(socket).counter === counter.name && socket.readyState === WebSocket.OPEN) send(socket, message);
+    }
+  }
+
+  private sendCounterToSocket(socket: WebSocket, name: string): void {
+    const counter = this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+      "SELECT name, label, value, goal FROM counter WHERE name = ?", name
+    ).toArray()[0];
+    if (counter) send(socket, { t: "counter", ...counter });
+  }
+
+  private async processQueuedAlert(now: number, deadlineAt: number): Promise<void> {
     if (this.readStageHolder()) return;
     const owner = this.getOwner("overlay");
     if (!owner) return;
@@ -3260,8 +3926,8 @@ export class ChannelObject extends DurableObject<Env> {
       ).toArray().length === 1;
     });
     if (!reserved) return;
-    let built: { scene: ResolvedScene; deadlineMs: number };
-    try { built = await this.buildAlertScene(row); } catch {
+    let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null };
+    try { built = await this.buildAlertScene(row, deadlineAt); } catch {
       this.ctx.storage.sql.exec(
         "UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL WHERE seq = ? AND phase = 'prep'",
         row.seq
@@ -3282,18 +3948,28 @@ export class ChannelObject extends DurableObject<Env> {
       return;
     }
     const deliveryId = crypto.randomUUID();
-    const deadlineAt = Date.now() + built.deadlineMs + 3_000;
-    const render = { scene: built.scene, deadline_ms: built.deadlineMs };
+    const playbackDeadlineAt = Date.now() + built.deadlineMs + 3_000;
+    const existingRender = parseJson(current.render);
+    const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
+    render.scene = built.scene;
+    render.deadline_ms = built.deadlineMs;
+    if (built.ttsIssue) {
+      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+      fx.push({ type: "tts", reason: built.ttsIssue });
+      render.fx = fx;
+    }
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
-      deliveryId, attachment.ownerGen, deadlineAt, JSON.stringify(render), row.seq
+      deliveryId, attachment.ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
     send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: built.deadlineMs, scene: built.scene });
     await this.sendNextAlertPrefetch(owner);
   }
 
-  private async buildAlertScene(row: EventSqlRow): Promise<{ scene: ResolvedScene; deadlineMs: number }> {
+  private async buildAlertScene(row: EventSqlRow, deadlineAt: number): Promise<{
+    scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null
+  }> {
     const planValue = parseJson(row.plan);
     const actions = isRecord(planValue) && Array.isArray(planValue.actions) ? planValue.actions.filter(isRecord) : [];
     const alertAction = actions.find((action) => action.type === "alert" || action.type === "topfi");
@@ -3329,23 +4005,75 @@ export class ChannelObject extends DurableObject<Env> {
         if (media.duration_ms !== null) mediaDurations.set(mediaId, media.duration_ms);
       }
     }
+    const parsedEvent = parsePersistedEvent(row.event_type, row.event_version, event);
+    if (!parsedEvent.ok) throw new Error("event_payload_invalid");
+    const isAnonymous = row.event_type === "channel.cheer" && event.is_anonymous === true;
+    const neutral = row.blocked === 1 || isAnonymous;
     const actor = getEventActor(event, row.event_type);
-    const avatarUrl = await this.resolveAvatar(actor.id);
+    const raiderId = typeof event.from_broadcaster_user_id === "string" ? event.from_broadcaster_user_id : null;
+    const [avatarUrl, raidCategory] = await Promise.all([
+      neutral ? Promise.resolve(null) : this.resolveAvatar(actor.id),
+      row.event_type === "channel.raid" && !neutral ? this.resolveRaidCategory(raiderId, deadlineAt) : Promise.resolve("")
+    ]);
     const config = parseJson(this.readKv("config"));
     const alertBox = isRecord(config) && isRecord(config.alert_box) ? config.alert_box : {};
     const canvas = {
       w: numberInRange(alertBox.w, 200, 4_096) ? alertBox.w : 1920,
       h: numberInRange(alertBox.h, 200, 4_096) ? alertBox.h : 1080
     };
-    const parsedEvent = parsePersistedEvent(row.event_type, row.event_version, event);
-    if (!parsedEvent.ok) throw new Error("event_payload_invalid");
+    const placeholders = { ...parsedEvent.event.placeholders };
+    if (row.event_type === "channel.raid") placeholders.category = raidCategory;
+    const planTextOverride = isRecord(planValue) && typeof planValue.text_override === "string"
+      ? planValue.text_override : null;
+    const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
+    const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
+    const readUserText = isRecord(planValue) && typeof planValue.tts_user_text === "boolean"
+      ? planValue.tts_user_text : doc.tts.read_user_text;
+    const actionEnv = this.actionEnvironment();
+    let aiText: string | null = null;
+    if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
+      const aiPlaceholders = { ...placeholders };
+      if (!readUserText) {
+        delete aiPlaceholders.message;
+        delete aiPlaceholders.args;
+      }
+      const greeting = await greet({
+        prompt: doc.ai.prompt, fallbackText, data: { event: parsedEvent.event.phrase, ...aiPlaceholders },
+        blockTerms: this.blockTerms(), blocked: false,
+        timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
+      }, actionEnv, this.fetcher);
+      this.recordGreetResult(greeting);
+      if (greeting.kind === "claude") aiText = greeting.text;
+    }
+    let ttsUrl: string | null = null;
+    let ttsMs = 0;
+    let ttsIssue: string | null = null;
+    if (doc.tts.enabled && mainTemplate && !neutral && linkToken && Date.now() < deadlineAt) {
+      const speech = speakPolicy({
+        template: aiText ?? fallbackText,
+        placeholders,
+        literal: aiText !== null,
+        viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
+          .map(String).join(" "),
+        readUserText,
+        blockTerms: this.blockTerms()
+      });
+      if (!speech.ok) ttsIssue = "policy";
+      else if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
+        const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
+          voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
+          timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher: this.fetcher });
+        if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; }
+        else ttsIssue = "unavailable";
+      } else ttsIssue = "unconfigured";
+    }
     const scene = resolveScene(doc, "normal", {
       type: row.event_type,
       phrase: parsedEvent.event.phrase,
-      placeholders: parsedEvent.event.placeholders,
+      placeholders,
       avatarUrl,
       blocked: row.blocked === 1,
-      isAnonymous: event.is_anonymous === true
+      isAnonymous
     }, {
       canvas,
       mediaUrls,
@@ -3353,10 +4081,13 @@ export class ChannelObject extends DurableObject<Env> {
       availableMediaIds: available,
       soundUrl,
       ttsAt: Math.min(doc.sound_media_id === null ? 0 : mediaDurations.get(doc.sound_media_id) ?? 0, 4_000),
-      textOverride: isRecord(planValue) && typeof planValue.text_override === "string" ? planValue.text_override : null
+      ttsUrl,
+      ttsMs,
+      textOverride: planTextOverride,
+      aiText
     });
     const mediaMs = Math.max(scene.visual_ms, ...mediaDurations.values(), 0);
-    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000) };
+    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue };
   }
 
   private async resolveAvatar(userId: string | null): Promise<string | null> {
@@ -3384,6 +4115,21 @@ export class ChannelObject extends DurableObject<Env> {
       );
       return image;
     } catch { return null; }
+  }
+
+  private async resolveRaidCategory(userId: string | null, deadlineAt: number): Promise<string> {
+    if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return "";
+    const timeoutMs = Math.min(2_000, deadlineAt - Date.now());
+    if (timeoutMs <= 0) return "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const channel = await Promise.race([
+        this.withAppAccessToken((token) => getChannelInfo(token, this.env.TWITCH_CLIENT_ID!, userId, this.fetcher)),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })
+      ]);
+      return isRecord(channel) && typeof channel.game_name === "string" ? channel.game_name.slice(0, 100) : "";
+    } catch { return ""; }
+    finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
   private async sendNextAlertPrefetch(owner: WebSocket): Promise<void> {
@@ -3434,8 +4180,13 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private hasEnabledChatRule(): boolean {
-    return this.readRules("channel.chat.message").some((rule) => rule.enabled &&
-      (hasAlertAction(rule.always_actions) || hasAlertChoice(rule.choices)));
+    return this.readRules("channel.chat.message").some((rule) => {
+      const actions = [...rule.always_actions, ...selectableChoiceActions(rule.choices)];
+      const silentFallback = rule.is_fallback && actions.length > 0 &&
+        actions.every((action) => isRecord(action) && action.type === "ignore");
+      return rule.enabled && !silentFallback &&
+        (hasRuleAction(rule.always_actions) || hasRuleChoice(rule.choices));
+    });
   }
 
   private rememberChatDelivery(messageId: string, now: number): boolean {
@@ -3512,9 +4263,9 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray().length > 0) return true;
     const terms = parseJson(this.readKv("block_terms"));
     if (!Array.isArray(terms)) return false;
-    const names = [actor.login, actor.name].filter((value): value is string => typeof value === "string")
-      .map(normalizeForMatch);
-    return terms.some((term) => typeof term === "string" && names.some((name) => name.includes(normalizeForMatch(term))));
+    const names = [actor.login, actor.name].filter((value): value is string => typeof value === "string");
+    const blockTerms = terms.filter((term): term is string => typeof term === "string");
+    return names.some((name) => matchesBlockTerms(name, blockTerms));
   }
 
   private systemFilter(type: EventType, event: Record<string, unknown>, actor: EventActor, now: number): string | null {
@@ -3762,13 +4513,18 @@ export class ChannelObject extends DurableObject<Env> {
         fieldsForEvent(event.type).find((field) => field.field === condition.field)?.source === "remote"
       ).map((condition) => condition.field) })
     };
-    return evaluate(event, env, {
+    const decision = evaluate(event, env, {
       allowRemote: false,
       snapshot,
       ...(typeof options.forceChoice === "number" ? { forceChoice: options.forceChoice } : {}),
       ...(typeof options.forceRuleId === "number" ? { forceRuleId: options.forceRuleId } : {}),
       isTest: options.isTest === true
     });
+    if (event.type === "channel.chat.message" && this.lastChatReplyAt > 0 &&
+        actor.id === this.readKv("channel_id") &&
+        now - this.lastChatReplyAt < 3_000 && decision.kind === "match" &&
+        decision.plan.actions.some((action) => action.type === "chat_reply")) return { kind: "silent" };
+    return decision;
   }
 
   private captureContext(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number, isTest: boolean,
@@ -3861,9 +4617,9 @@ export class ChannelObject extends DurableObject<Env> {
   private nameHitsBlockTerms(actor: EventActor): boolean {
     const terms = parseJson(this.readKv("block_terms"));
     if (!Array.isArray(terms)) return false;
-    const names = [actor.login, actor.name].filter((value): value is string => typeof value === "string")
-      .map(normalizeForMatch);
-    return terms.some((term) => typeof term === "string" && names.some((name) => name.includes(normalizeForMatch(term))));
+    const names = [actor.login, actor.name].filter((value): value is string => typeof value === "string");
+    const blockTerms = terms.filter((term): term is string => typeof term === "string");
+    return names.some((name) => matchesBlockTerms(name, blockTerms));
   }
 
   private enforceQueueLimit(incomingSeq: number, priority: number, now: number): void {
@@ -3878,20 +4634,27 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray()[0];
     const victim = priority === 1 && candidate?.seq !== incomingSeq ? candidate?.seq : candidate?.seq;
     if (victim === undefined) {
-      this.ctx.storage.sql.exec(
-        "UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
-        JSON.stringify({ fx: [{ type: "system", reason: "queue_full" }], at: now }), incomingSeq
-      );
+      this.expireQueueEvent(incomingSeq, now);
       return;
     }
     const victimMessage = this.ctx.storage.sql.exec<{ message_id: string }>(
       "SELECT message_id FROM event WHERE seq = ?", victim
     ).toArray()[0]?.message_id;
-    this.ctx.storage.sql.exec(
-      "UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
-      JSON.stringify({ fx: [{ type: "system", reason: "queue_full" }], at: now }), victim
-    );
+    this.expireQueueEvent(victim, now);
     if (victimMessage) this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", victimMessage);
+  }
+
+  private expireQueueEvent(seq: number, now: number): void {
+    const storedRender = this.ctx.storage.sql.exec<{ render: string | null }>(
+      "SELECT render FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.render;
+    const current = parseJson(storedRender ?? null);
+    const render = isRecord(current) ? { ...current } : {};
+    const fx = Array.isArray(render.fx) ? render.fx : [];
+    render.fx = [...fx, { type: "system", reason: "queue_full" }];
+    render.at = now;
+    this.ctx.storage.sql.exec("UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
+      JSON.stringify(render), seq);
   }
 
   private getWebSockets(role: SocketAttachment["role"]): WebSocket[] {
@@ -4006,8 +4769,22 @@ function readAttachment(socket: WebSocket): SocketAttachment {
   return {
     role: isSocketRole(value?.role) ? value.role : "overlay",
     helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
-    ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0
+    ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
+    counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null
   };
+}
+
+function requiresFx(action: Record<string, unknown>): boolean {
+  return action.type === "chat_reply" || action.type === "webhook" || action.type === "obs_scene" ||
+    action.type === "counter" || action.type === "ignore" && typeof action.count_as === "string";
+}
+
+function pickFxFields(value: Record<string, unknown>): Record<string, string | number> {
+  const output: Record<string, string | number> = {};
+  for (const key of ["error", "drop_reason", "host", "status", "reason"] as const) {
+    if (typeof value[key] === "string" || typeof value[key] === "number") output[key] = value[key] as string | number;
+  }
+  return output;
 }
 
 function isSocketRole(value: unknown): value is SocketAttachment["role"] {
@@ -4024,10 +4801,6 @@ function isEventSubType(value: EventType): boolean {
 
 function getEventActor(event: Record<string, unknown>, type: EventType): EventActor {
   return parseEventActor(type, event) ?? { id: null, login: null, name: null };
-}
-
-function normalizeForMatch(value: string): string {
-  return value.normalize("NFKC").toLocaleLowerCase("de-DE").replace(/[\u200B-\u200D\uFEFF]/gu, "").trim();
 }
 
 function safeAvatarUrl(value: string | null): string | null {
@@ -4211,14 +4984,23 @@ function contextAmount(type: EventType, event: Record<string, unknown>): number 
   return null;
 }
 
-function hasAlertAction(value: unknown): boolean {
-  return Array.isArray(value) && value.some((action) => isRecord(action) &&
-    (action.type === "alert" || action.type === "topfi"));
+function hasRuleAction(value: unknown): boolean {
+  return Array.isArray(value) && value.some((action) => isRecord(action) && (
+    action.type === "alert" || action.type === "topfi" || action.type === "chat_reply" ||
+    action.type === "webhook" || action.type === "obs_scene" || action.type === "counter" ||
+    action.type === "ignore" && typeof action.count_as === "string"
+  ));
 }
 
-function hasAlertChoice(value: unknown): boolean {
+function hasRuleChoice(value: unknown): boolean {
   return Array.isArray(value) && value.some((choice) => isRecord(choice) &&
-    Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 && hasAlertAction(choice.actions));
+    Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 && hasRuleAction(choice.actions));
+}
+
+function selectableChoiceActions(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((choice) => isRecord(choice) && Number.isInteger(choice.weight_pct) &&
+    (choice.weight_pct as number) > 0 && Array.isArray(choice.actions) ? choice.actions : []);
 }
 
 export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: string | undefined): string | null {

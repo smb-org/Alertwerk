@@ -158,7 +158,7 @@ describe("multichannel Worker routes", () => {
 
   it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const { channelId, login } = await addActiveChannel();
     const ownerCookie = await sessionCookie(channelId, login);
     const authorize = await handleRequest(sessionRequest(`/auth/authorize?c=${channelId}`, ownerCookie), env);
@@ -493,6 +493,31 @@ describe("multichannel Worker routes", () => {
     expect(checkLink).toHaveBeenCalledTimes(2);
     expect(mediaGet).toHaveBeenCalledTimes(1);
     expect(first.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  });
+
+  it("serves TTS clips only to the matching channel overlay", async () => {
+    const channelId = nextNumericId();
+    const otherChannelId = nextNumericId();
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const checkLink = vi.fn(async () => true);
+    const mediaGet = vi.fn(async () => ({
+      body: new Response("fixture audio").body!, size: 13, httpMetadata: { contentType: "audio/mpeg" },
+      httpEtag: "fixture-audio", uploaded: new Date()
+    }));
+    const fakeEnv = {
+      LINK_KEY: testEnv.LINK_KEY,
+      CHANNEL: { getByName: () => ({ checkLink }) },
+      MEDIA: { get: mediaGet }
+    } as unknown as WorkerEnvironment;
+
+    const ownClip = await handleRequest(request(`/media/tts/${channelId}/voice.mp3?t=${encodeURIComponent(token)}`), fakeEnv);
+    const otherClip = await handleRequest(request(`/media/tts/${otherChannelId}/voice.mp3?t=${encodeURIComponent(token)}`), fakeEnv);
+
+    expect(ownClip.status).toBe(200);
+    expect(new TextDecoder().decode(await ownClip.arrayBuffer())).toBe("fixture audio");
+    expect(otherClip.status).toBe(404);
+    expect(checkLink).toHaveBeenCalledOnce();
+    expect(mediaGet).toHaveBeenCalledOnce();
   });
 
   it("lists and owner-reconciles EventSub subscriptions through the channel API", async () => {
@@ -1694,7 +1719,7 @@ describe("multichannel Worker routes", () => {
       conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "never-this-fixture-user" }] },
       text_override: null, cooldown_s: 0, cooldown_scope: "rule",
       always_actions: [{ type: "ignore", count_as: null }],
-      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
+      choices: [{ weight_pct: 100, actions: [{ type: "counter", counter: "simulated", delta: 1 }] }],
       expected_revision: 0
     }), env);
     expect(created.status).toBe(201);
@@ -1715,7 +1740,8 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(tested.status).toBe(202);
     const testBody = await tested.json() as { message_id: string };
-    expect(await channelObject.eventByMessageIdForTest(testBody.message_id)).toMatchObject({ choice_index: 0, rule_id: forcedRule.id });
+    expect(await channelObject.eventByMessageIdForTest(testBody.message_id)).toMatchObject({ choice_index: 0,
+      rule_id: forcedRule.id, render: expect.stringContaining('"simulated":true') });
     const specShapeTest = await handleRequest(json(`${firstPath}/test`, managerCookie, {
       event_type: "channel.follow", fields: { followed_at: "2025-01-02T03:04:05Z" }, force_rule_id: forcedRule.id,
       force_choice: 0, run_fx: false
@@ -1890,7 +1916,8 @@ describe("multichannel Worker routes", () => {
       }
       throw new Error(`unexpected_reconcile_request:${init?.method ?? "GET"}:${url.pathname}`);
     }));
-    const createChatRule = async (target: { channelId: string; login: string; cookie: string }) => {
+    const createChatRule = async (target: { channelId: string; login: string; cookie: string },
+      actions: Array<Record<string, unknown>> = [{ type: "alert", alert_id: 1 }]) => {
       const [alertsResponse, rulesResponse] = await Promise.all([
         handleRequest(sessionRequest(`/api/c/${target.channelId}/alerts`, target.cookie), fakeEnv),
         handleRequest(sessionRequest(`/api/c/${target.channelId}/rules?event_type=channel.chat.message`, target.cookie), fakeEnv)
@@ -1902,7 +1929,8 @@ describe("multichannel Worker routes", () => {
         event_type: "channel.chat.message", name: "Chat capacity", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "capacity" }] },
         text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+        always_actions: actions.map((action) => action.type === "alert"
+          ? { ...action, alert_id: alerts.alerts[0]!.id } : action), choices: [], expected_revision: 0
       };
       const response = await handleRequest(sessionRequest(`/api/c/${target.channelId}/rules`, target.cookie, {
         method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
@@ -1922,6 +1950,14 @@ describe("multichannel Worker routes", () => {
     const rejected = await createChatRule(channels[2]!);
     expect(rejected.response.status).toBe(409);
     expect(await rejected.response.json()).toMatchObject({
+      fields: [{ field: "always_actions[0]", code: "chat_capacity" }]
+    });
+    expect(await directory().chatSlotEnabled(channels[2]!.channelId)).toBe(false);
+    const rejectedSideEffectOnly = await createChatRule(channels[2]!, [
+      { type: "chat_reply", mode: "fixed", text: "Thanks {name}" }
+    ]);
+    expect(rejectedSideEffectOnly.response.status).toBe(409);
+    expect(await rejectedSideEffectOnly.response.json()).toMatchObject({
       fields: [{ field: "always_actions[0]", code: "chat_capacity" }]
     });
     expect(await directory().chatSlotEnabled(channels[2]!.channelId)).toBe(false);

@@ -460,12 +460,21 @@ describe("evaluate", () => {
       { type: "chat_reply", mode: "fixed", text: "ok" },
       { type: "webhook", target_id: "target", template: "ok" },
       { type: "obs_scene", scene: "Scene" },
-      { type: "counter", counter: "goal", delta: 1 },
-      { type: "topfi", fallback_alert_id: 1 }
+      { type: "counter", counter: "goal", delta: 1 }
     ]) {
       expect(validateRule({ ...base, always_actions: [action] }).some((issue) => issue.code === "available_later_version"))
-        .toBe(true);
+        .toBe(false);
     }
+    expect(validateRule({ ...base, always_actions: [{ type: "topfi", fallback_alert_id: 1 }] }))
+      .toContainEqual({ field: "always_actions[0].type", code: "available_later_version" });
+    expect(validateRule({ ...base, always_actions: [{ type: "ignore", count_as: "subs" }] }))
+      .toEqual([]);
+    expect(validateRule({ ...base, event_type: "channel.cheer",
+      always_actions: [{ type: "counter", counter: "goal", delta: "{amount}" }] }))
+      .toEqual([]);
+    expect(validateRule({ ...base, event_type: "channel.follow",
+      always_actions: [{ type: "counter", counter: "goal", delta: "{amount}" }] }))
+      .toContainEqual({ field: "always_actions[0].delta", code: "amount_unavailable" });
     const invalidActionShapes: Array<[Record<string, unknown>, string]> = [
       [{ type: "chat_reply", mode: "fixed", text: 4 }, "always_actions[0].text"],
       [{ type: "webhook", target_id: "target", template: 4 }, "always_actions[0].template"],

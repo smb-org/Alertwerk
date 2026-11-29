@@ -9,6 +9,12 @@ interface Env {
   TWITCH_CLIENT_ID?: string;
   TWITCH_CLIENT_SECRET?: string;
   EVENTSUB_SECRET?: string;
+  CF_ACCOUNT_ID?: string;
+  AI_GATEWAY_ID?: string;
+  AI_GATEWAY_TOKEN?: string;
+  ANTHROPIC_API_KEY?: string;
+  GOOGLE_TTS_API_KEY?: string;
+  GOOGLE_SA_KEY_B64?: string;
   TEST_MODE?: string;
   DEV_MODE?: string;
 }

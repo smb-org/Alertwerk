@@ -264,7 +264,7 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
   if (!Array.isArray(value.always_actions)) add("always_actions", "array");
   else {
     if (value.always_actions.length > 8) add("always_actions", "too_many");
-    value.always_actions.forEach((action, index) => validateAction(action, `always_actions[${index}]`, add));
+    value.always_actions.forEach((action, index) => validateAction(action, `always_actions[${index}]`, add, type));
   }
   if (!Array.isArray(value.choices)) add("choices", "array");
   else {
@@ -281,7 +281,7 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
         rejectUnknownKeys(choice, ["weight_pct", "actions"], `choices[${index}]`, add);
         if (choice.actions.length > 8) add(`choices[${index}].actions`, "too_many");
         choice.actions.forEach((action, actionIndex) => validateAction(action,
-          `choices[${index}].actions[${actionIndex}]`, add));
+          `choices[${index}].actions[${actionIndex}]`, add, type));
       });
     }
   }
@@ -340,7 +340,8 @@ function validScalar(value: unknown, type: string, enumValues?: string[]): boole
   return typeof value === "string" && value.length <= 500;
 }
 
-function validateAction(value: unknown, path: string, add: (field: string, code: string) => void): void {
+function validateAction(value: unknown, path: string, add: (field: string, code: string) => void,
+  eventType: EventType | null): void {
   if (!isRecord(value) || typeof value.type !== "string") { add(path, "shape"); return; }
   const keysByType: Record<string, string[]> = {
     alert: ["type", "alert_id"], topfi: ["type", "fallback_alert_id"],
@@ -351,7 +352,9 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
   };
   const allowedKeys = Object.hasOwn(keysByType, value.type) ? keysByType[value.type]! : ["type"];
   rejectUnknownKeys(value, allowedKeys, path, add);
-  if (!["alert", "ignore"].includes(value.type)) add(`${path}.type`, "available_later_version");
+  if (!["alert", "ignore", "chat_reply", "webhook", "obs_scene", "counter"].includes(value.type)) {
+    add(`${path}.type`, "available_later_version");
+  }
   switch (value.type) {
     case "alert": if (!positiveInteger(value.alert_id)) add(`${path}.alert_id`, "reference"); break;
     case "topfi": if (!positiveInteger(value.fallback_alert_id)) add(`${path}.fallback_alert_id`, "reference"); break;
@@ -359,13 +362,16 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
       if (value.reply_to_trigger !== undefined && typeof value.reply_to_trigger !== "boolean") {
         add(`${path}.reply_to_trigger`, "boolean");
       }
+      if (value.reply_to_trigger !== undefined && eventType !== "channel.chat.message") {
+        add(`${path}.reply_to_trigger`, "chat_event_required");
+      }
+      if (value.max_chars !== undefined && (!Number.isSafeInteger(value.max_chars) ||
+          (value.max_chars as number) < 1 || (value.max_chars as number) > 300)) add(`${path}.max_chars`, "range");
       if (value.mode === "fixed") { if (typeof value.text !== "string" || value.text.length > 500) add(`${path}.text`, "text"); }
       else if (value.mode === "claude") {
         if (typeof value.prompt !== "string" || value.prompt.length > 1_000) add(`${path}.prompt`, "text");
         if (value.fallback_text !== undefined &&
             (typeof value.fallback_text !== "string" || value.fallback_text.length > 500)) add(`${path}.fallback_text`, "text");
-        if (value.max_chars !== undefined && (!Number.isSafeInteger(value.max_chars) ||
-            (value.max_chars as number) < 1 || (value.max_chars as number) > 300)) add(`${path}.max_chars`, "range");
       } else add(`${path}.mode`, "enum");
       break;
     case "webhook":
@@ -387,10 +393,15 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
       if (typeof value.counter !== "string" || !/^[a-z0-9_-]{1,32}$/u.test(value.counter)) add(`${path}.counter`, "name");
       if (!(Number.isSafeInteger(value.delta) && Math.abs(value.delta as number) <= 1_000_000) &&
           value.delta !== "{amount}") add(`${path}.delta`, "range");
+      if (value.delta === "{amount}" && eventType !== null &&
+          !["channel.cheer", "channel.bits.use", "channel.subscription.gift", "channel.raid"].includes(eventType)) {
+        add(`${path}.delta`, "amount_unavailable");
+      }
       break;
     case "ignore":
       if (value.count_as !== undefined && value.count_as !== null) {
-        add(`${path}.count_as`, typeof value.count_as === "string" ? "available_later_version" : "text");
+        if (typeof value.count_as !== "string") add(`${path}.count_as`, "text");
+        else if (!/^[a-z0-9_-]{1,32}$/u.test(value.count_as)) add(`${path}.count_as`, "name");
       }
       break;
     default: add(`${path}.type`, "action_type");

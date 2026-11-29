@@ -1,4 +1,6 @@
 import { env } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { EVENT_VERSIONS } from "../../src/channel";
@@ -13,6 +15,12 @@ interface BudgetChannel {
   rowCountsForTest(): Promise<Record<string, number>>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   totalSqlRowsWrittenForTest(): Promise<number>;
+  setLegacyRuleActionsForTest(ruleId: number, actions: unknown[], choices?: unknown[]): Promise<void>;
+  storeUserToken(channelId: string, token: { accessToken: string; refreshToken: string; expiresAt: number;
+    scopes: string[] }): Promise<{ ok: boolean; error?: string }>;
+  setUserAccessTokenForTest(token: string): Promise<void>;
+  setUserValidatedAtForTest(at: number): Promise<void>;
+  setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown }>): Promise<void>;
 }
 
 function channel(id: string): BudgetChannel {
@@ -109,6 +117,32 @@ describe("event write budget", () => {
     expect(await instance.rowCountsForTest()).toMatchObject({ event: 3, seen_id: 3, recent: 2, stat: 2, cooldown: 2 });
     expect(await instance.ingest("channel.raid", "1", "budget-raid", start + 3, raid)).toBe("duplicate");
     expect(await instance.rowCountsForTest()).toMatchObject({ event: 3, seen_id: 3, recent: 2, stat: 2, cooldown: 2 });
+  });
+
+  it("measures event row rewrites for a complete chat reply action", async () => {
+    const channelId = "7605";
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    await instance.setLegacyRuleActionsForTest(fallback.id, [
+      { type: "chat_reply", mode: "fixed", text: "Hallo" }
+    ]);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
+    const writesBefore = await instance.totalSqlRowsWrittenForTest();
+    const event = chat(channelId, "budget-viewer", "hello");
+    expect(await instance.ingest("channel.chat.message", "1", "write-budget-chat-reply", Date.now(), event,
+      { isTest: true, runFx: true, forceRuleId: fallback.id })).toBe("accepted");
+    const stub = env.CHANNEL.getByName(channelId);
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("write-budget-chat-reply"))
+      .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"') }));
+    expect(await instance.totalSqlRowsWrittenForTest() - writesBefore).toBeGreaterThanOrEqual(2);
   });
 
   it("caps chat writes including cooldown decisions and deduplicates delayed retries before throttling", async () => {

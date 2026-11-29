@@ -228,8 +228,11 @@ export function resolveScene(
     if (layer.type === "text") {
       let template = layer.text;
       if (state === "normal" && layer.role === "main" && options.textOverride != null) template = options.textOverride;
-      if (state === "normal" && layer.role === "main" && doc.ai.enabled && options.aiText != null) template = options.aiText;
-      resolved.text = renderTemplate(template, placeholders);
+      if (state === "normal" && layer.role === "main" && doc.ai.enabled && options.aiText != null) {
+        resolved.text = options.aiText;
+      } else {
+        resolved.text = renderTemplate(template, placeholders);
+      }
       resolved.style = textStyle(layer);
     }
     if (layer.type === "speaking") resolved.speaking = { style: layer.style, color: layer.color };

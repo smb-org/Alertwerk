@@ -96,6 +96,39 @@ describe("independent EventSub payload catalog", () => {
     expect(found).toEqual(new Set(EVENT_TYPES));
   });
 
+  it("resolves event, channel, amount, and documented numeric placeholders from the source event", () => {
+    const raidEvent = fixtureFor("channel.raid");
+    raidEvent.viewers = 7;
+    raidEvent.to_broadcaster_user_name = "Alertwerk Channel";
+    const raid = parseEvent("channel.raid", "1", raidEvent);
+    expect(raid).toMatchObject({ ok: true });
+    if (!raid.ok) return;
+    expect(raid.event.placeholders).toMatchObject({ channel: "Alertwerk Channel", amount: 7,
+      event: "raided mit 7 Zuschauern" });
+
+    const gift = fixtureFor("channel.subscription.gift");
+    gift.cumulative_total = 7;
+    const parsedGift = parseEvent("channel.subscription.gift", "1", gift);
+    expect(parsedGift).toMatchObject({ ok: true });
+    if (parsedGift.ok) expect(parsedGift.event.placeholders.total_gifted).toBe(7);
+
+    const resub = fixtureFor("channel.subscription.message");
+    resub.streak_months = 4;
+    const parsedResub = parseEvent("channel.subscription.message", "1", resub);
+    expect(parsedResub).toMatchObject({ ok: true });
+    if (parsedResub.ok) expect(parsedResub.event.placeholders.streak).toBe(4);
+
+    const hype = fixtureFor("channel.hype_train.progress");
+    hype.total = 1_200;
+    hype.goal = 2_000;
+    hype.progress = 200;
+    const parsedHype = parseEvent("channel.hype_train.progress", "2", hype);
+    expect(parsedHype).toMatchObject({ ok: true });
+    if (parsedHype.ok) expect(parsedHype.event.placeholders).toMatchObject({
+      total: 1_200, goal: 2_000, progress: 200
+    });
+  });
+
   it("maps every fixture leaf to a rule descriptor or an explicit uncovered reason", () => {
     for (const fixture of Object.values(fixtures)) {
       for (const leaf of leafPaths(fixture.event)) {

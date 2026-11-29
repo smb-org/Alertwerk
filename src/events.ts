@@ -121,6 +121,17 @@ export function parseEvent(type: EventType, version: string, value: unknown): Pa
     typeof item !== "string" || !Number.isFinite(Date.parse(item)))) return { ok: false, field: "started_at" };
   const actor = getEventActor(type, value);
   const placeholders = eventPlaceholders(type, value, actor);
+  const channelName = type === "channel.raid"
+    ? text(value.to_broadcaster_user_name) ?? text(value.to_broadcaster_user_login)
+    : text(value.broadcaster_user_name) ?? text(value.broadcaster_user_login) ??
+      (type === "channel.shoutout.create"
+        ? text(value.broadcaster_user_name) : "");
+  placeholders.channel = channelName;
+  const phrase = PHRASES[type] ?? "";
+  placeholders.event = phrase.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
+    const placeholder = placeholders[key.toLowerCase()];
+    return placeholder === null || placeholder === undefined ? "" : String(placeholder);
+  }).replace(/\s+/gu, " ").trim();
   const message = messageText(type, value);
   const commandMatch = typeof message === "string" ? message.match(/^\s*(![^\s]+)(?:\s+([\s\S]*))?$/u) : null;
   placeholders.command = commandMatch?.[1] ?? "";
@@ -132,7 +143,7 @@ export function parseEvent(type: EventType, version: string, value: unknown): Pa
       version,
       raw: value,
       actor,
-      phrase: PHRASES[type] ?? "",
+      phrase,
       placeholders,
       derived: {
         "ctx.message": message,
@@ -208,12 +219,17 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   return {
     name: actor?.name ?? actor?.login ?? "",
     viewers: numeric(event.viewers),
-    amount: numeric(event.total) ?? numeric(event.bits) ?? "",
+    amount: numeric(event.total) ?? numeric(event.bits) ?? (type === "channel.raid" ? numeric(event.viewers) : null) ?? "",
+    total_gifted: numeric(event.cumulative_total) ?? "",
     reward: text(reward.title) ?? "",
     cost: numeric(reward.cost) ?? "",
     message: messageText(type, event) ?? text(event.user_input) ?? text(message.text) ?? "",
     tier: Number.isFinite(tier) ? `Stufe ${tier}` : "",
     months: numeric(event.cumulative_months) ?? "",
+    streak: numeric(event.streak_months) ?? "",
+    total: numeric(event.total) ?? "",
+    goal: numeric(event.goal) ?? "",
+    progress: numeric(event.progress) ?? "",
     count: numeric(event.count) ?? "",
     category: text(event.category_name) ?? "",
     type: text(event.type) ?? "",

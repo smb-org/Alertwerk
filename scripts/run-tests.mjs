@@ -18,4 +18,9 @@ const settingsResult = spawnSync(process.execPath, [resolve("node_modules/vitest
   env,
   stdio: "inherit"
 });
-process.exit(settingsResult.status ?? 1);
+if (settingsResult.status !== 0) process.exit(settingsResult.status ?? 1);
+const overlayBundleResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-bundle.mjs")], {
+  env,
+  stdio: "inherit"
+});
+process.exit(overlayBundleResult.status ?? 1);
