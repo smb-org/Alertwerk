@@ -1,0 +1,24 @@
+{
+  "event_type": "channel.bits.use",
+  "version": "1",
+  "event": {
+    "user_id": "303",
+    "user_login": "power_viewer",
+    "user_name": "Power Viewer",
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "bits": 100,
+    "type": "custom_power_up",
+    "message": {
+      "text": "Cheer100 hello",
+      "fragments": [
+        { "type": "cheermote", "text": "Cheer100", "cheermote": { "prefix": "Cheer", "bits": 100, "tier": 1 } },
+        { "type": "text", "text": " hello" },
+        { "type": "emote", "text": "Kappa", "emote": { "id": "emote-42", "emote_set_id": "set-3", "owner_id": "303", "format": ["static", "animated"] } }
+      ]
+    },
+    "power_up": { "type": "message_effect", "message_effect_id": "effect-7" },
+    "custom_power_up": { "title": "Channel Spark", "reward_id": "reward-8" }
+  }
+}

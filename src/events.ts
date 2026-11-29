@@ -1,0 +1,256 @@
+import { EVENT_TYPES, type EventType } from "./shared/types";
+import { fieldsForEvent } from "./shared/catalog";
+
+export interface EventActor {
+  id: string | null;
+  login: string | null;
+  name: string | null;
+}
+
+export interface ParsedEvent {
+  type: EventType;
+  version: string;
+  raw: Record<string, unknown>;
+  actor: EventActor | null;
+  phrase: string;
+  placeholders: Record<string, string | number | null>;
+  derived: Record<string, unknown>;
+}
+
+export type ParseEventResult = { ok: true; event: ParsedEvent } | { ok: false; field: string };
+
+const EXPECTED_VERSIONS: Record<EventType, string> = {
+  "channel.raid": "1", "channel.follow": "2", "stream.online": "1", "stream.offline": "1",
+  "channel.subscribe": "1", "channel.subscription.gift": "1", "channel.subscription.message": "1",
+  "channel.cheer": "1", "channel.bits.use": "1",
+  "channel.channel_points_custom_reward_redemption.add": "1", "channel.shoutout.create": "1",
+  "channel.shoutout.receive": "1", "channel.hype_train.begin": "2", "channel.hype_train.progress": "2",
+  "channel.hype_train.end": "2", "channel.chat.message": "1", "alertwerk.test": "1",
+  "alertwerk.follow_wave": "1"
+};
+
+const REQUIRED_FIELDS: Partial<Record<EventType, string[]>> = {
+  "channel.raid": ["from_broadcaster_user_id", "to_broadcaster_user_id", "viewers"],
+  "channel.follow": ["broadcaster_user_id", "user_id", "followed_at"],
+  "stream.online": ["broadcaster_user_id", "id", "type", "started_at"],
+  "stream.offline": ["broadcaster_user_id"],
+  "channel.subscribe": ["broadcaster_user_id", "user_id", "tier", "is_gift"],
+  "channel.subscription.gift": ["broadcaster_user_id", "tier", "total", "is_anonymous"],
+  "channel.subscription.message": ["broadcaster_user_id", "user_id", "tier", "message.text", "message.emotes",
+    "cumulative_months", "streak_months", "duration_months"],
+  "channel.cheer": ["broadcaster_user_id", "bits", "message", "is_anonymous"],
+  "channel.bits.use": ["broadcaster_user_id", "user_id", "bits", "type", "message.text", "message.fragments"],
+  "channel.channel_points_custom_reward_redemption.add": ["broadcaster_user_id", "id", "status", "redeemed_at",
+    "user_id", "user_input", "reward.id", "reward.title", "reward.cost"],
+  "channel.shoutout.create": ["broadcaster_user_id", "moderator_user_id", "to_broadcaster_user_id", "viewer_count",
+    "started_at"],
+  "channel.shoutout.receive": ["broadcaster_user_id", "from_broadcaster_user_id", "viewer_count", "started_at"],
+  "channel.hype_train.begin": ["broadcaster_user_id", "id", "level", "total", "type", "progress", "goal", "expires_at",
+    "started_at", "is_shared_train", "top_contributions"],
+  "channel.hype_train.progress": ["broadcaster_user_id", "id", "level", "total", "type", "progress", "goal", "expires_at",
+    "started_at", "is_shared_train", "top_contributions"],
+  "channel.hype_train.end": ["broadcaster_user_id", "id", "level", "total", "type", "started_at", "ended_at",
+    "cooldown_ends_at", "is_shared_train", "top_contributions"],
+  "channel.chat.message": ["broadcaster_user_id", "chatter_user_id", "message_id", "message.text",
+    "message.fragments", "badges", "message_type", "cheer", "reply"],
+  "alertwerk.test": ["message", "is_test"],
+  "alertwerk.follow_wave": ["count", "started_at", "ended_at"]
+};
+
+const PHRASES: Partial<Record<EventType, string>> = {
+  "channel.raid": "raided mit {viewers} Zuschauern",
+  "channel.follow": "folgt jetzt",
+  "channel.subscribe": "hat abonniert",
+  "channel.subscription.gift": "verschenkt {amount} Abos",
+  "channel.subscription.message": "hat erneut abonniert",
+  "channel.cheer": "cheert mit {amount} Bits",
+  "channel.bits.use": "nutzt ein Power-up",
+  "channel.channel_points_custom_reward_redemption.add": "löst {reward} ein",
+  "channel.shoutout.create": "bekommt einen Shoutout",
+  "channel.shoutout.receive": "gibt dir einen Shoutout",
+  "channel.hype_train.begin": "startet einen Hype Train",
+  "channel.hype_train.progress": "Hype Train erreicht Level {level}",
+  "channel.hype_train.end": "beendet einen Hype Train",
+  "channel.chat.message": "schreibt im Chat",
+  "alertwerk.test": "testet Alertwerk",
+  "alertwerk.follow_wave": "{count} neue Follower"
+};
+
+export function parseEvent(type: EventType, version: string, value: unknown): ParseEventResult {
+  if (!EVENT_TYPES.includes(type) || version !== EXPECTED_VERSIONS[type]) {
+    return { ok: false, field: "type" };
+  }
+  if (!isRecord(value)) return { ok: false, field: "event" };
+  for (const path of REQUIRED_FIELDS[type] ?? []) {
+    if (!hasPath(value, path)) return { ok: false, field: path };
+    const fieldValue = readPath(value, path);
+    if (path === "message.emotes" && fieldValue === null) continue;
+    if (path === "streak_months" && fieldValue === null) continue;
+    if (path === "message.emotes" || path === "message.fragments" || path === "badges" ||
+        path === "top_contributions") {
+      if (!Array.isArray(fieldValue)) return { ok: false, field: path };
+      continue;
+    }
+    if (path === "last_contribution") {
+      if (fieldValue !== null && !isRecord(fieldValue)) return { ok: false, field: path };
+      continue;
+    }
+    if ((path === "cheer" || path === "reply") && fieldValue !== null && !isRecord(fieldValue)) {
+      return { ok: false, field: path };
+    }
+    const descriptor = fieldsForEvent(type).find((field) => field.field === `twitch.${path}`);
+    if (descriptor && !validRequiredValue(descriptor.type, fieldValue, descriptor.enumValues)) {
+      return { ok: false, field: path };
+    }
+  }
+  if (type === "channel.follow" && (typeof value.user_id !== "string" || typeof value.followed_at !== "string" ||
+      !Number.isFinite(Date.parse(value.followed_at)))) return { ok: false, field: "user_id" };
+  if ((type === "channel.cheer" || type === "channel.subscription.gift") && value.is_anonymous !== true &&
+      typeof value.user_id !== "string") return { ok: false, field: "user_id" };
+  if ((type === "channel.cheer" || type === "channel.subscription.gift") && value.is_anonymous === true &&
+      value.user_id !== undefined && value.user_id !== null && typeof value.user_id !== "string") {
+    return { ok: false, field: "user_id" };
+  }
+  if (type === "channel.chat.message" && (!isRecord(value.message) || !Array.isArray(value.message.fragments))) {
+    return { ok: false, field: "message.fragments" };
+  }
+  if (type === "channel.bits.use" && (!isRecord(value.message) || !Array.isArray(value.message.fragments))) {
+    return { ok: false, field: "message.fragments" };
+  }
+  if (type === "alertwerk.follow_wave" && [value.started_at, value.ended_at].some((item) =>
+    typeof item !== "string" || !Number.isFinite(Date.parse(item)))) return { ok: false, field: "started_at" };
+  const actor = getEventActor(type, value);
+  const placeholders = eventPlaceholders(type, value, actor);
+  const message = messageText(type, value);
+  const commandMatch = typeof message === "string" ? message.match(/^\s*(![^\s]+)(?:\s+([\s\S]*))?$/u) : null;
+  placeholders.command = commandMatch?.[1] ?? "";
+  placeholders.args = commandMatch?.[2]?.trim() ?? "";
+  return {
+    ok: true,
+    event: {
+      type,
+      version,
+      raw: value,
+      actor,
+      phrase: PHRASES[type] ?? "",
+      placeholders,
+      derived: {
+        "ctx.message": message,
+        "ctx.command": commandMatch?.[1] ?? null,
+        "ctx.command_args": commandMatch?.[2]?.trim() ?? ""
+      }
+    }
+  };
+}
+
+export function parsePersistedEvent(type: EventType, version: string, value: unknown): ParseEventResult {
+  if (type !== "alertwerk.follow_wave" || !isRecord(value)) return parseEvent(type, version, value);
+  const normalized = { ...value };
+  for (const field of ["started_at", "ended_at"] as const) {
+    const timestamp = normalized[field];
+    if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp)) continue;
+    const date = new Date(timestamp);
+    if (Number.isFinite(date.getTime())) normalized[field] = date.toISOString();
+  }
+  return parseEvent(type, version, normalized);
+}
+
+function hasPath(value: Record<string, unknown>, path: string): boolean {
+  let current: unknown = value;
+  for (const key of path.split(".")) {
+    if (!isRecord(current) || !Object.hasOwn(current, key)) return false;
+    current = current[key];
+  }
+  return true;
+}
+
+function readPath(value: Record<string, unknown>, path: string): unknown {
+  let current: unknown = value;
+  for (const key of path.split(".")) {
+    if (!isRecord(current)) return undefined;
+    current = current[key];
+  }
+  return current;
+}
+
+function validRequiredValue(type: string, value: unknown, enumValues?: string[]): boolean {
+  if (type === "bool") return typeof value === "boolean";
+  if (type === "int") return Number.isSafeInteger(value) && (value as number) >= 0;
+  if (type === "time") return typeof value === "string" && Number.isFinite(Date.parse(value));
+  if (type === "text") return typeof value === "string" && value.length <= 4_096;
+  if (type === "enum") return typeof value === "string" && enumValues?.includes(value) === true;
+  return typeof value === "string" && value.length > 0 && value.length <= 4_096;
+}
+
+export function getEventActor(type: EventType, event: Record<string, unknown>): EventActor | null {
+  if (type === "stream.online" || type === "stream.offline" || type === "alertwerk.test" ||
+      type === "alertwerk.follow_wave" || type.startsWith("channel.hype_train")) return null;
+  const prefix = type === "channel.raid" ? "from_broadcaster_user" :
+    type === "channel.shoutout.create" ? "to_broadcaster_user" :
+      type === "channel.shoutout.receive" ? "from_broadcaster_user" :
+        type === "channel.chat.message" ? "chatter_user" : "user";
+  const id = event[`${prefix}_id`];
+  const login = event[`${prefix}_login`];
+  const name = event[`${prefix}_name`];
+  if (typeof id !== "string" && typeof login !== "string" && typeof name !== "string") return null;
+  return {
+    id: typeof id === "string" ? id : null,
+    login: typeof login === "string" ? login : null,
+    name: typeof name === "string" ? name : null
+  };
+}
+
+export function eventPlaceholders(type: EventType, event: Record<string, unknown>, actor = getEventActor(type, event)):
+  Record<string, string | number | null> {
+  const reward = isRecord(event.reward) ? event.reward : {};
+  const message = isRecord(event.message) ? event.message : {};
+  const tier = typeof event.tier === "string" ? Number.parseInt(event.tier, 10) / 1000 : Number.NaN;
+  return {
+    name: actor?.name ?? actor?.login ?? "",
+    viewers: numeric(event.viewers),
+    amount: numeric(event.total) ?? numeric(event.bits) ?? "",
+    reward: text(reward.title) ?? "",
+    cost: numeric(reward.cost) ?? "",
+    message: messageText(type, event) ?? text(event.user_input) ?? text(message.text) ?? "",
+    tier: Number.isFinite(tier) ? `Stufe ${tier}` : "",
+    months: numeric(event.cumulative_months) ?? "",
+    count: numeric(event.count) ?? "",
+    category: text(event.category_name) ?? "",
+    type: text(event.type) ?? "",
+    level: numeric(event.level) ?? ""
+  };
+}
+
+export function readEventField(event: ParsedEvent, field: string): unknown {
+  if (field.startsWith("ctx.")) return event.derived[field] ?? null;
+  if (!field.startsWith("twitch.")) return null;
+  const segments = field.slice("twitch.".length).split(".");
+  let current: unknown = event.raw;
+  for (const segment of segments) {
+    const array = segment.endsWith("[*]");
+    const key = array ? segment.slice(0, -3) : segment;
+    if (Array.isArray(current)) {
+      current = current.map((item) => isRecord(item) ? item[key] : null);
+    } else if (isRecord(current)) {
+      current = current[key];
+    } else return null;
+    if (array && !Array.isArray(current)) return null;
+  }
+  return current;
+}
+
+export function messageText(type: EventType, event: Record<string, unknown>): string | null {
+  if (type === "channel.cheer") return text(event.message);
+  if (type === "channel.channel_points_custom_reward_redemption.add") return text(event.user_input);
+  if (type === "channel.chat.message" || type === "channel.subscription.message" || type === "channel.bits.use") {
+    const message = isRecord(event.message) ? event.message : null;
+    return message ? text(message.text) : null;
+  }
+  return null;
+}
+
+function numeric(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function text(value: unknown): string | null { return typeof value === "string" ? value : null; }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

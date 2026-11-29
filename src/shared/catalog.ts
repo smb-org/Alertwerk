@@ -10,6 +10,7 @@ export interface FieldDescriptor {
   operators: ConditionOperator[];
   group: FieldGroup;
   source: FieldSource;
+  section?: string;
   enumValues?: string[];
 }
 
@@ -22,115 +23,215 @@ const operatorsByType: Record<FieldType, ConditionOperator[]> = {
   time: ["gte", "lte", "between"]
 };
 
-function rawField(field: string, label: string, type: FieldType, frequent = false, enumValues?: string[]): FieldDescriptor {
+function field(fieldPath: string, label: string, type: FieldType, frequent = false, enumValues?: string[],
+  section?: string): FieldDescriptor {
   return {
-    field: `twitch.${field}`,
+    field: `twitch.${fieldPath}`,
     label,
     type,
-    operators: operatorsByType[type],
+    operators: [...operatorsByType[type]],
     group: frequent ? "Häufig" : "Alle Felder",
     source: "local",
+    ...(section ? { section } : {}),
     ...(enumValues ? { enumValues } : {})
   };
 }
 
-function contextField(
-  field: string,
-  label: string,
-  type: FieldType,
-  source: FieldSource = "local",
-  operators = operatorsByType[type]
-): FieldDescriptor {
-  return { field: `ctx.${field}`, label, type, operators, group: "Kontext", source };
+function context(fieldName: string, label: string, type: FieldType, source: FieldSource = "local",
+  operators = operatorsByType[type], enumValues?: string[], group: FieldGroup = "Kontext"): FieldDescriptor {
+  return {
+    field: `ctx.${fieldName}`, label, type, operators: [...operators], group, source,
+    ...(enumValues ? { enumValues } : {})
+  };
 }
 
+const broadcaster = (name = "Kanal"): FieldDescriptor[] => [
+  field("broadcaster_user_id", `${name} (Nutzer-ID)`, "id", false, undefined, "Kanal (konstant)"),
+  field("broadcaster_user_login", `${name} (Login)`, "text", false, undefined, "Kanal (konstant)"),
+  field("broadcaster_user_name", `${name} (Anzeigename)`, "text", false, undefined, "Kanal (konstant)")
+];
+const enumField = (path: string, label: string, values: string[], frequent = false) =>
+  field(path, label, "enum", frequent, values);
+const giftTier = ["1000", "2000", "3000"];
+
 export const CONTEXT_FIELDS: FieldDescriptor[] = [
-  contextField("blocked", "Auf Sperrliste", "bool"),
-  contextField("local_time", "Uhrzeit und Wochentag", "time", "local", ["between"]),
-  contextField("is_live", "Nur wenn live", "bool", "remote"),
-  contextField("message", "Nachricht enthält", "text"),
-  contextField("first_sub", "Erster Sub", "bool"),
-  contextField("account_age_days", "Kontoalter in Tagen", "int", "remote"),
-  contextField("event_rate", "Events pro Minute", "int"),
-  contextField("combo", "Ereigniskombination", "int", "local", ["gte"]),
-  contextField("raid_count", "Frühere Raids", "int"),
-  contextField("role", "Rolle", "enum", "remote", ["in", "nin"]),
-  contextField("category_id", "Kategorie (ID)", "enum", "remote"),
-  contextField("category_name", "Kategorie", "text", "remote"),
-  contextField("same_game", "Gleiches Spiel", "bool", "remote"),
-  contextField("session_count", "Events in dieser Session", "int"),
-  contextField("session_amount", "Summe in dieser Session", "int")
+  context("blocked", "Auf Sperrliste", "bool"),
+  context("local_time", "Uhrzeit und Wochentag", "time", "local", ["between"]),
+  context("is_live", "Nur wenn live", "bool", "local"),
+  context("message", "Nachricht enthält", "text", "local", ["contains"]),
+  context("command", "Befehl", "text", "local", operatorsByType.text, undefined, "Häufig"),
+  context("command_args", "Befehlsargumente", "text"),
+  context("first_sub", "Erster Sub", "bool"),
+  context("account_age_days", "Kontoalter in Tagen", "int", "remote", ["gte", "lte", "between", "eq"]),
+  context("event_rate", "Events pro Minute", "int", "local", ["gte"]),
+  context("combo", "Ereigniskombination", "int", "local", ["gte"]),
+  context("raid_count", "Frühere Raids", "int"),
+  context("role", "Rolle", "enum", "remote", ["in", "nin"], ["vip", "mod", "sub", "follower"]),
+  context("category_id", "Kategorie (ID)", "enum", "remote", ["eq", "in"]),
+  context("category_name", "Kategorie", "text", "remote", ["eq", "in", "contains"]),
+  context("same_game", "Gleiches Spiel", "bool", "remote"),
+  context("session_count", "Events in dieser Session", "int"),
+  context("session_amount", "Summe in dieser Session", "int")
 ];
 
-export const EVENT_FIELDS: Partial<Record<EventType, FieldDescriptor[]>> = {
+export const EVENT_FIELDS: Record<EventType, FieldDescriptor[]> = {
   "channel.raid": [
-    rawField("viewers", "Anzahl Raider", "int", true),
-    rawField("from_broadcaster_user_id", "Raider (Nutzer)", "id", true),
-    rawField("from_broadcaster_user_login", "Raider (Login)", "text"),
-    rawField("from_broadcaster_user_name", "Raider (Anzeigename)", "text"),
-    rawField("to_broadcaster_user_id", "Ziel-Kanal (Nutzer)", "id"),
-    rawField("to_broadcaster_user_login", "Ziel-Kanal (Login)", "text"),
-    rawField("to_broadcaster_user_name", "Ziel-Kanal (Anzeigename)", "text")
+    field("viewers", "Anzahl Raider", "int", true),
+    field("from_broadcaster_user_id", "Raider (Nutzer)", "id", true),
+    field("from_broadcaster_user_login", "Raider (Login)", "text"),
+    field("from_broadcaster_user_name", "Raider (Anzeigename)", "text"),
+    field("to_broadcaster_user_id", "Ziel-Kanal (Nutzer-ID)", "id", false, undefined, "Kanal (konstant)"),
+    field("to_broadcaster_user_login", "Ziel-Kanal (Login)", "text", false, undefined, "Kanal (konstant)"),
+    field("to_broadcaster_user_name", "Ziel-Kanal (Anzeigename)", "text", false, undefined, "Kanal (konstant)")
   ],
   "channel.follow": [
-    rawField("user_id", "Follower (Nutzer)", "id", true),
-    rawField("user_login", "Follower (Login)", "text"),
-    rawField("user_name", "Follower (Anzeigename)", "text"),
-    rawField("followed_at", "Follow-Zeitpunkt", "time"),
-    rawField("broadcaster_user_id", "Kanal (Nutzer)", "id"),
-    rawField("broadcaster_user_login", "Kanal (Login)", "text"),
-    rawField("broadcaster_user_name", "Kanal (Anzeigename)", "text")
+    field("user_id", "Follower (Nutzer)", "id", true), field("user_login", "Follower (Login)", "text"),
+    field("user_name", "Follower (Anzeigename)", "text"), field("followed_at", "Follow-Zeitpunkt", "time"),
+    ...broadcaster()
   ],
+  "stream.online": [field("id", "Stream-ID", "text"), enumField("type", "Stream-Art", ["live"]),
+    field("started_at", "Stream-Start", "time"), ...broadcaster()],
+  "stream.offline": [...broadcaster()],
   "channel.subscribe": [
-    rawField("tier", "Sub-Stufe", "enum", true, ["1000", "2000", "3000"]),
-    rawField("user_id", "Abonnent (Nutzer)", "id", true),
-    rawField("is_gift", "Ist ein Geschenk-Sub", "bool", true),
-    rawField("user_login", "Abonnent (Login)", "text"),
-    rawField("user_name", "Abonnent (Anzeigename)", "text"),
-    rawField("broadcaster_user_id", "Kanal (Nutzer)", "id"),
-    rawField("broadcaster_user_login", "Kanal (Login)", "text"),
-    rawField("broadcaster_user_name", "Kanal (Anzeigename)", "text")
+    enumField("tier", "Sub-Stufe", giftTier, true), field("user_id", "Abonnent (Nutzer)", "id", true),
+    field("is_gift", "Ist ein Geschenk-Sub", "bool", true), field("user_login", "Abonnent (Login)", "text"),
+    field("user_name", "Abonnent (Anzeigename)", "text"), ...broadcaster()
   ],
   "channel.subscription.gift": [
-    rawField("user_id", "Gifter (Nutzer)", "id", true),
-    rawField("tier", "Sub-Stufe", "enum", true, ["1000", "2000", "3000"]),
-    rawField("total", "Anzahl verschenkter Subs", "int", true),
-    rawField("is_anonymous", "Anonym", "bool", true),
-    rawField("user_login", "Gifter (Login)", "text"),
-    rawField("user_name", "Gifter (Anzeigename)", "text"),
-    rawField("cumulative_total", "Bisher verschenkte Subs", "int"),
-    rawField("broadcaster_user_id", "Kanal (Nutzer)", "id"),
-    rawField("broadcaster_user_login", "Kanal (Login)", "text"),
-    rawField("broadcaster_user_name", "Kanal (Anzeigename)", "text")
+    field("total", "Gift-Anzahl", "int", true), enumField("tier", "Gift-Stufe", giftTier, true),
+    field("user_id", "Verschenker (Nutzer)", "id", true), field("is_anonymous", "Anonym", "bool", true),
+    field("cumulative_total", "Insgesamt verschenkt (Kanal)", "int"),
+    field("user_login", "Verschenker (Login)", "text"), field("user_name", "Verschenker (Anzeigename)", "text"),
+    ...broadcaster()
   ],
   "channel.subscription.message": [
-    rawField("tier", "Sub-Stufe", "enum", true, ["1000", "2000", "3000"]),
-    rawField("user_id", "Abonnent (Nutzer)", "id", true),
-    rawField("cumulative_months", "Monate insgesamt", "int", true),
-    rawField("streak_months", "Monate in Folge", "int"),
-    rawField("message.text", "Nachricht", "text", true),
-    rawField("user_login", "Abonnent (Login)", "text"),
-    rawField("user_name", "Abonnent (Anzeigename)", "text"),
-    rawField("broadcaster_user_id", "Kanal (Nutzer)", "id"),
-    rawField("broadcaster_user_login", "Kanal (Login)", "text"),
-    rawField("broadcaster_user_name", "Kanal (Anzeigename)", "text")
+    enumField("tier", "Sub-Stufe", giftTier, true), field("cumulative_months", "Monate insgesamt", "int", true),
+    field("streak_months", "Streak (Monate in Folge)", "int", true), field("message.text", "Nachricht", "text", true),
+    field("duration_months", "Gekaufte Monate", "int"), field("message.emotes[*].id", "Emote-ID", "text"),
+    field("message.emotes[*].begin", "Emote-Anfang", "int"), field("message.emotes[*].end", "Emote-Ende", "int"),
+    field("user_id", "Abonnent (Nutzer)", "id", true), field("user_login", "Abonnent (Login)", "text"),
+    field("user_name", "Abonnent (Anzeigename)", "text"), ...broadcaster()
   ],
   "channel.cheer": [
-    rawField("bits", "Bits", "int", true),
-    rawField("user_id", "Cheerer (Nutzer)", "id", true),
-    rawField("is_anonymous", "Anonym", "bool", true),
-    rawField("message", "Nachricht", "text"),
-    rawField("user_login", "Cheerer (Login)", "text"),
-    rawField("user_name", "Cheerer (Anzeigename)", "text"),
-    rawField("broadcaster_user_id", "Kanal (Nutzer)", "id"),
-    rawField("broadcaster_user_login", "Kanal (Login)", "text"),
-    rawField("broadcaster_user_name", "Kanal (Anzeigename)", "text")
-  ]
+    field("bits", "Anzahl Bits", "int", true), field("message", "Nachricht", "text", true),
+    field("is_anonymous", "Anonym", "bool", true), field("user_id", "Cheerer (Nutzer)", "id", true),
+    field("user_login", "Cheerer (Login)", "text"), field("user_name", "Cheerer (Anzeigename)", "text"),
+    ...broadcaster()
+  ],
+  "channel.bits.use": [
+    field("bits", "Anzahl Bits", "int", true), enumField("type", "Bits-Art", ["cheer", "power_up", "custom_power_up"], true),
+    field("message.text", "Nachricht", "text", true), field("user_id", "Nutzer", "id", true),
+    enumField("power_up.type", "Power-up-Art", ["message_effect", "celebration", "gigantify_an_emote"]),
+    field("power_up.emote.id", "Power-up-Emote-ID", "text"), field("power_up.emote.name", "Power-up-Emote-Name", "text"),
+    field("power_up.message_effect_id", "Nachrichteneffekt-ID", "text"), field("custom_power_up.title", "Eigenes Power-up", "text", true),
+    field("custom_power_up.reward_id", "Belohnungs-ID", "text"),
+    enumField("message.fragments[*].type", "Nachrichtenteil-Art", ["text", "cheermote", "emote"]),
+    field("message.fragments[*].text", "Nachrichtenteil-Text", "text"),
+    field("message.fragments[*].cheermote.prefix", "Cheermote-Präfix", "text"),
+    field("message.fragments[*].cheermote.bits", "Cheermote-Bits", "int"),
+    field("message.fragments[*].cheermote.tier", "Cheermote-Stufe", "int"),
+    field("message.fragments[*].emote.id", "Emote-ID", "text"),
+    field("message.fragments[*].emote.emote_set_id", "Emote-Set-ID", "text"),
+    field("message.fragments[*].emote.owner_id", "Emote-Besitzer-ID", "text"),
+    field("message.fragments[*].emote.format[*]", "Emote-Format", "enum", false, ["static", "animated"]),
+    field("user_login", "Nutzer (Login)", "text"), field("user_name", "Nutzer (Anzeigename)", "text"), ...broadcaster()
+  ],
+  "channel.channel_points_custom_reward_redemption.add": [
+    field("reward.title", "Belohnung", "text", true), field("reward.cost", "Kanalpunkte-Kosten", "int", true),
+    field("user_input", "Eingabe des Zuschauers", "text", true), field("user_id", "Einlöser (Nutzer)", "id", true),
+    field("reward.id", "Belohnungs-ID", "text"), field("reward.prompt", "Belohnungs-Beschreibung", "text"),
+    enumField("status", "Status", ["unfulfilled", "fulfilled", "canceled", "unknown"]),
+    field("id", "Einlösungs-ID", "text"), field("redeemed_at", "Einlösezeitpunkt", "time"),
+    field("user_login", "Einlöser (Login)", "text"), field("user_name", "Einlöser (Anzeigename)", "text"), ...broadcaster()
+  ],
+  "channel.shoutout.create": [
+    field("to_broadcaster_user_id", "Empfänger (Nutzer)", "id", true), field("viewer_count", "Zuschauer des eigenen Kanals", "int", true),
+    field("to_broadcaster_user_login", "Empfänger (Login)", "text"), field("to_broadcaster_user_name", "Empfänger (Anzeigename)", "text"),
+    field("moderator_user_id", "Auslösender Moderator (Nutzer)", "id"), field("moderator_user_login", "Auslösender Moderator (Login)", "text"),
+    field("moderator_user_name", "Auslösender Moderator (Anzeigename)", "text"), field("started_at", "Start", "time"),
+    field("cooldown_ends_at", "Cooldown-Ende", "time"), field("target_cooldown_ends_at", "Ziel-Cooldown-Ende", "time"),
+    ...broadcaster()
+  ],
+  "channel.shoutout.receive": [
+    field("from_broadcaster_user_id", "Absender (Nutzer)", "id", true), field("viewer_count", "Zuschauer des Absenders", "int", true),
+    field("from_broadcaster_user_login", "Absender (Login)", "text"), field("from_broadcaster_user_name", "Absender (Anzeigename)", "text"),
+    field("started_at", "Start", "time"), ...broadcaster()
+  ],
+  "channel.hype_train.begin": hypeFields("begin"),
+  "channel.hype_train.progress": hypeFields("progress"),
+  "channel.hype_train.end": hypeFields("end"),
+  "channel.chat.message": [
+    field("message.text", "Nachrichtentext", "text", true), field("chatter_user_id", "Chatter (Nutzer)", "id", true),
+    field("chatter_user_login", "Chatter (Login)", "text"), field("chatter_user_name", "Chatter (Anzeigename)", "text"),
+    enumField("message_type", "Nachrichtenart", ["text", "channel_points_highlighted", "channel_points_sub_only",
+      "power_ups_message_effect", "power_ups_gigantified_emote"]), field("badges[*].set_id", "Abzeichen", "text"),
+    field("cheer.bits", "Bits in der Nachricht", "int"), field("reply.parent_message_id", "Antwort auf Nachricht", "text"),
+    field("channel_points_custom_reward_id", "Belohnungs-ID", "text"), field("color", "Namensfarbe", "text"),
+    field("message_id", "Nachrichten-ID", "text"), enumField("message.fragments[*].type", "Nachrichtenteil-Art", ["text", "cheermote", "emote"]),
+    field("message.fragments[*].text", "Nachrichtenteil", "text"), ...broadcaster()
+  ],
+  "alertwerk.test": [field("message", "Testtext", "text", true), field("is_test", "Testereignis", "bool")],
+  "alertwerk.follow_wave": [field("count", "Anzahl ignorierter Follows", "int", true),
+    field("started_at", "Beginn der Welle", "time"), field("ended_at", "Ende der Welle", "time")]
 };
 
-// TODO(#3): Die übrigen Event-Felder bekommen ihren vollständigen Twitch-Payload-Katalog in Issue #3.
-export const CATALOG_STUB_TYPES = EVENT_TYPES.filter((type) => EVENT_FIELDS[type] === undefined);
+function hypeFields(phase: "begin" | "progress" | "end"): FieldDescriptor[] {
+  const fields: FieldDescriptor[] = [
+    field("level", "Hype-Train-Level", "int", true), field("total", "Gesamtpunkte", "int", true),
+    enumField("type", "Hype-Train-Art", ["treasure", "golden_kappa", "mythic", "regular"], true),
+    field("is_shared_train", "Geteilter Train", "bool", true), field("id", "Train-ID", "text"),
+    field("started_at", "Start", "time"), field("top_contributions[*].user_id", "Top-Beitragender (Nutzer)", "id"),
+    field("top_contributions[*].user_login", "Top-Beitragender (Login)", "text"),
+    field("top_contributions[*].user_name", "Top-Beitragender (Name)", "text"),
+    enumField("top_contributions[*].type", "Beitragsart", ["bits", "subscription", "other"]),
+    field("top_contributions[*].total", "Beitragshöhe", "int"),
+    field("last_contribution.user_id", "Letzter Beitrag (Nutzer)", "id"),
+    field("last_contribution.user_login", "Letzter Beitrag (Login)", "text"),
+    field("last_contribution.user_name", "Letzter Beitrag (Name)", "text"),
+    enumField("last_contribution.type", "Letzte Beitragsart", ["bits", "subscription", "other"]),
+    field("last_contribution.total", "Letzte Beitragshöhe", "int"),
+    field("shared_train_participants[*].broadcaster_user_id", "Teilnehmender Kanal (Nutzer)", "id"),
+    field("shared_train_participants[*].broadcaster_user_login", "Teilnehmender Kanal (Login)", "text"),
+    field("shared_train_participants[*].broadcaster_user_name", "Teilnehmender Kanal (Name)", "text"),
+    ...broadcaster()
+  ];
+  if (phase === "begin" || phase === "progress") fields.push(field("progress", "Fortschritt im Level", "int", true),
+    field("goal", "Ziel des Levels", "int", true), field("expires_at", "Ablauf", "time"));
+  if (phase === "end") fields.push(field("ended_at", "Ende", "time"), field("cooldown_ends_at", "Cooldown-Ende", "time"));
+  return fields;
+}
+
+export const uncoveredLeaves: Array<{ path: string; reason: string }> = [
+  { path: "channel.chat.message.source_*", reason: "Shared-Chat-Quellfelder werden nicht für Regeln verwendet." },
+  { path: "channel.chat.message.cheer", reason: "Das nullable Cheer-Objekt wird nur über cheer.bits ausgewertet." },
+  { path: "channel.chat.message.reply", reason: "Das nullable Reply-Objekt wird nur über parent_message_id ausgewertet." },
+  { path: "channel.chat.message.reply.*", reason: "Nur parent_message_id ist für Regeln freigegeben." },
+  { path: "channel.chat.message.badges[*].id/info", reason: "Badges werden ausschließlich über set_id ausgewertet." },
+  { path: "channel.chat.message.message.fragments[*].cheermote/emote/mention", reason: "Der lesbare Nachrichtentext ist message.text." }
+];
+
+if (EVENT_TYPES.some((type) => !EVENT_FIELDS[type])) throw new Error("event_catalog_incomplete");
 
 export function fieldsForEvent(eventType: EventType): FieldDescriptor[] {
-  return [...(EVENT_FIELDS[eventType] ?? []), ...CONTEXT_FIELDS];
+  const actorless = eventType === "stream.online" || eventType === "stream.offline" ||
+    eventType === "alertwerk.test" || eventType === "alertwerk.follow_wave" ||
+    eventType.startsWith("channel.hype_train");
+  const hasMessage = ["channel.chat.message", "channel.cheer", "channel.subscription.message", "channel.bits.use",
+    "channel.channel_points_custom_reward_redemption.add"].includes(eventType);
+  const contexts = CONTEXT_FIELDS.filter((descriptor) => {
+    if (descriptor.field === "ctx.message") return hasMessage;
+    if (descriptor.field === "ctx.command" || descriptor.field === "ctx.command_args") return eventType === "channel.chat.message";
+    if (descriptor.field === "ctx.first_sub") return eventType === "channel.subscribe" ||
+      eventType === "channel.subscription.message";
+    if (descriptor.field === "ctx.raid_count") return eventType === "channel.raid";
+    if (descriptor.field === "ctx.same_game") return eventType === "channel.raid" ||
+      eventType === "channel.shoutout.create" || eventType === "channel.shoutout.receive";
+    if (descriptor.field === "ctx.role" || descriptor.field === "ctx.account_age_days") return !actorless;
+    return true;
+  });
+  return [...EVENT_FIELDS[eventType], ...contexts];
+}
+
+export function fieldForCondition(eventType: EventType, fieldName: string): FieldDescriptor | undefined {
+  return fieldsForEvent(eventType).find((candidate) => candidate.field === fieldName);
 }

@@ -49,7 +49,8 @@ interface IdentityTokenForValidation {
 
 export const MAX_ACTIVE_CHANNELS = 3;
 export const MAX_CHAT_RULE_CHANNELS = 2;
-const DIRECTORY_SCHEMA_VERSION = 4;
+const DIRECTORY_SCHEMA_VERSION = 6;
+const CHAT_SLOT_RESERVATION_TTL_MS = 60_000;
 
 export class DirectoryObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -317,8 +318,15 @@ export class DirectoryObject extends DurableObject<Env> {
       ).toArray()[0];
       if (!channel || channel.status !== "active") return false;
       if (channel.chat_enabled === 1) return true;
+      const hasReservation = this.ctx.storage.sql.exec<{ reservation_id: string }>(
+        "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND expires_at > ? LIMIT 1",
+        channelId, Date.now()
+      ).toArray().length > 0;
+      if (hasReservation) return true;
       const count = this.ctx.storage.sql.exec<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM channel WHERE status = 'active' AND chat_enabled = 1"
+        `SELECT COUNT(*) AS count FROM channel c WHERE c.status = 'active' AND
+         (c.chat_enabled = 1 OR EXISTS (SELECT 1 FROM chat_slot_reservation r
+           WHERE r.channel_id = c.broadcaster_id AND r.expires_at > ?))`, Date.now()
       ).one().count;
       if (count >= MAX_CHAT_RULE_CHANNELS) return false;
       this.ctx.storage.sql.exec("UPDATE channel SET chat_enabled = 1 WHERE broadcaster_id = ?", channelId);
@@ -334,8 +342,139 @@ export class DirectoryObject extends DurableObject<Env> {
       ).toArray()[0];
       if (!channel) return false;
       this.ctx.storage.sql.exec("UPDATE channel SET chat_enabled = 0 WHERE broadcaster_id = ?", channelId);
+      this.ctx.storage.sql.exec("DELETE FROM chat_slot_reservation WHERE channel_id = ?", channelId);
       return true;
     });
+  }
+
+  reserveChatSlot(channelId: string, reservationId: string, now = Date.now()): boolean {
+    if (!isChannelId(channelId) || !isChatReservationId(reservationId) || !Number.isSafeInteger(now) || now < 0) {
+      return false;
+    }
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM chat_slot_reservation WHERE expires_at <= ?", now);
+      const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus; chat_enabled: number }>(
+        "SELECT status, chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel || channel.status !== "active") return false;
+      const existingReservation = this.ctx.storage.sql.exec<{ reservation_id: string }>(
+        "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND reservation_id = ?",
+        channelId, reservationId
+      ).toArray()[0];
+      if (existingReservation) return true;
+      const channelHasReservation = this.ctx.storage.sql.exec<{ reservation_id: string }>(
+        "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND expires_at > ? LIMIT 1",
+        channelId, now
+      ).toArray().length > 0;
+      if (channel.chat_enabled !== 1 && !channelHasReservation) {
+        const count = this.ctx.storage.sql.exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM channel c WHERE c.status = 'active' AND
+           (c.chat_enabled = 1 OR EXISTS (SELECT 1 FROM chat_slot_reservation r
+             WHERE r.channel_id = c.broadcaster_id AND r.expires_at > ?))`, now
+        ).one().count;
+        if (count >= MAX_CHAT_RULE_CHANNELS) return false;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO chat_slot_reservation (channel_id, reservation_id, expires_at)
+         VALUES (?, ?, ?)`, channelId, reservationId, now + CHAT_SLOT_RESERVATION_TTL_MS
+      );
+      return true;
+    });
+  }
+
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): boolean {
+    if (!isChannelId(channelId) || !isChatReservationId(reservationId) || !Number.isSafeInteger(revision) ||
+        revision < 0) return false;
+    return this.ctx.storage.transactionSync(() => {
+      const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus; chat_rule_revision: number }>(
+        "SELECT status, chat_rule_revision FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel || channel.status !== "active" || revision < channel.chat_rule_revision) return false;
+      const reservation = this.ctx.storage.sql.exec<{ reservation_id: string }>(
+        "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND reservation_id = ? AND expires_at > ?",
+        channelId, reservationId, Date.now()
+      ).toArray()[0];
+      if (!reservation) return false;
+      this.ctx.storage.sql.exec(
+        "UPDATE channel SET chat_enabled = 1, chat_rule_revision = ? WHERE broadcaster_id = ?",
+        revision, channelId
+      );
+      this.ctx.storage.sql.exec(
+        "DELETE FROM chat_slot_reservation WHERE channel_id = ? AND reservation_id = ?", channelId, reservationId
+      );
+      return true;
+    });
+  }
+
+  cancelChatSlotReservation(channelId: string, reservationId: string): boolean {
+    if (!isChannelId(channelId) || !isChatReservationId(reservationId)) return false;
+    return this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
+      "DELETE FROM chat_slot_reservation WHERE channel_id = ? AND reservation_id = ?", channelId, reservationId
+    ).rowsWritten === 1);
+  }
+
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): boolean {
+    if (!isChannelId(channelId) || typeof enabled !== "boolean" || !Number.isSafeInteger(revision) || revision < 0) {
+      return false;
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus; chat_enabled: number;
+        chat_rule_revision: number }>(
+        "SELECT status, chat_enabled, chat_rule_revision FROM channel WHERE broadcaster_id = ?", channelId
+      ).toArray()[0];
+      if (!channel) return false;
+      if (revision < channel.chat_rule_revision) return true;
+      if ((channel.chat_enabled === 1) === enabled && revision === channel.chat_rule_revision) return true;
+      if (enabled && channel.chat_enabled !== 1) {
+        if (channel.status !== "active") return false;
+        const hasReservation = this.ctx.storage.sql.exec<{ reservation_id: string }>(
+          "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND expires_at > ? LIMIT 1",
+          channelId, Date.now()
+        ).toArray().length > 0;
+        if (!hasReservation) {
+          const count = this.ctx.storage.sql.exec<{ count: number }>(
+            `SELECT COUNT(*) AS count FROM channel c WHERE c.status = 'active' AND
+             (c.chat_enabled = 1 OR EXISTS (SELECT 1 FROM chat_slot_reservation r
+               WHERE r.channel_id = c.broadcaster_id AND r.expires_at > ?))`, Date.now()
+          ).one().count;
+          if (count >= MAX_CHAT_RULE_CHANNELS) return false;
+        }
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE channel SET chat_enabled = ?, chat_rule_revision = ? WHERE broadcaster_id = ?",
+        enabled ? 1 : 0, revision, channelId
+      );
+      return true;
+    });
+  }
+
+
+  chatSlotEnabled(channelId: string): boolean {
+    if (!isChannelId(channelId)) return false;
+    this.ctx.storage.sql.exec("DELETE FROM chat_slot_reservation WHERE expires_at <= ?", Date.now());
+    const channel = this.ctx.storage.sql.exec<{ chat_enabled: number }>(
+      "SELECT chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0];
+    return channel?.chat_enabled === 1 || this.ctx.storage.sql.exec<{ reservation_id: string }>(
+      "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND expires_at > ? LIMIT 1",
+      channelId, Date.now()
+    ).toArray().length > 0;
+  }
+
+  chatSlotCommitted(channelId: string): boolean {
+    if (!isChannelId(channelId)) return false;
+    return this.ctx.storage.sql.exec<{ chat_enabled: number }>(
+      "SELECT chat_enabled FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0]?.chat_enabled === 1;
+  }
+
+  chatSlotReserved(channelId: string): boolean {
+    if (!isChannelId(channelId)) return false;
+    this.ctx.storage.sql.exec("DELETE FROM chat_slot_reservation WHERE expires_at <= ?", Date.now());
+    return this.ctx.storage.sql.exec<{ reservation_id: string }>(
+      "SELECT reservation_id FROM chat_slot_reservation WHERE channel_id = ? AND expires_at > ? LIMIT 1",
+      channelId, Date.now()
+    ).toArray().length > 0;
   }
 
   schemaVersionForTest(): number {
@@ -402,7 +541,16 @@ export class DirectoryObject extends DurableObject<Env> {
         this.ctx.storage.sql.exec(
           "CREATE TABLE epoch_invalidation (operation_id TEXT PRIMARY KEY, user_id TEXT NOT NULL) WITHOUT ROWID"
         );
-      }
+      },
+      () => this.ctx.storage.sql.exec(
+        "ALTER TABLE channel ADD COLUMN chat_rule_revision INTEGER NOT NULL DEFAULT 0"
+      ),
+      () => this.ctx.storage.sql.exec(`CREATE TABLE chat_slot_reservation (
+        channel_id TEXT NOT NULL,
+        reservation_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, reservation_id)
+      ) WITHOUT ROWID`)
     ];
     while (version < DIRECTORY_SCHEMA_VERSION) {
       const next = version + 1;
@@ -447,6 +595,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isChannelId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
+}
+
+function isChatReservationId(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }
 
 function isLogin(value: unknown): value is string {

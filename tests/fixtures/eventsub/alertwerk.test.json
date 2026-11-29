@@ -1,0 +1,5 @@
+{
+  "event_type": "alertwerk.test",
+  "version": "1",
+  "event": { "message": "A local rule preview", "is_test": true }
+}

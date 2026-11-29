@@ -1,0 +1,17 @@
+{
+  "event_type": "channel.subscription.message",
+  "version": "1",
+  "event": {
+    "user_id": "303",
+    "user_login": "returning_subscriber",
+    "user_name": "Returning Subscriber",
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "tier": "1000",
+    "message": { "text": "", "emotes": [{ "id": "emote-42", "begin": 0, "end": 5 }] },
+    "cumulative_months": 12,
+    "streak_months": 4,
+    "duration_months": 1
+  }
+}

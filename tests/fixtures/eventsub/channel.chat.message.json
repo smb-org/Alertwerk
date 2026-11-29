@@ -1,0 +1,20 @@
+{
+  "event_type": "channel.chat.message",
+  "version": "1",
+  "event": {
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "chatter_user_id": "303",
+    "chatter_user_login": "chat_viewer",
+    "chatter_user_name": "Chat Viewer",
+    "message_id": "chat-12",
+    "message": { "text": "Hello Kappa", "fragments": [{ "type": "text", "text": "Hello " }, { "type": "emote", "text": "Kappa", "emote": { "id": "emote-42", "emote_set_id": "set-3", "owner_id": "303", "format": ["static"] } }] },
+    "color": null,
+    "badges": [{ "set_id": "subscriber", "id": "3", "info": "12" }],
+    "message_type": "text",
+    "cheer": null,
+    "reply": null,
+    "channel_points_custom_reward_id": null
+  }
+}

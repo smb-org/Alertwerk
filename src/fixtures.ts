@@ -1,0 +1,95 @@
+import { EVENT_TYPES, type EventType } from "./shared/types";
+
+export interface FixtureOptions {
+  broadcasterId?: string;
+  actorId?: string;
+  now?: string;
+  message?: string;
+}
+
+export function fixtureFor(type: EventType, options: FixtureOptions = {}): Record<string, unknown> {
+  if (!EVENT_TYPES.includes(type)) throw new TypeError("unknown_event_type");
+  const broadcasterId = options.broadcasterId ?? "2";
+  const actorId = options.actorId ?? "1";
+  const now = options.now ?? "2026-01-02T12:00:00.000Z";
+  const messageText = options.message ?? "Fixture message";
+  const broadcaster = {
+    broadcaster_user_id: broadcasterId,
+    broadcaster_user_login: "fixture_channel",
+    broadcaster_user_name: "Fixture Channel"
+  };
+  const actor = { user_id: actorId, user_login: "fixture_viewer", user_name: "Fixture Viewer" };
+  const emptyMessage = { text: messageText, fragments: [{ type: "text", text: messageText }] };
+  const hype = {
+    ...broadcaster,
+    id: "train-fixture",
+    level: 2,
+    total: 300,
+    type: "regular",
+    is_shared_train: false,
+    started_at: now,
+    top_contributions: [{ user_id: actorId, user_login: "fixture_viewer", user_name: "Fixture Viewer",
+      type: "bits", total: 100 }],
+    shared_train_participants: [{ broadcaster_user_id: "3", broadcaster_user_login: "fixture_guest",
+      broadcaster_user_name: "Fixture Guest" }]
+  };
+
+  switch (type) {
+    case "channel.raid":
+      return {
+        ...broadcaster, to_broadcaster_user_id: broadcasterId, to_broadcaster_user_login: "fixture_channel",
+        to_broadcaster_user_name: "Fixture Channel", from_broadcaster_user_id: actorId,
+        from_broadcaster_user_login: "fixture_raider", from_broadcaster_user_name: "Fixture Raider", viewers: 5
+      };
+    case "channel.follow":
+      return { ...broadcaster, ...actor, followed_at: now };
+    case "stream.online":
+      return { ...broadcaster, id: "stream-fixture", type: "live", started_at: now };
+    case "stream.offline":
+      return { ...broadcaster };
+    case "channel.subscribe":
+      return { ...broadcaster, ...actor, tier: "1000", is_gift: false };
+    case "channel.subscription.gift":
+      return { ...broadcaster, ...actor, tier: "1000", total: 5, cumulative_total: 10, is_anonymous: false };
+    case "channel.subscription.message":
+      return { ...broadcaster, ...actor, tier: "1000", cumulative_months: 6, streak_months: 3,
+        duration_months: 1, message: { ...emptyMessage, emotes: [{ id: "emote-fixture", begin: 0, end: 4 }] } };
+    case "channel.cheer":
+      return { ...broadcaster, ...actor, bits: 100, message: messageText, is_anonymous: false };
+    case "channel.bits.use":
+      return {
+        ...broadcaster, ...actor, bits: 100, type: "custom_power_up",
+        message: { ...emptyMessage, fragments: [{ type: "text", text: messageText }] },
+        power_up: { type: "message_effect", message_effect_id: "effect-fixture" },
+        custom_power_up: { title: "Fixture Effect", reward_id: "reward-fixture" }
+      };
+    case "channel.channel_points_custom_reward_redemption.add":
+      return { ...broadcaster, ...actor, id: "redemption-fixture", redeemed_at: now, status: "unfulfilled",
+        user_input: messageText, reward: { id: "reward-fixture", title: "Fixture Reward", prompt: "Say hello", cost: 100 } };
+    case "channel.shoutout.create":
+      return { ...broadcaster, to_broadcaster_user_id: actorId, to_broadcaster_user_login: "fixture_guest",
+        to_broadcaster_user_name: "Fixture Guest", moderator_user_id: broadcasterId,
+        moderator_user_login: "fixture_channel", moderator_user_name: "Fixture Channel", viewer_count: 4,
+        started_at: now, cooldown_ends_at: now, target_cooldown_ends_at: now };
+    case "channel.shoutout.receive":
+      return { ...broadcaster, from_broadcaster_user_id: actorId, from_broadcaster_user_login: "fixture_raider",
+        from_broadcaster_user_name: "Fixture Raider", viewer_count: 4, started_at: now };
+    case "channel.hype_train.begin":
+      return { ...hype, progress: 0, goal: 100, expires_at: now };
+    case "channel.hype_train.progress":
+      return { ...hype, progress: 75, goal: 100, expires_at: now };
+    case "channel.hype_train.end":
+      return { ...hype, ended_at: now, cooldown_ends_at: now };
+    case "channel.chat.message":
+      return {
+        ...broadcaster, chatter_user_id: actorId, chatter_user_login: "fixture_viewer",
+        chatter_user_name: "Fixture Viewer", message_id: "chat-message-fixture", message_type: "text",
+        message: { ...emptyMessage, emotes: [] }, badges: [{ set_id: "subscriber" }], cheer: { bits: null },
+        reply: { parent_message_id: null }, channel_points_custom_reward_id: null, color: "#ffffff"
+      };
+    case "alertwerk.test":
+      return { message: messageText, is_test: true };
+    case "alertwerk.follow_wave":
+      return { count: 11, started_at: now, ended_at: now };
+  }
+}

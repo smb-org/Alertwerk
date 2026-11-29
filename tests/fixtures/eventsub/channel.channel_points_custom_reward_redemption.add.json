@@ -1,0 +1,17 @@
+{
+  "event_type": "channel.channel_points_custom_reward_redemption.add",
+  "version": "1",
+  "event": {
+    "id": "redemption-9",
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "user_id": "303",
+    "user_login": "redeemer",
+    "user_name": "Redeemer",
+    "user_input": "A small request",
+    "status": "unknown",
+    "redeemed_at": "2026-11-29T10:20:00Z",
+    "reward": { "id": "reward-10", "title": "Channel Request", "prompt": "What should happen?", "cost": 500 }
+  }
+}

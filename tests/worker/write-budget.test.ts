@@ -1,0 +1,254 @@
+import { env } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fixtureFor } from "../../src/fixtures";
+import { EVENT_VERSIONS } from "../../src/channel";
+import { EVENT_TYPES, type EventType, type RuleCondition } from "../../src/shared/types";
+
+interface BudgetChannel {
+  activate(channelId: string): Promise<boolean>;
+  setConfigForTest(patch: Record<string, unknown>): Promise<void>;
+  fetch(request: Request): Promise<Response>;
+  ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
+    options?: unknown): Promise<string>;
+  rowCountsForTest(): Promise<Record<string, number>>;
+  eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
+  totalSqlRowsWrittenForTest(): Promise<number>;
+}
+
+function channel(id: string): BudgetChannel {
+  return env.CHANNEL.getByName(id) as unknown as BudgetChannel;
+}
+
+async function createRule(instance: BudgetChannel, type: EventType, conditions: RuleCondition[] = [], cooldown = 0): Promise<void> {
+  const effectiveCooldown = type === "channel.chat.message" ? Math.max(cooldown, 5) : cooldown;
+  const response = await instance.fetch(new Request("https://channel.internal/rules", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event_type: type, name: "Budget fixture", enabled: true, priority: 0,
+      conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: effectiveCooldown,
+      cooldown_scope: "user", always_actions: [{ type: "alert", alert_id: 1 }], choices: [], expected_revision: 0 })
+  }));
+  if (response.status !== 201) throw new Error(`budget_rule_failed:${response.status}:${await response.text()}`);
+}
+
+function chat(channelId: string, actorId: string, message: string): Record<string, unknown> {
+  return {
+    broadcaster_user_id: channelId, broadcaster_user_login: "budget_channel", broadcaster_user_name: "Budget Channel",
+    chatter_user_id: actorId, chatter_user_login: "budget_viewer", chatter_user_name: "Budget Viewer",
+    message_id: `message-${actorId}-${message}`, message_type: "text",
+    message: { text: message, fragments: [{ type: "text", text: message }] }, badges: [], color: null,
+    cheer: null, reply: null, channel_points_custom_reward_id: null
+  };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("event write budget", () => {
+  it("measures bounded row deltas for every event type while unmatched chat stays write-free", async () => {
+    const instance = channel("7618");
+    await instance.activate("7618");
+    let sequence = 0;
+    for (const type of EVENT_TYPES) {
+      sequence += 1;
+      const before = await instance.rowCountsForTest();
+      const writesBefore = await instance.totalSqlRowsWrittenForTest();
+      const now = Date.now() + sequence;
+      const event = fixtureFor(type, { broadcasterId: "7618", actorId: `actor-${sequence}` });
+      const result = await instance.ingest(type, EVENT_VERSIONS[type], `budget-type-${sequence}`, now, event);
+      const after = await instance.rowCountsForTest();
+      const sqlRowsWritten = await instance.totalSqlRowsWrittenForTest() - writesBefore;
+      const delta = Object.fromEntries(Object.keys(after).map((table) => [table, after[table]! - before[table]!])) as
+        Record<string, number>;
+      if (type === "channel.chat.message") {
+        expect(result).toBe("silent");
+        expect(sqlRowsWritten).toBe(0);
+        expect(Object.values(delta).reduce((sum, count) => sum + count, 0)).toBe(0);
+      } else {
+        expect(result, type).toBe("accepted");
+        expect(delta).toMatchObject({ event: 1, seen_id: 1 });
+        expect(sqlRowsWritten, type).toBeGreaterThanOrEqual(2);
+        expect(sqlRowsWritten, type).toBeLessThanOrEqual(40);
+      }
+    }
+  });
+
+  it("stores malformed known subscription payloads as failed rows without evaluating fallbacks", async () => {
+    const instance = channel("7617");
+    await instance.activate("7617");
+    const payload = fixtureFor("channel.subscribe", { broadcasterId: "7617", actorId: "417" });
+    delete payload.user_id;
+    expect(await instance.ingest("channel.subscribe", "1", "subscribe-without-actor", Date.now(), payload))
+      .toBe("invalid_input");
+    await expect(instance.eventByMessageIdForTest("subscribe-without-actor"))
+      .resolves.toMatchObject({ status: "failed", rule_id: null,
+        payload: expect.stringContaining("broadcaster_user_id") });
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 1, seen_id: 1, recent: 0, stat: 0 });
+  });
+
+  it("writes bounded recent, session, cooldown, and dedupe rows while unmatched chat writes nothing", async () => {
+    const instance = channel("7611");
+    await instance.activate("7611");
+    const start = Date.now();
+
+    await instance.ingest("channel.chat.message", "1", "no-chat-rule", start, chat("7611", "101", "ordinary"));
+    await instance.ingest("channel.chat.message", "1", "malformed-chat-without-rule", start,
+      { broadcaster_user_id: "7611", chatter_user_id: "101" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 0, seen_id: 0, recent: 0, stat: 0, cooldown: 0 });
+
+    const follow = fixtureFor("channel.follow", { broadcasterId: "7611", actorId: "102" });
+    expect(await instance.ingest("channel.follow", "2", "budget-follow", start, follow)).toBe("accepted");
+    const afterFollow = await instance.rowCountsForTest();
+    expect(afterFollow).toMatchObject({ event: 1, seen_id: 1, recent: 1, stat: 1, cooldown: 1 });
+
+    const raid = fixtureFor("channel.raid", { broadcasterId: "7611", actorId: "103" });
+    expect(await instance.ingest("channel.raid", "1", "budget-raid", start + 1, raid)).toBe("accepted");
+    const afterRaid = await instance.rowCountsForTest();
+    expect(afterRaid).toMatchObject({ event: 2, seen_id: 2, recent: 2, stat: 2, cooldown: 2, raider: 1 });
+
+    const testFollow = fixtureFor("channel.follow", { broadcasterId: "7611", actorId: "104" });
+    await instance.ingest("channel.follow", "2", "budget-test-follow", start + 2, testFollow, { isTest: true });
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 3, seen_id: 3, recent: 2, stat: 2, cooldown: 2 });
+    expect(await instance.ingest("channel.raid", "1", "budget-raid", start + 3, raid)).toBe("duplicate");
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 3, seen_id: 3, recent: 2, stat: 2, cooldown: 2 });
+  });
+
+  it("caps chat writes including cooldown decisions and deduplicates delayed retries before throttling", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const instance = channel("7612");
+    await instance.activate("7612");
+    await createRule(instance, "channel.chat.message", [
+      { field: "ctx.message", op: "contains", value: "command" }
+    ], 5);
+    const start = Date.now();
+    const malformedChat = chat("7612", "200", "command malformed");
+    delete malformedChat.badges;
+    expect(await instance.ingest("channel.chat.message", "1", "malformed-chat-with-rule", start, malformedChat))
+      .toBe("invalid_input");
+    await expect(instance.eventByMessageIdForTest("malformed-chat-with-rule")).resolves.toMatchObject({ status: "failed" });
+    expect(await instance.ingest("channel.chat.message", "1", "cooldown-first", start,
+      chat("7612", "201", "command"))).toBe("accepted");
+
+    vi.setSystemTime(new Date(start + 1_000));
+    expect(await instance.ingest("channel.chat.message", "1", "cooldown-second", start + 1_000,
+      chat("7612", "201", "command again"))).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("cooldown-second")).resolves.toMatchObject({ status: "cooldown" });
+
+    for (let index = 0; index < 7; index += 1) {
+      const now = start + 2_000 + index;
+      vi.setSystemTime(new Date(now));
+      expect(await instance.ingest("channel.chat.message", "1", `budget-chat-${index}`, now,
+        chat("7612", String(300 + index), "command"))).toBe("accepted");
+    }
+    const beforeOverCap = await instance.rowCountsForTest();
+    const overCapAt = start + 2_100;
+    vi.setSystemTime(new Date(overCapAt));
+    expect(await instance.ingest("channel.chat.message", "1", "budget-chat-over-cap", overCapAt,
+      chat("7612", "399", "command"))).toBe("silent");
+    expect(await instance.eventByMessageIdForTest("budget-chat-over-cap")).toBeNull();
+    expect(await instance.rowCountsForTest()).toEqual(beforeOverCap);
+    expect(beforeOverCap).toMatchObject({ event: 10, seen_id: 10, recent: 0, cooldown: 8 });
+    const malformedOverCap = chat("7612", "400", "command malformed over cap");
+    delete malformedOverCap.badges;
+    expect(await instance.ingest("channel.chat.message", "1", "malformed-chat-over-cap", overCapAt + 1,
+      malformedOverCap)).toBe("silent");
+    expect(await instance.rowCountsForTest()).toEqual(beforeOverCap);
+
+    const retryChannel = channel("7613");
+    await retryChannel.activate("7613");
+    await createRule(retryChannel, "channel.chat.message", [
+      { field: "ctx.message", op: "contains", value: "command" }
+    ]);
+    const firstAt = Date.now();
+    const firstChat = chat("7613", "401", "command");
+    expect(await retryChannel.ingest("channel.chat.message", "1", "chat-retry-id", firstAt, firstChat)).toBe("accepted");
+    vi.setSystemTime(new Date(firstAt + 2_000));
+    expect(await retryChannel.ingest("channel.chat.message", "1", "chat-retry-id", firstAt + 2_000, firstChat))
+      .toBe("duplicate");
+    vi.setSystemTime(new Date(firstAt + 2_500));
+    expect(await retryChannel.ingest("channel.chat.message", "1", "chat-after-retry", firstAt + 2_500,
+      chat("7613", "401", "command next"))).toBe("accepted");
+  });
+
+  it("does not count a silent chat delivery twice toward a combo threshold", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T13:00:00.000Z"));
+    const instance = channel("7615");
+    await instance.activate("7615");
+    await createRule(instance, "channel.chat.message", [
+      { field: "ctx.combo", op: "gte", value: { n: 2, minutes: 1, scope: "same_user" } }
+    ]);
+    const start = Date.now();
+    const first = chat("7615", "415", "unmatched first delivery");
+    expect(await instance.ingest("channel.chat.message", "1", "silent-combo-redelivery", start, first)).toBe("silent");
+    vi.setSystemTime(new Date(start + 2_000));
+    expect(await instance.ingest("channel.chat.message", "1", "silent-combo-redelivery", start + 2_000, first))
+      .toBe("duplicate");
+    vi.setSystemTime(new Date(start + 2_500));
+    expect(await instance.ingest("channel.chat.message", "1", "silent-combo-next", start + 2_500,
+      chat("7615", "415", "the next real message"))).toBe("accepted");
+    expect(await instance.eventByMessageIdForTest("silent-combo-next")).toMatchObject({ status: "queued" });
+  });
+
+  it("tracks unique chat dropped by the action cap in memory without adding SQL rows", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T14:00:00.000Z"));
+    const instance = channel("7619");
+    await instance.activate("7619");
+    await instance.setConfigForTest({ chat_global_cap_per_min: 1 });
+    await createRule(instance, "channel.chat.message", [
+      { field: "ctx.combo", op: "gte", value: { n: 3, minutes: 1, scope: "same_user" } }
+    ], 5);
+    const start = Date.now();
+    const send = (messageId: string, at: number) => instance.ingest("channel.chat.message", "1", messageId, at,
+      chat("7619", "420", messageId));
+    expect(await send("cap-ring-first", start)).toBe("silent");
+    vi.setSystemTime(new Date(start + 1_000));
+    expect(await send("cap-ring-second", start + 1_000)).toBe("silent");
+    vi.setSystemTime(new Date(start + 2_000));
+    expect(await send("cap-ring-alert", start + 2_000)).toBe("accepted");
+    const rowsBeforeCapped = await instance.rowCountsForTest();
+    vi.setSystemTime(new Date(start + 3_000));
+    expect(await send("cap-ring-dropped", start + 3_000)).toBe("silent");
+    expect(await instance.rowCountsForTest()).toEqual(rowsBeforeCapped);
+
+    vi.setSystemTime(new Date(start + 62_000));
+    expect(await send("cap-ring-next-window", start + 62_000)).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("cap-ring-next-window")).resolves.toMatchObject({ status: "queued" });
+  });
+
+  it("retains malformed required chat fields as failed rows without bypassing the action cap", async () => {
+    const instance = channel("7616");
+    await instance.activate("7616");
+    await createRule(instance, "channel.chat.message", [
+      { field: "ctx.message", op: "contains", value: "command" }
+    ]);
+    const start = Date.now();
+    const missingActor = chat("7616", "416", "command missing actor");
+    delete missingActor.chatter_user_id;
+    const wrongText = chat("7616", "417", "command wrong text");
+    (wrongText.message as Record<string, unknown>).text = 7;
+    const wrongType = chat("7616", "418", "command wrong message type");
+    wrongType.message_type = 9;
+    for (const [messageId, payload] of [["bad-chat-actor", missingActor], ["bad-chat-text", wrongText],
+      ["bad-chat-type", wrongType]] as const) {
+      expect(await instance.ingest("channel.chat.message", "1", messageId, start, payload)).toBe("invalid_input");
+      await expect(instance.eventByMessageIdForTest(messageId)).resolves.toMatchObject({ status: "failed" });
+    }
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 3, seen_id: 3 });
+  });
+
+  it("evicts the oldest chatter from the bounded throttle map", async () => {
+    const instance = channel("7614");
+    await instance.activate("7614");
+    await createRule(instance, "channel.chat.message", [
+      { field: "ctx.message", op: "contains", value: "command" }
+    ]);
+    const now = Date.now();
+    for (let index = 0; index < 501; index += 1) {
+      await instance.ingest("channel.chat.message", "1", `throttle-fill-${index}`, now,
+        chat("7614", String(10_000 + index), "unmatched"));
+    }
+    expect(await instance.ingest("channel.chat.message", "1", "throttle-oldest-reused", now,
+      chat("7614", "10000", "command after eviction"))).toBe("accepted");
+  });
+});

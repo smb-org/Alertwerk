@@ -13,6 +13,8 @@ import {
   type SessionClaims
 } from "./crypto";
 import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
+import { renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
+import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
@@ -27,6 +29,7 @@ import {
   reconcileEventSubSubscriptions,
   validateUserToken,
   verifyEventSubMessage,
+  type EventSubCreateIntent,
   type SubscriptionState,
   type UserToken
 } from "./twitch";
@@ -67,6 +70,15 @@ interface DirectoryRpc {
   bumpEpochOnce(userId: string, operationId: string): Promise<number>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<boolean>;
   removeMember(channelId: string, userId: string): Promise<boolean>;
+  claimChatSlot(channelId: string): Promise<boolean>;
+  releaseChatSlot(channelId: string): Promise<boolean>;
+  chatSlotEnabled(channelId: string): Promise<boolean>;
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+  chatSlotCommitted(channelId: string): Promise<boolean>;
+  chatSlotReserved(channelId: string): Promise<boolean>;
+  reserveChatSlot(channelId: string, reservationId: string): Promise<boolean>;
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
+  cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
 }
 
 interface ChannelRpc {
@@ -92,12 +104,21 @@ interface ChannelRpc {
   invalidateAppAccessToken(accessToken: string): Promise<boolean>;
   getUserByLogin(login: string): Promise<unknown | null>;
   getEventSubState(): Promise<SubscriptionState>;
+  eventSubTypes(): Promise<string[]>;
+  chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+  getUsersByLogins(logins: string[]): Promise<unknown[]>;
   getEventSubSyncStatus(): Promise<Record<string, unknown>>;
   setEventSubSyncStatus(status: Record<string, unknown>): Promise<void>;
+  scheduleEventSubPartialRetry(): Promise<void>;
   setEventSubState(state: SubscriptionState): Promise<void>;
-  beginEventSubReconcile(): Promise<{ generation: number; state: SubscriptionState } | null>;
+  beginEventSubReconcile(waitForLease?: boolean): Promise<{ generation: number; state: SubscriptionState; leaseId: string } | null>;
+  endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
   isEventSubReconcileCurrent(generation: number): Promise<boolean>;
   persistEventSubState(generation: number, state: SubscriptionState): Promise<boolean>;
+  resolvePendingChatCreateIntent(generation: number): Promise<boolean>;
+  persistPendingChatCreateIntent(generation: number, value: EventSubCreateIntent): Promise<boolean>;
+  clearPendingChatCreateIntent(generation: number, expected: EventSubCreateIntent,
+    definitiveRejection?: boolean): Promise<boolean>;
   onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
     subscriptionId: string): Promise<"ignored" | "handled" | "retry">;
   hasEventSub(subscriptionId: string, type: string, version: string, condition: Record<string, unknown>): Promise<boolean>;
@@ -148,6 +169,20 @@ export async function handleRequest(
   resolveHelixLogin: HelixLoginResolver = (login) => resolveTwitchLogin(login, env)
 ): Promise<Response> {
   const url = new URL(request.url);
+  const settingsMatch = url.pathname.match(/^\/settings\/([^/]+)$/u);
+  if (settingsMatch && request.method === "GET" && validSettingsChannelId(settingsMatch[1]!)) {
+    const channelId = settingsMatch[1]!;
+    const session = await currentSession(request, env);
+    const policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; " +
+      "base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    if (!session) return htmlResponse(renderRulesLoginPage(), policy);
+    if (!await directory(env).authorize(session.uid, session.epoch, channelId)) {
+      return new Response(null, { status: 404, headers: noStoreHeaders() });
+    }
+    const channel = (await directory(env).channelsFor(session.uid, session.epoch))
+      .find((entry) => entry.channelId === channelId);
+    return htmlResponse(renderRulesPage(channelId, channel?.displayName ?? channel?.login ?? "Kanal"), policy);
+  }
   if (url.pathname === "/health" && request.method === "GET") {
     return Response.json({ ok: true, version: "0.1.0" }, { headers: noStoreHeaders() });
   }
@@ -440,11 +475,19 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
     try {
       const result = await reconcileChannelSubscriptions({
         channelId, channel, clientId: env.TWITCH_CLIENT_ID, callback: `${base}/eventsub`,
-        secret: env.EVENTSUB_SECRET!
+        secret: env.EVENTSUB_SECRET!, directory: directory(env)
       });
-      await channel.setEventSubSyncStatus({ status: "ok", updatedAt: Date.now(), ...result });
-      return oauthRedirect(`${base}/api/channels?eventsub=ok`, [clearCookie]);
-    } catch {
+      const publicResult = { created: result.created, removed: result.removed,
+        subscriptionCount: result.subscriptionCount };
+      const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
+      const partial = failedTypes.length > 0;
+      await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
+        ...publicResult, failedTypes });
+      return oauthRedirect(`${base}/api/channels?eventsub=${partial ? "partial" : "ok"}`, [clearCookie]);
+    } catch (error) {
+      if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
+        return oauthFailure(error.message, 409, clearCookie);
+      }
       await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
       return oauthRedirect(`${base}/api/channels?eventsub=reconcile_failed`, [clearCookie]);
     }
@@ -472,29 +515,93 @@ async function reconcileChannelSubscriptions(input: {
   clientId: string;
   callback: string;
   secret: string;
-}): Promise<{ created: number; removed: number; subscriptionCount: number }> {
+  directory: DirectoryRpc;
+}): Promise<{ created: number; removed: number; subscriptionCount: number; failedTypes: string[];
+  chatState: { enabled: boolean; revision: number }; chatSlotAvailable: boolean; chatSlotSynced: boolean;
+  generation: number }> {
   const reconciliation = await input.channel.beginEventSubReconcile();
   if (!reconciliation) throw new Error("channel_not_active");
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const appToken = await input.channel.getAppAccessToken();
-    try {
-      const result = await reconcileEventSubSubscriptions({
-        channelId: input.channelId,
-        appToken,
-        clientId: input.clientId,
-        callback: input.callback,
-        secret: input.secret,
-        state: await input.channel.getEventSubState(),
-        isCurrent: () => input.channel.isEventSubReconcileCurrent(reconciliation.generation),
-        persistState: (nextState) => input.channel.persistEventSubState(reconciliation.generation, nextState)
-      });
-      return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length };
-    } catch (error) {
-      if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
-      await input.channel.invalidateAppAccessToken(appToken);
+  let completed = false;
+  try {
+    const desiredTypes = new Set(await input.channel.eventSubTypes());
+    const chatState = await input.channel.chatRuleState();
+    let chatSlotAvailable = true;
+    if (chatState.enabled) {
+      chatSlotAvailable = await input.directory.chatSlotCommitted(input.channelId);
+      if (!chatSlotAvailable && !await input.directory.chatSlotReserved(input.channelId)) {
+        chatSlotAvailable = await input.directory.syncChatSlot(input.channelId, true, chatState.revision);
+      } else if (!chatSlotAvailable) {
+        // A reservation is temporary until the API write commits. Do not authorize a live subscription from it.
+        chatSlotAvailable = false;
+      }
     }
+    if (!chatSlotAvailable) desiredTypes.delete("channel.chat.message");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const appToken = await input.channel.getAppAccessToken();
+      try {
+        if (!await input.channel.resolvePendingChatCreateIntent(reconciliation.generation)) {
+          throw new Error("eventsub_reconcile_superseded");
+        }
+        const result = await reconcileEventSubSubscriptions({
+          channelId: input.channelId,
+          appToken,
+          clientId: input.clientId,
+          callback: input.callback,
+          secret: input.secret,
+          state: await input.channel.getEventSubState(),
+          definitions: EVENTSUB_DEFINITIONS.filter((definition) => desiredTypes.has(definition.type)),
+          isCurrent: () => input.channel.isEventSubReconcileCurrent(reconciliation.generation),
+          persistState: (nextState) => input.channel.persistEventSubState(reconciliation.generation, nextState),
+          onCreateIntent: async (intent) => {
+            if (intent.type === "channel.chat.message" && !await input.channel.persistPendingChatCreateIntent(
+              reconciliation.generation, intent)) throw new Error("eventsub_reconcile_superseded");
+          },
+          onCreateRejected: async (intent) => {
+            if (intent.type === "channel.chat.message" && !await input.channel.clearPendingChatCreateIntent(
+              reconciliation.generation, intent, true)) throw new Error("eventsub_reconcile_superseded");
+          },
+          onCreatePersisted: async (intent) => {
+            if (intent.type === "channel.chat.message" && !await input.channel.clearPendingChatCreateIntent(
+              reconciliation.generation, intent)) throw new Error("eventsub_reconcile_superseded");
+          }
+        });
+        if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
+          throw new Error("eventsub_reconcile_superseded");
+        }
+        const failedTypes = [...result.failedTypes, ...(!chatSlotAvailable && chatState.enabled
+          ? ["channel.chat.message"] : [])];
+        const chatSlotSynced = chatState.enabled && !chatSlotAvailable ? false
+          : await syncReconciledChatSlot(input.channelId,
+            { chatState, generation: reconciliation.generation }, input.directory, input.channel);
+        if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
+          throw new Error("eventsub_reconcile_superseded");
+        }
+        if (failedTypes.length > 0) await input.channel.scheduleEventSubPartialRetry();
+        completed = true;
+        return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length,
+          failedTypes, chatState, chatSlotAvailable, chatSlotSynced, generation: reconciliation.generation };
+      } catch (error) {
+        if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
+        await input.channel.invalidateAppAccessToken(appToken);
+      }
+    }
+    throw new Error("twitch_app_token_rejected");
+  } finally {
+    await input.channel.endEventSubReconcile(reconciliation.leaseId, completed);
   }
-  throw new Error("twitch_app_token_rejected");
+}
+
+async function syncReconciledChatSlot(channelId: string, result: {
+  chatState: { enabled: boolean; revision: number }; generation: number
+}, store: DirectoryRpc, channel?: ChannelRpc): Promise<boolean> {
+  if (channel && !await channel.isEventSubReconcileCurrent(result.generation)) {
+    throw new Error("eventsub_reconcile_superseded");
+  }
+  const synced = await store.syncChatSlot(channelId, result.chatState.enabled, result.chatState.revision);
+  if (channel && !await channel.isEventSubReconcileCurrent(result.generation)) {
+    throw new Error("eventsub_reconcile_superseded");
+  }
+  return synced;
 }
 
 function eventSubWebhookSupported(base: string): boolean {
@@ -610,36 +717,39 @@ function channelIdForCondition(type: string, condition: Record<string, unknown>)
 
 function makeTestFixture(type: EventType, channelId: string, overrides?: Record<string, unknown>): Record<string, unknown> {
   const userId = `test-${randomState()}`;
-  const common = {
-    broadcaster_user_id: channelId,
-    broadcaster_user_login: "channel",
-    broadcaster_user_name: "Channel",
-    user_id: userId,
-    user_login: "fixture_viewer",
-    user_name: "Fixture Viewer"
-  };
-  const base: Record<string, unknown> = type === "channel.raid"
-    ? { ...common, to_broadcaster_user_id: channelId, from_broadcaster_user_id: userId,
-      from_broadcaster_user_login: "fixture_raider", from_broadcaster_user_name: "Fixture Raider", viewers: 5 }
-    : type === "channel.follow"
-      ? { ...common, followed_at: new Date().toISOString() }
-      : type === "channel.channel_points_custom_reward_redemption.add"
-        ? { ...common, reward: { id: "test-reward", title: "Test-Belohnung", cost: 100 }, user_input: "Test" }
-        : type === "stream.online"
-          ? { broadcaster_user_id: channelId, broadcaster_user_login: "channel", broadcaster_user_name: "Channel", id: randomState(), type: "live", started_at: new Date().toISOString() }
-          : type === "stream.offline"
-            ? { broadcaster_user_id: channelId, broadcaster_user_login: "channel", broadcaster_user_name: "Channel" }
-            : common;
-  const event = { ...base, ...(overrides ?? {}) };
-  event.broadcaster_user_id = channelId;
-  event.user_id = userId;
+  const event = mergeFixtureFields(fixtureFor(type, { broadcasterId: channelId, actorId: userId }), overrides ?? {});
+  if ("broadcaster_user_id" in event) event.broadcaster_user_id = channelId;
   if (type === "channel.raid") {
     event.to_broadcaster_user_id = channelId;
     event.from_broadcaster_user_id = userId;
-    event.from_broadcaster_user_login = "fixture_raider";
-    event.from_broadcaster_user_name = "Fixture Raider";
+  } else if (type === "channel.shoutout.create") event.to_broadcaster_user_id = userId;
+  else if (type === "channel.shoutout.receive") event.from_broadcaster_user_id = userId;
+  else if (type === "channel.chat.message") event.chatter_user_id = userId;
+  else if (type !== "stream.online" && type !== "stream.offline" && type !== "alertwerk.test" &&
+      type !== "alertwerk.follow_wave") event.user_id = event.is_anonymous === true ? null : userId;
+  if (event.is_anonymous === true) {
+    event.user_id = null;
+    event.user_login = null;
+    event.user_name = null;
   }
   return event;
+}
+
+function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {
+  const merged = structuredClone(base);
+  for (const [rawPath, value] of Object.entries(fields)) {
+    const path = rawPath.startsWith("twitch.") ? rawPath.slice("twitch.".length) : rawPath;
+    const segments = path.split(".");
+    if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ||
+        ["__proto__", "prototype", "constructor"].includes(segment))) continue;
+    let target: Record<string, unknown> = merged;
+    for (const segment of segments.slice(0, -1)) {
+      if (!isRecord(target[segment])) target[segment] = {};
+      target = target[segment] as Record<string, unknown>;
+    }
+    target[segments.at(-1)!] = value;
+  }
+  return merged;
 }
 
 function randomState(): string {
@@ -665,8 +775,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const linkConfig = getLinkConfig(env);
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const stub = env.CHANNEL.getByName(channelId);
-    const generations = await stub.getLinkGenerations();
-    const roles: Array<{ key: keyof typeof generations; role: LinkRole; path: string }> = [
+    const generations = await stub.getLinkGenerations() as { overlay: number; goal: number; stage: number };
+    const roles: Array<{ key: "overlay" | "goal" | "stage"; role: LinkRole; path: string }> = [
       { key: "overlay", role: "o", path: "o" },
       { key: "goal", role: "g", path: "goal" },
       { key: "stage", role: "s", path: "stage" }
@@ -777,14 +887,24 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     try {
       const result = await reconcileChannelSubscriptions({
         channelId, channel, clientId: env.TWITCH_CLIENT_ID, callback: `${base}/eventsub`,
-        secret: env.EVENTSUB_SECRET
+        secret: env.EVENTSUB_SECRET, directory: directory(env)
       });
-      await channel.setEventSubSyncStatus({ status: "ok", updatedAt: Date.now(), ...result });
-      return Response.json({ ok: true, ...result }, { headers: noStoreHeaders() });
+      const publicResult = { created: result.created, removed: result.removed,
+        subscriptionCount: result.subscriptionCount };
+      const failedTypes = [...result.failedTypes, ...(!result.chatSlotSynced ? ["channel.chat.message"] : [])];
+      const partial = failedTypes.length > 0;
+      await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
+        ...publicResult, failedTypes });
+      return Response.json({ ok: true, ...publicResult, failedTypes }, { headers: noStoreHeaders() });
     } catch (error) {
-      await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      if (!(error instanceof Error) || error.message !== "eventsub_reconcile_superseded") {
+        await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      }
       if (error instanceof Error && error.message === "channel_not_active") {
         return errorResponse("channel_not_active", 409);
+      }
+      if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
+        return errorResponse(error.message, 409);
       }
       return errorResponse("eventsub_reconcile_failed", 502);
     }
@@ -795,17 +915,40 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const parsed = await readJson(request, 4_096);
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-    if (!isRecord(parsed.value) || typeof parsed.value.type !== "string" ||
-        !EVENT_TYPES.includes(parsed.value.type as EventType) ||
-        (parsed.value.fixture !== undefined && !isRecord(parsed.value.fixture))) {
+    if (!isRecord(parsed.value) ||
+        (parsed.value.type !== undefined && parsed.value.event_type !== undefined) ||
+        (parsed.value.fixture !== undefined && parsed.value.fields !== undefined)) {
       return errorResponse("invalid_test_event", 400);
     }
-    const type = parsed.value.type as EventType;
-    const event = makeTestFixture(type, channelId, parsed.value.fixture as Record<string, unknown> | undefined);
+    const requestedType = parsed.value.type ?? parsed.value.event_type;
+    if (typeof requestedType !== "string" || !EVENT_TYPES.includes(requestedType as EventType) ||
+        (parsed.value.fixture !== undefined && !isRecord(parsed.value.fixture)) ||
+        (parsed.value.fields !== undefined && !isRecord(parsed.value.fields)) ||
+        (parsed.value.force_choice !== undefined && (!Number.isInteger(parsed.value.force_choice) ||
+          (parsed.value.force_choice as number) < 0)) ||
+        (parsed.value.force_rule_id !== undefined && (!Number.isSafeInteger(parsed.value.force_rule_id) ||
+          (parsed.value.force_rule_id as number) <= 0)) ||
+        (parsed.value.run_fx !== undefined && typeof parsed.value.run_fx !== "boolean") ||
+        Object.keys(parsed.value).some((key) => !["type", "event_type", "fixture", "fields", "force_choice",
+          "force_rule_id", "run_fx"].includes(key))) {
+      return errorResponse("invalid_test_event", 400);
+    }
+    const type = requestedType as EventType;
+    const event = makeTestFixture(type, channelId,
+      (parsed.value.fields ?? parsed.value.fixture) as Record<string, unknown> | undefined);
     const messageId = `test-${randomState()}`;
     const result = await env.CHANNEL.getByName(channelId).ingest(
-      type, EVENT_VERSIONS[type], messageId, Date.now(), event, { isTest: true }
+      type, EVENT_VERSIONS[type], messageId, Date.now(), event, {
+        isTest: true,
+        ...(typeof parsed.value.force_choice === "number" ? { forceChoice: parsed.value.force_choice } : {}),
+        ...(typeof parsed.value.force_rule_id === "number" ? { forceRuleId: parsed.value.force_rule_id } : {}),
+        ...(typeof parsed.value.run_fx === "boolean" ? { runFx: parsed.value.run_fx } : {})
+      }
     );
+    if (result === "force_choice_range") return Response.json({ error: "validation_failed",
+      fields: [{ field: "force_choice", code: "range" }] }, { status: 400, headers: noStoreHeaders() });
+    if (result === "force_rule_mismatch") return Response.json({ error: "validation_failed",
+      fields: [{ field: "force_rule_id", code: "event_type" }] }, { status: 400, headers: noStoreHeaders() });
     return result === "invalid_input"
       ? errorResponse("invalid_test_event", 400)
       : result === "suspended"
@@ -818,8 +961,128 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (request.method !== "GET" && (!validOrigin(request, env) || !isJsonContent(request))) {
     return errorResponse("invalid_request", 403);
   }
+  const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
+    request.method === "PUT" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath) ||
+    request.method === "DELETE" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath);
+  const channel = env.CHANNEL.getByName(channelId);
+  if (ruleWrite && channelPath.startsWith("/rules/") || ruleWrite && channelPath === "/rules") {
+    const parsed = await readJson(request, 64 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    const body = isRecord(parsed.value) ? parsed.value : {};
+    const creatingChatRule = request.method === "POST" && body.event_type === "channel.chat.message";
+    const updatingChatRule = request.method === "PUT" && body.event_type === "channel.chat.message";
+    const chatRuleMutation = creatingChatRule || updatingChatRule;
+    const intendsChatOutput = chatRuleMutation && body.enabled !== false && ruleCanHaveChatOutput(body);
+    const store = directory(env);
+    const reservationId = intendsChatOutput ? crypto.randomUUID() : null;
+    const previousChatRule = updatingChatRule ? await readChatRule(channel, channelPath) : null;
+    if (reservationId && !await store.reserveChatSlot(channelId, reservationId)) {
+      return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body), code: "chat_capacity" }] },
+        { status: 409, headers: noStoreHeaders() });
+    }
+    const headers = new Headers(request.headers);
+    headers.delete("content-length");
+    headers.set("content-type", "application/json");
+    const forwarded = new Request(`https://channel.internal${channelPath}${url.search}`, {
+      method: request.method, headers, body: JSON.stringify(parsed.value), signal: request.signal
+    });
+    const response = await channel.fetch(forwarded);
+    const chatState = await channel.chatRuleState();
+    if (reservationId) {
+      if (!response.ok || !chatState.enabled) {
+        if (chatState.enabled) {
+          const synced = await store.syncChatSlot(channelId, true, chatState.revision);
+          await store.cancelChatSlotReservation(channelId, reservationId);
+          if (!synced) return errorResponse("chat_capacity_reconcile_failed", 503);
+        } else {
+          await store.cancelChatSlotReservation(channelId, reservationId);
+        }
+      } else if (!await store.commitChatSlotReservation(channelId, reservationId, chatState.revision)) {
+        const rolledBack = await rollbackChatRuleWrite(channel, channelPath, request.method, previousChatRule, response);
+        if (rolledBack) {
+          const afterRollback = await channel.chatRuleState();
+          const synced = afterRollback.enabled
+            ? await store.syncChatSlot(channelId, true, afterRollback.revision)
+            : !await store.chatSlotCommitted(channelId) || await store.syncChatSlot(channelId, false, afterRollback.revision);
+          await store.cancelChatSlotReservation(channelId, reservationId);
+          if (!synced) return errorResponse("chat_capacity_reconcile_failed", 503);
+          return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body),
+            code: "chat_capacity" }] }, { status: 409, headers: noStoreHeaders() });
+        }
+        return errorResponse("chat_capacity_reconcile_failed", 503);
+      }
+    }
+    return response;
+  }
   const forwarded = new Request(`https://channel.internal${channelPath}${url.search}`, request);
-  return env.CHANNEL.getByName(channelId).fetch(forwarded);
+  return channel.fetch(forwarded);
+}
+
+function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {
+  const isAlert = (action: unknown): boolean => isRecord(action) && action.type === "alert" &&
+    Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0;
+  return Array.isArray(value.always_actions) && value.always_actions.some(isAlert) ||
+    Array.isArray(value.choices) && value.choices.some((choice) => isRecord(choice) &&
+      Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 &&
+      Array.isArray(choice.actions) && choice.actions.some(isAlert));
+}
+
+function chatOutputField(value: Record<string, unknown>): string {
+  if (Array.isArray(value.always_actions)) {
+    const index = value.always_actions.findIndex((action) => isRecord(action) && action.type === "alert");
+    if (index >= 0) return `always_actions[${index}]`;
+  }
+  if (Array.isArray(value.choices)) {
+    for (const [choiceIndex, choice] of value.choices.entries()) {
+      if (!isRecord(choice) || !Array.isArray(choice.actions)) continue;
+      const actionIndex = choice.actions.findIndex((action) => isRecord(action) && action.type === "alert");
+      if (actionIndex >= 0) return `choices[${choiceIndex}].actions[${actionIndex}]`;
+    }
+  }
+  return "event_type";
+}
+
+async function readChatRule(channel: ChannelRpc, path: string): Promise<Record<string, unknown> | null> {
+  const match = path.match(/^\/rules\/([1-9][0-9]*)$/u);
+  if (!match) return null;
+  const response = await channel.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
+  if (!response.ok) return null;
+  const value: unknown = await response.json();
+  if (!isRecord(value) || !Array.isArray(value.rules)) return null;
+  return value.rules.find((rule) => isRecord(rule) && rule.id === Number(match[1])) ?? null;
+}
+
+async function rollbackChatRuleWrite(channel: ChannelRpc, path: string, method: string,
+  previousRule: Record<string, unknown> | null, response: Response): Promise<boolean> {
+  try {
+    const written: unknown = await response.clone().json();
+    if (!isRecord(written) || !Number.isSafeInteger(written.id) || !Number.isSafeInteger(written.revision) ||
+        typeof written.record_id !== "string") return false;
+    let rollbackPath: string;
+    let rollbackMethod: "PUT" | "DELETE";
+    let rollbackBody: Record<string, unknown>;
+    if (method === "POST") {
+      rollbackPath = `/rules/${written.id}`;
+      rollbackMethod = "DELETE";
+      rollbackBody = { expected_revision: written.revision, expected_record_id: written.record_id };
+    } else if (method === "PUT" && previousRule) {
+      rollbackPath = path;
+      rollbackMethod = "PUT";
+      rollbackBody = Object.fromEntries(["event_type", "enabled", "name", "conditions", "text_override",
+        "cooldown_s", "cooldown_scope", "priority", "always_actions", "choices", "tts_user_text"]
+        .map((key) => [key, previousRule[key]]));
+      rollbackBody.expected_revision = written.revision;
+      rollbackBody.expected_record_id = written.record_id;
+    } else return false;
+    const result = await channel.fetch(new Request(`https://channel.internal${rollbackPath}`, {
+      method: rollbackMethod,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(rollbackBody)
+    }));
+    return result.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function handleMediaGate(request: Request, env: WorkerEnvironment, url: URL): Promise<Response> {

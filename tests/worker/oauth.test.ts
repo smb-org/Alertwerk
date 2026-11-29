@@ -37,6 +37,7 @@ function authEnv(overrides: Record<string, unknown> = {}): WorkerEnvironment {
       touchUser: async () => ({ epoch: 0 }),
       storeIdentityToken: async () => true,
       setStatus: async () => ({ ok: true }),
+      syncChatSlot: async () => true,
       allChannels: async () => []
     }) },
     CHANNEL: { getByName: () => ({
@@ -44,8 +45,15 @@ function authEnv(overrides: Record<string, unknown> = {}): WorkerEnvironment {
       activate: async () => true,
       getAppAccessToken: async () => "app-token",
       getEventSubState: async () => ({ ids: [] }),
+      eventSubTypes: async () => [],
+      chatRuleState: async () => ({ enabled: false, revision: 0 }),
+      isEventSubReconcileCurrent: async () => true,
+      resolvePendingChatCreateIntent: async () => true,
+      persistPendingChatCreateIntent: async () => true,
+      clearPendingChatCreateIntent: async () => true,
       getEventSubSyncStatus: async () => ({ status: "ok" }),
-      beginEventSubReconcile: async () => ({ generation: 1, state: { ids: [] } }),
+      beginEventSubReconcile: async () => ({ generation: 1, state: { ids: [] }, leaseId: "fixture-lease" }),
+      endEventSubReconcile: async () => undefined,
       persistEventSubState: async () => true,
       setEventSubState: async () => undefined,
       setEventSubSyncStatus: async () => undefined
@@ -142,7 +150,15 @@ describe("Twitch OAuth routes", () => {
         storeUserToken: async () => ({ ok: true }),
         activate: async () => true,
         getAppAccessToken: async () => "app-token",
-        beginEventSubReconcile: async () => ({ generation: 1, state: { ids: [] } }),
+        eventSubTypes: async () => ["channel.follow"],
+        chatRuleState: async () => ({ enabled: false, revision: 0 }),
+        beginEventSubReconcile: async () => ({ generation: 1, state: { ids: [] }, leaseId: "fixture-lease" }),
+        endEventSubReconcile: async () => undefined,
+        isEventSubReconcileCurrent: async () => true,
+        resolvePendingChatCreateIntent: async () => true,
+        persistPendingChatCreateIntent: async () => true,
+        clearPendingChatCreateIntent: async () => true,
+        getEventSubState: async () => ({ ids: [] }),
         persistEventSubState: async () => true,
         setEventSubSyncStatus: setStatus
       }) }
@@ -151,7 +167,7 @@ describe("Twitch OAuth routes", () => {
     const start = await handleRequest(request("/auth/authorize?c=456", { headers: { cookie: sessionCookie } }), env);
     const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
     const oauthCookie = cookieValue(start.headers.get("set-cookie")!).replace(/^__Host-aw_oauth=/u, "");
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const helix = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/token")) return Response.json({
         access_token: "authorization-token", refresh_token: "refresh-token", expires_in: 3600
@@ -160,7 +176,8 @@ describe("Twitch OAuth routes", () => {
       return Response.json({
         client_id: clientId, user_id: "456", login: "owner", scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600
       });
-    }));
+    });
+    vi.stubGlobal("fetch", helix);
 
     const callback = await handleRequest(request(`/auth/callback?code=auth-code&state=${encodeURIComponent(state)}`, {
       headers: { cookie: `__Host-aw_oauth=${oauthCookie}; ${sessionCookie}` }
@@ -169,6 +186,7 @@ describe("Twitch OAuth routes", () => {
     expect(callback.status).toBe(303);
     expect(callback.headers.get("location")).toBe("https://alertwerk.test/api/channels?eventsub=reconcile_failed");
     expect(setStatus).toHaveBeenCalledWith({ status: "failed", updatedAt: expect.any(Number) });
+    expect(helix.mock.calls.some(([input]) => String(input).includes("/helix/eventsub/subscriptions"))).toBe(true);
   });
 
   it("rejects the callback when the Twitch identity does not match the authorized channel", async () => {

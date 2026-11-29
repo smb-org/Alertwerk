@@ -36,13 +36,33 @@ export interface SubscriptionDefinition {
   condition(channelId: string): Record<string, string>;
 }
 
+export interface EventSubCreateIntent {
+  type: string;
+  version: string;
+  condition: Record<string, string>;
+  callback: string;
+  baselineIds: string[];
+  secretVersion: string;
+}
+
 export const EVENTSUB_DEFINITIONS: readonly SubscriptionDefinition[] = [
   { type: "channel.raid", version: "1", condition: (id) => ({ to_broadcaster_user_id: id }) },
   { type: "channel.follow", version: "2", condition: (id) => ({ broadcaster_user_id: id, moderator_user_id: id }) },
+  { type: "channel.subscribe", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.subscription.gift", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.subscription.message", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.cheer", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.bits.use", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   {
     type: "channel.channel_points_custom_reward_redemption.add", version: "1",
     condition: (id) => ({ broadcaster_user_id: id })
   },
+  { type: "channel.shoutout.create", version: "1", condition: (id) => ({ broadcaster_user_id: id, moderator_user_id: id }) },
+  { type: "channel.shoutout.receive", version: "1", condition: (id) => ({ broadcaster_user_id: id, moderator_user_id: id }) },
+  { type: "channel.hype_train.begin", version: "2", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.hype_train.progress", version: "2", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.hype_train.end", version: "2", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.chat.message", version: "1", condition: (id) => ({ broadcaster_user_id: id, user_id: id }) },
   { type: "stream.online", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "stream.offline", version: "1", condition: (id) => ({ broadcaster_user_id: id }) }
 ];
@@ -144,6 +164,16 @@ export async function getUserByLogin(accessToken: string, clientId: string, logi
   return data[0] ?? null;
 }
 
+export async function getUsersByLogins(accessToken: string, clientId: string, logins: string[],
+  fetcher: TwitchFetch = fetch): Promise<unknown[]> {
+  if (logins.length < 1 || logins.length > 100 || logins.some((login) => !/^[a-z0-9_]{1,25}$/iu.test(login))) {
+    throw new TypeError("invalid_login_batch");
+  }
+  const params = new URLSearchParams();
+  for (const login of logins) params.append("login", login.toLowerCase());
+  return helixData(`/users?${params}`, accessToken, clientId, fetcher);
+}
+
 export async function getChannelInfo(accessToken: string, clientId: string, broadcasterId: string,
   fetcher: TwitchFetch = fetch): Promise<unknown | null> {
   const data = await helixData(`/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`,
@@ -186,10 +216,14 @@ export async function reconcileEventSubSubscriptions(input: {
   callback: string;
   secret: string;
   state: SubscriptionState;
+  definitions?: readonly SubscriptionDefinition[];
   isCurrent?: () => Promise<boolean> | boolean;
   persistState?: (state: SubscriptionState) => Promise<boolean | void> | boolean | void;
+  onCreateIntent?: (intent: EventSubCreateIntent) => Promise<void> | void;
+  onCreateRejected?: (intent: EventSubCreateIntent) => Promise<void> | void;
+  onCreatePersisted?: (intent: EventSubCreateIntent, subscriptionId: string) => Promise<void> | void;
   fetcher?: TwitchFetch;
-}): Promise<{ state: SubscriptionState; created: number; removed: number }> {
+}): Promise<{ state: SubscriptionState; created: number; removed: number; failedTypes: string[] }> {
   const fetcher = input.fetcher ?? fetch;
   const assertCurrent = async (): Promise<void> => {
     if (input.isCurrent && !await input.isCurrent()) throw new Error("eventsub_reconcile_superseded");
@@ -197,11 +231,11 @@ export async function reconcileEventSubSubscriptions(input: {
   const secretVersion = await eventSubSecretVersion(input.secret);
   const current = await listEventSubSubscriptions(input.appToken, input.clientId, fetcher);
   await assertCurrent();
-  const desired = EVENTSUB_DEFINITIONS.map((item) => ({
+  const desired = (input.definitions ?? EVENTSUB_DEFINITIONS).map((item) => ({
     type: item.type,
     version: item.version,
     condition: item.condition(input.channelId)
-  }));
+  })).sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")));
   const own = new Set(input.state.ids.filter((id) => typeof id === "string"));
   const observed = new Set((input.state.observedIds ?? []).filter((id) => typeof id === "string"));
   const secretVersions = new Map(Object.entries(input.state.secretVersions ?? {}).filter(([id, version]) =>
@@ -251,6 +285,7 @@ export async function reconcileEventSubSubscriptions(input: {
   }
   const available = current.filter((item) => !removedIds.includes(item.id));
   let created = 0;
+  const failedTypes: string[] = [];
   for (const expected of desired) {
     const matches = available.filter((item) => matching(item, expected));
     matches.sort((left, right) => Number(own.has(right.id)) - Number(own.has(left.id)));
@@ -269,8 +304,13 @@ export async function reconcileEventSubSubscriptions(input: {
       continue;
     }
     let body: unknown;
+    let createRequested = false;
+    const createIntent: EventSubCreateIntent = { ...expected, callback: input.callback,
+      baselineIds: current.filter((item) => matching(item, expected)).map((item) => item.id), secretVersion };
     try {
       await assertCurrent();
+      await input.onCreateIntent?.(createIntent);
+      createRequested = true;
       body = await helixJson("/eventsub/subscriptions", input.appToken, input.clientId, fetcher, [202], "POST", {
         type: expected.type,
         version: expected.version,
@@ -278,14 +318,30 @@ export async function reconcileEventSubSubscriptions(input: {
         transport: { method: "webhook", callback: input.callback, secret: input.secret }
       });
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== "eventsub_subscription_conflict") throw error;
-      const concurrent = await listEventSubSubscriptions(input.appToken, input.clientId, fetcher);
-      await assertCurrent();
-      const duplicate = concurrent.find((item) => matching(item, expected));
-      if (!duplicate) throw error;
-      available.push(duplicate);
-      retainedObserved.add(duplicate.id);
-      await save();
+      if (!(error instanceof Error)) throw error;
+      if (error.message === "eventsub_subscription_conflict") {
+        await input.onCreateRejected?.(createIntent);
+        const concurrent = await listEventSubSubscriptions(input.appToken, input.clientId, fetcher);
+        await assertCurrent();
+        const duplicate = concurrent.find((item) => matching(item, expected));
+        if (!duplicate) { failedTypes.push(expected.type); continue; }
+        available.push(duplicate);
+        retainedObserved.add(duplicate.id);
+        await save();
+        continue;
+      }
+      if (!createRequested) throw error;
+      if (error.message === "twitch_app_token_rejected") {
+        await input.onCreateRejected?.(createIntent);
+        throw error;
+      }
+      if (error.message.startsWith("eventsub_create_rejected_")) {
+        await input.onCreateRejected?.(createIntent);
+        failedTypes.push(expected.type);
+        continue;
+      }
+      if (error.message === "eventsub_reconcile_superseded") throw error;
+      failedTypes.push(expected.type);
       continue;
     }
     if (!isRecord(body) || !Array.isArray(body.data)) throw new Error("invalid_eventsub_create");
@@ -297,7 +353,15 @@ export async function reconcileEventSubSubscriptions(input: {
     }
     retained.add(inserted.id);
     secretVersions.set(inserted.id, secretVersion);
-    await save();
+    try {
+      await save();
+      await input.onCreatePersisted?.(createIntent, inserted.id);
+    } catch (error) {
+      if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
+        await deleteEventSubSubscription(inserted.id, input.appToken, input.clientId, fetcher);
+      }
+      throw error;
+    }
     created += 1;
   }
   return {
@@ -307,7 +371,8 @@ export async function reconcileEventSubSubscriptions(input: {
       ...(secretVersions.size > 0 ? { secretVersions: Object.fromEntries(secretVersions) } : {})
     },
     created,
-    removed
+    removed,
+    failedTypes
   };
 }
 
@@ -417,7 +482,7 @@ async function helixData(path: string, token: string, clientId: string, fetcher:
   return body.data;
 }
 
-async function deleteEventSubSubscription(id: string, token: string, clientId: string,
+export async function deleteEventSubSubscription(id: string, token: string, clientId: string,
   fetcher: TwitchFetch): Promise<boolean> {
   try {
     await helixJson(`/eventsub/subscriptions?id=${encodeURIComponent(id)}`, token, clientId, fetcher, [204], "DELETE");
@@ -444,6 +509,10 @@ async function helixJson(path: string, token: string, clientId: string, fetcher:
   if (response.status === 401) throw new Error("twitch_app_token_rejected");
   if (response.type === "opaqueredirect" || !statuses.includes(response.status)) {
     if (response.status === 409 && method === "POST") throw new Error("eventsub_subscription_conflict");
+    if (method === "POST" && path === "/eventsub/subscriptions" &&
+        response.status >= 400 && response.status < 500) {
+      throw new Error(`eventsub_create_rejected_${response.status}`);
+    }
     if (response.status === 404 && method === "DELETE" && path.startsWith("/eventsub/subscriptions?")) {
       throw new Error("eventsub_subscription_not_found");
     }
@@ -477,7 +546,7 @@ function parseUserToken(value: unknown, generation: number, previousRefresh?: st
   };
 }
 
-function subscriptionMatches(item: EventSubSubscription, type: string, version: string,
+export function subscriptionMatches(item: EventSubSubscription, type: string, version: string,
   condition: Record<string, string>, callback: string): boolean {
   const active = item.status === "enabled" || item.status === "webhook_callback_verification_pending";
   return item.type === type && item.version === version && active &&

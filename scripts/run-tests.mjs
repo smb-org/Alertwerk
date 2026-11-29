@@ -9,8 +9,13 @@ const env = {
   WRANGLER_REGISTRY_PATH: resolve(".wrangler/registry"),
   MINIFLARE_REGISTRY_PATH: resolve(".wrangler/registry")
 };
-const result = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.worker.config.ts"], {
+const workerResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.worker.config.ts"], {
   env,
   stdio: "inherit"
 });
-process.exit(result.status ?? 1);
+if (workerResult.status !== 0) process.exit(workerResult.status ?? 1);
+const settingsResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.settings.config.ts"], {
+  env,
+  stdio: "inherit"
+});
+process.exit(settingsResult.status ?? 1);

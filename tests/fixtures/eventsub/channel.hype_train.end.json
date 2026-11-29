@@ -1,0 +1,19 @@
+{
+  "event_type": "channel.hype_train.end",
+  "version": "2",
+  "event": {
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "id": "train-11",
+    "level": 2,
+    "total": 1200,
+    "type": "regular",
+    "top_contributions": [{ "user_id": "303", "user_login": "helper", "user_name": "Helper", "type": "other", "total": 1200 }],
+    "started_at": "2026-11-29T10:30:00Z",
+    "ended_at": "2026-11-29T10:45:00Z",
+    "cooldown_ends_at": "2026-11-29T11:15:00Z",
+    "is_shared_train": false,
+    "shared_train_participants": []
+  }
+}
