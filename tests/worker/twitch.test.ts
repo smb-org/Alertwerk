@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createAppAccessToken,
+  EVENTSUB_DEFINITIONS,
   getChannelInfo,
   getStreams,
   getUserByLogin,
@@ -9,8 +10,13 @@ import {
   exchangeAuthorizationCode,
   validateUserToken,
   refreshUserToken,
-  isValidEventSubSecret
+  isValidEventSubSecret,
+  type EventSubCreateIntent
 } from "../../src/twitch";
+
+const fixtureEventSubDefinitions = EVENTSUB_DEFINITIONS.slice(0, 5);
+const reconcileFixtureSubscriptions = (input: Parameters<typeof reconcileEventSubSubscriptions>[0]) =>
+  reconcileEventSubSubscriptions({ ...input, definitions: fixtureEventSubDefinitions });
 
 describe("Twitch Helix and EventSub helpers", () => {
   it("accepts null scopes in token and validation responses as empty scope lists", async () => {
@@ -112,7 +118,7 @@ describe("Twitch Helix and EventSub helpers", () => {
       return Response.json({ data: [{ id: `owned-new-${created}` }] }, { status: 202 });
     });
 
-    const result = await reconcileEventSubSubscriptions({
+    const result = await reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
       secret: "eventsub-secret-which-is-long-enough", state: { ids: ["owned-stale"] }, fetcher
     });
@@ -151,7 +157,7 @@ describe("Twitch Helix and EventSub helpers", () => {
       current.push(item);
       return Response.json({ data: [item] }, { status: 202 });
     });
-    const reconcile = (secret: string) => reconcileEventSubSubscriptions({
+    const reconcile = (secret: string) => reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id", callback, secret,
       state: persisted,
       persistState: (state) => { persisted = state; },
@@ -178,7 +184,7 @@ describe("Twitch Helix and EventSub helpers", () => {
       return Response.json({ data: [] });
     });
 
-    await expect(reconcileEventSubSubscriptions({
+    await expect(reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id",
       callback: "https://alertwerk.test/eventsub", secret: "eventsub-secret-which-is-long-enough",
       state: { ids: [] }, isCurrent: () => false, fetcher
@@ -201,13 +207,47 @@ describe("Twitch Helix and EventSub helpers", () => {
       return new Response(null, { status: 204 });
     });
 
-    await expect(reconcileEventSubSubscriptions({
+    await expect(reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id",
       callback: "https://alertwerk.test/eventsub", secret: "eventsub-secret-which-is-long-enough",
       state: { ids: [] }, isCurrent: () => current, fetcher
     })).rejects.toThrow("eventsub_reconcile_superseded");
 
     expect(calls).toEqual(["GET", "POST", "DELETE"]);
+  });
+
+  it("deletes a subscription when rule types change while Helix create is still in flight", async () => {
+    const calls: string[] = [];
+    let current = true;
+    let createStarted!: () => void;
+    let finishCreate!: () => void;
+    const started = new Promise<void>((resolve) => { createStarted = resolve; });
+    const createGate = new Promise<void>((resolve) => { finishCreate = resolve; });
+    const persisted = vi.fn();
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      calls.push(method);
+      if (method === "GET") return Response.json({ data: [] });
+      if (method === "POST") {
+        createStarted();
+        await createGate;
+        return Response.json({ data: [{ id: "stale-type-subscription" }] }, { status: 202 });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const reconciliation = reconcileFixtureSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id",
+      callback: "https://alertwerk.test/eventsub", secret: "eventsub-secret-which-is-long-enough",
+      state: { ids: [] }, isCurrent: () => current, persistState: persisted, fetcher
+    });
+
+    await started;
+    current = false;
+    finishCreate();
+    await expect(reconciliation).rejects.toThrow("eventsub_reconcile_superseded");
+
+    expect(calls).toEqual(["GET", "POST", "DELETE"]);
+    expect(persisted).not.toHaveBeenCalled();
   });
 
   it("persists successful subscription creates, resumes partial failures, and retains pending challenges", async () => {
@@ -225,7 +265,10 @@ describe("Twitch Helix and EventSub helpers", () => {
         return Response.json({ data: current, pagination: {} });
       }
       if (method === "DELETE") return new Response(null, { status: 204 });
-      if (failSecondCreate && created === 1) return Response.json({ error: "temporary" }, { status: 503 });
+      if (failSecondCreate && created === 1) {
+        failSecondCreate = false;
+        return Response.json({ error: "temporary" }, { status: 503 });
+      }
       created += 1;
       const requestBody = JSON.parse(String(init.body)) as {
         type: string; version: string; condition: Record<string, string>; transport: { method: string; callback: string }
@@ -240,22 +283,25 @@ describe("Twitch Helix and EventSub helpers", () => {
       persistState: (state: { ids: string[] }) => { persisted = state; }, fetcher
     };
 
-    await expect(reconcileEventSubSubscriptions(input)).rejects.toThrow("helix_request_failed");
-    expect(persisted.ids).toEqual(["new-1"]);
-    failSecondCreate = false;
+    const partial = await reconcileFixtureSubscriptions(input);
+    expect(partial.failedTypes).toContain("channel.follow");
+    expect(partial.state.ids.length).toBeGreaterThan(1);
+    persisted = partial.state;
 
-    const resumed = await reconcileEventSubSubscriptions({ ...input, state: persisted });
+    const resumed = await reconcileFixtureSubscriptions({ ...input, state: persisted });
 
-    expect(resumed.created).toBe(4);
-    expect(resumed.state.ids).toHaveLength(5);
+    expect(resumed.created).toBe(1);
+    expect(resumed.state.ids).toHaveLength(partial.state.ids.length + 1);
     expect(resumed.state.ids).toContain("new-1");
-    expect(calls.filter((call) => call.method === "POST")).toHaveLength(6);
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(
+      partial.created + partial.failedTypes.length + 1);
   });
 
   it("stops when a revocation or newer reconcile invalidates the persistence generation", async () => {
     const callback = "https://alertwerk.test/eventsub";
     const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input);
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
       if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && (init.method ?? "GET") === "GET") {
         return Response.json({ data: [] });
       }
@@ -263,12 +309,13 @@ describe("Twitch Helix and EventSub helpers", () => {
         { status: 202 });
     });
 
-    await expect(reconcileEventSubSubscriptions({
+    await expect(reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
       secret: "eventsub-secret-which-is-long-enough", state: { ids: [] },
       persistState: () => false, fetcher
     })).rejects.toThrow("eventsub_reconcile_superseded");
     expect(fetcher.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
+    expect(fetcher.mock.calls.filter((call) => call[1]?.method === "DELETE")).toHaveLength(1);
   });
 
   it("confirms a concurrent 409 subscription by exact callback and condition, then continues", async () => {
@@ -296,7 +343,7 @@ describe("Twitch Helix and EventSub helpers", () => {
     });
     let persisted: { ids: string[]; observedIds?: string[] } = { ids: [] };
 
-    const result = await reconcileEventSubSubscriptions({
+    const result = await reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
       secret: "eventsub-secret-which-is-long-enough", state: { ids: [] },
       persistState: (state) => { persisted = state; }, fetcher
@@ -306,6 +353,87 @@ describe("Twitch Helix and EventSub helpers", () => {
     expect(result.state.ids).toEqual(["created-1", "created-2", "created-3", "created-4"]);
     expect(result.state.observedIds).toEqual(["concurrent-raid"]);
     expect(persisted.observedIds).toEqual(["concurrent-raid"]);
+  });
+
+  it("clears the matching create intent when a definitive rejection arrives after supersession", async () => {
+    const definition = EVENTSUB_DEFINITIONS.find((item) => item.type === "channel.chat.message");
+    if (!definition) throw new Error("missing_chat_eventsub_definition");
+    const callback = "https://alertwerk.test/eventsub";
+    const condition = definition.condition("1234");
+    let generation = 1;
+    let pending: ({ generation: number } & EventSubCreateIntent) | null = null;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET") return Response.json({ data: pending ? [{ id: "another-actor", type: definition.type,
+        version: definition.version, status: "enabled", condition,
+        transport: { method: "webhook", callback } }] : [] });
+      generation += 1;
+      return new Response(null, { status: 409 });
+    });
+    const matches = (intent: EventSubCreateIntent) => pending?.generation === 1 &&
+      intent.type === pending.type && intent.version === pending.version && intent.callback === pending.callback &&
+      JSON.stringify(intent.condition) === JSON.stringify(pending.condition) &&
+      intent.secretVersion === pending.secretVersion && JSON.stringify(intent.baselineIds) ===
+        JSON.stringify(pending.baselineIds);
+
+    await expect(reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: [] }, definitions: [definition],
+      isCurrent: () => generation === 1,
+      onCreateIntent: (intent) => { pending = { ...intent, generation }; },
+      onCreateRejected: (intent) => { if (matches(intent)) pending = null; },
+      fetcher
+    })).rejects.toThrow("eventsub_reconcile_superseded");
+    expect(pending).toBeNull();
+    expect(fetcher.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
+  });
+
+  it("clears pending chat intents on HTTP 401 and other definitive create rejections", async () => {
+    const definition = EVENTSUB_DEFINITIONS.find((item) => item.type === "channel.chat.message");
+    if (!definition) throw new Error("missing_chat_eventsub_definition");
+    for (const status of [401, 400]) {
+      const callback = "https://alertwerk.test/eventsub";
+      let pending: EventSubCreateIntent | null = null;
+      let rejected = 0;
+      const fetcher = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) =>
+        init.method === "POST" ? new Response(null, { status }) : Response.json({ data: [] }));
+      const run = reconcileEventSubSubscriptions({
+        channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+        secret: "eventsub-secret-which-is-long-enough", state: { ids: [] }, definitions: [definition],
+        onCreateIntent: (intent) => { pending = intent; },
+        onCreateRejected: (intent) => {
+          expect(pending).toMatchObject(intent);
+          pending = null;
+          rejected += 1;
+        },
+        fetcher
+      });
+      if (status === 401) await expect(run).rejects.toThrow("twitch_app_token_rejected");
+      else await expect(run).resolves.toMatchObject({ failedTypes: ["channel.chat.message"] });
+      expect(pending).toBeNull();
+      expect(rejected).toBe(1);
+    }
+  });
+
+  it("continues creating later subscriptions after one transport failure", async () => {
+    const definitions = EVENTSUB_DEFINITIONS.slice(0, 2);
+    let postCount = 0;
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      if ((init.method ?? "GET") === "GET") return Response.json({ data: [] });
+      postCount += 1;
+      if (postCount === 1) throw new TypeError("temporary_network_failure");
+      return Response.json({ data: [{ id: "later-owned", status: "enabled" }] }, { status: 202 });
+    });
+
+    const result = await reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback: "https://alertwerk.test/eventsub",
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: [] }, definitions, fetcher
+    });
+
+    expect(result.created).toBe(1);
+    expect(result.failedTypes).toEqual([definitions[0]!.type]);
+    expect(result.state.ids).toEqual(["later-owned"]);
+    expect(postCount).toBe(2);
   });
 
   it("treats a concurrent 404 deletion as already removed and completes reconciliation", async () => {
@@ -325,7 +453,7 @@ describe("Twitch Helix and EventSub helpers", () => {
       return Response.json({ data: [{ id: `created-${created}` }] }, { status: 202 });
     });
 
-    const result = await reconcileEventSubSubscriptions({
+    const result = await reconcileFixtureSubscriptions({
       channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
       secret: "eventsub-secret-which-is-long-enough", state: { ids: ["owned-stale"] }, fetcher
     });

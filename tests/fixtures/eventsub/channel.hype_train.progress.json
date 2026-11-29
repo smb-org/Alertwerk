@@ -1,0 +1,20 @@
+{
+  "event_type": "channel.hype_train.progress",
+  "version": "2",
+  "event": {
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "id": "train-11",
+    "level": 2,
+    "total": 1200,
+    "type": "regular",
+    "progress": 200,
+    "goal": 2000,
+    "top_contributions": [{ "user_id": "303", "user_login": "helper", "user_name": "Helper", "type": "bits", "total": 1200 }],
+    "started_at": "2026-11-29T10:30:00Z",
+    "expires_at": "2026-11-29T11:00:00Z",
+    "is_shared_train": false,
+    "shared_train_participants": []
+  }
+}

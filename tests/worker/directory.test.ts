@@ -25,6 +25,11 @@ interface DirectoryRpc {
   isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
   claimChatSlot(channelId: string): Promise<boolean>;
   releaseChatSlot(channelId: string): Promise<boolean>;
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+  chatSlotEnabled(channelId: string): Promise<boolean>;
+  reserveChatSlot(channelId: string, reservationId: string, now?: number): Promise<boolean>;
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
+  cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
   consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
   schemaVersionForTest(): Promise<number>;
 }
@@ -116,7 +121,7 @@ describe("DirectoryObject", () => {
       { ok: true }, { ok: true }, { ok: true }
     ]);
     expect(await store.setStatus(ids[3]!, "active")).toEqual({ ok: false, error: "active_channel_limit" });
-    expect(await store.schemaVersionForTest()).toBe(4);
+    expect(await store.schemaVersionForTest()).toBe(6);
 
     expect(await store.claimChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
@@ -134,6 +139,48 @@ describe("DirectoryObject", () => {
     expect(await store.releaseChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
     expect(await store.releaseChatSlot(ids[2]!)).toBe(true);
+  });
+
+  it("ignores stale chat-slot releases after a newer rule revision", async () => {
+    const store = directory();
+    await store.touchUser("3101", "slot_owner", 1);
+    await store.addChannel({ broadcasterId: "3101", login: "slot_owner", displayName: "Slot Owner",
+      createdBy: "3101", createdAt: 1 });
+    await store.setStatus("3101", "active");
+    expect(await store.claimChatSlot("3101")).toBe(true);
+    expect(await store.syncChatSlot("3101", true, 2)).toBe(true);
+    expect(await store.syncChatSlot("3101", false, 1)).toBe(true);
+    expect(await store.chatSlotEnabled("3101")).toBe(true);
+    expect(await store.syncChatSlot("3101", false, 2)).toBe(true);
+    expect(await store.chatSlotEnabled("3101")).toBe(false);
+  });
+
+  it("keeps per-request chat reservations until commit or cancellation", async () => {
+    const store = directory();
+    for (const id of ["3111", "3112", "3113"]) {
+      await store.touchUser(id, `owner_${id}`, 1);
+      await store.addChannel({ broadcasterId: id, login: `owner_${id}`, displayName: `Owner ${id}`,
+        createdBy: id, createdAt: 1 });
+      await store.setStatus(id, "active");
+    }
+    const tokens = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    expect(await store.reserveChatSlot("3111", tokens[0]!)).toBe(true);
+    expect(await store.reserveChatSlot("3111", tokens[1]!)).toBe(true);
+    expect(await store.chatSlotEnabled("3111")).toBe(true);
+    expect(await store.reserveChatSlot("3112", crypto.randomUUID())).toBe(true);
+    expect(await store.reserveChatSlot("3111", tokens[2]!)).toBe(true);
+    expect(await store.syncChatSlot("3111", false, 1)).toBe(true);
+    expect(await store.chatSlotEnabled("3111")).toBe(true);
+    expect(await store.reserveChatSlot("3113", crypto.randomUUID())).toBe(false);
+    expect(await store.cancelChatSlotReservation("3111", tokens[0]!)).toBe(true);
+    expect(await store.chatSlotEnabled("3111")).toBe(true);
+    expect(await store.commitChatSlotReservation("3111", tokens[1]!, 1)).toBe(true);
+    expect(await store.cancelChatSlotReservation("3111", tokens[1]!)).toBe(false);
+    expect(await store.chatSlotEnabled("3111")).toBe(true);
+    expect(await store.cancelChatSlotReservation("3111", tokens[2]!)).toBe(true);
+    expect(await store.chatSlotEnabled("3111")).toBe(true);
+    expect(await store.releaseChatSlot("3111")).toBe(true);
+    expect(await store.releaseChatSlot("3112")).toBe(true);
   });
 
   it("stores identity access tokens encrypted and invalidates stale generations", async () => {

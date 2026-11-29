@@ -1,0 +1,13 @@
+{
+  "event_type": "channel.follow",
+  "version": "2",
+  "event": {
+    "user_id": "303",
+    "user_login": "new_follower",
+    "user_name": "New Follower",
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "followed_at": "2026-11-29T10:15:00Z"
+  }
+}

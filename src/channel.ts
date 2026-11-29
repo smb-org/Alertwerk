@@ -1,23 +1,60 @@
 import { DurableObject } from "cloudflare:workers";
-import type { AlertDocument, EventStatus, EventType, LayerAnimation, RenderState, ResolvedScene } from "./shared/types";
-import { resolveScene } from "./shared/compose";
+import {
+  EVENT_TYPES,
+  type AlertDocument,
+  type CtxSnapshot,
+  type EventStatus,
+  type EventType,
+  type LayerAnimation,
+  type RenderState,
+  type ResolvedScene,
+  type Rule,
+  type RuleAction,
+  type RuleChoice,
+  type RuleConditions
+} from "./shared/types";
+import { resolveScene, validateComposition } from "./shared/compose";
+import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from "./shared/catalog";
+import { parseEvent, parsePersistedEvent, getEventActor as parseEventActor, type ParsedEvent } from "./events";
+import { evaluate, matchesCondition, ruleNeedsRemote, validateRule, type Decision, type EvalEnv } from "./rules";
+import { fixtureFor } from "./fixtures";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
-  createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsers, refreshUserToken,
-  reconcileEventSubSubscriptions, isValidEventSubSecret, validateUserToken,
-  OAUTH_REQUIRED_SCOPES, type SubscriptionState, type UserToken
+  createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
+  getStreams, refreshUserToken,
+  deleteEventSubSubscription, listEventSubSubscriptions, reconcileEventSubSubscriptions, isValidEventSubSecret,
+  subscriptionMatches, validateUserToken, OAUTH_REQUIRED_SCOPES, type EventSubCreateIntent, type SubscriptionState,
+  type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 5;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
 const RECENT_TTL_MS = 24 * 60 * 60_000;
+const PENDING_EVAL_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
+const ALERT_LIMIT = 100;
+const USER_LIST_LIMIT = 100;
+const LIST_MEMBER_LIMIT = 5_000;
 const CLEANUP_INTERVAL_MS = 60 * 60_000;
 const TOKEN_REVALIDATION_INTERVAL_MS = 60 * 60_000;
+const LIVE_STATE_REFRESH_MS = 10 * 60_000;
 const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;
+const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
+export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
+const EVENTSUB_LEASE_DRAIN_MS = 10_000;
 const SOCKET_ROLES = ["overlay", "stage", "goal"] as const;
+interface EventSubLeaseRecord { leaseId: string; generation: number | null; expiresAt: number }
+interface PendingChatCreateIntent {
+  type: "channel.chat.message";
+  version: string;
+  condition: Record<string, string>;
+  callback: string;
+  baselineIds: string[];
+  secretVersion: string;
+  generation: number;
+}
 const EVENT_TYPES_TO_SEED: EventType[] = [
   "channel.raid", "channel.follow", "channel.subscribe", "channel.subscription.gift",
   "channel.subscription.message", "channel.cheer", "channel.bits.use",
@@ -203,8 +240,23 @@ const INDEX_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.start
 const MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, statements: TABLE_STATEMENTS },
   { version: 2, statements: INDEX_STATEMENTS.slice(0, 4) },
-  { version: 3, statements: INDEX_STATEMENTS.slice(4) }
-  // Future schema changes start at version 4.
+  { version: 3, statements: INDEX_STATEMENTS.slice(4) },
+  { version: 4, statements: [
+    "ALTER TABLE rule ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE alert ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE user_list ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
+  ] },
+  { version: 5, statements: [
+    "ALTER TABLE rule ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alert ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE user_list ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
+    "UPDATE rule SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
+    "UPDATE alert SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
+    "UPDATE user_list SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
+    "CREATE UNIQUE INDEX rule_record_identity ON rule(record_id)",
+    "CREATE UNIQUE INDEX alert_record_identity ON alert(record_id)",
+    "CREATE UNIQUE INDEX list_record_identity ON user_list(record_id)"
+  ] }
 ];
 
 export function runVersionedMigrations(
@@ -249,6 +301,7 @@ interface SocketAttachment {
 interface FixtureEventOptions {
   count: number;
   status: string;
+  priority?: number;
   deadlineAt?: number | null;
   nextTryAt?: number | null;
   fxPending?: boolean;
@@ -256,6 +309,8 @@ interface FixtureEventOptions {
   receivedAt?: number;
   phase?: string | null;
   startedSeen?: boolean;
+  seen?: boolean;
+  seenAt?: number;
 }
 
 interface EncryptedTopfiSecret extends AesGcmEnvelope {
@@ -302,8 +357,11 @@ interface EventSqlRow extends Record<string, string | number | null> {
 
 interface RuleSqlRow extends Record<string, string | number | null> {
   id: number;
+  record_id: string;
+  event_type: string;
   position: number;
   enabled: number;
+  name: string;
   conditions: string;
   cooldown_s: number;
   cooldown_scope: "rule" | "user";
@@ -312,6 +370,10 @@ interface RuleSqlRow extends Record<string, string | number | null> {
   always_actions: string;
   choices: string;
   text_override: string | null;
+  needs_remote: number;
+  tts_user_text: number | null;
+  updated_at: number;
+  revision: number;
 }
 
 interface EventActor {
@@ -319,13 +381,6 @@ interface EventActor {
   login: string | null;
   name: string | null;
 }
-
-type RuleMatch =
-  | { kind: "none" }
-  | { kind: "silent" }
-  | { kind: "cooldown"; rule: RuleSqlRow }
-  | { kind: "match"; rule: RuleSqlRow; actions: Array<Record<string, unknown>>; choiceIndex: number | null;
-      cooldown: { ruleId: number; scopeKey: string; untilMs: number } | null };
 
 interface TopfiSecret {
   origin: string;
@@ -381,6 +436,46 @@ export async function retryEpochInvalidation(bump: () => Promise<number>, clear:
   } catch { return false; }
 }
 
+export function eventSubGenerationsMatch(expectedRetry: number, expectedReconcile: number,
+  retry: number, reconcile: number): boolean {
+  return expectedRetry === retry && expectedReconcile === reconcile;
+}
+
+export function removeEventSubIds(state: SubscriptionState, removed: ReadonlySet<string>): SubscriptionState {
+  return {
+    ids: state.ids.filter((id) => !removed.has(id)),
+    observedIds: (state.observedIds ?? []).filter((id) => !removed.has(id)),
+    secretVersions: Object.fromEntries(Object.entries(state.secretVersions ?? {}).filter(([id]) => !removed.has(id)))
+  };
+}
+
+export async function runSuspensionUnderEventSubLease(acquire: () => Promise<{ release: () => void | Promise<void> } | null>,
+  isSuspended: () => boolean, suspend: () => Promise<void>): Promise<void> {
+  const lease = await acquire();
+  if (!lease) throw new Error("eventsub_reconcile_busy");
+  try {
+    if (isSuspended()) return;
+    await suspend();
+  } finally {
+    await lease.release();
+  }
+}
+
+export async function reconcileLocalEventSubChatSlot(input: {
+  enabled: boolean;
+  removeOwnedChat: () => Promise<void>;
+  syncSlot: () => Promise<boolean>;
+  isCurrent: () => boolean;
+}): Promise<"skipped_local" | "retry" | "stale"> {
+  if (!input.enabled) {
+    await input.removeOwnedChat();
+    if (!input.isCurrent()) return "stale";
+  }
+  const slotSynced = await input.syncSlot();
+  if (!input.isCurrent()) return "stale";
+  return slotSynced ? "skipped_local" : "retry";
+}
+
 export function socketAutoResponseIsFresh(timestamp: Date | null, now = Date.now(), fallbackAt = now): boolean {
   if (timestamp === null) return now - fallbackAt <= 90_000;
   const timestampMs = timestamp.getTime();
@@ -390,7 +485,18 @@ export function socketAutoResponseIsFresh(timestamp: Date | null, now = Date.now
 export class ChannelObject extends DurableObject<Env> {
   private appTokenPromise: Promise<string> | null = null;
   private userTokenPromise: Promise<string> | null = null;
+  private eventSubReconcileOwner: EventSubLeaseRecord & { persistent: boolean; released: Promise<void>;
+    resolve: () => void } | null = null;
   private overlayMediaTokenWrites = 0;
+  private chatRulesCache: Rule[] | null = null;
+  private shouldFailNextIngestAfterEventForTest = false;
+  private readonly chatChatterAt = new Map<string, number>();
+  private readonly chatSeenIds = new Map<string, number>();
+  private readonly chatActionAt: number[] = [];
+  private readonly chatRecent: Array<{ at: number; userId: string | null }> = [];
+  private chatSilentSessionId: number | null = null;
+  private chatSilentCount = 0;
+  private testAfterChatSlotSync = false;
   private readonly appTokenOnly: boolean;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -401,6 +507,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.runMigrations();
       if (this.appTokenOnly) return;
       await this.ensureSeeded();
+      this.invalidateRuleCache();
       const channelId = this.readKv("channel_id");
       if (channelId) await this.refreshOverlayMediaToken(channelId);
       await this.nextWake();
@@ -409,7 +516,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      return Response.json({ error: "not_implemented" }, { status: 501, headers: { "Cache-Control": "no-store" } });
+      return this.handleRulesCrud(request);
     }
     const role = new URL(request.url).searchParams.get("r");
     if (!isSocketRole(role) || !await this.requestHasRoleCredential(request, role)) return new Response(null, { status: 404 });
@@ -425,11 +532,808 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
+  private async handleRulesCrud(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/catalog" && request.method === "GET") {
+      const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
+      return apiJson({ event_types: EVENT_TYPES, fields: EVENT_FIELDS, context_fields: CONTEXT_FIELDS, fields_by_event,
+        uncovered_leaves: uncoveredLeaves });
+    }
+    if (path === "/rules" && request.method === "GET") {
+      const eventType = url.searchParams.get("event_type");
+      if (eventType && !isEventType(eventType)) return apiError("invalid_event_type", 400);
+      const rules = this.readRules(eventType as EventType | null);
+      return apiJson({ rules });
+    }
+    if (path === "/rules" && request.method === "POST") {
+      const parsed = await readApiJson(request, 64 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.createRule(parsed.value);
+    }
+    if (path === "/rules/reorder" && request.method === "POST") {
+      const parsed = await readApiJson(request, 16 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.reorderRules(parsed.value);
+    }
+    const ruleMatch = path.match(/^\/rules\/([1-9][0-9]*)$/u);
+    const previewMatch = path.match(/^\/rules\/([1-9][0-9]*)\/preview$/u);
+    if (previewMatch && request.method === "POST") {
+      const parsed = await readApiJson(request, 16 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.previewRule(Number(previewMatch[1]), parsed.value);
+    }
+    if (ruleMatch && request.method === "PUT") {
+      const parsed = await readApiJson(request, 64 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.updateRule(Number(ruleMatch[1]), parsed.value);
+    }
+    if (ruleMatch && request.method === "DELETE") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.deleteRule(Number(ruleMatch[1]), parsed.value);
+    }
+    if (path === "/alerts" && request.method === "GET") {
+      return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+        "SELECT id, record_id, name, doc, revision FROM alert ORDER BY id"
+      ).toArray().map((row) => ({ id: row.id, record_id: row.record_id, name: row.name,
+        doc: parseJson(row.doc), revision: row.revision })) });
+    }
+    if (path === "/alerts" && request.method === "POST") {
+      const parsed = await readApiJson(request, 72 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.createAlert(parsed.value);
+    }
+    const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
+    if (alertMatch && request.method === "GET") {
+      const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+        "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", Number(alertMatch[1])
+      ).toArray()[0];
+      return row ? apiJson({ ...row, doc: parseJson(row.doc) }) : apiError("alert_not_found", 404);
+    }
+    if (alertMatch && request.method === "PUT") {
+      const parsed = await readApiJson(request, 72 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.updateAlert(Number(alertMatch[1]), parsed.value);
+    }
+    if (alertMatch && request.method === "DELETE") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.deleteAlert(Number(alertMatch[1]), parsed.value);
+    }
+    if (path === "/lists" && request.method === "GET") {
+      return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
+        "SELECT id, record_id, name, system, revision FROM user_list ORDER BY system DESC, name COLLATE NOCASE"
+      ).toArray().map((row) => ({ id: row.id, record_id: row.record_id, name: row.name,
+        system: row.system === 1, revision: row.revision })) });
+    }
+    if (path === "/lists" && request.method === "POST") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.createList(parsed.value);
+    }
+    const listMembersMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members$/u);
+    if (listMembersMatch && request.method === "GET") return this.readListMembers(Number(listMembersMatch[1]), url);
+    if (listMembersMatch && request.method === "POST") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      const unknown = Object.keys(parsed.value).find((key) => ![
+        "logins", "user_ids", "user_id", "login", "display_name", "expected_revision", "expected_record_id"
+      ].includes(key));
+      if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+      if ((parsed.value.logins !== undefined ? 1 : 0) + (parsed.value.user_ids !== undefined ? 1 : 0) +
+          (parsed.value.user_id !== undefined ? 1 : 0) > 1) {
+        return apiValidation([{ field: "logins", code: "ambiguous_shape" }]);
+      }
+      if (Array.isArray(parsed.value.logins)) {
+        const logins = parsed.value.logins;
+        if (logins.length < 1 || logins.length > 100 ||
+            !logins.every((login) => typeof login === "string" && isLogin(login)) ||
+            new Set((logins as string[]).map((login) => login.toLowerCase())).size !== logins.length) {
+          return apiValidation([{ field: "logins", code: "members" }]);
+        }
+        try {
+          const resolved = await this.getUsersByLogins(logins as string[]);
+          const byLogin = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.login.toLowerCase(), user]));
+          const members = (logins as string[]).map((login) => byLogin.get(login.toLowerCase())).filter(
+            (user): user is HelixUserRecord => user !== undefined
+          ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
+          const missing = (logins as string[]).filter((login) => !byLogin.has(login.toLowerCase()));
+          if (members.length === 0) return apiJson({ error: "validation_failed",
+            fields: [{ field: "logins", code: "user_not_found", values: missing }] }, 400);
+          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing);
+        } catch {
+          return apiError("helix_unavailable", 502);
+        }
+      }
+      if (Array.isArray(parsed.value.user_ids)) {
+        const userIds = parsed.value.user_ids;
+        if (userIds.length < 1 || userIds.length > 100 ||
+            !userIds.every((userId) => typeof userId === "string" && isTwitchId(userId)) ||
+            new Set(userIds as string[]).size !== userIds.length) {
+          return apiValidation([{ field: "user_ids", code: "members" }]);
+        }
+        try {
+          const resolved = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!,
+            userIds as string[]));
+          const byId = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.id, user]));
+          const members = (userIds as string[]).map((userId) => byId.get(userId)).filter(
+            (user): user is HelixUserRecord => user !== undefined
+          ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
+          const missing = (userIds as string[]).filter((userId) => !byId.has(userId));
+          if (members.length === 0) return apiJson({ error: "validation_failed",
+            fields: [{ field: "user_ids", code: "user_not_found", values: missing }] }, 400);
+          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing, "user_ids");
+        } catch {
+          return apiError("helix_unavailable", 502);
+        }
+      }
+      return this.addListMember(Number(listMembersMatch[1]), parsed.value);
+    }
+    const listMemberMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members\/([0-9]{1,25})$/u);
+    if (listMemberMatch && request.method === "DELETE") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.deleteListMember(Number(listMemberMatch[1]), listMemberMatch[2]!, parsed.value);
+    }
+    const listMatch = path.match(/^\/lists\/([1-9][0-9]*)$/u);
+    if (listMatch && request.method === "GET") {
+      const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
+        "SELECT id, record_id, name, system, revision FROM user_list WHERE id = ?", Number(listMatch[1])
+      ).toArray()[0];
+      return row ? apiJson({ ...row, system: row.system === 1 }) : apiError("list_not_found", 404);
+    }
+    if (listMatch && request.method === "PUT") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.updateList(Number(listMatch[1]), parsed.value);
+    }
+    if (listMatch && request.method === "DELETE") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.deleteList(Number(listMatch[1]), parsed.value);
+    }
+    return apiError("not_found", 404);
+  }
+
+  private readRules(type: EventType | null): Rule[] {
+    if (type === "channel.chat.message" && this.chatRulesCache) return this.chatRulesCache;
+    const rows = type
+      ? this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE event_type = ? ORDER BY position, id", type).toArray()
+      : this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule ORDER BY event_type, position, id").toArray();
+    const rules = rows.map((row) => this.ruleFromRow(row));
+    if (type === "channel.chat.message") this.chatRulesCache = rules;
+    return rules;
+  }
+
+  eventSubTypes(): string[] {
+    const useful = new Set<string>(["stream.online", "stream.offline"]);
+    for (const row of this.ctx.storage.sql.exec<{ event_type: string; is_fallback: number; always_actions: string; choices: string }>(
+      "SELECT event_type, is_fallback, always_actions, choices FROM rule WHERE enabled = 1"
+    ).toArray()) {
+      const canFire = hasAlertAction(parseJson(row.always_actions)) || hasAlertChoice(parseJson(row.choices));
+      if (canFire) {
+        useful.add(row.event_type);
+        if (row.event_type === "alertwerk.follow_wave") useful.add("channel.follow");
+      }
+    }
+    return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
+      .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
+      .map((definition) => definition.type);
+  }
+
+  chatRuleState(): { enabled: boolean; revision: number } {
+    return { enabled: this.eventSubTypes().includes("channel.chat.message"),
+      revision: readGeneration(this.readKv("chat_rule_revision")) };
+  }
+
+  private ruleFromRow(row: RuleSqlRow): Rule {
+    return {
+      id: row.id, record_id: row.record_id, event_type: row.event_type as EventType, position: row.position,
+      enabled: row.enabled === 1,
+      name: row.name,
+      conditions: parseJson(row.conditions) as RuleConditions,
+      text_override: row.text_override,
+      cooldown_s: row.cooldown_s, cooldown_scope: row.cooldown_scope, priority: row.priority as 0 | 1,
+      is_fallback: row.is_fallback === 1, always_actions: parseJson(row.always_actions) as RuleAction[],
+      choices: parseJson(row.choices) as RuleChoice[], needs_remote: row.needs_remote === 1,
+      tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,
+      updated_at: row.updated_at, revision: row.revision
+    };
+  }
+
+  private createRule(value: Record<string, unknown>): Response {
+    if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
+    if (!isEventType(value.event_type)) return apiValidation([{ field: "event_type", code: "event_type" }]);
+    const eventType = value.event_type;
+    const draft: Record<string, unknown> = { ...value, is_fallback: false };
+    const errors = validateRule(draft, eventType);
+    if (errors.length > 0) return apiValidation(errors);
+    const conditions = draft.conditions as RuleConditions;
+    const referenceError = this.validateRuleReferences(eventType, conditions, value.always_actions, value.choices);
+    if (referenceError) return apiValidation([referenceError]);
+    const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
+    if (count >= 100) return apiError("rule_limit", 409);
+    const now = Date.now();
+    const beforeTypes = this.eventSubTypes().join("\0");
+    const fallbackPosition = this.ctx.storage.sql.exec<{ position: number }>(
+      "SELECT position FROM rule WHERE event_type = ? AND is_fallback = 1", eventType
+    ).toArray()[0]?.position ?? count;
+    const id = this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
+        eventType, fallbackPosition);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
+           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+        eventType, fallbackPosition, value.enabled === false ? 0 : 1, String(value.name).trim(),
+        JSON.stringify(conditions), typeof value.text_override === "string" ? value.text_override : null,
+        value.cooldown_s, value.cooldown_scope, value.priority,
+        JSON.stringify(value.always_actions), JSON.stringify(value.choices),
+        ruleNeedsRemote(eventType, conditions) ? 1 : 0,
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID()
+      );
+      return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
+    });
+    this.invalidateRuleCache();
+    const afterTypes = this.eventSubTypes().join("\0");
+    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes.split("\0").includes("channel.chat.message") !==
+        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    return apiJson({ ...this.readRule(id), revision: 1 }, 201);
+  }
+
+  private updateRule(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
+    if (!row) return apiError("rule_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    if (row.is_fallback === 1 && value.enabled === false) return apiError("fallback_always_on", 400);
+    if (row.is_fallback === 1 && (!isRecord(value.conditions) || !Array.isArray(value.conditions.all) ||
+        value.conditions.all.length !== 0)) return apiError("fallback_conditions_empty", 400);
+    if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
+    const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1 };
+    const errors = validateRule(draft, row.event_type as EventType);
+    if (errors.length > 0) return apiValidation(errors);
+    const conditions = draft.conditions as RuleConditions;
+    const referenceError = this.validateRuleReferences(row.event_type as EventType, conditions, value.always_actions, value.choices);
+    if (referenceError) return apiValidation([referenceError]);
+    const beforeTypes = this.eventSubTypes().join("\0");
+    const nextRevision = row.revision + 1;
+    this.ctx.storage.sql.exec(
+      `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
+         priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
+         revision = ?
+       WHERE id = ? AND revision = ? AND record_id = ?`,
+      row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
+      typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
+      value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
+      ruleNeedsRemote(row.event_type as EventType, conditions) ? 1 : 0,
+      value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, Date.now(), nextRevision,
+      id, row.revision, row.record_id
+    );
+    this.invalidateRuleCache();
+    const afterTypes = this.eventSubTypes().join("\0");
+    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes.split("\0").includes("channel.chat.message") !==
+        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    return apiJson(this.readRule(id));
+  }
+
+  private deleteRule(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; event_type: string; position: number; is_fallback: number; revision: number }>(
+      "SELECT id, record_id, event_type, position, is_fallback, revision FROM rule WHERE id = ?", id
+    ).toArray()[0];
+    if (!row) return apiError("rule_not_found", 404);
+    if (row.is_fallback === 1) return apiError("fallback_protected", 403);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    const beforeTypes = this.eventSubTypes().join("\0");
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
+        id, row.revision, row.record_id);
+      this.ctx.storage.sql.exec(
+        "UPDATE rule SET position = position - 1 WHERE event_type = ? AND position > ?",
+        row.event_type, row.position);
+    });
+    this.invalidateRuleCache();
+    const afterTypes = this.eventSubTypes().join("\0");
+    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes.split("\0").includes("channel.chat.message") !==
+        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private reorderRules(value: Record<string, unknown>): Response {
+    const unknown = Object.keys(value).find((key) =>
+      !["event_type", "ids", "expected_revisions", "expected_record_ids"].includes(key));
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    if (!isEventType(value.event_type) || !Array.isArray(value.ids) || !isRecord(value.expected_revisions) ||
+        !isRecord(value.expected_record_ids)) {
+      return apiValidation([{ field: "ids", code: "shape" }]);
+    }
+    const rows = this.ctx.storage.sql.exec<{ id: number; record_id: string; is_fallback: number; revision: number }>(
+      "SELECT id, record_id, is_fallback, revision FROM rule WHERE event_type = ? ORDER BY position, id", value.event_type
+    ).toArray();
+    const movable = rows.filter((row) => row.is_fallback === 0);
+    const ids = value.ids.filter((item): item is number => Number.isSafeInteger(item));
+    if (ids.length !== movable.length || new Set(ids).size !== ids.length || movable.some((row) => !ids.includes(row.id))) {
+      return apiValidation([{ field: "ids", code: "order_mismatch" }]);
+    }
+    for (const row of rows) {
+      if (value.expected_revisions[String(row.id)] !== row.revision) return apiError("revision_conflict", 409, { revision: row.revision });
+      if (value.expected_record_ids[String(row.id)] !== row.record_id) return apiError("record_identity_conflict", 409,
+        { revision: row.revision, record_id: row.record_id });
+    }
+    this.ctx.storage.transactionSync(() => {
+      ids.forEach((id, position) => {
+        const row = rows.find((candidate) => candidate.id === id);
+        const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", id)
+          .toArray()[0]?.position;
+        if (row && current !== position) this.ctx.storage.sql.exec(
+          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          position, Date.now(), id
+        );
+      });
+      const fallback = rows.find((row) => row.is_fallback === 1);
+      if (fallback) {
+        const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", fallback.id)
+          .toArray()[0]?.position;
+        if (current !== ids.length) this.ctx.storage.sql.exec(
+          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          ids.length, Date.now(), fallback.id);
+      }
+    });
+    this.invalidateRuleCache();
+    return apiJson({ rules: this.readRules(value.event_type) });
+  }
+
+  private readRule(id: number): Record<string, unknown> {
+    const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
+    if (!row) throw new Error("rule_not_found");
+    return this.ruleFromRow(row) as unknown as Record<string, unknown>;
+  }
+
+  private previewRule(id: number, value: Record<string, unknown>): Response {
+    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice"].includes(key));
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
+    if (!row) return apiError("rule_not_found", 404);
+    const type = row.event_type as EventType;
+    if (value.event !== undefined && value.fields !== undefined) {
+      return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
+    }
+    if (value.event !== undefined && !isRecord(value.event)) return apiValidation([{ field: "event", code: "object_required" }]);
+    if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
+    const channelId = this.readKv("channel_id") ?? "1";
+    const rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(type, {
+      broadcasterId: channelId, actorId: "preview-user", message: "Preview"
+    }), isRecord(value.fields) ? value.fields : {});
+    const parsed = parseEvent(type, EVENT_VERSIONS[type], rawEvent);
+    if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
+    const forceChoice = value.force_choice;
+    try {
+      const rule = this.ruleFromRow(row);
+      if (forceChoice !== undefined && (!Number.isInteger(forceChoice) || (forceChoice as number) < 0 ||
+          (forceChoice as number) >= rule.choices.length)) {
+        return apiValidation([{ field: "force_choice", code: "range" }]);
+      }
+      const actor = getEventActor(rawEvent, type);
+      const now = Date.now();
+      const blocked = actor !== null && (this.isBlockedActor(actor));
+      const snapshot = this.captureContext(parsed.event, actor, blocked, now, true, [rule], true);
+      const env: EvalEnv = {
+        now,
+        rulesFor: () => [rule],
+        random: () => 0,
+        snapshot: () => snapshot,
+        inBlocklist: (userId) => this.isBlocklistedId(userId),
+        nameHitsTerms: (candidate) => this.nameHitsBlockTerms(candidate),
+        listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+          "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+        ).toArray().length > 0,
+        cooldownUntil: () => 0,
+        comboWindow: (minutes) => {
+          if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1_440) return undefined;
+          const key = String(minutes);
+          const existing = snapshot.combo?.by_minutes?.[key];
+          if (existing) return existing;
+          const cutoff = now - minutes * 60_000;
+          const active = type === "channel.chat.message" ? this.chatRecent.filter((entry) => entry.at >= cutoff) : null;
+          const rowCount = active ? null : this.ctx.storage.sql.exec<{ n: number; same_user: number }>(
+            `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN user_id = ? THEN 1 ELSE 0 END), 0) AS same_user
+             FROM recent WHERE event_type = ? AND at_ms >= ?`, actor.id, type, cutoff
+          ).toArray()[0];
+          const count = active ? { any: active.length + 1, same_user: (actor.id
+            ? active.filter((entry) => entry.userId === actor.id).length : 0) + (actor.id ? 1 : 0) } :
+            { any: (rowCount?.n ?? 0) + 1, same_user: (rowCount?.same_user ?? 0) + (actor.id ? 1 : 0) };
+          snapshot.combo ??= { any: count.any, same_user: count.same_user, by_minutes: {} };
+          snapshot.combo.by_minutes ??= {};
+          snapshot.combo.by_minutes[key] = count;
+          return count;
+        },
+        remote: (target) => ({ state: "failed", fields: target.conditions.all.filter((condition) =>
+          fieldsForEvent(type).find((field) => field.field === condition.field)?.source === "remote"
+        ).map((condition) => condition.field) })
+      };
+      const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
+        op: condition.op, matched: matchesCondition(condition, parsed.event, snapshot, env) }));
+      const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: id,
+        skipConditions: false, ...(typeof forceChoice === "number" ? { forceChoice } : {}) });
+      const alertId = decision.kind === "match"
+        ? decision.plan.actions.find((action) => action.type === "alert")?.alert_id
+        : undefined;
+      const alertRow = Number.isSafeInteger(alertId) ? this.ctx.storage.sql.exec<{ doc: string }>(
+        "SELECT doc FROM alert WHERE id = ?", alertId as number
+      ).toArray()[0] : undefined;
+      let text: string | null = null;
+      if (alertRow) {
+        const doc = parseJson(alertRow.doc) as AlertDocument;
+        const scene = resolveScene(doc, "normal", {
+          type, phrase: parsed.event.phrase, placeholders: parsed.event.placeholders,
+          blocked, isAnonymous: rawEvent.is_anonymous === true
+        }, { textOverride: rule.text_override });
+        const mainTextIds = new Set(doc.layers.filter((layer) => layer.type === "text" && layer.role === "main")
+          .map((layer) => layer.id));
+        const visibleText = scene.layers.filter((layer) => layer.type === "text");
+        const main = visibleText.find((layer) => mainTextIds.has(layer.id)) ?? visibleText[0];
+        text = main?.text ?? null;
+      }
+      return apiJson({ matched: decision.kind === "match", conditions: conditionResults, decision,
+        ...(decision.kind === "match" ? { plan: decision.plan } : {}), text });
+    } catch (error) {
+      if (error instanceof RangeError && error.message === "force_choice_range") {
+        return apiValidation([{ field: "force_choice", code: "range" }]);
+      }
+      throw error;
+    }
+  }
+
+  private validateRuleReferences(type: EventType, conditions: RuleConditions, always: unknown, choices: unknown):
+    { field: string; code: string } | null {
+    for (const [index, condition] of conditions.all.entries()) {
+      if (condition.op === "in_list" || condition.op === "not_in_list") {
+        const listId = isRecord(condition.value) ? condition.value.list_id : null;
+        if (!Number.isSafeInteger(listId) || !this.ctx.storage.sql.exec<{ id: number }>(
+          "SELECT id FROM user_list WHERE id = ?", listId as number
+        ).toArray()[0]) return { field: `conditions.all[${index}].value.list_id`, code: "reference" };
+      }
+    }
+    const groups = [Array.isArray(always) ? always : [], ...(Array.isArray(choices) ? choices.map((item) =>
+      isRecord(item) && Array.isArray(item.actions) ? item.actions : []) : [])];
+    for (const [groupIndex, actions] of groups.entries()) for (const [actionIndex, action] of actions.entries()) {
+      if (!isRecord(action)) continue;
+      const alertId = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : null;
+      if (alertId !== null && !this.ctx.storage.sql.exec<{ id: number }>(
+        "SELECT id FROM alert WHERE id = ?", alertId as number
+      ).toArray()[0]) return { field: groupIndex === 0 ? `always_actions[${actionIndex}]` :
+        `choices[${groupIndex - 1}].actions[${actionIndex}]`, code: "alert_reference" };
+    }
+    return null;
+  }
+
+  private createAlert(value: Record<string, unknown>): Response {
+    if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
+    const nameIssue = validateAlertName(value.name);
+    if (nameIssue) return apiValidation([nameIssue]);
+    const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
+    if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
+    const validation = this.validateAlertDocument(value.doc);
+    if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
+    try {
+      this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
+        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), crypto.randomUUID());
+    } catch { return apiError("alert_name_exists", 409); }
+    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+      "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", String(value.name).trim()
+    ).one();
+    return apiJson({ ...row, doc: parseJson(row.doc) }, 201);
+  }
+
+  private updateAlert(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+      "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
+    ).toArray()[0];
+    if (!row) return apiError("alert_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    const nameIssue = validateAlertName(value.name);
+    if (nameIssue) return apiValidation([nameIssue]);
+    const validation = this.validateAlertDocument(value.doc);
+    if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
+    try {
+      this.ctx.storage.sql.exec(
+        "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
+        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), id, row.revision, row.record_id
+      );
+    } catch { return apiError("alert_name_exists", 409); }
+    const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
+      "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
+    ).one();
+    return apiJson({ ...updated, doc: parseJson(updated.doc) });
+  }
+
+  private deleteAlert(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
+      "SELECT revision, record_id FROM alert WHERE id = ?", id).toArray()[0];
+    if (!row) return apiError("alert_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    const usedBy: Array<Record<string, unknown>> = [];
+    for (const rule of this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule").toArray()) {
+      const actions = parseJson(rule.always_actions);
+      const choices = parseJson(rule.choices);
+      const mentions = (items: unknown): boolean => Array.isArray(items) && items.some((item) => isRecord(item) &&
+        (item.type === "alert" && item.alert_id === id || item.type === "topfi" && item.fallback_alert_id === id));
+      if (mentions(actions) || (Array.isArray(choices) && choices.some((choice) => isRecord(choice) && mentions(choice.actions)))) {
+        usedBy.push({ kind: "rule", id: rule.id, name: rule.name });
+      }
+    }
+    for (const event of this.ctx.storage.sql.exec<{ seq: number; plan: string | null; status: string }>(
+      "SELECT seq, plan, status FROM event WHERE status IN ('queued','playing','pending_eval','delegating')"
+    ).toArray()) {
+      const plan = parseJson(event.plan);
+      if (isRecord(plan) && Array.isArray(plan.actions) && plan.actions.some((action) => isRecord(action) &&
+          (action.type === "alert" && action.alert_id === id || action.type === "topfi" && action.fallback_alert_id === id))) {
+        usedBy.push({ kind: "event", id: event.seq, name: event.status });
+      }
+    }
+    if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
+    this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
+      id, row.revision, row.record_id);
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {
+    const mediaKinds = new Map(this.ctx.storage.sql.exec<{ id: number; kind: string }>(
+      "SELECT id, kind FROM media"
+    ).toArray().map((row) => [row.id, row.kind]));
+    return validateComposition(doc, mediaKinds);
+  }
+
+  private createList(value: Record<string, unknown>): Response {
+    if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
+    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
+    const count = this.ctx.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM user_list WHERE system = 0").one().n;
+    if (count >= USER_LIST_LIMIT) return apiError("list_limit", 409);
+    try { this.ctx.storage.sql.exec("INSERT INTO user_list (name, system, record_id) VALUES (?, 0, ?)",
+      name, crypto.randomUUID()); }
+    catch { return apiError("list_name_exists", 409); }
+    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; revision: number }>(
+      "SELECT id, record_id, name, revision FROM user_list WHERE name = ?", name
+    ).one();
+    return apiJson({ ...row, system: false }, 201);
+  }
+
+  private updateList(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
+      "SELECT id, record_id, name, system, revision FROM user_list WHERE id = ?", id
+    ).toArray()[0];
+    if (!row) return apiError("list_not_found", 404);
+    if (row.system === 1) return apiError("system_list_protected", 403);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
+    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
+    try { this.ctx.storage.sql.exec("UPDATE user_list SET name = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
+      name, id, row.revision, row.record_id); }
+    catch { return apiError("list_name_exists", 409); }
+    return apiJson({ id, record_id: row.record_id, name, system: false, revision: row.revision + 1 });
+  }
+
+  private deleteList(id: number, value: Record<string, unknown>): Response {
+    const row = this.ctx.storage.sql.exec<{ system: number; revision: number; record_id: string }>(
+      "SELECT system, revision, record_id FROM user_list WHERE id = ?", id
+    ).toArray()[0];
+    if (!row) return apiError("list_not_found", 404);
+    if (row.system === 1) return apiError("system_list_protected", 403);
+    const conflict = checkRevision(value.expected_revision, row.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
+      { revision: row.revision, record_id: row.record_id });
+    const usedBy: Array<Record<string, unknown>> = [];
+    for (const rule of this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule").toArray()) {
+      const conditions = parseJson(rule.conditions);
+      if (isRecord(conditions) && Array.isArray(conditions.all) && conditions.all.some((condition) => isRecord(condition) &&
+          (condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value) &&
+          condition.value.list_id === id)) usedBy.push({ kind: "rule", id: rule.id, name: String(rule.name) });
+    }
+    if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
+    this.ctx.storage.sql.exec("DELETE FROM user_list WHERE id = ? AND revision = ? AND record_id = ?",
+      id, row.revision, row.record_id);
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private readListMembers(id: number, url: URL): Response {
+    const list = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM user_list WHERE id = ?", id).toArray()[0];
+    if (!list) return apiError("list_not_found", 404);
+    const requestedLimit = Number(url.searchParams.get("limit") ?? 100);
+    const offset = Number(url.searchParams.get("after") ?? 0);
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100 ||
+        !Number.isSafeInteger(offset) || offset < 0) return apiValidation([{ field: "pagination", code: "range" }]);
+    const rows = this.ctx.storage.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
+      "SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ? ORDER BY display_name COLLATE NOCASE, user_id LIMIT ? OFFSET ?",
+      id, requestedLimit + 1, offset
+    ).toArray();
+    const hasMore = rows.length > requestedLimit;
+    return apiJson({ members: rows.slice(0, requestedLimit), next_cursor: hasMore ? String(offset + requestedLimit) : null });
+  }
+
+  private addListMember(id: number, value: Record<string, unknown>): Response {
+    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
+      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
+    ).toArray()[0];
+    if (!list) return apiError("list_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, list.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
+      { revision: list.revision, record_id: list.record_id });
+    if (!isTwitchId(value.user_id) || typeof value.login !== "string" || !isLogin(value.login) ||
+        typeof value.display_name !== "string" || !isDisplayName(value.display_name)) {
+      return apiValidation([{ field: "user_id", code: "member" }]);
+    }
+    const existing = this.ctx.storage.sql.exec<{ user_id: string }>(
+      "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", id, value.user_id).toArray().length > 0;
+    const count = this.ctx.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
+    if (!existing && count >= LIST_MEMBER_LIMIT) return apiError("list_member_limit", 409);
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
+           added_at = excluded.added_at`, value.user_id, id, String(value.login).toLowerCase(), value.display_name, Date.now()
+      );
+      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
+        id, list.revision, list.record_id);
+    });
+    return apiJson({ ok: true, revision: list.revision + 1 }, 201);
+  }
+
+  private addResolvedListMembers(id: number, value: Record<string, unknown>, members: Array<{
+    user_id: string; login: string; display_name: string
+  }>, missing: string[] = [], source: "logins" | "user_ids" = "logins"): Response {
+    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
+      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
+    ).toArray()[0];
+    if (!list) return apiError("list_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, list.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
+      { revision: list.revision, record_id: list.record_id });
+    if (members.length < 1 || members.length > 100 || members.some((member) =>
+      !isTwitchId(member.user_id) || !isLogin(member.login) || !isDisplayName(member.display_name))) {
+      return apiValidation([{ field: "logins", code: "members" }]);
+    }
+    const uniqueIds = [...new Set(members.map((member) => member.user_id))];
+    const existingIds = new Set<string>();
+    for (let offset = 0; offset < uniqueIds.length; offset += LIST_MEMBER_LOOKUP_CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + LIST_MEMBER_LOOKUP_CHUNK_SIZE);
+      for (const row of this.ctx.storage.sql.exec<{ user_id: string }>(
+        `SELECT user_id FROM list_member WHERE list_id = ? AND user_id IN (${chunk.map(() => "?").join(",")})`,
+        id, ...chunk).toArray()) existingIds.add(row.user_id);
+    }
+    const total = this.ctx.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
+    if (total + uniqueIds.filter((userId) => !existingIds.has(userId)).length > LIST_MEMBER_LIMIT) {
+      return apiError("list_member_limit", 409);
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const member of members) this.ctx.storage.sql.exec(
+        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
+           added_at = excluded.added_at`, member.user_id, id, member.login.toLowerCase(), member.display_name, Date.now()
+      );
+      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
+        id, list.revision, list.record_id);
+    });
+    return apiJson({ ok: true, added: members.length, revision: list.revision + 1,
+      ...(missing.length > 0 ? { not_found: { field: source, values: missing } } : {}) }, 201);
+  }
+
+  private deleteListMember(id: number, userId: string, value: Record<string, unknown>): Response {
+    const list = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
+      "SELECT revision, record_id FROM user_list WHERE id = ?", id
+    ).toArray()[0];
+    if (!list) return apiError("list_not_found", 404);
+    const conflict = checkRevision(value.expected_revision, list.revision);
+    if (conflict) return conflict;
+    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
+      { revision: list.revision, record_id: list.record_id });
+    const removed = this.ctx.storage.transactionSync(() => {
+      const count = this.ctx.storage.sql.exec("DELETE FROM list_member WHERE list_id = ? AND user_id = ?", id, userId).rowsWritten;
+      if (count > 0) this.ctx.storage.sql.exec(
+        "UPDATE user_list SET revision = revision + 1 WHERE id = ? AND record_id = ?", id, list.record_id);
+      return count;
+    });
+    if (removed === 0) return apiError("member_not_found", 404);
+    return apiJson({ ok: true, revision: list.revision + 1 });
+  }
+
+  private invalidateRuleCache(): void {
+    this.chatRulesCache = null;
+    this.readRules("channel.chat.message");
+  }
+
+  private bumpChatRuleRevision(): void {
+    this.writeKv("chat_rule_revision", String(readGeneration(this.readKv("chat_rule_revision")) + 1));
+  }
+
+  private async syncReconciledChatSlot(state: { enabled: boolean; revision: number }): Promise<boolean> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return false;
+    const synced = await this.env.DIRECTORY.getByName("directory").syncChatSlot(channelId, state.enabled, state.revision);
+    if (this.testAfterChatSlotSync) {
+      this.testAfterChatSlotSync = false;
+      await this.queueEventSubReconcile();
+    }
+    return synced;
+  }
+
+  async setAfterChatSlotSyncForTest(enabled: boolean): Promise<void> {
+    this.requireTestMode();
+    this.testAfterChatSlotSync = enabled;
+  }
+
+  async fillEntityLimitsForTest(listId: number): Promise<void> {
+    this.requireTestMode();
+    if (!this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM user_list WHERE id = ?", listId).toArray()[0]) {
+      throw new Error("test_list_not_found");
+    }
+    this.ctx.storage.transactionSync(() => {
+      const alertCount = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM alert").one().n;
+      for (let index = alertCount; index < ALERT_LIMIT; index += 1) {
+        this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
+          `limit-fixture-alert-${index}`, JSON.stringify(standardDocument()), Date.now(), crypto.randomUUID());
+      }
+      const listCount = this.ctx.storage.sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM user_list WHERE system = 0").one().n;
+      for (let index = listCount; index < USER_LIST_LIMIT; index += 1) {
+        this.ctx.storage.sql.exec("INSERT INTO user_list (name, system, record_id) VALUES (?, 0, ?)",
+          `limit-fixture-list-${index}`, crypto.randomUUID());
+      }
+      const memberCount = this.ctx.storage.sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", listId).one().n;
+      for (let index = memberCount; index < LIST_MEMBER_LIMIT; index += 1) {
+        const userId = String(20_000 + index);
+        this.ctx.storage.sql.exec(
+          "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)",
+          userId, listId, `limit_member_${index}`, `Limit Member ${index}`, Date.now());
+      }
+    });
+  }
+
   async alarm(): Promise<void> {
     const now = Date.now();
     const invalidationComplete = await this.retryPendingEpochInvalidation();
+    const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+    const recoveryRecord = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
+    const expiredLease = this.eventSubReconcileOwner && this.eventSubReconcileOwner.expiresAt <= Date.now()
+      ? this.eventSubReconcileOwner.leaseId
+      : leaseRecord && leaseRecord.expiresAt <= Date.now() ? leaseRecord.leaseId
+        : recoveryRecord && recoveryRecord.expiresAt <= Date.now() ? recoveryRecord.leaseId : null;
+    if (expiredLease) await this.expireEventSubReconcileLease(expiredLease);
+    if (this.isSuspensionCleanupPending()) {
+      try { await this.completeSuspensionCleanup(false); }
+      catch { await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!); }
+    }
     if (this.isSuspended()) {
-      if (invalidationComplete) await this.ctx.storage.deleteAlarm();
+      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!);
+      else if (invalidationComplete) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
       return;
     }
@@ -438,7 +1342,8 @@ export class ChannelObject extends DurableObject<Env> {
       await this.getUserAccessToken();
       tokenCheckCompleted = true;
     } catch { /* Other scheduled work stays independent of Twitch auth. */ }
-    await this.retryEventSubReconcile(now);
+    await this.retryEventSubReconcile(Date.now());
+    await this.refreshLiveState(Date.now());
     this.advanceDueTransitions(now);
     await this.completeFollowWave(now);
     this.trimRows(now);
@@ -543,6 +1448,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0, stage: 0 } satisfies LinkGenerations));
     }
     await this.refreshOverlayMediaToken(channelId);
+    if (storedToken) await this.refreshLiveState(Date.now());
     await this.nextWake();
     return true;
   }
@@ -571,18 +1477,77 @@ export class ChannelObject extends DurableObject<Env> {
 
   async setSuspended(suspended: boolean): Promise<void> {
     if (typeof suspended !== "boolean") throw new TypeError("invalid_suspended_state");
-    const admin = this.readAdminConfig();
-    admin.suspended = suspended;
-    this.writeKv("admin", JSON.stringify(admin));
     if (suspended) {
-      this.writeKv("eventsub_reconcile_generation",
-        String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
-      for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
-      if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
-      else await this.ctx.storage.deleteAlarm();
+      await this.completeSuspensionCleanup(true);
       return;
     }
-    await this.nextWake();
+    const lease = await this.acquireEventSubReconcileLease();
+    if (!lease) throw new Error("eventsub_reconcile_busy");
+    try {
+      const admin = this.readAdminConfig();
+      admin.suspended = false;
+      this.writeKv("admin", JSON.stringify(admin));
+      this.writeKv("suspension_cleanup_pending", "null");
+      this.scheduleEventSubReconcile("resume");
+      await this.nextWake();
+    } finally { await lease.release(); }
+  }
+
+  private async completeSuspensionCleanup(waitForLease: boolean): Promise<void> {
+    await runSuspensionUnderEventSubLease(() => this.acquireEventSubReconcileLease(waitForLease),
+      () => this.readAdminConfig().suspended, async () => {
+        await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS);
+        this.writeKv("suspension_cleanup_pending", "true");
+        this.writeKv("eventsub_reconcile_generation",
+          String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
+        try {
+          await this.removeOwnedChatEventSubSubscriptions();
+          const channelId = this.readKv("channel_id");
+          if (channelId) {
+            const result = await this.env.DIRECTORY.getByName("directory").setStatus(channelId, "suspended");
+            if (!result.ok && result.error !== "channel_not_found") {
+              throw new Error(result.error ?? "directory_suspension_failed");
+            }
+          }
+        } catch (error) {
+          this.writeKv("eventsub_reconcile_generation",
+            String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
+          throw error;
+        }
+        const admin = this.readAdminConfig();
+        admin.suspended = true;
+        this.writeKv("admin", JSON.stringify(admin));
+        this.writeKv("suspension_cleanup_pending", "null");
+        for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
+        if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
+        else await this.ctx.storage.deleteAlarm();
+      });
+  }
+
+  private async removeOwnedChatEventSubSubscriptions(): Promise<void> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return;
+    const state = this.getEventSubState();
+    const hasPendingIntent = this.readKv("eventsub_pending_chat_create") !== null &&
+      this.readKv("eventsub_pending_chat_create") !== "null";
+    if (state.ids.length === 0 && !hasPendingIntent) return;
+    if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
+    await this.withAppAccessToken(async (appToken) => {
+      await this.resolvePendingChatCreateIntentWith(() => true, appToken);
+      const ownedIds = new Set(this.getEventSubState().ids);
+      if (ownedIds.size === 0) return;
+      const subscriptions = await listEventSubSubscriptions(appToken, this.env.TWITCH_CLIENT_ID!);
+      const ownedChat = subscriptions.filter((subscription) => ownedIds.has(subscription.id) &&
+        subscription.type === "channel.chat.message");
+      for (const subscription of ownedChat) {
+        if (subscription.status === "enabled" ||
+            subscription.status === "webhook_callback_verification_pending") {
+          await deleteEventSubSubscription(subscription.id, appToken, this.env.TWITCH_CLIENT_ID!, fetch);
+        }
+        const current = this.getEventSubState();
+        this.writeEventSubState(removeEventSubIds(current, new Set([subscription.id])));
+      }
+    });
   }
 
   async setTopfiSecret(secret: TopfiSecret): Promise<{ ok: boolean; error?: string }> {
@@ -663,6 +1628,11 @@ export class ChannelObject extends DurableObject<Env> {
     return this.withAppAccessToken((token) => getUserByLogin(token, this.env.TWITCH_CLIENT_ID!, login));
   }
 
+  async getUsersByLogins(logins: string[]): Promise<unknown[]> {
+    if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
+    return this.withAppAccessToken((token) => getUsersByLogins(token, this.env.TWITCH_CLIENT_ID!, logins));
+  }
+
   async invalidateAppAccessToken(accessToken: string): Promise<boolean> {
     if (typeof accessToken !== "string" || !accessToken) return false;
     const storedValue = this.readKv("app_token");
@@ -707,6 +1677,12 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv("eventsub_sync_status", JSON.stringify(value));
   }
 
+  async scheduleEventSubPartialRetry(): Promise<void> {
+    if (!this.isActivated() || this.isSuspended()) return;
+    this.scheduleEventSubReconcile("partial_create");
+    await this.nextWake();
+  }
+
   async oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }> {
     const token = await this.readUserToken(this.readKv("channel_id") ?? "");
@@ -721,23 +1697,200 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeEventSubState(state);
   }
 
-  beginEventSubReconcile(): { generation: number; state: SubscriptionState } | null {
-    if (!this.isActivated() || this.isSuspended()) return null;
+  private async acquireEventSubReconcileLease(waitForOwner = true, persistent = false):
+    Promise<{ leaseId: string; release: () => Promise<void> } | null> {
+    while (true) {
+      const owner = this.eventSubReconcileOwner;
+      const persisted = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+      if (owner) {
+        if (owner.expiresAt <= Date.now()) {
+          await this.expireEventSubReconcileLease(owner.leaseId);
+          continue;
+        }
+        if (!waitForOwner) return null;
+        await owner.released;
+        continue;
+      }
+      if (persisted) {
+        if (persisted.expiresAt <= Date.now()) {
+          await this.expireEventSubReconcileLease(persisted.leaseId);
+          continue;
+        }
+        if (!waitForOwner) return null;
+        await new Promise<void>((resolve) => setTimeout(resolve, persisted.expiresAt - Date.now()));
+        continue;
+      }
+      break;
+    }
+    const leaseId = crypto.randomUUID();
+    const expiresAt = Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS;
+    let resolve!: () => void;
+    const released = new Promise<void>((done) => { resolve = done; });
+    this.eventSubReconcileOwner = { leaseId, generation: null, expiresAt, persistent, released, resolve };
+    if (persistent) this.writeKv("eventsub_reconcile_lease", JSON.stringify({ leaseId, generation: null, expiresAt }));
+    return { leaseId, release: () => this.endEventSubReconcile(leaseId, true) };
+  }
+
+  async beginEventSubReconcile(waitForLease = true): Promise<{ generation: number; state: SubscriptionState; leaseId: string } | null> {
+    const lease = await this.acquireEventSubReconcileLease(waitForLease, true);
+    if (!lease || !this.isActivated() || this.isSuspended()) {
+      await lease?.release();
+      return null;
+    }
     const generation = readGeneration(this.readKv("eventsub_reconcile_generation")) + 1;
     this.writeKv("eventsub_reconcile_generation", String(generation));
-    return { generation, state: this.getEventSubState() };
+    if (this.eventSubReconcileOwner?.leaseId === lease.leaseId) this.eventSubReconcileOwner.generation = generation;
+    this.writeKv("eventsub_reconcile_lease", JSON.stringify({ leaseId: lease.leaseId, generation,
+      expiresAt: this.eventSubReconcileOwner?.expiresAt ?? Date.now() }));
+    this.writeKv("eventsub_reconcile_recovery", JSON.stringify({ leaseId: lease.leaseId, generation,
+      expiresAt: this.eventSubReconcileOwner?.expiresAt ?? Date.now() }));
+    await this.nextWake();
+    return { generation, state: this.getEventSubState(), leaseId: lease.leaseId };
+  }
+
+  private async expireEventSubReconcileLease(leaseId: string): Promise<void> {
+    const lease = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+    const recovery = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
+    const owner = this.eventSubReconcileOwner;
+    const ownerMatches = owner?.leaseId === leaseId && owner.expiresAt <= Date.now();
+    const leaseMatches = lease?.leaseId === leaseId && lease.expiresAt <= Date.now();
+    const recoveryMatches = recovery?.leaseId === leaseId && recovery.expiresAt <= Date.now();
+    if (!ownerMatches && !leaseMatches && !recoveryMatches) return;
+    const currentRetryGeneration = readGeneration(this.readKv("eventsub_retry_generation"));
+    const retryGeneration = currentRetryGeneration + 1;
+    const reconcileGeneration = readGeneration(this.readKv("eventsub_reconcile_generation")) + 1;
+    this.writeKv("eventsub_retry_generation", String(retryGeneration));
+    this.writeKv("eventsub_reconcile_generation", String(reconcileGeneration));
+    if (lease?.leaseId === leaseId) this.writeKv("eventsub_reconcile_lease", "null");
+    if (recovery?.leaseId === leaseId) this.writeKv("eventsub_reconcile_recovery", "null");
+    const exhaustedGenerationValue = this.readKv("eventsub_retry_exhausted_generation");
+    const exhaustedGeneration = readGeneration(exhaustedGenerationValue);
+    const retryExhausted = exhaustedGenerationValue !== null && exhaustedGenerationValue !== "null" &&
+      exhaustedGeneration > 0 && exhaustedGeneration === currentRetryGeneration;
+    if (this.isActivated() && !this.isSuspended() && !retryExhausted) {
+      const previousRetry = parseJson(this.readKv("eventsub_reconcile_retry"));
+      const attempt = isRecord(previousRetry) && Number.isSafeInteger(previousRetry.attempt)
+        ? Math.max(0, Math.min(EVENTSUB_RECONCILE_DELAYS.length, previousRetry.attempt as number)) : 0;
+      const previousNextAt = isRecord(previousRetry) && Number.isSafeInteger(previousRetry.nextAt)
+        ? previousRetry.nextAt as number : Date.now();
+      const nextAt = Math.max(Date.now(), previousNextAt);
+      const reason = isRecord(previousRetry) && typeof previousRetry.reason === "string" && nextAt > Date.now()
+        ? previousRetry.reason : "lease_expired";
+      this.writeKv("eventsub_reconcile_retry", JSON.stringify({ attempt, nextAt, reason,
+        generation: retryGeneration }));
+      this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now() });
+    }
+    if (owner?.leaseId === leaseId) {
+      this.eventSubReconcileOwner = null;
+      owner.resolve();
+    }
+    await this.nextWake();
+  }
+
+  async endEventSubReconcile(leaseId: string, completed = false): Promise<void> {
+    const owner = this.eventSubReconcileOwner;
+    const lease = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+    const recovery = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
+    if (completed) {
+      if (lease?.leaseId === leaseId) this.writeKv("eventsub_reconcile_lease", "null");
+      if (recovery?.leaseId === leaseId) this.writeKv("eventsub_reconcile_recovery", "null");
+      const retry = parseJson(this.readKv("eventsub_reconcile_retry"));
+      const previousExpiry = lease?.leaseId === leaseId ? lease.expiresAt : owner?.expiresAt;
+      if (isRecord(retry) && retry.nextAt === previousExpiry &&
+          retry.generation === readGeneration(this.readKv("eventsub_retry_generation"))) {
+        retry.nextAt = Date.now();
+        this.writeKv("eventsub_reconcile_retry", JSON.stringify(retry));
+      }
+    } else if (lease?.leaseId === leaseId && recovery?.leaseId === leaseId) {
+      const expiresAt = Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS;
+      const generation = owner?.leaseId === leaseId ? owner.generation : lease.generation;
+      this.writeKv("eventsub_reconcile_lease", JSON.stringify({ leaseId, generation, expiresAt }));
+      this.writeKv("eventsub_reconcile_recovery", JSON.stringify({ leaseId, generation, expiresAt }));
+    }
+    if (owner?.leaseId === leaseId) {
+      this.eventSubReconcileOwner = null;
+      owner.resolve();
+    }
+    await this.nextWake();
   }
 
   isEventSubReconcileCurrent(generation: number): boolean {
+    const owner = this.eventSubReconcileOwner;
+    const lease = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+    const recovery = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
     return Number.isSafeInteger(generation) && generation > 0 && this.isActivated() && !this.isSuspended() &&
+      owner?.persistent === true && owner.generation === generation && owner.expiresAt - Date.now() > EVENTSUB_LEASE_DRAIN_MS &&
+      lease?.leaseId === owner.leaseId && lease.generation === generation &&
+      recovery?.leaseId === owner.leaseId && recovery.generation === generation &&
       readGeneration(this.readKv("eventsub_reconcile_generation")) === generation;
   }
 
+  private readEventSubLeaseRecord(key: string): EventSubLeaseRecord | null {
+    const parsed = parseJson(this.readKv(key));
+    if (!isRecord(parsed) || typeof parsed.leaseId !== "string" || !parsed.leaseId ||
+        (parsed.generation !== null && !Number.isSafeInteger(parsed.generation)) ||
+        !Number.isSafeInteger(parsed.expiresAt)) return null;
+    return { leaseId: parsed.leaseId, generation: parsed.generation as number | null,
+      expiresAt: parsed.expiresAt as number };
+  }
+
   persistEventSubState(generation: number, state: SubscriptionState): boolean {
-    if (!Number.isSafeInteger(generation) || generation < 1 ||
-        !this.isActivated() || this.isSuspended() ||
-        readGeneration(this.readKv("eventsub_reconcile_generation")) !== generation) return false;
+    if (!this.isEventSubReconcileCurrent(generation)) return false;
     this.writeEventSubState(state);
+    return true;
+  }
+
+  async resolvePendingChatCreateIntent(generation: number): Promise<boolean> {
+    const isCurrent = () => this.isEventSubReconcileCurrent(generation);
+    if (!isCurrent()) return false;
+    const resolved = await this.resolvePendingChatCreateIntentWith(isCurrent);
+    return resolved && isCurrent();
+  }
+
+  persistPendingChatCreateIntent(generation: number, value: EventSubCreateIntent): boolean {
+    if (value.type !== "channel.chat.message" || !this.isEventSubReconcileCurrent(generation) ||
+        !isRecord(value.condition) || Object.values(value.condition).some((field) => typeof field !== "string") ||
+        typeof value.version !== "string" || !value.version || typeof value.callback !== "string" ||
+        !Array.isArray(value.baselineIds) || !value.baselineIds.every((id) => typeof id === "string") ||
+        !/^[0-9a-f]{64}$/u.test(value.secretVersion)) return false;
+    this.writeKv("eventsub_pending_chat_create", JSON.stringify({ ...value, generation }));
+    return true;
+  }
+
+  clearPendingChatCreateIntent(generation: number, expected: EventSubCreateIntent,
+    definitiveRejection = false): boolean {
+    if (expected.type !== "channel.chat.message") return false;
+    const current = parseJson(this.readKv("eventsub_pending_chat_create"));
+    if (!isPendingChatCreateIntent(current) || current.generation !== generation ||
+        !pendingChatCreateIntentMatches(current, expected)) return false;
+    if (!definitiveRejection && !this.isEventSubReconcileCurrent(generation)) return false;
+    this.writeKv("eventsub_pending_chat_create", "null");
+    return true;
+  }
+
+  private async resolvePendingChatCreateIntentWith(isCurrent: () => Promise<boolean> | boolean,
+    suppliedToken?: string): Promise<boolean> {
+    const value = this.readKv("eventsub_pending_chat_create");
+    if (!value || value === "null") return true;
+    const intent = parseJson(value);
+    if (!isPendingChatCreateIntent(intent)) throw new Error("invalid_pending_chat_create_intent");
+    if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
+    const token = suppliedToken ?? await this.getAppAccessToken();
+    const subscriptions = await listEventSubSubscriptions(token, this.env.TWITCH_CLIENT_ID);
+    if (!await isCurrent()) return false;
+    const baselineIds = new Set(intent.baselineIds);
+    const discovered = subscriptions.filter((subscription) => !baselineIds.has(subscription.id) &&
+      subscriptionMatches(subscription, intent.type, intent.version, intent.condition, intent.callback));
+    if (discovered.length > 0) {
+      const current = this.getEventSubState();
+      const observed = new Set(current.observedIds ?? []);
+      for (const subscription of discovered) {
+        if (!current.ids.includes(subscription.id)) observed.add(subscription.id);
+      }
+      this.writeEventSubState({ ids: current.ids, observedIds: [...observed],
+        secretVersions: current.secretVersions });
+    }
+    this.writeKv("eventsub_pending_chat_create", "null");
     return true;
   }
 
@@ -856,7 +2009,7 @@ export class ChannelObject extends DurableObject<Env> {
     firstDeliveryTs: unknown,
     event: unknown,
     opts: unknown = {}
-  ): Promise<"invalid_input" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
+  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
     if (!isEventType(type) || version !== EVENT_VERSIONS[type] || typeof messageId !== "string" ||
         messageId.length === 0 || messageId.length > 256 || !Number.isSafeInteger(firstDeliveryTs) ||
         (firstDeliveryTs as number) <= 0 || !isRecord(event) || !isRecord(opts)) return "invalid_input";
@@ -870,6 +2023,12 @@ export class ChannelObject extends DurableObject<Env> {
       return "invalid_input";
     }
     if (this.isSuspended()) return "suspended";
+    if (typeof opts.forceRuleId === "number") {
+      const forced = this.ctx.storage.sql.exec<{ event_type: string }>(
+        "SELECT event_type FROM rule WHERE id = ?", opts.forceRuleId
+      ).toArray()[0];
+      if (!forced || forced.event_type !== type) return "force_rule_mismatch";
+    }
     const channelId = this.readKv("channel_id");
     const targetId = type === "channel.raid" ? event.to_broadcaster_user_id : event.broadcaster_user_id;
     if (opts.eventSub !== undefined) {
@@ -882,9 +2041,9 @@ export class ChannelObject extends DurableObject<Env> {
     const now = Date.now();
     const isTest = opts.isTest === true;
     const isStreamStatus = type === "stream.online" || type === "stream.offline";
-    if (!isTest && type === "channel.follow" && this.ctx.storage.sql.exec<{ message_id: string }>(
+    if (!isTest && this.ctx.storage.sql.exec<{ message_id: string }>(
       "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
-    ).toArray().length === 0) await this.completeFollowWave(now);
+    ).toArray().length > 0) return "duplicate";
     const inputOptions = {
       isTest,
       runFx: opts.runFx === true,
@@ -892,27 +2051,54 @@ export class ChannelObject extends DurableObject<Env> {
       ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {})
     };
     const actor = getEventActor(event, type);
+    if (!isTest && type === "channel.chat.message" && !this.hasEnabledChatRule()) return "silent";
+    if (!isTest && type === "channel.chat.message" && this.rememberChatDelivery(messageId, now)) return "duplicate";
+    const parsedResult = parseEvent(type, version, event);
+    if (!parsedResult.ok) {
+      if (!isTest && type === "channel.chat.message" && !this.consumeChatActionCapacity(now)) return "silent";
+      this.recordMalformedEvent(type, version, messageId, firstDeliveryTs as number, event, parsedResult.field,
+        isTest, inputOptions, actor);
+      await this.nextWake(now);
+      return "invalid_input";
+    }
+    const parsedEvent = parsedResult.event;
     const blocked = !isStreamStatus && this.isBlockedActor(actor);
+    if (!isTest && type === "channel.chat.message" &&
+        (blocked || this.chatSpamGuard(event, actor, now))) return "silent";
+    if (!isTest && type === "channel.follow") await this.completeFollowWave(now);
     let outcome: string = "accepted";
-    this.ctx.storage.transactionSync(() => {
+    let shouldTrackChat = false;
+    let mergeSubscription: { actorId: string; messageId: string } | null = null;
+    try { this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec<{ message_id: string }>(
         "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
       ).toArray().length > 0) {
         outcome = "duplicate";
         return;
       }
-      if (type === "channel.chat.message" && this.hasEnabledChatRule() === false) {
-        outcome = "silent";
-        return;
-      }
       if (!isTest && isStreamStatus) this.recordStreamStatus(type, event, now, firstDeliveryTs as number);
       const followReason = !isTest && type === "channel.follow" ? this.recordFollowWave(now, actor.id) : null;
       const systemReason = isTest || isStreamStatus ? null : this.systemFilter(type, event, actor, now) ?? followReason;
-      const matched = isStreamStatus ? null : systemReason ? null : this.matchRule(type, event, blocked, opts);
-      if (matched?.kind === "silent") {
+      if (!isTest && !isStreamStatus && type !== "channel.follow" && type !== "channel.chat.message" && !systemReason) {
+        this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)", type, actor.id, now);
+      }
+      const decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      if (decision?.kind === "silent" && type === "channel.chat.message") {
+        shouldTrackChat = true;
         outcome = "silent";
         return;
       }
+      if (!isTest && type === "channel.chat.message" && decision && !this.consumeChatActionCapacity(now)) {
+        shouldTrackChat = true;
+        outcome = "silent";
+        return;
+      }
+      if (!isTest && type === "channel.chat.message" && !decision && !systemReason) {
+        shouldTrackChat = true;
+        outcome = "silent";
+        return;
+      }
+      if (!isTest && type === "channel.chat.message" && decision) shouldTrackChat = true;
       const seq = this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
       ).one().seq;
@@ -927,33 +2113,37 @@ export class ChannelObject extends DurableObject<Env> {
         status = "done";
       } else if (systemReason) {
         render = { fx: [{ type: "system", reason: systemReason }] };
-      } else if (!matched || matched.kind === "none") {
+      } else if (!decision || decision.kind === "silent") {
         render = { fx: [{ type: "system", reason: "no_fallback" }] };
-      } else if (matched.kind === "cooldown") {
+      } else if (decision.kind === "needs") {
+        // Keep old, unresolved remote rules from holding an event ahead of fallback rules.
+        status = "ignored";
+        render = { fx: [{ type: "system", reason: "remote_unavailable" }] };
+      } else if (decision.kind === "cooldown") {
         status = "cooldown";
-        ruleId = matched.rule.id;
+        ruleId = decision.rule.id;
         render = { fx: [{ type: "system", reason: "cooldown" }] };
       } else {
-        ruleId = matched.rule.id;
-        choiceIndex = matched.choiceIndex;
-        priority = matched.rule.priority;
-        plan = {
-          rule_id: matched.rule.id,
-          choice_index: matched.choiceIndex,
-          ctx: { blocked },
-          actions: matched.actions,
-          text_override: matched.rule.text_override,
-          ...(inputOptions.isTest ? { opts: inputOptions } : {})
-        };
-        const actions = matched.actions;
+        ruleId = decision.rule.id;
+        choiceIndex = decision.plan.choice_index;
+        priority = decision.priority;
+        plan = { ...decision.plan, ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
+        const actions = decision.plan.actions;
         const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
         const onlyIgnore = actions.length > 0 && actions.every((action) => action.type === "ignore");
         if (onlyIgnore) status = "ignored";
         else if (hasAlert) status = "queued";
         else status = "done";
-        if (actions.some((action) => action.type !== "ignore")) this.writeCooldown(matched.cooldown);
+        if (decision.cooldownWrite) this.writeCooldown({
+          ruleId: decision.cooldownWrite.ruleId, scopeKey: decision.cooldownWrite.key,
+          untilMs: decision.cooldownWrite.untilMs
+        });
+        if (!isTest && (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id &&
+            actions.some((action) => action.type !== "ignore")) mergeSubscription = { actorId: actor.id, messageId };
       }
-      if (!isTest && !isStreamStatus) this.bumpBasicHistory(type, actor, event, now);
+      if (!isTest && !isStreamStatus && (!systemReason || systemReason === "gift_recipient" || systemReason === "follow_wave")) {
+        this.bumpBasicHistory(type, actor, event, now);
+      }
       const payload = JSON.stringify(event);
       this.ctx.storage.sql.exec(
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
@@ -965,11 +2155,50 @@ export class ChannelObject extends DurableObject<Env> {
         isTest ? JSON.stringify(inputOptions) : null, priority, payload,
         plan ? JSON.stringify(plan) : null, render ? JSON.stringify(render) : null
       );
+      if (this.shouldFailNextIngestAfterEventForTest) {
+        this.shouldFailNextIngestAfterEventForTest = false;
+        throw new Error("fixture_ingest_rollback");
+      }
       this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, now);
       if (status === "queued") this.enforceQueueLimit(seq, priority, now);
-    });
+      if (mergeSubscription && this.ctx.storage.sql.exec<{ status: string }>(
+        "SELECT status FROM event WHERE seq = ?", seq
+      ).toArray()[0]?.status === "queued") {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at, message_id = excluded.message_id`,
+          mergeSubscription.actorId, now, mergeSubscription.messageId
+        );
+      }
+    }); } catch (error) {
+      if (error instanceof RangeError && error.message === "force_choice_range") return "force_choice_range";
+      if (error instanceof Error && error.message === "fixture_ingest_rollback") return "invalid_input";
+      throw error;
+    }
+    if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
     if (outcome !== "duplicate" && outcome !== "silent") await this.nextWake(now);
     return outcome as "duplicate" | "accepted" | "silent";
+  }
+
+  private recordMalformedEvent(type: EventType, version: string, messageId: string, occurredAt: number,
+    event: Record<string, unknown>, field: string, isTest: boolean, options: Record<string, unknown>, actor: EventActor): void {
+    this.ctx.storage.transactionSync(() => {
+      if (this.ctx.storage.sql.exec<{ message_id: string }>(
+        "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
+      ).toArray().length > 0) return;
+      const seq = this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
+      ).one().seq;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
+          received_at, occurred_at, status, blocked, is_test, opts, payload, render)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'failed', 0, ?, ?, ?, ?)`,
+        seq, messageId, type, version, actor.id, actor.login, actor.name, Date.now(), occurredAt, isTest ? 1 : 0,
+        isTest ? JSON.stringify(options) : null, JSON.stringify(event),
+        JSON.stringify({ fx: [{ type: "system", reason: "malformed_event", field }] })
+      );
+      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, Date.now());
+    });
   }
 
   async eventStatuses(seqs: number[]): Promise<string[]> {
@@ -1058,6 +2287,30 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
+  async setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices: unknown[] = []): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(ruleId) || ruleId < 1 || !Array.isArray(alwaysActions) || !Array.isArray(choices)) {
+      throw new TypeError("invalid_legacy_rule_fixture");
+    }
+    this.ctx.storage.sql.exec("UPDATE rule SET always_actions = ?, choices = ? WHERE id = ?",
+      JSON.stringify(alwaysActions), JSON.stringify(choices), ruleId);
+    this.invalidateRuleCache();
+  }
+
+  async setLegacyRuleConditionsForTest(ruleId: number, conditions: RuleConditions): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(ruleId) || ruleId < 1 || !isRecord(conditions) || conditions.v !== 1 ||
+        !Array.isArray(conditions.all)) throw new TypeError("invalid_legacy_rule_fixture");
+    this.ctx.storage.sql.exec("UPDATE rule SET conditions = ?, needs_remote = 1 WHERE id = ?",
+      JSON.stringify(conditions), ruleId);
+    this.invalidateRuleCache();
+  }
+
+  async failNextIngestAfterEventForTest(): Promise<void> {
+    this.requireTestMode();
+    this.shouldFailNextIngestAfterEventForTest = true;
+  }
+
   async followWaveForTest(): Promise<{ active: boolean; ignored: number; started_at: number; below_since: number | null }> {
     this.requireTestMode();
     return this.readFollowWave();
@@ -1100,7 +2353,8 @@ export class ChannelObject extends DurableObject<Env> {
       const standardId = this.insertAlert("Standard", standardDocument(), now);
       const raidId = this.insertAlert("Raid", raidDocument(), now);
       const waveId = this.insertAlert("Follow-Welle", followWaveDocument(), now);
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO user_list (name, system) VALUES ('blocklist', 1)");
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO user_list (name, system, record_id) VALUES ('blocklist', 1, ?)",
+        crypto.randomUUID());
       this.seedFallbackRules(now, standardId, raidId, waveId);
       this.writeKv("config", JSON.stringify({
         install_at: now,
@@ -1174,9 +2428,59 @@ export class ChannelObject extends DurableObject<Env> {
     this.runMigrations();
   }
 
+  async setConfigForTest(patch: Record<string, unknown>): Promise<void> {
+    this.requireTestMode();
+    if (!isRecord(patch)) throw new TypeError("invalid_config_fixture");
+    const current = parseJson(this.readKv("config"));
+    this.writeKv("config", JSON.stringify({ ...(isRecord(current) ? current : {}), ...patch }));
+  }
+
+  async rowCountsForTest(): Promise<Record<string, number>> {
+    this.requireTestMode();
+    const tables = ["event", "seen_id", "recent", "stat", "cooldown", "sub_seen", "sub_merge", "raider", "list_member"];
+    return Object.fromEntries(tables.map((table) => [table, this.ctx.storage.sql.exec<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM ${table}`
+    ).one().count]));
+  }
+
+  async totalSqlRowsWrittenForTest(): Promise<number> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<{ total: number }>("SELECT total_changes() AS total").one().total;
+  }
+
+  async eventSubRetryForTest(): Promise<Record<string, unknown> | null> {
+    this.requireTestMode();
+    const retry = parseJson(this.readKv("eventsub_reconcile_retry"));
+    return isRecord(retry) ? retry : null;
+  }
+
+  async setEventSubRetryForTest(attempt: number, delayMs: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(attempt) || attempt < 0 || attempt > EVENTSUB_RECONCILE_DELAYS.length ||
+        !Number.isSafeInteger(delayMs) || delayMs < 0) throw new TypeError("invalid_eventsub_retry_fixture");
+    const generation = readGeneration(this.readKv("eventsub_retry_generation")) + 1;
+    this.writeKv("eventsub_retry_generation", String(generation));
+    this.writeKv("eventsub_reconcile_retry", JSON.stringify({ attempt, nextAt: Date.now() + delayMs,
+      reason: "fixture", generation }));
+    await this.nextWake();
+  }
+
+  async queueEventSubReconcileForTest(): Promise<void> {
+    this.requireTestMode();
+    await this.queueEventSubReconcile();
+  }
+
+  forgetEventSubLeaseOwnerForTest(): void {
+    this.requireTestMode();
+    this.eventSubReconcileOwner = null;
+  }
+
   async insertFixtureEvents(options: FixtureEventOptions): Promise<{ seqs: number[]; rejected: boolean }> {
     this.requireTestMode();
-    if (!Number.isInteger(options.count) || options.count < 0 || options.count > 1_000) throw new RangeError("fixture_count");
+    if (!Number.isInteger(options.count) || options.count < 0 || options.count > 1_000 ||
+        (options.priority !== undefined && options.priority !== 0 && options.priority !== 1)) {
+      throw new RangeError("fixture_count");
+    }
     const seqs: number[] = [];
     try {
       this.ctx.storage.transactionSync(() => {
@@ -1187,12 +2491,14 @@ export class ChannelObject extends DurableObject<Env> {
           const messageId = `fixture-${nextSeq}`;
           this.ctx.storage.sql.exec(
           `INSERT INTO event (seq, message_id, event_type, event_version, received_at, occurred_at, status, phase,
-              started_seen, deadline_at, next_try_at, fx_pending, fx_due_at, payload)
-             VALUES (?, ?, 'alertwerk.test', '1', ?, 0, ?, ?, ?, ?, ?, ?, ?, '{}')`,
+              started_seen, deadline_at, next_try_at, fx_pending, fx_due_at, payload, priority)
+             VALUES (?, ?, 'alertwerk.test', '1', ?, 0, ?, ?, ?, ?, ?, ?, ?, '{}', ?)`,
             nextSeq, messageId, options.receivedAt ?? 0, options.status, options.phase ?? null,
             options.startedSeen ? 1 : 0, options.deadlineAt ?? null, options.nextTryAt ?? null,
-            options.fxPending ? 1 : 0, options.fxDueAt ?? null
+            options.fxPending ? 1 : 0, options.fxDueAt ?? null, options.priority ?? 0
           );
+          if (options.seen) this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)",
+            messageId, options.seenAt ?? options.receivedAt ?? Date.now());
           seqs.push(nextSeq);
         }
       });
@@ -1248,25 +2554,27 @@ export class ChannelObject extends DurableObject<Env> {
     for (const [eventType, seed] of actionsByType) {
       this.ctx.storage.sql.exec(
         `INSERT OR IGNORE INTO rule
-          (event_type, position, enabled, name, conditions, cooldown_s, cooldown_scope, is_fallback,
-           always_actions, choices, updated_at)
-         VALUES (?, ?, 1, 'Sonst', '{"v":1,"all":[]}', ?, ?, 1, ?, '[]', ?)`,
-        eventType, eventType === "channel.bits.use" ? 1 : 0, seed.cooldown, seed.scope, JSON.stringify(seed.actions), now
+         (event_type, position, enabled, name, conditions, cooldown_s, cooldown_scope, is_fallback,
+           always_actions, choices, updated_at, record_id)
+         VALUES (?, ?, 1, 'Sonst', '{"v":1,"all":[]}', ?, ?, 1, ?, '[]', ?, ?)`,
+        eventType, eventType === "channel.bits.use" ? 1 : 0, seed.cooldown, seed.scope, JSON.stringify(seed.actions), now,
+        crypto.randomUUID()
       );
     }
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO rule
         (event_type, position, enabled, name, conditions, cooldown_s, cooldown_scope, is_fallback,
-         always_actions, choices, updated_at)
+         always_actions, choices, updated_at, record_id)
        VALUES ('channel.bits.use', 0, 1, 'Cheer-Duplikat ignorieren',
          '{"v":1,"all":[{"field":"twitch.type","op":"eq","value":"cheer"}]}', 0, 'rule', 0,
-         '[{"type":"ignore","count_as":null}]', '[]', ?)`, now
+         '[{"type":"ignore","count_as":null}]', '[]', ?, ?)`, now, crypto.randomUUID()
     );
   }
 
   private insertAlert(name: string, doc: AlertDocument, now: number): number {
     this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO alert (name, doc, updated_at) VALUES (?, ?, ?)", name, JSON.stringify(doc), now
+      "INSERT OR IGNORE INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
+      name, JSON.stringify(doc), now, crypto.randomUUID()
     );
     return this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM alert WHERE name = ?", name).toArray()[0]!.id;
   }
@@ -1283,20 +2591,36 @@ export class ChannelObject extends DurableObject<Env> {
 
   private async nextWake(now = Date.now()): Promise<void> {
     if (this.isSuspended()) {
-      if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
+      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(now + EVENTSUB_RECONCILE_DELAYS[0]!);
+      else if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
       else await this.ctx.storage.deleteAlarm();
       return;
     }
     const holder = this.readStageHolder();
     const queue = this.queuedWork();
-    const cleanupAt = Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS;
+    const pending = this.ctx.storage.sql.exec<{ at: number }>(
+      "SELECT MIN(received_at + ?) AS at FROM event WHERE status = 'pending_eval'", PENDING_EVAL_TTL_MS
+    ).toArray()[0]?.at;
+    const channelState = parseJson(this.readKv("channel_state"));
+    const fetchedAt = isRecord(channelState) && Number.isSafeInteger(channelState.fetched_at)
+      ? channelState.fetched_at as number : null;
+    const stateRefreshAt = Math.max(fetchedAt === null ? now + CLEANUP_INTERVAL_MS : fetchedAt + LIVE_STATE_REFRESH_MS,
+      Number(this.readKv("channel_state_refresh_retry_at")) || 0);
+    const cleanupAt = Math.min(Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS,
+      typeof pending === "number" ? pending : Number.POSITIVE_INFINITY, stateRefreshAt);
     const reconcile = parseJson(this.readKv("eventsub_reconcile_retry"));
+    const retryAt = [
+      this.isActivated() && isRecord(reconcile) && Number.isSafeInteger(reconcile.nextAt)
+        ? reconcile.nextAt as number : Number.POSITIVE_INFINITY,
+      this.eventSubReconcileOwner?.expiresAt ?? Number.POSITIVE_INFINITY,
+      this.readEventSubLeaseRecord("eventsub_reconcile_lease")?.expiresAt ?? Number.POSITIVE_INFINITY,
+      this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY
+    ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
     const next = computeNextAlarm(now, {
       holderDeadline: holder?.deadline_at,
       followWaveEnd: this.followWaveEndAt(),
       queued: queue,
-      retryAt: this.isActivated() && isRecord(reconcile) && Number.isSafeInteger(reconcile.nextAt)
-        ? reconcile.nextAt as number : null,
+      retryAt: Number.isFinite(retryAt) ? retryAt : null,
       cleanupAt
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
@@ -1328,15 +2652,27 @@ export class ChannelObject extends DurableObject<Env> {
     return this.readKv("channel_id") !== null && (state === null || state === "true");
   }
 
+  private isSuspensionCleanupPending(): boolean {
+    return this.readKv("suspension_cleanup_pending") === "true";
+  }
+
   private scheduleEventSubReconcile(reason: string): void {
     const current = parseJson(this.readKv("eventsub_reconcile_retry"));
     const attempt = isRecord(current) && Number.isSafeInteger(current.attempt)
       ? Math.max(0, Math.min(EVENTSUB_RECONCILE_DELAYS.length, current.attempt as number)) : 0;
-    if (attempt >= EVENTSUB_RECONCILE_DELAYS.length) return;
+    if (attempt >= EVENTSUB_RECONCILE_DELAYS.length) {
+      this.writeKv("eventsub_reconcile_retry", "null");
+      this.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      return;
+    }
+    const generation = readGeneration(this.readKv("eventsub_retry_generation")) + 1;
+    this.writeKv("eventsub_retry_generation", String(generation));
+    this.writeKv("eventsub_reconcile_generation",
+      String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
     this.writeKv("eventsub_reconcile_retry", JSON.stringify({
       attempt,
       nextAt: Date.now() + EVENTSUB_RECONCILE_DELAYS[attempt]!,
-      reason: reason.slice(0, 64)
+      reason: reason.slice(0, 64), generation
     }));
     this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now() });
   }
@@ -1346,6 +2682,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (!isRecord(retry) || !Number.isSafeInteger(retry.attempt) || !Number.isSafeInteger(retry.nextAt) ||
         (retry.nextAt as number) > now || this.appTokenOnly || !this.isActivated() || this.isSuspended()) return;
     const attempt = retry.attempt as number;
+    const retryGeneration = Number.isSafeInteger(retry.generation) ? retry.generation as number : 0;
     const base = this.env.PUBLIC_BASE_URL;
     let callback: string | null = null;
     try {
@@ -1354,36 +2691,128 @@ export class ChannelObject extends DurableObject<Env> {
           url.pathname === "/" && !url.search && !url.hash) callback = `${url.origin}/eventsub`;
     } catch { /* Local HTTP development does not register live subscriptions. */ }
     if (!callback || !isValidEventSubSecret(this.env.EVENTSUB_SECRET) || !this.env.TWITCH_CLIENT_ID) {
-      this.writeKv("eventsub_reconcile_retry", "null");
-      this.setEventSubSyncStatus({ status: "skipped_local", updatedAt: now });
+      const reconciliation = await this.beginEventSubReconcile(false);
+      if (!reconciliation) {
+        this.deferEventSubRetryForBusyLease(retryGeneration);
+        return;
+      }
+      let completed = false;
+      try {
+        if (!eventSubGenerationsMatch(retryGeneration, reconciliation.generation,
+          readGeneration(this.readKv("eventsub_retry_generation")),
+          readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
+            !this.isEventSubReconcileCurrent(reconciliation.generation)) return;
+        const chatState = this.chatRuleState();
+        const localResult = await reconcileLocalEventSubChatSlot({
+          enabled: chatState.enabled,
+          removeOwnedChat: () => this.removeOwnedChatEventSubSubscriptions(),
+          syncSlot: () => this.syncReconciledChatSlot(chatState),
+          isCurrent: () => readGeneration(this.readKv("eventsub_retry_generation")) === retryGeneration &&
+            this.isEventSubReconcileCurrent(reconciliation.generation)
+        });
+        if (localResult === "stale" || !eventSubGenerationsMatch(retryGeneration, reconciliation.generation,
+          readGeneration(this.readKv("eventsub_retry_generation")),
+          readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
+            !this.isEventSubReconcileCurrent(reconciliation.generation)) return;
+        if (localResult === "skipped_local") {
+          this.writeKv("eventsub_reconcile_retry", "null");
+          this.setEventSubSyncStatus({ status: "skipped_local", updatedAt: now });
+        } else {
+          this.scheduleEventSubReconcile("chat_capacity");
+        }
+        completed = true;
+      } finally {
+        await this.endEventSubReconcile(reconciliation.leaseId, completed);
+      }
       return;
     }
-    this.writeKv("eventsub_reconcile_retry", JSON.stringify({
-      attempt: attempt + 1,
-      nextAt: now + EVENTSUB_RECONCILE_DELAYS[Math.min(attempt, EVENTSUB_RECONCILE_DELAYS.length - 1)]!,
-      reason: typeof retry.reason === "string" ? retry.reason : "revocation"
-    }));
     const channelId = this.readKv("channel_id");
     if (!channelId) return;
+    let reconciliation: { generation: number; state: SubscriptionState; leaseId: string } | null = null;
+    let completed = false;
     try {
-      const reconciliation = this.beginEventSubReconcile();
-      if (!reconciliation) return;
-      const result = await this.withAppAccessToken((appToken) => reconcileEventSubSubscriptions({
-        channelId,
-        appToken,
-        clientId: this.env.TWITCH_CLIENT_ID!,
-        callback: callback!,
-        secret: this.env.EVENTSUB_SECRET!,
-        state: this.getEventSubState(),
-        isCurrent: () => this.isEventSubReconcileCurrent(reconciliation.generation),
-        persistState: (state) => this.persistEventSubState(reconciliation.generation, state)
+      const activeReconciliation = await this.beginEventSubReconcile(false);
+      reconciliation = activeReconciliation;
+      if (!activeReconciliation) {
+        this.deferEventSubRetryForBusyLease(retryGeneration);
+        return;
+      }
+      if (!eventSubGenerationsMatch(retryGeneration, activeReconciliation.generation,
+        readGeneration(this.readKv("eventsub_retry_generation")),
+        readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
+          !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
+      this.writeKv("eventsub_reconcile_retry", JSON.stringify({
+        attempt: attempt + 1,
+        nextAt: now + EVENTSUB_RECONCILE_DELAYS[Math.min(attempt, EVENTSUB_RECONCILE_DELAYS.length - 1)]!,
+        reason: typeof retry.reason === "string" ? retry.reason : "revocation", generation: retryGeneration
       }));
-      this.writeKv("eventsub_reconcile_retry", "null");
-      this.setEventSubSyncStatus({
-        status: "ok", updatedAt: Date.now(), created: result.created, removed: result.removed,
-        subscriptionCount: result.state.ids.length
+      const desiredTypes = this.eventSubTypes();
+      const directory = this.env.DIRECTORY.getByName("directory");
+      const chatState = this.chatRuleState();
+      const chatSlotCommitted = await directory.chatSlotCommitted(channelId);
+      let chatHasSlot = chatSlotCommitted;
+      const chatReservationPending = !chatHasSlot && await directory.chatSlotReserved(channelId);
+      if (desiredTypes.includes("channel.chat.message") && !chatHasSlot && !chatReservationPending) {
+        chatHasSlot = await directory.syncChatSlot(channelId, true, chatState.revision);
+      }
+      if (readGeneration(this.readKv("eventsub_retry_generation")) !== retryGeneration ||
+          !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
+      const chatCapacityMissing = desiredTypes.includes("channel.chat.message") && !chatHasSlot;
+      const result = await this.withAppAccessToken(async (appToken) => {
+        if (!await this.resolvePendingChatCreateIntent(activeReconciliation.generation)) {
+          throw new Error("eventsub_reconcile_superseded");
+        }
+        return reconcileEventSubSubscriptions({
+          channelId,
+          appToken,
+          clientId: this.env.TWITCH_CLIENT_ID!,
+          callback: callback!,
+          secret: this.env.EVENTSUB_SECRET!,
+          state: this.getEventSubState(),
+          definitions: EVENTSUB_DEFINITIONS.filter((definition) => desiredTypes.includes(definition.type) &&
+            (definition.type !== "channel.chat.message" || chatHasSlot)),
+          isCurrent: () => this.isEventSubReconcileCurrent(activeReconciliation.generation),
+          persistState: (state) => this.persistEventSubState(activeReconciliation.generation, state),
+          onCreateIntent: (intent) => {
+            if (intent.type === "channel.chat.message" && !this.persistPendingChatCreateIntent(
+              activeReconciliation.generation, intent)) throw new Error("eventsub_reconcile_superseded");
+          },
+          onCreateRejected: (intent) => {
+            if (intent.type === "channel.chat.message" && !this.clearPendingChatCreateIntent(
+              activeReconciliation.generation, intent, true)) throw new Error("eventsub_reconcile_superseded");
+          },
+          onCreatePersisted: (intent) => {
+            if (intent.type === "channel.chat.message" && !this.clearPendingChatCreateIntent(
+              activeReconciliation.generation, intent)) throw new Error("eventsub_reconcile_superseded");
+          }
+        });
       });
+      if (readGeneration(this.readKv("eventsub_retry_generation")) !== retryGeneration ||
+          !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
+      const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
+      if (!chatCapacityMissing && (chatState.enabled || chatSlotCommitted)) {
+        const slotSynced = await this.syncReconciledChatSlot(chatState);
+        if (!eventSubGenerationsMatch(retryGeneration, activeReconciliation.generation,
+          readGeneration(this.readKv("eventsub_retry_generation")),
+          readGeneration(this.readKv("eventsub_reconcile_generation"))) ||
+            !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
+        if (!slotSynced) failedTypes.push("channel.chat.message");
+      }
+      if (failedTypes.length > 0) {
+        this.scheduleEventSubReconcile("partial_create");
+        const exhausted = this.readKv("eventsub_reconcile_retry") === "null";
+        this.setEventSubSyncStatus({ status: exhausted ? "failed" : "partial", updatedAt: Date.now(),
+          created: result.created, removed: result.removed, failedTypes,
+          subscriptionCount: result.state.ids.length });
+        completed = true;
+      } else {
+        this.writeKv("eventsub_reconcile_retry", "null");
+        this.setEventSubSyncStatus({ status: "ok", updatedAt: Date.now(), created: result.created,
+          removed: result.removed, subscriptionCount: result.state.ids.length });
+        completed = true;
+      }
     } catch {
+      if (readGeneration(this.readKv("eventsub_retry_generation")) !== retryGeneration) return;
       if (!this.isActivated() || this.isSuspended()) {
         this.writeKv("eventsub_reconcile_retry", "null");
         return;
@@ -1391,15 +2820,43 @@ export class ChannelObject extends DurableObject<Env> {
       const nextAttempt = attempt + 1;
       if (nextAttempt >= EVENTSUB_RECONCILE_DELAYS.length) {
         this.writeKv("eventsub_reconcile_retry", "null");
+        this.writeKv("eventsub_retry_exhausted_generation", String(retryGeneration));
         this.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
       } else {
         this.writeKv("eventsub_reconcile_retry", JSON.stringify({
           attempt: nextAttempt,
           nextAt: Date.now() + EVENTSUB_RECONCILE_DELAYS[nextAttempt]!,
-          reason: typeof retry.reason === "string" ? retry.reason : "revocation"
+          reason: typeof retry.reason === "string" ? retry.reason : "revocation", generation: retryGeneration
         }));
       }
+    } finally {
+      if (reconciliation) await this.endEventSubReconcile(reconciliation.leaseId, completed);
     }
+  }
+
+  private deferEventSubRetryForBusyLease(generation: number): void {
+    const marker = parseJson(this.readKv("eventsub_reconcile_retry"));
+    const lease = this.eventSubReconcileOwner ?? this.readEventSubLeaseRecord("eventsub_reconcile_lease");
+    if (!isRecord(marker) || marker.generation !== generation || !lease) return;
+    this.writeKv("eventsub_reconcile_retry", JSON.stringify({
+      attempt: marker.attempt, nextAt: lease.expiresAt,
+      reason: typeof marker.reason === "string" ? marker.reason : "retry", generation
+    }));
+  }
+
+  private async queueEventSubReconcile(): Promise<void> {
+    if (!this.isActivated() || this.isSuspended()) return;
+    const current = parseJson(this.readKv("eventsub_reconcile_retry"));
+    const attempt = isRecord(current) && Number.isSafeInteger(current.attempt)
+      ? Math.max(0, Math.min(EVENTSUB_RECONCILE_DELAYS.length, current.attempt as number)) : 0;
+    const generation = readGeneration(this.readKv("eventsub_retry_generation")) + 1;
+    this.writeKv("eventsub_retry_generation", String(generation));
+    this.writeKv("eventsub_reconcile_generation",
+      String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
+    this.writeKv("eventsub_reconcile_retry", JSON.stringify({ attempt,
+      nextAt: isRecord(current) && Number.isSafeInteger(current.nextAt) ? current.nextAt as number : Date.now(),
+      reason: "rules", generation }));
+    await this.nextWake();
   }
 
   private queuedWork(): AlarmWork["queued"] {
@@ -1439,10 +2896,14 @@ export class ChannelObject extends DurableObject<Env> {
   private trimRows(now: number): number {
     let removed = 0;
     this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "UPDATE event SET status = 'expired', plan = NULL, render = ? WHERE status = 'pending_eval' AND received_at <= ?",
+        JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], at: now }), now - PENDING_EVAL_TTL_MS
+      );
       removed = this.ctx.storage.sql.exec(
         `DELETE FROM event
          WHERE seq NOT IN (SELECT seq FROM event ORDER BY seq DESC LIMIT 500)
-           AND status NOT IN ('queued','playing','pending_eval','delegating')
+           AND status NOT IN ('queued','playing','delegating','pending_eval')
            AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0`
       ).rowsWritten;
       this.ctx.storage.sql.exec("DELETE FROM seen_id WHERE seen_at < ?", now - SEEN_ID_TTL_MS);
@@ -1480,7 +2941,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private isSuspended(): boolean {
-    return this.readAdminConfig().suspended;
+    return this.readAdminConfig().suspended || this.isSuspensionCleanupPending();
   }
 
   private readLinkGenerations(): LinkGenerations {
@@ -1876,9 +3337,12 @@ export class ChannelObject extends DurableObject<Env> {
       w: numberInRange(alertBox.w, 200, 4_096) ? alertBox.w : 1920,
       h: numberInRange(alertBox.h, 200, 4_096) ? alertBox.h : 1080
     };
+    const parsedEvent = parsePersistedEvent(row.event_type, row.event_version, event);
+    if (!parsedEvent.ok) throw new Error("event_payload_invalid");
     const scene = resolveScene(doc, "normal", {
       type: row.event_type,
-      placeholders: eventPlaceholders(row.event_type, event),
+      phrase: parsedEvent.event.phrase,
+      placeholders: parsedEvent.event.placeholders,
       avatarUrl,
       blocked: row.blocked === 1,
       isAnonymous: event.is_anonymous === true
@@ -1970,9 +3434,75 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private hasEnabledChatRule(): boolean {
-    return this.ctx.storage.sql.exec<{ id: number }>(
-      "SELECT id FROM rule WHERE event_type = 'channel.chat.message' AND enabled = 1 AND is_fallback = 0 LIMIT 1"
-    ).toArray().length > 0;
+    return this.readRules("channel.chat.message").some((rule) => rule.enabled &&
+      (hasAlertAction(rule.always_actions) || hasAlertChoice(rule.choices)));
+  }
+
+  private rememberChatDelivery(messageId: string, now: number): boolean {
+    for (const [id, at] of this.chatSeenIds) {
+      if (now - at >= SEEN_ID_TTL_MS) this.chatSeenIds.delete(id);
+      else break;
+    }
+    const existing = this.chatSeenIds.get(messageId);
+    if (existing !== undefined && now - existing < SEEN_ID_TTL_MS) return true;
+    this.chatSeenIds.delete(messageId);
+    this.chatSeenIds.set(messageId, now);
+    if (this.chatSeenIds.size > 5_000) this.chatSeenIds.delete(this.chatSeenIds.keys().next().value as string);
+    return false;
+  }
+
+  private trackChatMessage(at: number, userId: string | null, silent: boolean): void {
+    while (this.chatRecent.length > 0 && at - this.chatRecent[0]!.at >= 24 * 60 * 60_000) this.chatRecent.shift();
+    const sessionId = this.ctx.storage.sql.exec<{ id: number }>(
+      "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+    ).toArray()[0]?.id ?? 0;
+    if (silent) {
+      if (this.chatSilentSessionId !== sessionId) {
+        this.chatSilentSessionId = sessionId;
+        this.chatSilentCount = 0;
+      }
+      this.chatSilentCount += 1;
+    }
+    this.chatRecent.push({ at, userId });
+    if (this.chatRecent.length > 5_000) this.chatRecent.splice(0, this.chatRecent.length - 5_000);
+  }
+
+  private chatSpamGuard(event: Record<string, unknown>, actor: EventActor, now: number): boolean {
+    const message = isRecord(event.message) && typeof event.message.text === "string" ? event.message.text : null;
+    if (message === null || Array.from(message).length > 500 || !actor.id) return true;
+    const messageType = typeof event.message_type === "string" ? event.message_type : "";
+    const commonTypes = new Set(["text", "channel_points_highlighted", "channel_points_sub_only"]);
+    if (!commonTypes.has(messageType) && !this.chatRuleNamesType(messageType)) return true;
+
+    const previous = this.chatChatterAt.get(actor.id);
+    if (previous !== undefined && now - previous < 1_000) return true;
+    for (const [userId, at] of this.chatChatterAt) {
+      if (now - at >= 60_000) this.chatChatterAt.delete(userId);
+    }
+    if (!this.chatChatterAt.has(actor.id) && this.chatChatterAt.size >= 500) {
+      const oldest = this.chatChatterAt.keys().next().value as string | undefined;
+      if (oldest !== undefined) this.chatChatterAt.delete(oldest);
+    }
+    this.chatChatterAt.delete(actor.id);
+    this.chatChatterAt.set(actor.id, now);
+    return false;
+  }
+
+  private chatRuleNamesType(messageType: string): boolean {
+    return this.readRules("channel.chat.message").some((rule) => rule.enabled && rule.conditions.all.some((condition) =>
+      condition.field === "twitch.message_type" &&
+      (condition.op === "eq" && condition.value === messageType ||
+        condition.op === "in" && Array.isArray(condition.value) && condition.value.includes(messageType))));
+  }
+
+  private consumeChatActionCapacity(now: number): boolean {
+    while (this.chatActionAt.length > 0 && now - this.chatActionAt[0]! >= 60_000) this.chatActionAt.shift();
+    const config = parseJson(this.readKv("config"));
+    const limit = isRecord(config) && numberInRange(config.chat_global_cap_per_min, 1, 1_000)
+      ? Math.floor(config.chat_global_cap_per_min) : 10;
+    if (this.chatActionAt.length >= limit) return false;
+    this.chatActionAt.push(now);
+    return true;
   }
 
   private isBlockedActor(actor: EventActor): boolean {
@@ -2034,6 +3564,54 @@ export class ChannelObject extends DurableObject<Env> {
     if (current) this.ctx.storage.sql.exec("UPDATE session SET ended_at = ? WHERE id = ?", now, current.id);
     this.writeKv("stream_transition_at", String(notificationAt));
     this.writeKv("channel_state", JSON.stringify({ live: false, session_id: null, fetched_at: now }));
+  }
+
+  private async refreshLiveState(now: number): Promise<void> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return;
+    if (!this.env.TWITCH_CLIENT_ID) {
+      this.writeKv("channel_state_refresh_retry_at", String(now + LIVE_STATE_REFRESH_MS));
+      return;
+    }
+    const stateValue = this.readKv("channel_state");
+    const state = parseJson(stateValue);
+    const fetchedAt = isRecord(state) && Number.isSafeInteger(state.fetched_at) ? state.fetched_at as number : null;
+    const retryAt = Number(this.readKv("channel_state_refresh_retry_at")) || 0;
+    if (retryAt > now || (fetchedAt !== null && fetchedAt + LIVE_STATE_REFRESH_MS > now)) return;
+    const transitionAt = this.readKv("stream_transition_at");
+    try {
+      const streams = await this.withAppAccessToken((token) => getStreams(token, this.env.TWITCH_CLIENT_ID!, [channelId]));
+      if (this.readKv("channel_state") !== stateValue || this.readKv("stream_transition_at") !== transitionAt) return;
+      const liveStream = streams.find((value) => isRecord(value) && value.user_id === channelId && value.type === "live");
+      const fetchedNow = Date.now();
+      this.ctx.storage.transactionSync(() => {
+        const current = this.ctx.storage.sql.exec<{ id: number; started_at: number }>(
+          "SELECT id, started_at FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+        ).toArray()[0];
+        if (liveStream) {
+          const streamStartedAt = isRecord(liveStream) && typeof liveStream.started_at === "string"
+            ? Date.parse(liveStream.started_at) : Number.NaN;
+          const startedAt = Number.isFinite(streamStartedAt) ? streamStartedAt : current?.started_at ?? fetchedNow;
+          if (!current) {
+            this.ctx.storage.sql.exec("INSERT INTO session (started_at, ended_at) VALUES (?, NULL)", startedAt);
+          } else if (startedAt > current.started_at) {
+            this.ctx.storage.sql.exec("UPDATE session SET ended_at = ? WHERE id = ?", startedAt, current.id);
+            this.ctx.storage.sql.exec("INSERT INTO session (started_at, ended_at) VALUES (?, NULL)", startedAt);
+          }
+          const sessionId = this.ctx.storage.sql.exec<{ id: number }>(
+            "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+          ).toArray()[0]?.id ?? null;
+          this.writeKv("channel_state", JSON.stringify({ live: true, session_id: sessionId, fetched_at: fetchedNow }));
+        } else {
+          if (current) this.ctx.storage.sql.exec("UPDATE session SET ended_at = ? WHERE id = ?",
+            Math.max(fetchedNow, current.started_at), current.id);
+          this.writeKv("channel_state", JSON.stringify({ live: false, session_id: null, fetched_at: fetchedNow }));
+        }
+        this.writeKv("channel_state_refresh_retry_at", "0");
+      });
+    } catch {
+      this.writeKv("channel_state_refresh_retry_at", String(Date.now() + LIVE_STATE_REFRESH_MS));
+    }
   }
 
   private recordFollowWave(now: number, userId: string | null): string | null {
@@ -2101,12 +3679,14 @@ export class ChannelObject extends DurableObject<Env> {
     if (!wave.active || wave.ignored === 0 || endAt === null || endAt > now) return;
     this.writeKv("follow_wave", JSON.stringify({ active: false, ignored: 0, started_at: wave.started_at, below_since: null }));
     await this.ingest("alertwerk.follow_wave", "1", `wave-${wave.started_at}`, now, {
-      count: wave.ignored, started_at: wave.started_at, ended_at: now
+      count: wave.ignored, started_at: new Date(wave.started_at).toISOString(), ended_at: new Date(now).toISOString()
     });
   }
 
   private bumpBasicHistory(type: EventType, actor: EventActor, event: Record<string, unknown>, now: number): void {
-    const amount = type === "channel.raid" && Number.isSafeInteger(event.viewers) ? event.viewers as number : 1;
+    const amount = type === "channel.raid" && Number.isSafeInteger(event.viewers) ? event.viewers as number :
+      type === "channel.subscription.gift" && Number.isSafeInteger(event.total) ? event.total as number :
+        (type === "channel.cheer" || type === "channel.bits.use") && Number.isSafeInteger(event.bits) ? event.bits as number : 1;
     const sessionId = this.ctx.storage.sql.exec<{ id: number }>(
       "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
     ).toArray()[0]?.id ?? 0;
@@ -2123,7 +3703,7 @@ export class ChannelObject extends DurableObject<Env> {
         actor.id, now, now, amount
       );
     }
-    if (type === "channel.subscribe" && actor.id) {
+    if ((type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO sub_seen (user_id, first_at) VALUES (?, ?)", actor.id, now);
     }
   }
@@ -2137,54 +3717,153 @@ export class ChannelObject extends DurableObject<Env> {
     );
   }
 
-  private matchRule(type: EventType, event: Record<string, unknown>, blocked: boolean,
-    options: Record<string, unknown>): RuleMatch {
-    const rules = this.ctx.storage.sql.exec<RuleSqlRow>(
-      "SELECT id, position, enabled, conditions, cooldown_s, cooldown_scope, priority, is_fallback, always_actions, choices, text_override FROM rule WHERE event_type = ? AND enabled = 1 ORDER BY position ASC",
-      type
-    ).toArray();
-    for (const rule of rules) {
-      if (typeof options.forceRuleId === "number" && options.forceRuleId !== rule.id) continue;
-      const conditions = parseJson(rule.conditions);
-      const all = isRecord(conditions) && Array.isArray(conditions.all) ? conditions.all : [];
-      if (typeof options.forceRuleId !== "number" && !all.every((condition) =>
-        isRecord(condition) && matchesCondition(condition, event, blocked))) continue;
-      const actor = getEventActor(event, type);
-      const scopeKey = rule.cooldown_scope === "user" ? actor.id ?? "anon" : "rule";
-      if (rule.cooldown_s > 0 && options.isTest !== true) {
-        const active = this.ctx.storage.sql.exec<{ until_ms: number }>(
-          "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", rule.id, scopeKey
-        ).toArray()[0];
-        if (active && active.until_ms > Date.now()) return { kind: "cooldown", rule };
+  private evaluateEvent(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number,
+    options: Record<string, unknown>): Decision {
+    const rules = this.readRules(event.type);
+    const snapshot = this.captureContext(event, actor, blocked, now, options.isTest === true, rules);
+    const env: EvalEnv = {
+      now,
+      rulesFor: (type) => type === event.type ? rules : [],
+      random: () => Math.random(),
+      snapshot: () => snapshot,
+      inBlocklist: (userId) => this.isBlocklistedId(userId),
+      nameHitsTerms: (candidate) => this.nameHitsBlockTerms(candidate),
+      listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0,
+      comboWindow: (minutes) => {
+        if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1_440) return undefined;
+        const key = String(minutes);
+        const existing = snapshot.combo?.by_minutes?.[key];
+        if (existing) return existing;
+        const cutoff = now - minutes * 60_000;
+        let count: { any: number; same_user: number };
+        if (event.type === "channel.chat.message") {
+          const active = this.chatRecent.filter((entry) => entry.at >= cutoff);
+          count = { any: active.length + 1,
+            same_user: (actor.id ? active.filter((entry) => entry.userId === actor.id).length : 0) + (actor.id ? 1 : 0) };
+        } else {
+          const row = this.ctx.storage.sql.exec<{ n: number; same_user: number }>(
+            `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN user_id = ? THEN 1 ELSE 0 END), 0) AS same_user
+             FROM recent WHERE event_type = ? AND at_ms >= ?`, actor.id, event.type, cutoff
+          ).toArray()[0];
+          count = { any: (row?.n ?? 0) + (options.isTest === true ? 1 : 0),
+            same_user: (row?.same_user ?? 0) + (options.isTest === true && actor.id ? 1 : 0) };
+        }
+        snapshot.combo ??= { any: snapshot.event_rate ?? 0, same_user: 0, by_minutes: {} };
+        snapshot.combo.by_minutes ??= {};
+        snapshot.combo.by_minutes[key] = count;
+        return count;
+      },
+      cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
+        "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
+      ).toArray()[0]?.until_ms ?? 0,
+      remote: (rule) => ({ state: "failed", fields: rule.conditions.all.filter((condition) =>
+        fieldsForEvent(event.type).find((field) => field.field === condition.field)?.source === "remote"
+      ).map((condition) => condition.field) })
+    };
+    return evaluate(event, env, {
+      allowRemote: false,
+      snapshot,
+      ...(typeof options.forceChoice === "number" ? { forceChoice: options.forceChoice } : {}),
+      ...(typeof options.forceRuleId === "number" ? { forceRuleId: options.forceRuleId } : {}),
+      isTest: options.isTest === true
+    });
+  }
+
+  private captureContext(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number, isTest: boolean,
+    rules: Rule[], includeDisabled = false): CtxSnapshot {
+    const conditionFields = new Set(rules.filter((rule) => includeDisabled || rule.enabled)
+      .flatMap((rule) => rule.conditions.all.map((condition) => condition.field)));
+    const needs = (field: string): boolean => conditionFields.has(field);
+    const snapshot: CtxSnapshot = { blocked };
+
+    if (needs("ctx.local_time")) {
+      const config = parseJson(this.readKv("config"));
+      const timezone = isRecord(config) && typeof config.timezone === "string" ? config.timezone : "Europe/Berlin";
+      let parts: Intl.DateTimeFormatPart[];
+      try {
+        parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: timezone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+        }).formatToParts(new Date(now));
+      } catch {
+        parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Europe/Berlin", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+        }).formatToParts(new Date(now));
       }
-      const always = parseJson(rule.always_actions);
-      const choicesValue = parseJson(rule.choices);
-      const choices = Array.isArray(choicesValue) ? choicesValue.filter(isRecord) : [];
-      let choiceIndex: number | null = null;
-      if (choices.length > 0) {
-        const forced = typeof options.forceChoice === "number" ? options.forceChoice : null;
-        if (forced !== null && forced >= choices.length) return { kind: "none" };
-        choiceIndex = forced ?? weightedChoice(choices, Math.random() * 100);
-      }
-      const selectedChoice = choiceIndex === null ? null : choices[choiceIndex];
-      const rawActions = [
-        ...(Array.isArray(always) ? always : []),
-        ...(isRecord(selectedChoice) && Array.isArray(selectedChoice.actions) ? selectedChoice.actions : [])
-      ];
-      const actions: Array<Record<string, unknown>> = rawActions.filter(isRecord).map((action, index) => ({
-        ...action,
-        i: index,
-        source: index < (Array.isArray(always) ? always.length : 0) ? "always" : "choice",
-        state: "pending"
-      }));
-      if (actions.length === 0) return { kind: "none" };
-      if (actions.every((action) => action.type === "ignore")) return { kind: "match", rule, actions, choiceIndex, cooldown: null };
-      const cooldown = rule.cooldown_s > 0 && options.isTest !== true
-        ? { ruleId: rule.id, scopeKey, untilMs: Date.now() + rule.cooldown_s * 1000 }
-        : null;
-      return { kind: "match", rule, actions, choiceIndex, cooldown };
+      const part = (type: string): string => parts.find((item) => item.type === type)?.value ?? "00";
+      const day = ({ Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 } as Record<string, number>)[part("weekday")] ?? 1;
+      snapshot.local_time = { time: `${part("hour")}:${part("minute")}`, day };
     }
-    return { kind: "none" };
+    if (needs("ctx.is_live")) {
+      const state = parseJson(this.readKv("channel_state"));
+      snapshot.is_live = isRecord(state) && state.live === true;
+    }
+    if (needs("ctx.first_sub") && actor.id &&
+        (event.type === "channel.subscribe" || event.type === "channel.subscription.message")) {
+      snapshot.first_sub = this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM sub_seen WHERE user_id = ?", actor.id
+      ).toArray().length === 0;
+    }
+    if (needs("ctx.raid_count") && actor.id) {
+      snapshot.raid_count = this.ctx.storage.sql.exec<{ raids: number }>(
+        "SELECT raids FROM raider WHERE user_id = ?", actor.id
+      ).toArray()[0]?.raids ?? 0;
+    }
+    if (needs("ctx.session_count") || needs("ctx.session_amount")) {
+      const currentSession = this.ctx.storage.sql.exec<{ id: number }>(
+        "SELECT id FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+      ).toArray()[0]?.id ?? 0;
+      const stat = this.ctx.storage.sql.exec<{ n: number; amount: number }>(
+        "SELECT n, amount FROM stat WHERE session_id = ? AND event_type = ?", currentSession, event.type
+      ).toArray()[0] ?? { n: 0, amount: 0 };
+      const silentChatCount = event.type === "channel.chat.message" && this.chatSilentSessionId === currentSession
+        ? this.chatSilentCount : 0;
+      if (needs("ctx.session_count")) snapshot.session_count = stat.n + silentChatCount + 1;
+      if (needs("ctx.session_amount")) {
+        const eventAmount = contextAmount(event.type, event.raw);
+        if (eventAmount !== null) snapshot.session_amount = stat.amount + eventAmount;
+      }
+    }
+    if (needs("ctx.event_rate")) {
+      if (event.type === "channel.chat.message") {
+        snapshot.event_rate = this.chatRecent.filter((entry) => entry.at >= now - 60_000).length + 1;
+      } else {
+        const recent = this.ctx.storage.sql.exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM recent WHERE event_type = ? AND at_ms >= ?", event.type, now - 60_000
+        ).toArray()[0]?.n ?? 0;
+        snapshot.event_rate = recent + (isTest ? 1 : 0);
+      }
+    }
+    if (needs("ctx.combo")) {
+      const active = event.type === "channel.chat.message"
+        ? this.chatRecent.filter((entry) => entry.at >= now - 60_000)
+        : null;
+      const recent = active ? { any: active.length, same_user: actor.id
+        ? active.filter((entry) => entry.userId === actor.id).length : 0 } : { any: 0, same_user: 0 };
+      snapshot.combo = {
+        any: recent.any + 1,
+        same_user: recent.same_user + (actor.id ? 1 : 0),
+        by_minutes: {}
+      };
+    }
+    return snapshot;
+  }
+
+  private isBlocklistedId(userId: string | null): boolean {
+    if (!userId) return false;
+    return this.ctx.storage.sql.exec<{ user_id: string }>(
+      `SELECT lm.user_id FROM list_member lm JOIN user_list ul ON ul.id = lm.list_id
+       WHERE ul.name = 'blocklist' AND lm.user_id = ? LIMIT 1`, userId
+    ).toArray().length > 0;
+  }
+
+  private nameHitsBlockTerms(actor: EventActor): boolean {
+    const terms = parseJson(this.readKv("block_terms"));
+    if (!Array.isArray(terms)) return false;
+    const names = [actor.login, actor.name].filter((value): value is string => typeof value === "string")
+      .map(normalizeForMatch);
+    return terms.some((term) => typeof term === "string" && names.some((name) => name.includes(normalizeForMatch(term))));
   }
 
   private enforceQueueLimit(incomingSeq: number, priority: number, now: number): void {
@@ -2205,10 +3884,14 @@ export class ChannelObject extends DurableObject<Env> {
       );
       return;
     }
+    const victimMessage = this.ctx.storage.sql.exec<{ message_id: string }>(
+      "SELECT message_id FROM event WHERE seq = ?", victim
+    ).toArray()[0]?.message_id;
     this.ctx.storage.sql.exec(
       "UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
       JSON.stringify({ fx: [{ type: "system", reason: "queue_full" }], at: now }), victim
     );
+    if (victimMessage) this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", victimMessage);
   }
 
   private getWebSockets(role: SocketAttachment["role"]): WebSocket[] {
@@ -2340,83 +4023,7 @@ function isEventSubType(value: EventType): boolean {
 }
 
 function getEventActor(event: Record<string, unknown>, type: EventType): EventActor {
-  const raid = type === "channel.raid";
-  const id = raid ? event.from_broadcaster_user_id : event.user_id;
-  const login = raid ? event.from_broadcaster_user_login : event.user_login;
-  const name = raid ? event.from_broadcaster_user_name : event.user_name;
-  return {
-    id: typeof id === "string" ? id : null,
-    login: typeof login === "string" ? login : null,
-    name: typeof name === "string" ? name : null
-  };
-}
-
-function eventPlaceholders(type: EventType, event: Record<string, unknown>): Record<string, string | number | null> {
-  const actor = getEventActor(event, type);
-  const reward = isRecord(event.reward) ? event.reward : {};
-  const message = isRecord(event.message) ? event.message : {};
-  return {
-    name: actor.name ?? actor.login ?? "",
-    viewers: typeof event.viewers === "number" ? event.viewers : "",
-    amount: typeof event.total === "number" ? event.total : typeof event.bits === "number" ? event.bits : "",
-    reward: typeof reward.title === "string" ? reward.title : "",
-    cost: typeof reward.cost === "number" ? reward.cost : "",
-    message: typeof event.user_input === "string" ? event.user_input : typeof message.text === "string" ? message.text : "",
-    tier: typeof event.tier === "string" ? `Stufe ${Number.parseInt(event.tier, 10) / 1000}` : "",
-    months: typeof event.cumulative_months === "number" ? event.cumulative_months : "",
-    count: typeof event.count === "number" ? event.count : "",
-    category: typeof event.category_name === "string" ? event.category_name : "",
-    type: typeof event.type === "string" ? event.type : ""
-  };
-}
-
-function matchesCondition(condition: Record<string, unknown>, event: Record<string, unknown>, blocked: boolean): boolean {
-  if (typeof condition.field !== "string" || typeof condition.op !== "string") return false;
-  let actual: unknown;
-  if (condition.field === "ctx.blocked") actual = blocked;
-  else if (condition.field.startsWith("ctx.")) {
-    if (condition.field === "ctx.message") actual = isRecord(event.message) ? event.message.text : event.user_input;
-    else actual = undefined;
-  } else if (condition.field.startsWith("twitch.")) {
-    actual = readDotted(event, condition.field.slice("twitch.".length));
-  } else return false;
-  if (actual === null || actual === undefined) return false;
-  const expected = condition.value;
-  const values = Array.isArray(actual) ? actual : [actual];
-  const equals = (left: unknown, right: unknown): boolean => left === right ||
-    (typeof left === "number" && typeof right === "number" && left === right);
-  switch (condition.op) {
-    case "eq": return values.some((value) => equals(value, expected));
-    case "neq": return values.every((value) => !equals(value, expected));
-    case "gte": return values.some((value) => typeof value === "number" && typeof expected === "number" && value >= expected);
-    case "lte": return values.some((value) => typeof value === "number" && typeof expected === "number" && value <= expected);
-    case "contains": return values.some((value) => typeof value === "string" && typeof expected === "string" && value.includes(expected));
-    case "in": return Array.isArray(expected) && values.some((value) => expected.some((item) => equals(value, item)));
-    case "nin": return Array.isArray(expected) && values.every((value) => expected.every((item) => !equals(value, item)));
-    case "between": return Array.isArray(expected) && expected.length === 2 &&
-      values.some((value) => typeof value === "number" && typeof expected[0] === "number" &&
-        typeof expected[1] === "number" && value >= expected[0] && value <= expected[1]);
-    default: return false;
-  }
-}
-
-function readDotted(value: unknown, path: string): unknown {
-  let current = value;
-  for (const key of path.split(".")) {
-    if (!isRecord(current)) return undefined;
-    current = current[key];
-  }
-  return current;
-}
-
-function weightedChoice(choices: Record<string, unknown>[], draw: number): number {
-  let cumulative = 0;
-  for (const [index, choice] of choices.entries()) {
-    const weight = typeof choice.weight_pct === "number" && choice.weight_pct > 0 ? choice.weight_pct : 0;
-    cumulative += weight;
-    if (draw < cumulative) return index;
-  }
-  return Math.max(0, choices.length - 1);
+  return parseEventActor(type, event) ?? { id: null, login: null, name: null };
 }
 
 function normalizeForMatch(value: string): string {
@@ -2486,6 +4093,23 @@ function parseJson(value: string | null): unknown | null {
   try { return JSON.parse(value) as unknown; } catch { return null; }
 }
 
+function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {
+  const merged = structuredClone(base);
+  for (const [rawPath, value] of Object.entries(fields)) {
+    const path = rawPath.startsWith("twitch.") ? rawPath.slice("twitch.".length) : rawPath;
+    const segments = path.split(".");
+    if (segments.some((segment) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) ||
+        ["__proto__", "prototype", "constructor"].includes(segment))) continue;
+    let target: Record<string, unknown> = merged;
+    for (const segment of segments.slice(0, -1)) {
+      if (!isRecord(target[segment])) target[segment] = {};
+      target = target[segment] as Record<string, unknown>;
+    }
+    target[segments.at(-1)!] = value;
+  }
+  return merged;
+}
+
 function validGeneration(value: unknown): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
 }
@@ -2507,8 +4131,94 @@ function isTwitchId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
 }
 
+function isLogin(value: string): boolean { return /^[a-z0-9_]{1,25}$/iu.test(value); }
+function isDisplayName(value: string): boolean { return value.trim().length > 0 && value.length <= 50; }
+function isListName(value: string): boolean { return /^[\p{L}\p{N}_ -]{1,40}$/u.test(value); }
+
+function noStoreHeaders(): HeadersInit { return { "Cache-Control": "no-store" }; }
+
+function apiJson(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: noStoreHeaders() });
+}
+
+function apiError(error: string, status: number, extra: Record<string, unknown> = {}): Response {
+  return apiJson({ error, ...extra }, status);
+}
+
+function apiValidation(fields: Array<{ field: string; code: string }>): Response {
+  return apiJson({ error: "validation_failed", fields }, 400);
+}
+
+function checkRevision(expected: unknown, current: number): Response | null {
+  if (!Number.isSafeInteger(expected) || (expected as number) < 0) return apiError("invalid_expected_revision", 400);
+  return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
+}
+
+function validateAlertName(value: unknown): { field: string; code: string } | null {
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 80
+    ? null : { field: "name", code: "text" };
+}
+
+async function readApiJson(request: Request, maxBytes: number): Promise<
+  { ok: true; value: Record<string, unknown> } | { ok: false; status: number; error: string }
+> {
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
+    return { ok: false, status: 413, error: "body_too_large" };
+  }
+  if (!request.body) return { ok: false, status: 400, error: "invalid_json" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let value: unknown;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      totalBytes += next.value.byteLength;
+      if (totalBytes > maxBytes) {
+        try { await reader.cancel(); } catch { /* Keep the size rejection. */ }
+        return { ok: false, status: 413, error: "body_too_large" };
+      }
+      chunks.push(next.value);
+    }
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  } catch {
+    try { await reader.cancel(); } catch { /* Body may already be closed. */ }
+    return { ok: false, status: 400, error: "invalid_json" };
+  } finally { reader.releaseLock(); }
+  return isRecord(value) ? { ok: true, value } : { ok: false, status: 400, error: "object_required" };
+}
+
+interface HelixUserRecord { id: string; login: string; display_name: string }
+
+function isHelixUserRecord(value: unknown): value is HelixUserRecord {
+  return isRecord(value) && isTwitchId(value.id) && typeof value.login === "string" && isLogin(value.login) &&
+    typeof value.display_name === "string" && isDisplayName(value.display_name);
+}
+
 function numberInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function contextAmount(type: EventType, event: Record<string, unknown>): number | null {
+  if (type === "channel.raid" && Number.isSafeInteger(event.viewers)) return event.viewers as number;
+  if (type === "channel.subscription.gift" && Number.isSafeInteger(event.total)) return event.total as number;
+  if ((type === "channel.cheer" || type === "channel.bits.use") && Number.isSafeInteger(event.bits)) return event.bits as number;
+  return null;
+}
+
+function hasAlertAction(value: unknown): boolean {
+  return Array.isArray(value) && value.some((action) => isRecord(action) &&
+    (action.type === "alert" || action.type === "topfi"));
+}
+
+function hasAlertChoice(value: unknown): boolean {
+  return Array.isArray(value) && value.some((choice) => isRecord(choice) &&
+    Number.isInteger(choice.weight_pct) && (choice.weight_pct as number) > 0 && hasAlertAction(choice.actions));
 }
 
 export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: string | undefined): string | null {
@@ -2575,4 +4285,23 @@ function isTopfiStatusPayload(value: unknown): value is ValidTopfiStatusPayload 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPendingChatCreateIntent(value: unknown): value is PendingChatCreateIntent {
+  return isRecord(value) && value.type === "channel.chat.message" && typeof value.version === "string" &&
+    isRecord(value.condition) && Object.values(value.condition).every((field) => typeof field === "string") &&
+    typeof value.callback === "string" && Array.isArray(value.baselineIds) &&
+    value.baselineIds.every((id) => typeof id === "string") &&
+    typeof value.secretVersion === "string" && /^[0-9a-f]{64}$/u.test(value.secretVersion) &&
+    Number.isSafeInteger(value.generation);
+}
+
+function pendingChatCreateIntentMatches(current: PendingChatCreateIntent, expected: EventSubCreateIntent): boolean {
+  const expectedFields = Object.keys(expected.condition);
+  return current.type === expected.type && current.version === expected.version &&
+    current.callback === expected.callback && current.secretVersion === expected.secretVersion &&
+    current.baselineIds.length === expected.baselineIds.length &&
+    current.baselineIds.every((id, index) => id === expected.baselineIds[index]) &&
+    expectedFields.length === Object.keys(current.condition).length &&
+    expectedFields.every((field) => current.condition[field] === expected.condition[field]);
 }

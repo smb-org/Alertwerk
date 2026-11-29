@@ -3,19 +3,29 @@ import { env } from "cloudflare:test";
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVENT_TYPES } from "../../src/shared/types";
+import { fixtureFor } from "../../src/fixtures";
 import {
-  computeNextAlarm, retryEpochInvalidation, runVersionedMigrations, socketAutoResponseIsFresh, type AlarmWork
+  computeNextAlarm, EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, reconcileLocalEventSubChatSlot,
+  removeEventSubIds, retryEpochInvalidation, runSuspensionUnderEventSubLease, runVersionedMigrations,
+  socketAutoResponseIsFresh, type AlarmWork
 } from "../../src/channel";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 
 const workerEnv = env as unknown as WorkerEnvironment;
+let syntheticChannelSequence = 0;
 
-afterEach(() => vi.unstubAllGlobals());
+function syntheticChannelId(): string {
+  syntheticChannelSequence += 1;
+  return `${Date.now()}${syntheticChannelSequence}`;
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 interface ChannelTestStub {
   activate(channelId: string): Promise<boolean>;
+  fetch(request: Request): Promise<Response>;
   checkLink(channelId: string, role: "o" | "g" | "s", generation: number): Promise<boolean>;
   overlayMediaTokenWritesForTest(): number;
   storeUserToken(channelId: string, token: {
@@ -29,7 +39,16 @@ interface ChannelTestStub {
   setEventSubState(state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<void>;
   getEventSubState(): Promise<{ ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }>;
   getEventSubSyncStatus(): Promise<Record<string, unknown>>;
-  beginEventSubReconcile(): Promise<{ generation: number; state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> } } | null>;
+  eventSubTypes(): Promise<string[]>;
+  chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+  eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
+  queueEventSubReconcileForTest(): Promise<void>;
+  setEventSubRetryForTest(attempt: number, delayMs: number): Promise<void>;
+  forgetEventSubLeaseOwnerForTest(): Promise<void>;
+  beginEventSubReconcile(waitForLease?: boolean): Promise<{ generation: number; state: { ids: string[]; observedIds?: string[];
+    secretVersions?: Record<string, string> }; leaseId: string } | null>;
+  endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
+  isEventSubReconcileCurrent(generation: number): Promise<boolean>;
   persistEventSubState(generation: number, state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<boolean>;
   setSuspended(suspended: boolean): Promise<void>;
   hasEventSub(subscriptionId: string, type: string, version: string, condition: Record<string, unknown>): Promise<boolean>;
@@ -57,6 +76,7 @@ interface ChannelTestStub {
   insertFixtureEvents(input: {
     count: number;
     status: string;
+    priority?: number;
     deadlineAt?: number | null;
     nextTryAt?: number | null;
     fxPending?: boolean;
@@ -64,10 +84,14 @@ interface ChannelTestStub {
     receivedAt?: number;
     phase?: string | null;
     startedSeen?: boolean;
+    seen?: boolean;
+    seenAt?: number;
   }): Promise<{ seqs: number[]; rejected: boolean }>;
   getStageHolder(): Promise<{ seq: number; deadline_at: number } | null>;
   eventStatuses(seqs: number[]): Promise<string[]>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
+  rowCountsForTest(): Promise<Record<string, number>>;
+  totalSqlRowsWrittenForTest(): Promise<number>;
   followWaveForTest(): Promise<{ active: boolean; ignored: number; started_at: number; below_since: number | null }>;
   streamSnapshotForTest(): Promise<{
     live: boolean | null; session_id: number | null; fetched_at: number | null;
@@ -75,12 +99,15 @@ interface ChannelTestStub {
     sessions: Array<{ id: number; started_at: number; ended_at: number | null }>;
   }>;
   setUserValidatedAtForTest(at: number): Promise<void>;
+  setConfigForTest(patch: Record<string, unknown>): Promise<void>;
   statsForTest(): Promise<Array<{ session_id: number; event_type: string; n: number; amount: number }>>;
   setFollowWaveFixtureForTest(input: {
     threshold: number; windowS: number; recentAt: number[];
     wave: { active: boolean; ignored: number; started_at: number; below_since: number | null };
   }): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
+  setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
+  failNextIngestAfterEventForTest(): Promise<void>;
   trim(now: number): Promise<number>;
 }
 
@@ -130,6 +157,35 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.eventByMessageIdForTest("follow-test")).resolves.toMatchObject({ status: "queued", is_test: 1 });
   });
 
+  it("logs a gift bomb once for the gifter and counts recipients without alerting them", async () => {
+    const instance = channel("6020");
+    await instance.activate("6020");
+    const broadcaster = {
+      broadcaster_user_id: "6020", broadcaster_user_login: "fixture_channel",
+      broadcaster_user_name: "Fixture Channel"
+    };
+
+    await instance.ingest("channel.subscription.gift", "1", "gift-fixture", Date.now(), {
+      ...broadcaster, user_id: "fixture-gifter", user_login: "fixture_gifter", user_name: "Fixture Gifter",
+      tier: "1000", total: 3, cumulative_total: 3, is_anonymous: false
+    });
+    await instance.ingest("channel.subscribe", "1", "gift-recipient-fixture", Date.now(), {
+      ...broadcaster, user_id: "fixture-recipient", user_login: "fixture_recipient", user_name: "Fixture Recipient",
+      tier: "1000", is_gift: true
+    });
+
+    await expect(instance.eventByMessageIdForTest("gift-fixture")).resolves.toMatchObject({
+      status: "queued", event_type: "channel.subscription.gift"
+    });
+    const recipient = await instance.eventByMessageIdForTest("gift-recipient-fixture");
+    expect(recipient).toMatchObject({ status: "ignored", event_type: "channel.subscribe" });
+    expect(JSON.parse(String(recipient?.render))).toMatchObject({ fx: [{ type: "system", reason: "gift_recipient" }] });
+    expect(await instance.statsForTest()).toEqual(expect.arrayContaining([
+      { session_id: 0, event_type: "channel.subscription.gift", n: 1, amount: 3 },
+      { session_id: 0, event_type: "channel.subscribe", n: 1, amount: 1 }
+    ]));
+  });
+
   it("starts a follow wave after the seeded threshold and never includes test follows", async () => {
     const instance = channel("6003");
     await instance.activate("6003");
@@ -153,6 +209,25 @@ describe("ChannelObject schema and seed", () => {
   it("rejects invalid ingest input", async () => {
     const instance = channel("ingest-invalid");
     expect(await instance.ingest("not-an-event", "1", "test-2", Date.now(), {})).toBe("invalid_input");
+    await instance.activate("7641");
+    expect(await instance.ingest("channel.raid", "1", "missing-required-viewers", Date.now(), {
+      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: "7641"
+    })).toBe("invalid_input");
+    await expect(instance.eventByMessageIdForTest("missing-required-viewers")).resolves.toMatchObject({
+      status: "failed", payload: expect.stringContaining("to_broadcaster_user_id")
+    });
+    expect(await instance.ingest("channel.raid", "1", "wrong-type-viewers", Date.now(), {
+      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: "7641", viewers: "many"
+    })).toBe("invalid_input");
+    await expect(instance.eventByMessageIdForTest("wrong-type-viewers")).resolves.toMatchObject({
+      status: "failed", render: expect.stringContaining('"field":"viewers"')
+    });
+    expect(await instance.ingest("channel.raid", "1", "wrong-type-viewers", Date.now(), {
+      from_broadcaster_user_id: "raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: "7641", viewers: "many"
+    })).toBe("duplicate");
   });
 
   it("accepts only owned, current subscriptions and clears an owned authorization revocation", async () => {
@@ -179,6 +254,16 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.getEventSubState()).resolves.toEqual({ ids: [] });
   });
 
+  it("removes suspended chat subscriptions from a fresh state without restoring revoked ids", () => {
+    const freshState = {
+      ids: ["remaining-owned"],
+      observedIds: ["remaining-observed"],
+      secretVersions: { "remaining-owned": "a".repeat(64) }
+    };
+    expect(removeEventSubIds(freshState, new Set(["suspended-chat", "revoked-owned", "revoked-observed"])))
+      .toEqual(freshState);
+  });
+
   it("does not let an in-flight subscription reconcile restore an ID removed by revocation", async () => {
     const instance = channel("6014");
     await instance.activate("6014");
@@ -190,6 +275,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.onRevocation("channel.follow", "2", condition, "webhook_callback_verification_failed", "owned-follow");
     await expect(instance.persistEventSubState(reconcile.generation, reconcile.state)).resolves.toBe(false);
     await expect(instance.getEventSubState()).resolves.toEqual({ ids: [] });
+    await instance.endEventSubReconcile(reconcile.leaseId, true);
   });
 
   it("keeps the invalidation marker pending after a Directory failure and clears it on retry", async () => {
@@ -231,6 +317,834 @@ describe("ChannelObject schema and seed", () => {
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "retrying" });
+  });
+
+  it("reconciles desired rule types under TEST_MODE, preserves backoff on no-op edits, and continues after Helix failures", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const createdTypes: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/oauth2/token")) {
+        const body = String(init?.body ?? "");
+        return body.includes("grant_type=client_credentials")
+          ? Response.json({ access_token: "test-app-token", expires_in: 3600 })
+          : new Response(null, { status: 400 });
+      }
+      if (url.includes("/eventsub/subscriptions") && method === "GET") return Response.json({ data: [] });
+      if (url.includes("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { type: string; version: string; condition: Record<string, unknown> };
+        createdTypes.push(body.type);
+        if (body.type === "channel.follow") return new Response(null, { status: 503 });
+        return Response.json({ data: [{ id: `owned-${body.type}`, status: "enabled", ...body }] }, { status: 202 });
+      }
+      throw new Error(`unexpected_helix_request:${method}:${url}`);
+    }));
+    await instance.activate(channelId);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.hype_train.progress"));
+    const rulesBody = await rulesResponse.json() as { rules: Array<{
+      id: number; record_id: string; revision: number; name: string; is_fallback: boolean
+    }> };
+    const fallback = rulesBody.rules.find((rule) => rule.is_fallback)!;
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertsBody = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const update = (revision: number, name: string, actions: unknown[]) => instance.fetch(new Request(
+      `https://channel.internal/rules/${fallback.id}`, { method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.hype_train.progress", name, enabled: true, priority: 0,
+          conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: actions, choices: [], expected_revision: revision, expected_record_id: fallback.record_id })
+    }));
+    const enabled = await update(1, "Actionable fallback", [{ type: "alert", alert_id: alertsBody.alerts[0]!.id }]);
+    expect(enabled.status).toBe(200);
+    expect(await instance.eventSubTypes()).toContain("channel.hype_train.progress");
+    const retryBeforeNoOp = await instance.eventSubRetryForTest();
+    expect(retryBeforeNoOp).toMatchObject({ attempt: 0, reason: "rules" });
+    const noOp = await update(2, "Renamed without type change", [{ type: "alert", alert_id: alertsBody.alerts[0]!.id }]);
+    expect(noOp.status).toBe(200);
+    expect(await instance.eventSubRetryForTest()).toEqual(retryBeforeNoOp);
+    const chatRulesResponse = await instance.fetch(new Request(
+      "https://channel.internal/rules?event_type=channel.chat.message"));
+    const chatRules = await chatRulesResponse.json() as { rules: Array<{ is_fallback: boolean; always_actions: unknown[] }> };
+    expect(chatRules.rules.find((rule) => rule.is_fallback)?.always_actions).toEqual([
+      { type: "ignore", count_as: null }
+    ]);
+    expect(await instance.eventSubTypes()).not.toContain("channel.chat.message");
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(createdTypes.slice(0, 2)).toEqual(["stream.online", "stream.offline"]);
+    expect(createdTypes).toContain("channel.follow");
+    expect(createdTypes).toContain("channel.raid");
+    expect(createdTypes).toContain("channel.hype_train.progress");
+    await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({
+      status: "partial", failedTypes: ["channel.follow"]
+    });
+  });
+
+  it("keeps the follow subscription while an actionable follow-wave rule depends on it", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    expect(await instance.eventSubTypes()).toContain("channel.follow");
+
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rules = await response.json() as { rules: Array<{
+      id: number; record_id: string; revision: number; name: string; is_fallback: boolean
+    }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: fallback.name, enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: fallback.revision,
+        expected_record_id: fallback.record_id })
+    }));
+
+    expect(updated.status).toBe(200);
+    expect(await instance.eventSubTypes()).toContain("channel.follow");
+    expect(await instance.eventSubTypes()).toContain("stream.online");
+  });
+
+  it("rejects an unavailable side-effect fallback without changing subscriptions", async () => {
+    const instance = channel("7671");
+    await instance.activate("7671");
+    const beforeRetry = await instance.eventSubRetryForTest();
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.hype_train.progress"));
+    const rules = await response.json() as { rules: Array<{ id: number; revision: number; record_id: string; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    const update = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Later action", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "counter", counter: "later", delta: 1 }], choices: [],
+        expected_revision: fallback.revision, expected_record_id: fallback.record_id })
+    }));
+    expect(update.status).toBe(400);
+    expect(await update.json()).toMatchObject({ fields: expect.arrayContaining([expect.objectContaining({
+      field: "always_actions[0].type", code: "available_later_version" })]) });
+    expect(await instance.eventSubTypes()).not.toContain("channel.hype_train.progress");
+    expect(await instance.eventSubRetryForTest()).toEqual(beforeRetry);
+  });
+
+  it("defers a due EventSub retry without consuming an attempt while the lease is busy", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T13:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.queueEventSubReconcileForTest();
+    const queued = await instance.eventSubRetryForTest();
+    if (!queued) throw new Error("expected_queued_eventsub_retry");
+    const lease = await instance.beginEventSubReconcile();
+    if (!lease) throw new Error("expected_eventsub_reconcile_lease");
+
+    vi.setSystemTime(new Date(Number(queued.nextAt) + 1));
+    await instance.scheduleAlarmForTest(Number(queued.nextAt));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const deferred = await instance.eventSubRetryForTest();
+    expect(deferred).toMatchObject({ attempt: queued.attempt, generation: queued.generation,
+      reason: queued.reason });
+    expect(Number(deferred?.nextAt)).toBeGreaterThan(Date.now());
+    await instance.endEventSubReconcile(lease.leaseId, true);
+  });
+
+  it("releases a disabled chat slot during local EventSub reconciliation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const login = `local_chat_${syntheticChannelSequence}`;
+    const directory = env.DIRECTORY.getByName("directory") as unknown as {
+      touchUser(userId: string, login: string): Promise<unknown>;
+      addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
+      setStatus(channelId: string, status: "active"): Promise<unknown>;
+      syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+      chatSlotCommitted(channelId: string): Promise<boolean>;
+      chatSlotEnabled(channelId: string): Promise<boolean>;
+    };
+    await directory.touchUser(channelId, login);
+    await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    await directory.setStatus(channelId, "active");
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const createdResponse = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as { id: number; record_id: string; revision: number };
+    const activeState = await instance.chatRuleState();
+    expect(await directory.syncChatSlot(channelId, true, activeState.revision)).toBe(true);
+    await instance.setEventSubState({ ids: ["owned-chat-subscription"] });
+
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      const method = init.method ?? "GET";
+      calls.push(`${method}:${url.pathname}`);
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [{ id: "owned-chat-subscription", type: "channel.chat.message", version: "1",
+          status: "enabled", condition: { broadcaster_user_id: channelId, user_id: channelId },
+          transport: { method: "webhook", callback: "https://old.alertwerk.test/eventsub" } }] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown> & { type: string };
+        return Response.json({ data: [{ id: `owned-${body.type}`, status: "enabled", ...body }] }, { status: 202 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") return new Response(null, { status: 204 });
+      throw new Error(`unexpected_local_reconcile_request:${method}:${url.pathname}`);
+    }));
+    const disabledResponse = await instance.fetch(new Request(`https://channel.internal/rules/${created.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: false,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+        expected_revision: created.revision, expected_record_id: created.record_id })
+    }));
+    expect(disabledResponse.status).toBe(200);
+    expect(await instance.chatRuleState()).toMatchObject({ enabled: false });
+    expect(await instance.eventSubTypes()).not.toContain("channel.chat.message");
+    expect(await instance.eventSubRetryForTest()).not.toBeNull();
+    const queuedRetry = await instance.eventSubRetryForTest();
+    if (!queuedRetry) throw new Error("expected_local_retry_marker");
+    const retryAt = Number(queuedRetry.nextAt);
+    vi.setSystemTime(new Date(retryAt + 1));
+    await instance.scheduleAlarmForTest(retryAt);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "ok" });
+    expect(calls.some((call) => call.startsWith("DELETE:/helix/eventsub/subscriptions")), calls.join("; ")).toBe(true);
+    expect(await directory.chatSlotCommitted(channelId)).toBe(false);
+    expect(await directory.chatSlotEnabled(channelId)).toBe(false);
+    await expect(instance.getEventSubState()).resolves.not.toMatchObject({
+      ids: expect.arrayContaining(["owned-chat-subscription"])
+    });
+  });
+
+  it("keeps an ambiguous chat create observed instead of deleting an unowned subscription", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T13:30:00.000Z"));
+    const channelId = syntheticChannelId();
+    const login = `lost_chat_${syntheticChannelSequence}`;
+    const directory = env.DIRECTORY.getByName("directory") as unknown as {
+      touchUser(userId: string, login: string): Promise<unknown>;
+      addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
+      setStatus(channelId: string, status: "active"): Promise<unknown>;
+      syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+      chatSlotEnabled(channelId: string): Promise<boolean>;
+      allChannels(): Promise<Array<{ channelId: string; status: string }>>;
+    };
+    await directory.touchUser(channelId, login);
+    await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    await directory.setStatus(channelId, "active");
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const remote = new Map<string, Record<string, unknown>>();
+    let tokenCalls = 0;
+    let rejectNextSubscriptionList = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname.endsWith("/oauth2/token")) {
+        tokenCalls += 1;
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        if (rejectNextSubscriptionList) {
+          rejectNextSubscriptionList = false;
+          return new Response(null, { status: 401 });
+        }
+        return Response.json({ data: [...remote.values()] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown> & { type: string };
+        const id = body.type === "channel.chat.message" ? "accepted-chat-response-lost" : `owned-${body.type}`;
+        remote.set(id, { id, status: "enabled", ...body });
+        if (body.type === "channel.chat.message") throw new Error("response_lost_after_accept");
+        return Response.json({ data: [{ id }] }, { status: 202 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") {
+        remote.delete(url.searchParams.get("id") ?? "");
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected_uncertain_create_request:${method}:${url.pathname}`);
+    }));
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Lost create response", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    const chatState = await instance.chatRuleState();
+    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    const retry = await instance.eventSubRetryForTest();
+    if (!retry) throw new Error("expected_chat_retry");
+    vi.setSystemTime(new Date(Number(retry.nextAt)));
+    await instance.scheduleAlarmForTest(Number(retry.nextAt));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(remote.has("accepted-chat-response-lost")).toBe(true);
+    await expect(instance.getEventSubState()).resolves.toMatchObject({
+      ids: expect.not.arrayContaining(["accepted-chat-response-lost"])
+    });
+
+    rejectNextSubscriptionList = true;
+    const suspension = instance.setSuspended(true);
+    await vi.advanceTimersByTimeAsync(EVENTSUB_RECONCILE_LEASE_TTL_MS + 1);
+    await suspension;
+    expect(remote.has("accepted-chat-response-lost")).toBe(true);
+    await expect(instance.getEventSubState()).resolves.toMatchObject({
+      ids: expect.not.arrayContaining(["accepted-chat-response-lost"]),
+      observedIds: expect.arrayContaining(["accepted-chat-response-lost"])
+    });
+    expect(tokenCalls).toBeGreaterThan(1);
+    expect(await directory.chatSlotEnabled(channelId)).toBe(false);
+    expect(await directory.allChannels()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ channelId, status: "suspended" })
+    ]));
+  });
+
+  it("keeps a conflicting chat subscription observed through suspension", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T13:45:00.000Z"));
+    const channelId = syntheticChannelId();
+    const login = `conflict_chat_${syntheticChannelSequence}`;
+    const directory = env.DIRECTORY.getByName("directory") as unknown as {
+      touchUser(userId: string, login: string): Promise<unknown>;
+      addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
+      setStatus(channelId: string, status: "active"): Promise<unknown>;
+      syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+      chatSlotEnabled(channelId: string): Promise<boolean>;
+    };
+    await directory.touchUser(channelId, login);
+    await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    await directory.setStatus(channelId, "active");
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const remote = new Map<string, Record<string, unknown>>();
+    let postConflict = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [...remote.values()] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown> & { type: string };
+        if (body.type === "channel.chat.message") {
+          const id = "created-by-another-actor";
+          remote.set(id, { id, status: "enabled", ...body });
+          postConflict = true;
+          return new Response(null, { status: 409 });
+        }
+        const id = `owned-${body.type}`;
+        remote.set(id, { id, status: "enabled", ...body });
+        return Response.json({ data: [{ id }] }, { status: 202 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") {
+        remote.delete(url.searchParams.get("id") ?? "");
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected_conflict_request:${method}:${url.pathname}`);
+    }));
+    await instance.activate(channelId);
+    const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Conflicting chat create", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    const chatState = await instance.chatRuleState();
+    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    await instance.queueEventSubReconcileForTest();
+    const retry = await instance.eventSubRetryForTest();
+    if (!retry) throw new Error("expected_conflict_retry");
+    vi.setSystemTime(new Date(Number(retry.nextAt)));
+    await instance.scheduleAlarmForTest(Number(retry.nextAt));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(postConflict).toBe(true);
+    await expect(instance.getEventSubState()).resolves.toMatchObject({
+      observedIds: expect.arrayContaining(["created-by-another-actor"])
+    });
+
+    await instance.setSuspended(true);
+    expect(remote.has("created-by-another-actor")).toBe(true);
+    await expect(instance.getEventSubState()).resolves.toMatchObject({
+      ids: expect.not.arrayContaining(["created-by-another-actor"]),
+      observedIds: expect.arrayContaining(["created-by-another-actor"])
+    });
+    expect(await directory.chatSlotEnabled(channelId)).toBe(false);
+  });
+
+  it("clears the retry marker after the fifth partial Helix failure", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T14:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const subscriptions = new Map<string, Record<string, unknown>>();
+    const attempts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [...subscriptions.values()] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown> & { type: string };
+        if (body.type === "channel.follow") {
+          attempts.push(body.type);
+          return new Response(null, { status: 503 });
+        }
+        const id = `owned-${body.type}`;
+        subscriptions.set(id, { id, status: "enabled", ...body });
+        return Response.json({ data: [{ id }] }, { status: 202 });
+      }
+      if (method === "DELETE") {
+        subscriptions.delete(url.pathname.split("/").at(-1)!);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected_retry_request:${method}:${url}`);
+    }));
+    await instance.activate(channelId);
+    const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry ladder", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const retry = await instance.eventSubRetryForTest();
+      if (!retry) throw new Error("expected_retry_marker");
+      const dueAt = Number(retry.nextAt);
+      vi.setSystemTime(new Date(dueAt));
+      await instance.scheduleAlarmForTest(dueAt);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    }
+    expect(attempts).toHaveLength(5);
+    expect(await instance.eventSubRetryForTest()).toBeNull();
+    await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "failed",
+      failedTypes: ["channel.follow"] });
+  });
+
+  it("does not restart the retry ladder after repeated uncertain Helix failures", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T15:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    let listAttempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions")) {
+        listAttempts += 1;
+        return new Response(null, { status: 503 });
+      }
+      throw new Error(`unexpected_uncertain_retry_request:${url.pathname}`);
+    }));
+    await instance.activate(channelId);
+    const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: "Uncertain retry ladder", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    await instance.queueEventSubReconcileForTest();
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const retry = await instance.eventSubRetryForTest();
+      if (!retry) throw new Error("expected_uncertain_retry_marker");
+      const dueAt = Math.max(Number(retry.nextAt), Date.now() + (attempt === 0 ? 0 : EVENTSUB_RECONCILE_LEASE_TTL_MS + 1));
+      vi.setSystemTime(new Date(dueAt));
+      await instance.scheduleAlarmForTest(dueAt);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    }
+    expect(listAttempts).toBe(5);
+    expect(await instance.eventSubRetryForTest()).toBeNull();
+    await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "failed" });
+
+    const settleAt = Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS + 1;
+    vi.setSystemTime(new Date(settleAt));
+    await instance.scheduleAlarmForTest(settleAt);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(listAttempts).toBe(5);
+    expect(await instance.eventSubRetryForTest()).toBeNull();
+    await expect(instance.getEventSubSyncStatus()).resolves.toMatchObject({ status: "failed" });
+  });
+
+  it("invalidates an in-flight EventSub generation and keeps the replacement retry marker", async () => {
+    const channelId = "7632";
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.hype_train.progress"));
+    const rulesBody = await rulesResponse.json() as { rules: Array<{
+      id: number; record_id: string; revision: number; is_fallback: boolean
+    }> };
+    const fallback = rulesBody.rules.find((rule) => rule.is_fallback)!;
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertsBody = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const save = (revision: number, actions: unknown[]) => instance.fetch(new Request(
+      `https://channel.internal/rules/${fallback.id}`, { method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry race", enabled: true,
+          priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: actions, choices: [], expected_revision: revision, expected_record_id: fallback.record_id })
+      }
+    ));
+    expect((await save(1, [{ type: "alert", alert_id: alertsBody.alerts[0]!.id }])).status).toBe(200);
+    const inFlight = await instance.beginEventSubReconcile();
+    if (!inFlight) throw new Error("expected_active_reconcile_generation");
+    expect((await save(2, [{ type: "ignore", count_as: null }])).status).toBe(200);
+    const newerRetry = await instance.eventSubRetryForTest();
+    expect(newerRetry).not.toBeNull();
+    await expect(instance.isEventSubReconcileCurrent(inFlight.generation)).resolves.toBe(false);
+    await expect(instance.persistEventSubState(inFlight.generation, inFlight.state)).resolves.toBe(false);
+    expect(await instance.eventSubRetryForTest()).toEqual(newerRetry);
+    expect(await instance.eventSubTypes()).not.toContain("channel.hype_train.progress");
+    await instance.endEventSubReconcile(inFlight.leaseId, true);
+  });
+
+  it("checks both EventSub generations in the caller after slot sync settles", async () => {
+    let retryGeneration = 4;
+    let reconciliationGeneration = 7;
+    const checkedAfterAwait = (async () => {
+      await Promise.resolve(true);
+      await Promise.resolve();
+      return eventSubGenerationsMatch(4, 7, retryGeneration, reconciliationGeneration);
+    })();
+    queueMicrotask(() => { retryGeneration += 1; });
+    await expect(checkedAfterAwait).resolves.toBe(false);
+
+    retryGeneration = 4;
+    const reconciliationChanged = (async () => {
+      await Promise.resolve(true);
+      await Promise.resolve();
+      return eventSubGenerationsMatch(4, 7, retryGeneration, reconciliationGeneration);
+    })();
+    queueMicrotask(() => { reconciliationGeneration += 1; });
+    await expect(reconciliationChanged).resolves.toBe(false);
+  });
+
+  it("caps alerts, user lists, and list members while paging member reads", async () => {
+    const channelId = syntheticChannelId();
+    const instance = env.CHANNEL.getByName(channelId) as unknown as ChannelTestStub & {
+      fillEntityLimitsForTest(listId: number): Promise<void>;
+    };
+    await instance.activate(channelId);
+    const createdList = await instance.fetch(new Request("https://channel.internal/lists", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Limit target", expected_revision: 0 })
+    }));
+    expect(createdList.status).toBe(201);
+    const list = await createdList.json() as { id: number; record_id: string; revision: number };
+    await instance.fillEntityLimitsForTest(list.id);
+
+    const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertRows = await alerts.json() as { alerts: Array<{ doc: unknown }> };
+    const alert = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Over limit", doc: alertRows.alerts[0]!.doc, expected_revision: 0 })
+    }));
+    expect(alert.status).toBe(409);
+    await expect(alert.json()).resolves.toMatchObject({ error: "alert_limit" });
+
+    const anotherList = await instance.fetch(new Request("https://channel.internal/lists", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Over limit", expected_revision: 0 })
+    }));
+    expect(anotherList.status).toBe(409);
+    await expect(anotherList.json()).resolves.toMatchObject({ error: "list_limit" });
+
+    const member = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_id: "99999", login: "new_viewer", display_name: "New Viewer",
+        expected_revision: list.revision, expected_record_id: list.record_id })
+    }));
+    expect(member.status).toBe(409);
+    await expect(member.json()).resolves.toMatchObject({ error: "list_member_limit" });
+
+    const page = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members?limit=100`));
+    await expect(page.json()).resolves.toMatchObject({ members: expect.arrayContaining([expect.any(Object)]),
+      next_cursor: "100" });
+  });
+
+  it("adds one hundred distinct resolved users without exceeding SQLite's bound parameter limit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-list-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/users")) {
+        const data = url.searchParams.getAll("id").map((id) => ({ id, login: `viewer_${id}`,
+          display_name: `Viewer ${id}` }));
+        return Response.json({ data });
+      }
+      throw new Error(`unexpected_list_member_request:${url.pathname}`);
+    }));
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const createdList = await instance.fetch(new Request("https://channel.internal/lists", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Full Batch", expected_revision: 0 })
+    }));
+    const list = await createdList.json() as { id: number; record_id: string; revision: number };
+    const userIds = Array.from({ length: 100 }, (_, index) => String(index + 1));
+
+    const response = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_ids: userIds, expected_revision: list.revision,
+        expected_record_id: list.record_id })
+    }));
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({ added: 100, revision: list.revision + 1 });
+    const membersResponse = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members?limit=100`));
+    const members = await membersResponse.json() as { members: unknown[]; next_cursor: string | null };
+    expect(members.next_cursor).toBeNull();
+    expect(members.members).toHaveLength(100);
+  });
+
+  it("keeps a newer retry marker when the real alarm observes a chat-slot generation change", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:15:00.000Z"));
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub & {
+      setAfterChatSlotSyncForTest(enabled: boolean): Promise<void>;
+    };
+    const directory = env.DIRECTORY.getByName("directory") as unknown as {
+      touchUser(userId: string, login: string): Promise<unknown>;
+      addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
+      setStatus(channelId: string, status: "active"): Promise<unknown>;
+      syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+    };
+    const login = `generation_chat_${syntheticChannelSequence}`;
+    await directory.touchUser(channelId, login);
+    await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    await directory.setStatus(channelId, "active");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown> & { type: string };
+        return Response.json({ data: [{ id: `owned-${body.type}`, status: "enabled", ...body }] }, { status: 202 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") return new Response(null, { status: 204 });
+      throw new Error(`unexpected_alarm_reconcile_request:${method}:${url.pathname}`);
+    }));
+    await instance.activate(channelId);
+    const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Generation guard", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    const chatState = await instance.chatRuleState();
+    expect(await directory.syncChatSlot(channelId, true, chatState.revision)).toBe(true);
+    await instance.queueEventSubReconcileForTest();
+    const retryBefore = await instance.eventSubRetryForTest();
+    if (!retryBefore) throw new Error("expected_retry_before_alarm");
+    await instance.setAfterChatSlotSyncForTest(true);
+    await instance.scheduleAlarmForTest(Date.now());
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const retryAfter = await instance.eventSubRetryForTest();
+    expect(retryAfter).not.toBeNull();
+    expect(Number(retryAfter!.generation)).toBeGreaterThan(Number(retryBefore.generation));
+    expect(retryAfter).toMatchObject({ reason: "rules", attempt: 1 });
+  });
+
+  it("recovers an abandoned EventSub reconcile lease after its bounded TTL", async () => {
+    vi.useFakeTimers();
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setEventSubRetryForTest(3, 3_600_000);
+    const retryBeforeExpiry = await instance.eventSubRetryForTest();
+    if (!retryBeforeExpiry) throw new Error("expected_fixture_retry");
+    const abandoned = await instance.beginEventSubReconcile();
+    if (!abandoned) throw new Error("expected_abandoned_reconcile_lease");
+    const scheduledAlarm = await instance.getAlarmForTest();
+    expect(scheduledAlarm).toBe(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS);
+    await vi.advanceTimersByTimeAsync(EVENTSUB_RECONCILE_LEASE_TTL_MS - 9_000);
+    await expect(instance.isEventSubReconcileCurrent(abandoned.generation)).resolves.toBe(false);
+    await expect(instance.persistEventSubState(abandoned.generation, abandoned.state)).resolves.toBe(false);
+    await instance.forgetEventSubLeaseOwnerForTest();
+    await expect(instance.beginEventSubReconcile(false)).resolves.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(9_001);
+    await expect(instance.isEventSubReconcileCurrent(abandoned.generation)).resolves.toBe(false);
+    await expect(instance.persistEventSubState(abandoned.generation, abandoned.state)).resolves.toBe(false);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({
+      reason: "fixture", attempt: 3, nextAt: retryBeforeExpiry.nextAt,
+      generation: expect.any(Number)
+    });
+    const retryAfterExpiry = await instance.eventSubRetryForTest();
+    expect(Number(retryAfterExpiry!.generation)).toBeGreaterThan(Number(retryBeforeExpiry.generation));
+  });
+
+  it("clears only the matching pending chat create intent after a stale rejection", async () => {
+    const channelId = syntheticChannelId();
+    const instance = env.CHANNEL.getByName(channelId) as unknown as {
+      activate(channelId: string): Promise<boolean>;
+      beginEventSubReconcile(): Promise<{ generation: number; leaseId: string } | null>;
+      endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
+      queueEventSubReconcileForTest(): Promise<void>;
+      persistPendingChatCreateIntent(generation: number, value: {
+        type: string; version: string; condition: Record<string, string>; callback: string;
+        baselineIds: string[]; secretVersion: string
+      }): Promise<boolean>;
+      clearPendingChatCreateIntent(generation: number, expected: {
+        type: string; version: string; condition: Record<string, string>; callback: string;
+        baselineIds: string[]; secretVersion: string
+      }, definitiveRejection?: boolean): Promise<boolean>;
+    };
+    await instance.activate(channelId);
+    const original = await instance.beginEventSubReconcile();
+    if (!original) throw new Error("expected_original_reconcile");
+    const oldIntent = { type: "channel.chat.message", version: "1",
+      condition: { broadcaster_user_id: channelId, user_id: channelId },
+      callback: "https://alertwerk.test/eventsub", baselineIds: [], secretVersion: "a".repeat(64) };
+    expect(await instance.persistPendingChatCreateIntent(original.generation, oldIntent)).toBe(true);
+    await instance.queueEventSubReconcileForTest();
+    expect(await instance.clearPendingChatCreateIntent(original.generation, oldIntent, true)).toBe(true);
+    await instance.endEventSubReconcile(original.leaseId, true);
+
+    const replacement = await instance.beginEventSubReconcile();
+    if (!replacement) throw new Error("expected_replacement_reconcile");
+    const newIntent = { ...oldIntent, callback: "https://alertwerk.test/eventsub?replacement=only" };
+    expect(await instance.persistPendingChatCreateIntent(replacement.generation, newIntent)).toBe(true);
+    expect(await instance.clearPendingChatCreateIntent(original.generation, oldIntent, true)).toBe(false);
+    expect(await instance.clearPendingChatCreateIntent(replacement.generation, newIntent)).toBe(true);
+    await instance.endEventSubReconcile(replacement.leaseId, true);
+  });
+
+  it("quarantines an uncertain reconcile failure for a fresh settling window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:30:00.000Z"));
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const failed = await instance.beginEventSubReconcile();
+    if (!failed) throw new Error("expected_failed_reconcile_lease");
+    await instance.endEventSubReconcile(failed.leaseId, false);
+    await expect(instance.beginEventSubReconcile(false)).resolves.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(EVENTSUB_RECONCILE_LEASE_TTL_MS - 1);
+    await expect(instance.beginEventSubReconcile(false)).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    const recovered = await instance.beginEventSubReconcile();
+    if (!recovered) throw new Error("expected_recovered_failed_lease");
+    expect(recovered.generation).toBeGreaterThan(failed.generation);
+    await instance.endEventSubReconcile(recovered.leaseId, true);
+  });
+
+  it("preserves a future retry deadline when an uncertain reconcile lease expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:45:00.000Z"));
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setEventSubRetryForTest(4, 3_600_000);
+    const queued = await instance.eventSubRetryForTest();
+    if (!queued) throw new Error("expected_fixture_retry");
+    const failed = await instance.beginEventSubReconcile();
+    if (!failed) throw new Error("expected_failed_reconcile_lease");
+    await instance.endEventSubReconcile(failed.leaseId, false);
+
+    await vi.advanceTimersByTimeAsync(EVENTSUB_RECONCILE_LEASE_TTL_MS + 1);
+    const recovered = await instance.beginEventSubReconcile();
+    if (!recovered) throw new Error("expected_recovered_reconcile_lease");
+    expect(await instance.eventSubRetryForTest()).toMatchObject({ attempt: 4, nextAt: queued.nextAt,
+      reason: "fixture" });
+    await instance.endEventSubReconcile(recovered.leaseId, true);
+  });
+
+  it("removes a locally owned chat webhook before releasing its slot", async () => {
+    const calls: string[] = [];
+    await expect(reconcileLocalEventSubChatSlot({
+      enabled: false,
+      removeOwnedChat: async () => { calls.push("delete"); },
+      syncSlot: async () => { calls.push("release"); return true; },
+      isCurrent: () => true
+    })).resolves.toBe("skipped_local");
+    expect(calls).toEqual(["delete", "release"]);
+
+    const staleCalls: string[] = [];
+    let current = true;
+    await expect(reconcileLocalEventSubChatSlot({
+      enabled: false,
+      removeOwnedChat: async () => { staleCalls.push("delete"); current = false; },
+      syncSlot: async () => { staleCalls.push("release"); return true; },
+      isCurrent: () => current
+    })).resolves.toBe("stale");
+    expect(staleCalls).toEqual(["delete"]);
+  });
+
+  it("serializes manual and alarm EventSub reconciliations for one channel", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const first = await instance.beginEventSubReconcile();
+    if (!first) throw new Error("expected_first_reconcile_lease");
+    await expect(instance.beginEventSubReconcile(false)).resolves.toBeNull();
+    let secondResolved = false;
+    const secondPromise = instance.beginEventSubReconcile().then((value) => {
+      secondResolved = true;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(secondResolved).toBe(false);
+    await instance.endEventSubReconcile(first.leaseId, true);
+    const second = await secondPromise;
+    if (!second) throw new Error("expected_second_reconcile_lease");
+    expect(second.generation).toBeGreaterThan(first.generation);
+    await instance.endEventSubReconcile(second.leaseId, true);
   });
 
   it("caches app tokens and round-trips an encrypted OAuth token", async () => {
@@ -393,9 +1307,107 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("6021");
     const reconciliation = await instance.beginEventSubReconcile();
     if (!reconciliation) throw new Error("expected_active_channel_reconcile");
+    await instance.endEventSubReconcile(reconciliation.leaseId, true);
     await instance.setSuspended(true);
     await expect(instance.beginEventSubReconcile()).resolves.toBeNull();
-    await expect(instance.persistEventSubState(reconciliation.generation, reconciliation.state)).resolves.toBe(false);
+  });
+
+  it("deletes an owned chat webhook before suspension frees the Directory slot", async () => {
+    const channelId = syntheticChannelId();
+    const login = `suspend_chat_${syntheticChannelSequence}`;
+    const directory = env.DIRECTORY.getByName(`directory-suspend-${syntheticChannelSequence}`) as unknown as {
+      touchUser(userId: string, login: string): Promise<unknown>;
+      addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<unknown>;
+      setStatus(channelId: string, status: "active" | "suspended"): Promise<{ ok: boolean }>;
+      claimChatSlot(channelId: string): Promise<boolean>;
+      chatSlotEnabled(channelId: string): Promise<boolean>;
+    };
+    await directory.touchUser(channelId, login);
+    await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    await directory.setStatus(channelId, "active");
+    expect(await directory.claimChatSlot(channelId)).toBe(true);
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setEventSubState({ ids: ["suspended-chat-subscription"] });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      const method = init.method ?? "GET";
+      calls.push(`${method}:${url.pathname}`);
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [{ id: "suspended-chat-subscription", type: "channel.chat.message", version: "1",
+          status: "enabled", condition: { broadcaster_user_id: channelId, user_id: channelId },
+          transport: { method: "webhook", callback: "https://old.alertwerk.test/eventsub" } }] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") return new Response(null, { status: 204 });
+      throw new Error(`unexpected_suspend_request:${method}:${url.pathname}`);
+    }));
+
+    await instance.setSuspended(true);
+    expect(calls.some((call) => call.startsWith("DELETE:/helix/eventsub/subscriptions")), calls.join("; ")).toBe(true);
+    expect(await instance.beginEventSubReconcile()).toBeNull();
+    expect((await directory.setStatus(channelId, "suspended")).ok).toBe(true);
+    expect(await directory.chatSlotEnabled(channelId)).toBe(false);
+    await expect(instance.getEventSubState()).resolves.toEqual({ ids: [] });
+  });
+
+  it("waits for suspension cleanup before accepting a duplicate suspend", async () => {
+    let owner = false;
+    const waiters: Array<() => void> = [];
+    const acquire = async () => {
+      while (owner) await new Promise<void>((resolve) => waiters.push(resolve));
+      owner = true;
+      let released = false;
+      return { release: () => {
+        if (released) return;
+        released = true;
+        owner = false;
+        waiters.shift()?.();
+      } };
+    };
+    let completed = false;
+    let cleanupPending = false;
+    let cleanupCount = 0;
+    let failFirstCleanup!: () => void;
+    let firstCleanupStarted!: () => void;
+    let finishSecondCleanup!: () => void;
+    let secondCleanupStarted!: () => void;
+    const firstCleanupGate = new Promise<void>((resolve) => { failFirstCleanup = resolve; });
+    const firstCleanupStartedPromise = new Promise<void>((resolve) => { firstCleanupStarted = resolve; });
+    const secondCleanupGate = new Promise<void>((resolve) => { finishSecondCleanup = resolve; });
+    const secondCleanupStartedPromise = new Promise<void>((resolve) => { secondCleanupStarted = resolve; });
+    const suspend = () => runSuspensionUnderEventSubLease(acquire, () => completed, async () => {
+      cleanupPending = true;
+      cleanupCount += 1;
+      if (cleanupCount === 1) {
+        firstCleanupStarted();
+        await firstCleanupGate;
+        throw new Error("helix_delete_failed");
+      }
+      secondCleanupStarted();
+      await secondCleanupGate;
+      cleanupPending = false;
+      completed = true;
+    });
+
+    const first = suspend();
+    await firstCleanupStartedPromise;
+    let duplicateSettled = false;
+    const duplicate = suspend().then(() => { duplicateSettled = true; });
+    await Promise.resolve();
+    expect(duplicateSettled).toBe(false);
+    failFirstCleanup();
+    await expect(first).rejects.toThrow("helix_delete_failed");
+    await secondCleanupStartedPromise;
+    expect(cleanupPending).toBe(true);
+    finishSecondCleanup();
+    await duplicate;
+    expect(cleanupCount).toBe(2);
+    expect(cleanupPending).toBe(false);
+    expect(completed).toBe(true);
   });
 
   it("retains signing-secret fingerprints for subscriptions that were not revoked", async () => {
@@ -487,7 +1499,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("6011");
     const onlineAt = Date.parse("2026-11-28T10:00:00.000Z");
     await expect(instance.ingest("stream.online", "1", "stream-online", onlineAt, {
-      broadcaster_user_id: "6011", id: "stream-session", started_at: new Date(onlineAt).toISOString()
+      broadcaster_user_id: "6011", id: "stream-session", type: "live", started_at: new Date(onlineAt).toISOString()
     })).resolves.toBe("accepted");
     const live = await instance.streamSnapshotForTest();
     await instance.ingest("stream.offline", "1", "stale-stream-offline", onlineAt - 1, {
@@ -495,10 +1507,12 @@ describe("ChannelObject schema and seed", () => {
     });
     await expect(instance.streamSnapshotForTest()).resolves.toMatchObject({ live: true, session_id: live.session_id });
     await instance.ingest("channel.follow", "2", "session-test-follow", 123_457, {
-      broadcaster_user_id: "6011", user_id: "test-viewer", user_login: "test_viewer", user_name: "Test"
+      broadcaster_user_id: "6011", user_id: "test-viewer", user_login: "test_viewer", user_name: "Test",
+      followed_at: new Date(123_457).toISOString()
     }, { isTest: true });
     await instance.ingest("channel.follow", "2", "session-live-follow", 123_458, {
-      broadcaster_user_id: "6011", user_id: "live-viewer", user_login: "live_viewer", user_name: "Live"
+      broadcaster_user_id: "6011", user_id: "live-viewer", user_login: "live_viewer", user_name: "Live",
+      followed_at: new Date(123_458).toISOString()
     });
     expect(live.session_id).not.toBeNull();
     await expect(instance.statsForTest()).resolves.toEqual([
@@ -524,19 +1538,95 @@ describe("ChannelObject schema and seed", () => {
     expect(schema.fallbackCounts).not.toHaveProperty("stream.offline");
   });
 
+  it("refreshes missing and stale live state from Helix and updates stream sessions", async () => {
+    vi.useFakeTimers();
+    const start = Date.parse("2026-11-29T12:00:00.000Z");
+    vi.setSystemTime(new Date(start));
+    const alreadyLiveId = syntheticChannelId();
+    const missedOfflineId = syntheticChannelId();
+    const liveByChannel = new Map<string, unknown[]>([[alreadyLiveId, [{ user_id: alreadyLiveId, type: "live",
+      started_at: new Date(start - 60_000).toISOString() }]], [missedOfflineId, []]]);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/oauth2/validate")) return Response.json({
+        client_id: "test-twitch-client-id", user_id: alreadyLiveId, login: "fixture_channel",
+        scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600
+      });
+      if (url.pathname.endsWith("/streams")) {
+        return Response.json({ data: liveByChannel.get(url.searchParams.get("user_id") ?? "") ?? [] });
+      }
+      throw new Error(`unexpected_live_refresh_request:${url.pathname}`);
+    }));
+
+    const alreadyLiveStub = env.CHANNEL.getByName(alreadyLiveId);
+    const alreadyLive = alreadyLiveStub as unknown as ChannelTestStub;
+    await alreadyLive.storeUserToken(alreadyLiveId, { accessToken: "fixture-user-token",
+      refreshToken: "fixture-refresh-token", expiresAt: start + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+    await alreadyLive.activate(alreadyLiveId);
+    expect(await alreadyLive.getAlarmForTest()).toBe(start + 10 * 60_000);
+    await expect(alreadyLive.streamSnapshotForTest()).resolves.toMatchObject({ live: true, sessions: [
+      { ended_at: null }
+    ] });
+
+    const missedOfflineStub = env.CHANNEL.getByName(missedOfflineId);
+    const missedOffline = missedOfflineStub as unknown as ChannelTestStub;
+    await missedOffline.activate(missedOfflineId);
+    await missedOffline.ingest("stream.online", "1", "live-refresh-online", start, {
+      broadcaster_user_id: missedOfflineId, id: "stream-refresh", type: "live",
+      started_at: new Date(start).toISOString()
+    });
+    vi.setSystemTime(new Date(start + 11 * 60_000));
+    await missedOffline.scheduleAlarmForTest(Date.now());
+    expect(await runDurableObjectAlarm(missedOfflineStub)).toBe(true);
+    await expect(missedOffline.streamSnapshotForTest()).resolves.toMatchObject({ live: false, session_id: null,
+      sessions: [{ ended_at: start + 11 * 60_000 }] });
+  });
+
+  it("counts silent chat messages toward the session count without adding a row per message", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Second session chat", enabled: true,
+        priority: 0, conditions: { v: 1, all: [{ field: "ctx.session_count", op: "gte", value: 2 }] },
+        text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(createRule.status, await createRule.clone().text()).toBe(201);
+
+    const rowsBefore = await instance.rowCountsForTest();
+    const writesBefore = await instance.totalSqlRowsWrittenForTest();
+    const first = fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "17" });
+    expect(await instance.ingest("channel.chat.message", "1", "silent-chat-one", Date.now(), first)).toBe("silent");
+    expect(await instance.totalSqlRowsWrittenForTest()).toBe(writesBefore);
+    expect(await instance.rowCountsForTest()).toEqual(rowsBefore);
+
+    vi.setSystemTime(new Date(Date.now() + 1_001));
+    const second = fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "18" });
+    expect(await instance.ingest("channel.chat.message", "1", "counted-chat-two", Date.now(), second)).toBe("accepted");
+    const row = await instance.eventByMessageIdForTest("counted-chat-two");
+    expect(JSON.parse(String(row?.plan))).toMatchObject({ ctx: { session_count: 2 } });
+  });
+
   it("rejects a delayed online transition after a newer offline transition", async () => {
     const instance = channel("stream-ordering");
     await instance.activate("6023");
     const base = Date.parse("2026-11-28T10:00:00.000Z");
 
     await instance.ingest("stream.online", "1", "ordered-online", base, {
-      broadcaster_user_id: "6023", id: "stream-session", started_at: new Date(base).toISOString()
+      broadcaster_user_id: "6023", id: "stream-session", type: "live", started_at: new Date(base).toISOString()
     });
     await instance.ingest("stream.offline", "1", "ordered-offline", base + 2_000, {
       broadcaster_user_id: "6023"
     });
     await instance.ingest("stream.online", "1", "delayed-online", base + 1_000, {
-      broadcaster_user_id: "6023", id: "old-session", started_at: new Date(base + 1_000).toISOString()
+      broadcaster_user_id: "6023", id: "old-session", type: "live", started_at: new Date(base + 1_000).toISOString()
     });
 
     const snapshot = await instance.streamSnapshotForTest();
@@ -550,10 +1640,10 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("6028");
     const base = Date.parse("2026-11-28T10:00:00.000Z");
     await instance.ingest("stream.online", "1", "first-broadcast-online", base + 1_000, {
-      broadcaster_user_id: "6028", id: "first-broadcast", started_at: new Date(base).toISOString()
+      broadcaster_user_id: "6028", id: "first-broadcast", type: "live", started_at: new Date(base).toISOString()
     });
     await instance.ingest("stream.online", "1", "second-broadcast-online", base + 3_000, {
-      broadcaster_user_id: "6028", id: "second-broadcast", started_at: new Date(base + 2_000).toISOString()
+      broadcaster_user_id: "6028", id: "second-broadcast", type: "live", started_at: new Date(base + 2_000).toISOString()
     });
     await instance.ingest("stream.offline", "1", "delayed-first-broadcast-offline", base + 2_000, {
       broadcaster_user_id: "6028"
@@ -580,7 +1670,8 @@ describe("ChannelObject schema and seed", () => {
       wave: { active: true, ignored: 2, started_at: now - 20_000, below_since: belowSince }
     });
     await instance.ingest("channel.follow", "2", "below-wave-follow", 123_459, {
-      broadcaster_user_id: "6012", user_id: "wave-viewer", user_login: "wave_viewer", user_name: "Wave"
+      broadcaster_user_id: "6012", user_id: "wave-viewer", user_login: "wave_viewer", user_name: "Wave",
+      followed_at: new Date(123_459).toISOString()
     });
     await expect(instance.followWaveForTest()).resolves.toMatchObject({ below_since: belowSince, ignored: 3 });
 
@@ -594,7 +1685,11 @@ describe("ChannelObject schema and seed", () => {
     await instance.scheduleAlarmForTest(Date.now() + 60_000);
     expect(await runDurableObjectAlarm(env.CHANNEL.getByName("6012"))).toBe(true);
     await expect(instance.followWaveForTest()).resolves.toMatchObject({ active: false, ignored: 0 });
-    await expect(instance.eventByMessageIdForTest("wave-77")).resolves.toMatchObject({ status: "queued" });
+    const summary = await instance.eventByMessageIdForTest("wave-77");
+    expect(summary).toMatchObject({ status: "queued" });
+    const summaryPayload = JSON.parse(String(summary?.payload)) as Record<string, unknown>;
+    expect(summaryPayload.started_at).toEqual(expect.stringMatching(/^\d{4}-\d\d-\d\dT/u));
+    expect(summaryPayload.ended_at).toEqual(expect.stringMatching(/^\d{4}-\d\d-\d\dT/u));
   });
 
   it("sets below_since from the previous threshold-th follow when it is null", async () => {
@@ -609,7 +1704,8 @@ describe("ChannelObject schema and seed", () => {
     });
 
     await instance.ingest("channel.follow", "2", "below-wave-first-follow", now, {
-      broadcaster_user_id: "6013", user_id: "wave-new", user_login: "wave_new", user_name: "Wave"
+      broadcaster_user_id: "6013", user_id: "wave-new", user_login: "wave_new", user_name: "Wave",
+      followed_at: new Date(now).toISOString()
     });
 
     await expect(instance.followWaveForTest()).resolves.toMatchObject({
@@ -629,7 +1725,8 @@ describe("ChannelObject schema and seed", () => {
     });
 
     await instance.ingest("channel.follow", "2", "after-wave-deadline", now, {
-      broadcaster_user_id: "6016", user_id: "new-viewer", user_login: "new_viewer", user_name: "New Viewer"
+      broadcaster_user_id: "6016", user_id: "new-viewer", user_login: "new_viewer", user_name: "New Viewer",
+      followed_at: new Date(now).toISOString()
     });
 
     await expect(instance.followWaveForTest()).resolves.toMatchObject({ active: false, ignored: 0 });
@@ -642,7 +1739,8 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("6017");
     const now = Date.now();
     const event = {
-      broadcaster_user_id: "6017", user_id: "duplicate-viewer", user_login: "duplicate_viewer", user_name: "Duplicate"
+      broadcaster_user_id: "6017", user_id: "duplicate-viewer", user_login: "duplicate_viewer", user_name: "Duplicate",
+      followed_at: new Date(now).toISOString()
     };
     await instance.ingest("channel.follow", "2", "duplicate-wave-follow", now, event, { isTest: true });
     await instance.setFollowWaveFixtureForTest({
@@ -661,7 +1759,7 @@ describe("ChannelObject schema and seed", () => {
   it("applies read-only blocklist filtering to test fixtures and preserves neutral metadata", async () => {
     const instance = channel("6015");
     await instance.activate("6015");
-    await instance.setBlockTermsForTest(["blocked viewer"]);
+    await instance.setBlockTermsForTest(["blocked viewer", "ＦｏＯ"]);
 
     await instance.ingest("channel.raid", "1", "blocked-test-raid", Date.now(), {
       to_broadcaster_user_id: "6015", from_broadcaster_user_id: "blocked-viewer-id", from_broadcaster_user_login: "blocked",
@@ -671,6 +1769,17 @@ describe("ChannelObject schema and seed", () => {
     const row = await instance.eventByMessageIdForTest("blocked-test-raid");
     expect(row).toMatchObject({ blocked: 1, is_test: 1, status: "queued" });
     expect(JSON.parse(String(row?.plan))).toMatchObject({ ctx: { blocked: true } });
+
+    await instance.ingest("channel.raid", "1", "blocked-nfkc-login", Date.now(), {
+      to_broadcaster_user_id: "6015", from_broadcaster_user_id: "blocked-login-id",
+      from_broadcaster_user_login: "FOO_VIEWER", from_broadcaster_user_name: "Friendly Viewer", viewers: 1
+    }, { isTest: true });
+    await instance.ingest("channel.raid", "1", "blocked-display-name", Date.now(), {
+      to_broadcaster_user_id: "6015", from_broadcaster_user_id: "other-viewer-id",
+      from_broadcaster_user_login: "ordinary_viewer", from_broadcaster_user_name: "Blocked Viewer", viewers: 1
+    }, { isTest: true });
+    await expect(instance.eventByMessageIdForTest("blocked-nfkc-login")).resolves.toMatchObject({ blocked: 1 });
+    await expect(instance.eventByMessageIdForTest("blocked-display-name")).resolves.toMatchObject({ blocked: 1 });
   });
 
   it("creates every final table and index", async () => {
@@ -681,8 +1790,8 @@ describe("ChannelObject schema and seed", () => {
       "seen_id", "session", "stat", "sub_merge", "sub_seen", "user_cache", "user_list"
     ]);
     expect(snapshot.indexes).toEqual([
-      "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list", "recent_type_at",
-      "rule_one_fallback", "rule_type_pos"
+      "alert_record_identity", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
+      "list_record_identity", "recent_type_at", "rule_one_fallback", "rule_record_identity", "rule_type_pos"
     ]);
     expect(snapshot.indexDefinitions.event_one_holder).toContain("WHERE deadline_at IS NOT NULL");
   });
@@ -698,21 +1807,22 @@ describe("ChannelObject schema and seed", () => {
     ]);
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
-      "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at"
+      "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at", "revision",
+      "record_id"
     ]);
   });
 
-  it("runs numbered migrations twice and applies a simulated v4 column once", async () => {
+  it("runs numbered migrations twice and applies a simulated v5 column once", async () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("3");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("5");
 
-    let version = 3;
+    let version = 5;
     let columnAdds = 0;
     const columns = new Set(["seq"]);
     const futureStep = {
-      version: 4,
+      version: 6,
       statements: ["ALTER TABLE event ADD COLUMN retry_metadata TEXT"]
     };
     const applyStep = (): void => {
@@ -723,7 +1833,7 @@ describe("ChannelObject schema and seed", () => {
     version = runVersionedMigrations(version, [futureStep], applyStep);
     version = runVersionedMigrations(version, [futureStep], applyStep);
 
-    expect(version).toBe(4);
+    expect(version).toBe(6);
     expect(columnAdds).toBe(1);
     expect([...columns]).toEqual(["seq", "retry_metadata"]);
   });
@@ -734,7 +1844,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("3");
+    expect(snapshot.schemaVersion).toBe("5");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
       .filter((type) => type !== "stream.online" && type !== "stream.offline")
       .map((type) => [type, 1])));
@@ -792,6 +1902,184 @@ describe("ChannelObject schema and seed", () => {
     ]);
     expect((await instance.insertFixtureEvents({ count: 0, status: "done" })).seqs).toEqual([]);
     expect(queuedSeq).toBeGreaterThan(0);
+  });
+
+  it("prunes completed event rows to the latest five hundred and keeps replay dedupe", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const now = Date.now();
+    const inserted = await instance.insertFixtureEvents({ count: 501, status: "done", receivedAt: now,
+      seen: true, seenAt: now });
+    expect(inserted.rejected).toBe(false);
+    await instance.trim(now + 1_000);
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 500, seen_id: 501 });
+    const oldMessageId = `fixture-${inserted.seqs[0]}`;
+    expect(await instance.ingest("channel.follow", "2", oldMessageId, now + 1_000,
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: `${channelId}1` }))).toBe("duplicate");
+  });
+
+  it("rolls back the full ingest transaction after an event row is inserted", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const before = await instance.rowCountsForTest();
+    const event = fixtureFor("channel.follow", { broadcasterId: channelId, actorId: `${channelId}1` });
+    await instance.failNextIngestAfterEventForTest();
+    await expect(instance.ingest("channel.follow", "2", "rollback-fixture-event", Date.now(), event))
+      .resolves.toBe("invalid_input");
+    expect(await instance.rowCountsForTest()).toEqual(before);
+  });
+
+  it("does not let an ignored subscription merge suppress the next resub", async () => {
+    const instance = channel("7639");
+    await instance.activate("7639");
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const fallback = rules.rules.find((row) => row.is_fallback === true)!;
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.subscribe", name: "Sonst", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [],
+        expected_revision: fallback.revision, expected_record_id: fallback.record_id })
+    }));
+    expect(updated.status).toBe(200);
+    const sub = fixtureFor("channel.subscribe", { broadcasterId: "7639", actorId: "7640" });
+    const resub = fixtureFor("channel.subscription.message", { broadcasterId: "7639", actorId: "7640" });
+    await instance.ingest("channel.subscribe", "1", "ignored-sub-does-not-merge", Date.now(), sub);
+    expect(await instance.ingest("channel.subscribe", "1", "ignored-sub-does-not-merge", Date.now() + 1, sub))
+      .toBe("duplicate");
+    await instance.ingest("channel.subscription.message", "1", "resub-after-ignored-sub", Date.now() + 1, resub);
+    await expect(instance.eventByMessageIdForTest("ignored-sub-does-not-merge")).resolves.toMatchObject({ status: "ignored" });
+    await expect(instance.eventByMessageIdForTest("resub-after-ignored-sub")).resolves.toMatchObject({ status: "queued" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
+  });
+
+  it("does not write a subscription merge row when a queued subscription is rejected", async () => {
+    const instance = channel("7641");
+    await instance.activate("7641");
+    await instance.setConfigForTest({ queue_max: 1 });
+    await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 });
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const fallback = rules.rules.find((row) => row.is_fallback === true)!;
+    const update = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.subscribe", name: "Sonst", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: 1 }], choices: [],
+        expected_revision: fallback.revision, expected_record_id: fallback.record_id })
+    }));
+    expect(update.status).toBe(200);
+    const sub = fixtureFor("channel.subscribe", { broadcasterId: "7641", actorId: "7642" });
+    const resub = fixtureFor("channel.subscription.message", { broadcasterId: "7641", actorId: "7642" });
+    await instance.ingest("channel.subscribe", "1", "queue-rejected-sub", Date.now(), sub);
+    await instance.ingest("channel.subscription.message", "1", "resub-after-rejected-sub", Date.now() + 1, resub);
+    await expect(instance.eventByMessageIdForTest("queue-rejected-sub")).resolves.toMatchObject({ status: "expired" });
+    await expect(instance.eventByMessageIdForTest("resub-after-rejected-sub")).resolves.toMatchObject({ status: "expired" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
+  });
+
+  it("protects a legacy Topfi fallback alert reference from deletion", async () => {
+    const instance = channel("7643");
+    await instance.activate("7643");
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertResponse = await instance.fetch(new Request(`https://channel.internal/alerts/${alerts.alerts[0]!.id}`));
+    const alert = await alertResponse.json() as { doc: unknown };
+    const createdResponse = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Legacy Topfi fixture", doc: alert.doc, expected_revision: 0 })
+    }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as { id: number; revision: number; record_id: string };
+    const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rules = await ruleResponse.json() as { rules: Array<Record<string, unknown>> };
+    const fallback = rules.rules.find((row) => row.is_fallback === true)!;
+    await instance.setLegacyRuleActionsForTest(Number(fallback.id), [{ type: "topfi", fallback_alert_id: created.id }]);
+    const deletion = await instance.fetch(new Request(`https://channel.internal/alerts/${created.id}`, {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: created.revision, expected_record_id: created.record_id })
+    }));
+    expect(deletion.status).toBe(409);
+    expect(await deletion.json()).toMatchObject({ error: "in_use",
+      used_by: [expect.objectContaining({ kind: "rule", id: fallback.id })] });
+  });
+
+  it("expires pending evaluation rows after their TTL", async () => {
+    const instance = channel("pending-ttl");
+    const pending = await instance.insertFixtureEvents({ count: 1, status: "pending_eval", receivedAt: 1 });
+    await instance.trim(5 * 60_000 + 2);
+    expect(await instance.eventStatuses(pending.seqs)).toEqual([`${pending.seqs[0]}:expired`]);
+    expect(await instance.eventByMessageIdForTest(`fixture-${pending.seqs[0]}`)).toMatchObject({ status: "expired" });
+  });
+
+  it("keeps cooldown after queue rejection and makes its redelivery duplicate", async () => {
+    const instance = channel("7633");
+    await instance.activate("7633");
+    await instance.setConfigForTest({ queue_max: 1 });
+    const occupied = await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 });
+    expect(occupied.rejected).toBe(false);
+    const alertResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alertBody = await alertResponse.json() as { alerts: Array<{ id: number }> };
+    const create = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: "Queue cooldown", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "5101" }] },
+        text_override: null, cooldown_s: 10, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alertBody.alerts[0]!.id }], choices: [], expected_revision: 0 })
+    }));
+    expect(create.status).toBe(201);
+    const follow = { broadcaster_user_id: "7633", user_id: "5101", user_login: "queue_viewer",
+      user_name: "Queue Viewer", followed_at: new Date().toISOString() };
+    expect(await instance.ingest("channel.follow", "2", "queue-rejected-follow", Date.now(), follow)).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("queue-rejected-follow")).resolves.toMatchObject({ status: "expired" });
+    const countsAfterRejection = await instance.rowCountsForTest();
+    expect(countsAfterRejection.cooldown).toBe(1);
+    expect(await instance.ingest("channel.follow", "2", "queue-cooldown-redelivery", Date.now() + 1, follow))
+      .toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("queue-cooldown-redelivery")).resolves.toMatchObject({ status: "cooldown" });
+    expect(await instance.ingest("channel.follow", "2", "queue-cooldown-redelivery", Date.now() + 3, follow))
+      .toBe("duplicate");
+    expect(await instance.ingest("channel.follow", "2", "queue-rejected-follow", Date.now() + 2, follow)).toBe("duplicate");
+    expect((await instance.rowCountsForTest()).cooldown).toBe(1);
+  });
+
+  it("merges first-sub and resub in either order but not at the sixty-second boundary", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const instance = channel("7634");
+    await instance.activate("7634");
+    const start = Date.now();
+    const subscription = (actorId: string) => fixtureFor("channel.subscribe", {
+      broadcasterId: "7634", actorId
+    });
+    const resub = (actorId: string) => fixtureFor("channel.subscription.message", {
+      broadcasterId: "7634", actorId
+    });
+
+    await instance.ingest("channel.subscribe", "1", "merge-sub-first", start, subscription("601"));
+    vi.setSystemTime(new Date(start + 30_000));
+    await instance.ingest("channel.subscription.message", "1", "merge-resub-second", start + 30_000,
+      resub("601"));
+    await expect(instance.eventByMessageIdForTest("merge-resub-second")).resolves.toMatchObject({ status: "ignored" });
+    expect(await instance.ingest("channel.subscription.message", "1", "merge-resub-second", start + 31_000,
+      resub("601"))).toBe("duplicate");
+
+    vi.setSystemTime(new Date(start + 40_000));
+    await instance.ingest("channel.subscription.message", "1", "merge-resub-first", start + 40_000,
+      resub("602"));
+    vi.setSystemTime(new Date(start + 50_000));
+    await instance.ingest("channel.subscribe", "1", "merge-sub-second", start + 50_000, subscription("602"));
+    await expect(instance.eventByMessageIdForTest("merge-sub-second")).resolves.toMatchObject({ status: "ignored" });
+
+    vi.setSystemTime(new Date(start + 60_000));
+    await instance.ingest("channel.subscribe", "1", "merge-boundary-first", start + 60_000, subscription("603"));
+    vi.setSystemTime(new Date(start + 120_000));
+    await instance.ingest("channel.subscription.message", "1", "merge-boundary-exact", start + 120_000,
+      resub("603"));
+    await expect(instance.eventByMessageIdForTest("merge-boundary-exact")).resolves.toMatchObject({ status: "queued" });
   });
 });
 

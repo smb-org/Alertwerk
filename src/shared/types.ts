@@ -67,6 +67,7 @@ export interface RuleChoice {
 
 export interface Rule {
   id: number;
+  record_id?: string;
   event_type: EventType;
   position: number;
   enabled: boolean;
@@ -82,6 +83,7 @@ export interface Rule {
   needs_remote: boolean;
   tts_user_text: boolean | null;
   updated_at: number;
+  revision: number;
 }
 
 export interface CtxSnapshot {
@@ -91,7 +93,7 @@ export interface CtxSnapshot {
   first_sub?: boolean;
   account_age_days?: number | null;
   event_rate?: number;
-  combo?: { any: number; same_user: number };
+  combo?: { any: number; same_user: number; by_minutes?: Record<string, { any: number; same_user: number }> };
   raid_count?: number;
   role?: Array<"vip" | "mod" | "sub" | "follower">;
   category_id?: string | null;

@@ -1,0 +1,16 @@
+{
+  "event_type": "channel.subscription.gift",
+  "version": "1",
+  "event": {
+    "user_id": null,
+    "user_login": null,
+    "user_name": null,
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "total": 3,
+    "tier": "1000",
+    "cumulative_total": null,
+    "is_anonymous": true
+  }
+}

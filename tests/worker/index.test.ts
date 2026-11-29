@@ -1,8 +1,14 @@
 import { env } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie, signLink, signSession, verifyLink } from "../../src/crypto";
 import { activateChannel, handleRequest, type HelixLoginResolver, type WorkerEnvironment } from "../../src/index";
 import { getUserByLogin as lookupTwitchUser } from "../../src/twitch";
+import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
+import { EVENT_TYPES } from "../../src/shared/types";
+import type { AlertDocument } from "../../src/shared/types";
+import { fixtureFor } from "../../src/fixtures";
 
 interface DirectoryFixtureRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
@@ -21,14 +27,33 @@ interface DirectoryFixtureRpc {
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
   sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<string | null>;
+  claimChatSlot(channelId: string): Promise<boolean>;
+  releaseChatSlot(channelId: string): Promise<boolean>;
+  chatSlotEnabled(channelId: string): Promise<boolean>;
+  chatSlotCommitted(channelId: string): Promise<boolean>;
+  chatSlotReserved(channelId: string): Promise<boolean>;
+  syncChatSlot(channelId: string, enabled: boolean, revision: number): Promise<boolean>;
+  reserveChatSlot(channelId: string, reservationId: string, now?: number): Promise<boolean>;
+  commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
+  cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
   allChannels(): Promise<Array<{ channelId: string; status: string; login: string }>>;
 }
 
 interface ChannelFixtureRpc {
   activate(channelId: string): Promise<boolean>;
   setSuspended(suspended: boolean): Promise<void>;
+  eventSubTypes(): Promise<string[]>;
+  chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+  setEventSubState(state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<void>;
+  rowCountsForTest(): Promise<Record<string, number>>;
+  ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
+    options?: unknown): Promise<string>;
+  eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
     Promise<{ ok: boolean; error?: string }>;
+  eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
+  scheduleAlarmForTest(at: number): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
 }
 
 let fixtureSequence = 0;
@@ -129,6 +154,71 @@ describe("multichannel Worker routes", () => {
     });
     expect(outsider.status).toBe(403);
     expect(wrongAccount.status).toBe(403);
+  });
+
+  it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const { channelId, login } = await addActiveChannel();
+    const ownerCookie = await sessionCookie(channelId, login);
+    const authorize = await handleRequest(sessionRequest(`/auth/authorize?c=${channelId}`, ownerCookie), env);
+    const oauthUrl = new URL(authorize.headers.get("location")!);
+    const state = oauthUrl.searchParams.get("state")!;
+    const stateCookie = authorize.headers.get("set-cookie")!.split(";")[0]!;
+    const attemptedTypes: string[] = [];
+    const helix = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/oauth2/token")) {
+        const body = String(init?.body ?? "");
+        if (body.includes("grant_type=authorization_code")) {
+          return Response.json({ access_token: "fixture-user-token", refresh_token: "fixture-refresh-token",
+            expires_in: 3600 });
+        }
+        if (body.includes("grant_type=client_credentials")) {
+          return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+        }
+      }
+      if (url.endsWith("/oauth2/validate")) return Response.json({ client_id: "test-twitch-client-id",
+        user_id: channelId, login, scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 });
+      if (url.includes("/eventsub/subscriptions") && method === "GET") return Response.json({ data: [] });
+      if (url.includes("/helix/streams")) return Response.json({ data: [] });
+      if (url.includes("/eventsub/subscriptions") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as {
+          type: string; version: string; condition: Record<string, unknown>
+        };
+        attemptedTypes.push(body.type);
+        if (body.type === "channel.follow") return new Response(null, { status: 503 });
+        return Response.json({ data: [{ id: `oauth-${body.type}`, status: "enabled", ...body }] }, { status: 202 });
+      }
+      throw new Error(`unexpected_oauth_request:${method}:${url}`);
+    });
+    vi.stubGlobal("fetch", helix);
+
+    const callback = await handleRequest(request(`/auth/callback?code=fixture-code&state=${encodeURIComponent(state)}`, {
+      headers: { cookie: `${ownerCookie}; ${stateCookie}` }
+    }), env);
+
+    expect(callback.status).toBe(303);
+    expect(callback.headers.get("location")).toContain("eventsub=partial");
+    expect(helix.mock.calls.some(([input]) => String(input).includes("/eventsub/subscriptions"))).toBe(true);
+    expect(attemptedTypes).toContain("channel.follow");
+    expect(attemptedTypes).toContain("channel.raid");
+    expect(attemptedTypes.slice(0, 2)).toEqual(["stream.online", "stream.offline"]);
+    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    expect(await channelObject.eventSubTypes()).toContain("channel.follow");
+    const firstRetry = await channelObject.eventSubRetryForTest();
+    expect(firstRetry).toMatchObject({ attempt: 0, reason: "partial_create" });
+    expect(Number(firstRetry?.nextAt)).toBeGreaterThan(Date.now());
+    expect(await channelObject.getAlarmForTest()).toBe(firstRetry?.nextAt);
+
+    vi.setSystemTime(new Date(Number(firstRetry?.nextAt)));
+    await channelObject.scheduleAlarmForTest(Number(firstRetry?.nextAt));
+    expect(await runDurableObjectAlarm(env.CHANNEL.getByName(channelId))).toBe(true);
+    expect(attemptedTypes.filter((type) => type === "channel.follow")).toHaveLength(2);
+    const nextRetry = await channelObject.eventSubRetryForTest();
+    expect(Number(nextRetry?.nextAt)).toBeGreaterThan(Date.now());
+    expect(await channelObject.getAlarmForTest()).toBe(nextRetry?.nextAt);
   });
 
   it("lets a super-admin authorize a channel when the same user owns it", async () => {
@@ -414,10 +504,10 @@ describe("multichannel Worker routes", () => {
     await directory().addMember(channelId, managerId, managerLogin, "manager", channelId);
     const managerCookie = await sessionCookie(managerId, managerLogin);
     let sequence = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
-      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && (init.method ?? "GET") === "GET") {
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && (init?.method ?? "GET") === "GET") {
         return Response.json({ data: [] });
       }
       sequence += 1;
@@ -433,9 +523,9 @@ describe("multichannel Worker routes", () => {
     }), env);
 
     expect(reconciled.status).toBe(200);
-    expect(await reconciled.json()).toMatchObject({ ok: true, created: 5, subscriptionCount: 5 });
+    expect(await reconciled.json()).toMatchObject({ ok: true, created: 13, subscriptionCount: 13 });
     expect(await listed.json()).toMatchObject({
-      subscriptions: { ids: ["fixture-sub-1", "fixture-sub-2", "fixture-sub-3", "fixture-sub-4", "fixture-sub-5"] },
+      subscriptions: { ids: Array.from({ length: 13 }, (_, index) => `fixture-sub-${index + 1}`) },
       sync: { status: "ok" }
     });
     expect(managerAttempt.status).toBe(403);
@@ -522,7 +612,8 @@ describe("multichannel Worker routes", () => {
     const verified = await verifyLink(testEnv.LINK_KEY!, token, "o");
     expect(channels.status).toBe(200);
     expect(await channels.json()).toMatchObject({ channels: [{ channelId, role: "manager" }] });
-    expect(api.status).toBe(501);
+    expect(api.status).toBe(200);
+    expect(await api.json()).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ is_fallback: true })]) });
     expect(csrfRejected.status).toBe(403);
     expect(managerRotate.status).toBe(403);
     expect(ownerRotate.status).toBe(200);
@@ -622,9 +713,119 @@ describe("multichannel Worker routes", () => {
     const plainText = await handleRequest(sessionRequest(`/api/c/${channelId}/rules`, ownerCookie, {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "text/plain" }, body: "{}"
     }), env);
+    const wrongOrigin = await handleRequest(sessionRequest(`/api/c/${channelId}/rules`, ownerCookie, {
+      method: "POST", headers: { origin: "https://other.example", "content-type": "application/json" }, body: "{}"
+    }), env);
+    const invalidJson = await handleRequest(sessionRequest(`/api/c/${channelId}/rules`, ownerCookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{"
+    }), env);
 
     expect(missingOrigin.status).toBe(403);
     expect(plainText.status).toBe(403);
+    expect(wrongOrigin.status).toBe(403);
+    expect(invalidJson.status).toBe(400);
+  });
+
+  it("applies Origin and JSON checks to each rule, test, alert, list, and member write route", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const base = `/api/c/${channelId}`;
+    const rulesResponse = await handleRequest(sessionRequest(`${base}/rules?event_type=channel.follow`, cookie), env);
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((item) => item.is_fallback)!;
+    const alertsResponse = await handleRequest(sessionRequest(`${base}/alerts`, cookie), env);
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertDetailsResponse = await handleRequest(sessionRequest(`${base}/alerts/${alerts.alerts[0]!.id}`, cookie), env);
+    const alert = await alertDetailsResponse.json() as { id: number };
+    const listsResponse = await handleRequest(sessionRequest(`${base}/lists`, cookie), env);
+    const lists = await listsResponse.json() as { lists: Array<{ id: number }> };
+    const list = lists.lists[0]!;
+    const memberId = nextNumericId();
+    const writes: Array<{ path: string; method: string }> = [
+      { path: "/rules", method: "POST" },
+      { path: `/rules/${fallback.id}`, method: "PUT" },
+      { path: `/rules/${fallback.id}`, method: "DELETE" },
+      { path: "/rules/reorder", method: "POST" },
+      { path: `/rules/${fallback.id}/preview`, method: "POST" },
+      { path: "/test", method: "POST" },
+      { path: "/alerts", method: "POST" },
+      { path: `/alerts/${alert.id}`, method: "PUT" },
+      { path: `/alerts/${alert.id}`, method: "DELETE" },
+      { path: "/lists", method: "POST" },
+      { path: `/lists/${list.id}`, method: "PUT" },
+      { path: `/lists/${list.id}`, method: "DELETE" },
+      { path: `/lists/${list.id}/members`, method: "POST" },
+      { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE" },
+      { path: "/members", method: "POST" },
+      { path: `/members/${memberId}`, method: "DELETE" }
+    ];
+    const send = (path: string, method: string, body: string, origin: string | null,
+      contentType = "application/json") => {
+      const headers = new Headers({ "content-type": contentType });
+      if (origin !== null) headers.set("origin", origin);
+      return handleRequest(sessionRequest(`${base}${path}`, cookie, { method, headers, body }), env);
+    };
+    for (const write of writes) {
+      expect((await send(write.path, write.method, "{}", "https://elsewhere.example")).status,
+        `wrong-origin:${write.method}:${write.path}`).toBe(403);
+      expect((await send(write.path, write.method, "{}", null)).status,
+        `missing-origin:${write.method}:${write.path}`).toBe(403);
+      expect((await send(write.path, write.method, "{}", "https://alertwerk.test", "text/plain")).status,
+        `non-json:${write.method}:${write.path}`).toBe(403);
+    }
+    const parsesBody: Array<{ path: string; method: string }> = [
+      { path: "/rules", method: "POST" },
+      { path: `/rules/${fallback.id}`, method: "PUT" },
+      { path: `/rules/${fallback.id}`, method: "DELETE" },
+      { path: "/rules/reorder", method: "POST" },
+      { path: `/rules/${fallback.id}/preview`, method: "POST" },
+      { path: "/test", method: "POST" },
+      { path: "/alerts", method: "POST" },
+      { path: `/alerts/${alert.id}`, method: "PUT" },
+      { path: `/alerts/${alert.id}`, method: "DELETE" },
+      { path: "/lists", method: "POST" },
+      { path: `/lists/${list.id}`, method: "PUT" },
+      { path: `/lists/${list.id}`, method: "DELETE" },
+      { path: `/lists/${list.id}/members`, method: "POST" },
+      { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE" },
+      { path: "/members", method: "POST" }
+    ];
+    for (const write of parsesBody) {
+      expect((await send(write.path, write.method, "{", "https://alertwerk.test")).status,
+        `invalid-json:${write.method}:${write.path}`).toBe(400);
+    }
+    const oversizedWrites: Array<{ path: string; method: string; bytes: number }> = [
+      { path: "/rules", method: "POST", bytes: 65 * 1024 },
+      { path: `/rules/${fallback.id}`, method: "PUT", bytes: 65 * 1024 },
+      { path: `/rules/${fallback.id}`, method: "DELETE", bytes: 65 * 1024 },
+      { path: "/rules/reorder", method: "POST", bytes: 17 * 1024 },
+      { path: `/rules/${fallback.id}/preview`, method: "POST", bytes: 17 * 1024 },
+      { path: "/test", method: "POST", bytes: 5 * 1024 },
+      { path: "/alerts", method: "POST", bytes: 73 * 1024 },
+      { path: `/alerts/${alert.id}`, method: "PUT", bytes: 73 * 1024 },
+      { path: `/alerts/${alert.id}`, method: "DELETE", bytes: 5 * 1024 },
+      { path: "/lists", method: "POST", bytes: 5 * 1024 },
+      { path: `/lists/${list.id}`, method: "PUT", bytes: 5 * 1024 },
+      { path: `/lists/${list.id}`, method: "DELETE", bytes: 5 * 1024 },
+      { path: `/lists/${list.id}/members`, method: "POST", bytes: 5 * 1024 },
+      { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE", bytes: 5 * 1024 },
+      { path: "/members", method: "POST", bytes: 3 * 1024 }
+    ];
+    for (const write of oversizedWrites) {
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) { sent = true; controller.enqueue(new Uint8Array(write.bytes).fill(65)); }
+          else controller.close();
+        }
+      });
+      const response = await handleRequest(sessionRequest(`${base}${write.path}`, cookie, {
+        method: write.method,
+        headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+        body, duplex: "half"
+      } as RequestInit & { duplex: "half" }), env);
+      expect(response.status, `oversize:${write.method}:${write.path}`).toBe(413);
+    }
   });
 
   it("rejects non-object suspension bodies before touching channel state", async () => {
@@ -673,6 +874,21 @@ describe("multichannel Worker routes", () => {
     expect(response.status).toBe(413);
     expect(cancelled).toBe(true);
     expect(resolve).not.toHaveBeenCalled();
+
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    let rulesCancelled = false;
+    const rulesBody = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(70 * 1024).fill(65)); },
+      cancel() { rulesCancelled = true; }
+    });
+    const oversizedRule = sessionRequest(`/api/c/${channelId}/rules`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: rulesBody, duplex: "half"
+    } as RequestInit & { duplex: "half" });
+    const rulesResponse = await handleRequest(oversizedRule, env);
+    expect(rulesResponse.status).toBe(413);
+    expect(rulesCancelled).toBe(true);
   });
 
   it("limits Topfi status checks to six per channel per minute", async () => {
@@ -942,5 +1158,1020 @@ describe("multichannel Worker routes", () => {
 
     expect(response.status).toBe(404);
     expect(getByName).not.toHaveBeenCalled();
+  });
+
+  it("serves the catalog-driven rules page and revision-protected rule and list CRUD", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const jsonRequest = (path: string, method: string, body?: unknown): Request => sessionRequest(path, cookie, {
+      method,
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+
+    const page = await handleRequest(sessionRequest(`/settings/${channelId}`, cookie), env);
+    expect(page.status).toBe(200);
+    const markup = await page.text();
+    expect(markup).toContain("Häufig");
+    expect(markup).toContain("aria-live=\"polite\"");
+
+    const initial = await handleRequest(sessionRequest(`/api/c/${channelId}/rules?event_type=channel.follow`, cookie), env);
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toMatchObject({ rules: [expect.objectContaining({ is_fallback: true, revision: 1 })] });
+
+    const create = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
+      name: "Fixture List", expected_revision: 0
+    }), env);
+    expect(create.status).toBe(201);
+    const list = await create.json() as { id: number; record_id: string; revision: number };
+    expect(list.revision).toBe(1);
+    const duplicateList = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
+      name: "Fixture List", expected_revision: 0
+    }), env);
+    expect(duplicateList.status).toBe(409);
+    expect(await duplicateList.json()).toMatchObject({ error: "list_name_exists" });
+    const listsResponse = await handleRequest(sessionRequest(`/api/c/${channelId}/lists`, cookie), env);
+    const lists = await listsResponse.json() as { lists: Array<{ id: number; name: string; record_id: string; revision: number }> };
+    const blocklist = lists.lists.find((item) => item.name === "blocklist")!;
+    const protectBlocklistRename = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${blocklist.id}`, "PUT", {
+      name: "Renamed blocklist", expected_revision: blocklist.revision, expected_record_id: blocklist.record_id
+    }), env);
+    const protectBlocklistDelete = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${blocklist.id}`, "DELETE", {
+      expected_revision: blocklist.revision, expected_record_id: blocklist.record_id
+    }), env);
+    expect(protectBlocklistRename.status).toBe(403);
+    expect(protectBlocklistDelete.status).toBe(403);
+
+    const addedMember = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, "POST", {
+      user_id: "1234", login: "fixture_member", display_name: "Fixture Member", expected_revision: list.revision,
+      expected_record_id: list.record_id
+    }), env);
+    expect(addedMember.status).toBe(201);
+    expect(await addedMember.json()).toMatchObject({ revision: 2 });
+    const listedMembers = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members`, cookie), env);
+    expect(await listedMembers.json()).toMatchObject({ members: [expect.objectContaining({
+      user_id: "1234", login: "fixture_member", display_name: "Fixture Member"
+    })] });
+    const staleMemberDelete = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members/1234`, "DELETE", {
+      expected_revision: list.revision, expected_record_id: list.record_id
+    }), env);
+    expect(staleMemberDelete.status).toBe(409);
+    const deletedMember = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members/1234`, "DELETE", {
+      expected_revision: 2, expected_record_id: list.record_id
+    }), env);
+    expect(deletedMember.status).toBe(200);
+    expect(await deletedMember.json()).toMatchObject({ revision: 3 });
+
+    const createdRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
+      event_type: "channel.follow", name: "Fixture Follow", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "in_list", value: { list_id: list.id } }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule", tts_user_text: true,
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [], expected_revision: 0
+    }), env);
+    expect(createdRule.status).toBe(201);
+    const savedRule = await createdRule.json() as { id: number; record_id: string; revision: number; tts_user_text: boolean | null };
+    expect(savedRule).toMatchObject({ revision: 1, tts_user_text: true });
+    const afterCreate = await handleRequest(sessionRequest(`/api/c/${channelId}/rules?event_type=channel.follow`, cookie), env);
+    const rulesAfterCreate = await afterCreate.json() as { rules: Array<{
+      id: number; record_id: string; revision: number; is_fallback: boolean; name: string
+    }> };
+    const shiftedFallback = rulesAfterCreate.rules.find((rule) => rule.is_fallback)!;
+    expect(shiftedFallback.revision).toBe(1);
+    const editedFallback = await handleRequest(jsonRequest(`/api/c/${channelId}/rules/${shiftedFallback.id}`, "PUT", {
+      event_type: "channel.follow", name: shiftedFallback.name, enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 1,
+      expected_record_id: shiftedFallback.record_id
+    }), env);
+    expect(editedFallback.status).toBe(200);
+    expect(await editedFallback.json()).toMatchObject({ revision: 2 });
+
+    const updatedRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules/${savedRule.id}`, "PUT", {
+      event_type: "channel.follow", name: "Fixture Follow Updated", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "in_list", value: { list_id: list.id } }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule", tts_user_text: false,
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 1,
+      expected_record_id: savedRule.record_id
+    }), env);
+    expect(updatedRule.status).toBe(200);
+    expect(await updatedRule.json()).toMatchObject({ name: "Fixture Follow Updated", revision: 2, tts_user_text: false });
+
+    const staleRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules/${savedRule.id}`, "PUT", {
+      event_type: "channel.follow", name: "Stale Follow", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "in_list", value: { list_id: list.id } }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 1,
+      expected_record_id: savedRule.record_id
+    }), env);
+    expect(staleRule.status).toBe(409);
+    expect(await staleRule.json()).toMatchObject({ error: "revision_conflict", revision: 2 });
+
+    const referencedList = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}`, "DELETE", {
+      expected_revision: 3, expected_record_id: list.record_id
+    }), env);
+    expect(referencedList.status).toBe(409);
+    expect(await referencedList.json()).toMatchObject({ error: "in_use", used_by: [
+      expect.objectContaining({ kind: "rule", id: savedRule.id })
+    ] });
+    const deletedRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules/${savedRule.id}`, "DELETE", {
+      expected_revision: 2, expected_record_id: savedRule.record_id
+    }), env);
+    expect(deletedRule.status).toBe(204);
+    const deletedList = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}`, "DELETE", {
+      expected_revision: 3, expected_record_id: list.record_id
+    }), env);
+    expect(deletedList.status).toBe(204);
+
+    const invalid = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
+      event_type: "channel.follow", name: "Invalid", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.not_a_field", op: "eq", value: "x" }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "ignore", count_as: null }],
+      choices: [], expected_revision: 0
+    }), env);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ fields: [expect.objectContaining({ field: "conditions.all[0].field" })] });
+
+    const seededAlerts = await handleRequest(sessionRequest(`/api/c/${channelId}/alerts`, cookie), env);
+    const alertRows = await seededAlerts.json() as { alerts: Array<{ doc: unknown }> };
+    const alertDoc = alertRows.alerts[0]!.doc;
+    const alertCreate = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Fixture Alert", doc: alertDoc, expected_revision: 0
+    }), env);
+    expect(alertCreate.status).toBe(201);
+    const savedAlert = await alertCreate.json() as { id: number; record_id: string; revision: number; doc: unknown };
+    expect(savedAlert.revision).toBe(1);
+    const duplicateAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Fixture Alert", doc: alertDoc, expected_revision: 0
+    }), env);
+    expect(duplicateAlert.status).toBe(409);
+    expect(await duplicateAlert.json()).toMatchObject({ error: "alert_name_exists" });
+
+    const updateAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${savedAlert.id}`, "PUT", {
+      name: "Fixture Alert Updated", doc: savedAlert.doc, expected_revision: savedAlert.revision,
+      expected_record_id: savedAlert.record_id
+    }), env);
+    expect(updateAlert.status, await updateAlert.clone().text()).toBe(200);
+    expect(await updateAlert.json()).toMatchObject({ name: "Fixture Alert Updated", revision: 2 });
+    const staleAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${savedAlert.id}`, "PUT", {
+      name: "Stale Alert", doc: savedAlert.doc, expected_revision: savedAlert.revision,
+      expected_record_id: savedAlert.record_id
+    }), env);
+    expect(staleAlert.status).toBe(409);
+
+    const unknownAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
+      event_type: "alertwerk.test", name: "Unknown alert reference", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "alert", alert_id: 99999 }], choices: [], expected_revision: 0
+    }), env);
+    expect(unknownAlert.status).toBe(400);
+    expect(await unknownAlert.json()).toMatchObject({ fields: [{ field: "always_actions[0]", code: "alert_reference" }] });
+
+    const alertRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
+      event_type: "alertwerk.test", name: "Uses Fixture Alert", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: savedAlert.id }] }], expected_revision: 0
+    }), env);
+    expect(alertRule.status).toBe(201);
+    const savedAlertRule = await alertRule.json() as { id: number; record_id: string; revision: number };
+    const referencedAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${savedAlert.id}`, "DELETE", {
+      expected_revision: 2, expected_record_id: savedAlert.record_id
+    }), env);
+    expect(referencedAlert.status).toBe(409);
+    expect(await referencedAlert.json()).toMatchObject({ error: "in_use", used_by: [expect.objectContaining({ kind: "rule" })] });
+
+    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const forcedEvent = await handleRequest(jsonRequest(`/api/c/${channelId}/test`, "POST", {
+      type: "alertwerk.test", force_rule_id: savedAlertRule.id
+    }), env);
+    expect(forcedEvent.status).toBe(202);
+    const forcedBody = await forcedEvent.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(forcedBody.message_id)).toMatchObject({ status: "queued" });
+    expect((await handleRequest(jsonRequest(`/api/c/${channelId}/rules/${savedAlertRule.id}`, "DELETE", {
+      expected_revision: savedAlertRule.revision, expected_record_id: savedAlertRule.record_id
+    }), env)).status).toBe(204);
+    const referencedQueuedEvent = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${savedAlert.id}`, "DELETE", {
+      expected_revision: 2, expected_record_id: savedAlert.record_id
+    }), env);
+    expect(referencedQueuedEvent.status).toBe(409);
+    expect(await referencedQueuedEvent.json()).toMatchObject({ error: "in_use", used_by: [
+      expect.objectContaining({ kind: "event" })
+    ] });
+
+    const invalidAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Invalid Alert", doc: { v: 9 }, expected_revision: 0
+    }), env);
+    expect(invalidAlert.status).toBe(400);
+    expect(await invalidAlert.json()).toMatchObject({ fields: expect.arrayContaining([
+      expect.objectContaining({ field: "v" })
+    ]) });
+
+    const unusedAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Unused Alert", doc: alertDoc, expected_revision: 0
+    }), env);
+    const unused = await unusedAlert.json() as { id: number; record_id: string; revision: number };
+    const deleteUnused = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${unused.id}`, "DELETE", {
+      expected_revision: unused.revision, expected_record_id: unused.record_id
+    }), env);
+    expect(deleteUnused.status).toBe(204);
+
+    const reusableAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Identity Alert", doc: alertDoc, expected_revision: 0
+    }), env);
+    const oldAlert = await reusableAlert.json() as { id: number; record_id: string; revision: number };
+    expect((await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${oldAlert.id}`, "DELETE", {
+      expected_revision: oldAlert.revision, expected_record_id: oldAlert.record_id
+    }), env)).status).toBe(204);
+    const replacementAlertResponse = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts`, "POST", {
+      name: "Replacement Identity Alert", doc: alertDoc, expected_revision: 0
+    }), env);
+    const replacementAlert = await replacementAlertResponse.json() as { id: number; record_id: string; revision: number };
+    expect(replacementAlert.id).toBe(oldAlert.id);
+    const staleAlertIdentity = await handleRequest(jsonRequest(`/api/c/${channelId}/alerts/${replacementAlert.id}`, "PUT", {
+      name: "Stale replacement", doc: alertDoc, expected_revision: oldAlert.revision,
+      expected_record_id: oldAlert.record_id
+    }), env);
+    expect(staleAlertIdentity.status).toBe(409);
+    expect(await staleAlertIdentity.json()).toMatchObject({ error: "record_identity_conflict" });
+
+    const oldListResponse = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
+      name: "Identity List", expected_revision: 0
+    }), env);
+    const oldList = await oldListResponse.json() as { id: number; record_id: string; revision: number };
+    expect((await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${oldList.id}`, "DELETE", {
+      expected_revision: oldList.revision, expected_record_id: oldList.record_id
+    }), env)).status).toBe(204);
+    const replacementListResponse = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
+      name: "Replacement Identity List", expected_revision: 0
+    }), env);
+    const replacementList = await replacementListResponse.json() as { id: number; record_id: string; revision: number };
+    expect(replacementList.id).toBe(oldList.id);
+    const staleListIdentity = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${replacementList.id}`, "PUT", {
+      name: "Stale list replacement", expected_revision: oldList.revision, expected_record_id: oldList.record_id
+    }), env);
+    expect(staleListIdentity.status).toBe(409);
+    expect(await staleListIdentity.json()).toMatchObject({ error: "record_identity_conflict" });
+  });
+
+  it("returns record identities with alert and list collection revisions and list updates", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const jsonRequest = (path: string, method: string, body?: unknown): Request => sessionRequest(path, cookie, {
+      method,
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+
+    const alertsResponse = await handleRequest(sessionRequest(`/api/c/${channelId}/alerts`, cookie), env);
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; record_id?: string; revision: number }> };
+    expect(alerts.alerts[0]?.record_id).toEqual(expect.any(String));
+
+    const create = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
+      name: "Identity Fixture", expected_revision: 0
+    }), env);
+    const created = await create.json() as { id: number; record_id: string; revision: number };
+    const listsResponse = await handleRequest(sessionRequest(`/api/c/${channelId}/lists`, cookie), env);
+    const lists = await listsResponse.json() as { lists: Array<{ id: number; record_id?: string; revision: number }> };
+    expect(lists.lists.find((list) => list.id === created.id)?.record_id).toBe(created.record_id);
+
+    const updatedResponse = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${created.id}`, "PUT", {
+      name: "Identity Fixture Updated", expected_revision: created.revision, expected_record_id: created.record_id
+    }), env);
+    expect(updatedResponse.status).toBe(200);
+    await expect(updatedResponse.json()).resolves.toMatchObject({
+      id: created.id, record_id: created.record_id, revision: created.revision + 1
+    });
+  });
+
+  it("fires every catalog event fixture through the authenticated test endpoint", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    for (const type of EVENT_TYPES) {
+      const response = await handleRequest(sessionRequest(`/api/c/${channelId}/test`, cookie, {
+        method: "POST",
+        headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+        body: JSON.stringify({ type })
+      }), env);
+      const body = await response.json() as { result: string };
+      expect([200, 202]).toContain(response.status);
+      expect(body.result).not.toBe("invalid_input");
+    }
+  });
+
+  it("does not persist unmatched chat messages or let them leak into the next event-rate snapshot", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const basePath = `/api/c/${channelId}`;
+    const alertsResponse = await handleRequest(sessionRequest(`${basePath}/alerts`, cookie), env);
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const createRule = await handleRequest(sessionRequest(`${basePath}/rules`, cookie, {
+      method: "POST",
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        event_type: "channel.chat.message", name: "Trigger only", enabled: true, priority: 0,
+        conditions: { v: 1, all: [
+          { field: "ctx.message", op: "contains", value: "trigger" },
+          { field: "ctx.event_rate", op: "gte", value: 1 },
+          { field: "ctx.combo", op: "gte", value: { n: 2, minutes: 1, scope: "any" } },
+          { field: "twitch.message_type", op: "in", value: ["text", "power_ups_message_effect"] }
+        ] },
+        text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+      })
+    }), env);
+    expect(createRule.status).toBe(201);
+
+    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const makeChat = (text: string, chatterId = "1234"): Record<string, unknown> => ({
+      broadcaster_user_id: channelId, broadcaster_user_login: login, broadcaster_user_name: login,
+      chatter_user_id: chatterId, chatter_user_login: "fixture_chatter", chatter_user_name: "Fixture Chatter",
+      message_id: `fixture-${text}`, message_type: "text", message: { text, fragments: [{ type: "text", text }] },
+      badges: [], color: null, cheer: { bits: null }, reply: { parent_message_id: null },
+      channel_points_custom_reward_id: null
+    });
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-silent-fixture", Date.now(),
+      makeChat("ordinary message"))).resolves.toBe("silent");
+    await expect(channelObject.eventByMessageIdForTest("chat-silent-fixture")).resolves.toBeNull();
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-trigger-fixture", Date.now(),
+      makeChat("trigger now", "5678"))).resolves.toBe("accepted");
+    const event = await channelObject.eventByMessageIdForTest("chat-trigger-fixture");
+    expect(event).toMatchObject({ status: "queued", event_type: "channel.chat.message" });
+    expect(JSON.parse(String(event?.plan))).toMatchObject({ ctx: {
+      event_rate: 2, combo: { by_minutes: { "1": { any: 2, same_user: 1 } } }
+    } });
+
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-rate-fixture", Date.now(),
+      makeChat("trigger again", "5678"))).resolves.toBe("silent");
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-long-fixture", Date.now(),
+      makeChat("x".repeat(501), "9012"))).resolves.toBe("silent");
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-type-fixture", Date.now(),
+      { ...makeChat("trigger power", "9013"), message_type: "power_ups_message_effect" })).resolves.toBe("accepted");
+    await expect(channelObject.eventByMessageIdForTest("chat-type-fixture")).resolves.toMatchObject({ status: "queued" });
+
+    for (let index = 0; index < 8; index += 1) {
+      await expect(channelObject.ingest("channel.chat.message", "1", `chat-cap-${index}`, Date.now(),
+        makeChat("trigger now", `fixture-chat-${index}`))).resolves.toBe("accepted");
+    }
+    await expect(channelObject.ingest("channel.chat.message", "1", "chat-cap-exceeded", Date.now(),
+      makeChat("trigger over cap", "fixture-chat-over-cap"))).resolves.toBe("silent");
+    await expect(channelObject.eventByMessageIdForTest("chat-cap-exceeded")).resolves.toBeNull();
+  });
+
+  it("subscribes only to event types with enabled rules while keeping stream status types", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const basePath = `/api/c/${channelId}`;
+    const jsonRequest = (path: string, body: unknown): Request => sessionRequest(path, cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const initialTypes = await channelObject.eventSubTypes();
+    expect(initialTypes).toContain("stream.online");
+    expect(initialTypes).toContain("stream.offline");
+    expect(initialTypes).not.toContain("channel.chat.message");
+
+    const [rulesResponse, alertsResponse] = await Promise.all([
+      handleRequest(sessionRequest(`${basePath}/rules?event_type=channel.chat.message`, cookie), env),
+      handleRequest(sessionRequest(`${basePath}/alerts`, cookie), env)
+    ]);
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; revision: number; record_id: string; is_fallback: boolean }> };
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    const fallbackAttempt = await handleRequest(sessionRequest(`${basePath}/rules/${fallback.id}`, cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        event_type: "channel.chat.message", name: "Sonst", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+        expected_revision: fallback.revision, expected_record_id: fallback.record_id
+      })
+    }), env);
+    expect(fallbackAttempt.status).toBe(200);
+    expect(await channelObject.eventSubTypes()).toContain("channel.chat.message");
+    await expect(channelObject.ingest("channel.chat.message", "1", "fallback-chat-alert", Date.now(),
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "viewer-fallback", message: "hello" })))
+      .resolves.toBe("accepted");
+    await expect(channelObject.eventByMessageIdForTest("fallback-chat-alert")).resolves.toMatchObject({ status: "queued" });
+    const fallbackBody = await fallbackAttempt.json() as { revision: number; record_id: string };
+    const restoreIgnore = await handleRequest(sessionRequest(`${basePath}/rules/${fallback.id}`, cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Sonst", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [],
+        expected_revision: fallbackBody.revision, expected_record_id: fallbackBody.record_id })
+    }), env);
+    expect(restoreIgnore.status).toBe(200);
+    expect(await channelObject.eventSubTypes()).not.toContain("channel.chat.message");
+    const useAlert = {
+      event_type: "channel.chat.message", name: "Chat alert", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+      expected_revision: 0
+    };
+    const enabled = await handleRequest(sessionRequest(`${basePath}/rules`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(useAlert)
+    }), env);
+    expect(enabled.status).toBe(201);
+    expect(await channelObject.eventSubTypes()).toContain("channel.chat.message");
+    const created = await enabled.json() as { id: number; revision: number; record_id: string };
+
+    const disabled = await handleRequest(jsonRequest(`${basePath}/rules/${created.id}`, {
+      ...useAlert, expected_revision: created.revision, expected_record_id: created.record_id, enabled: false
+    }), env);
+    expect(disabled.status).toBe(200);
+    expect(await channelObject.eventSubTypes()).not.toContain("channel.chat.message");
+  });
+
+  it("authorizes preview and forced tests, validates force options, and keeps previews read-only", async () => {
+    const first = await addActiveChannel();
+    const second = await addActiveChannel();
+    const ownerCookie = await sessionCookie(first.channelId, first.login);
+    const secondOwnerCookie = await sessionCookie(second.channelId, second.login);
+    const managerId = nextNumericId();
+    await directory().touchUser(managerId, "preview_manager");
+    await directory().addMember(first.channelId, managerId, "preview_manager", "manager", first.channelId);
+    const managerCookie = await sessionCookie(managerId, "preview_manager");
+    const firstPath = `/api/c/${first.channelId}`;
+    const secondPath = `/api/c/${second.channelId}`;
+    const json = (path: string, cookie: string, body: unknown): Request => sessionRequest(path, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const channelObject = env.CHANNEL.getByName(first.channelId) as unknown as ChannelFixtureRpc;
+    const before = await channelObject.rowCountsForTest();
+    const fallbackResponse = await handleRequest(sessionRequest(`${firstPath}/rules?event_type=channel.raid`, managerCookie), env);
+    const fallbackRules = await fallbackResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = fallbackRules.rules.find((item) => item.is_fallback)!;
+    const preview = await handleRequest(json(`${firstPath}/rules/${fallback.id}/preview`, managerCookie, {
+      event: fixtureFor("channel.raid", { broadcasterId: first.channelId })
+    }), env);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ decision: { kind: "match", rule: { id: fallback.id } } });
+    expect(await channelObject.rowCountsForTest()).toEqual(before);
+
+    const alertResponse = await handleRequest(sessionRequest(`${firstPath}/alerts`, managerCookie), env);
+    const alerts = await alertResponse.json() as { alerts: Array<{ id: number }> };
+    const alertSummary = alerts.alerts[0]!;
+    const alertDetailsResponse = await handleRequest(sessionRequest(`${firstPath}/alerts/${alertSummary.id}`, managerCookie), env);
+    const alert = await alertDetailsResponse.json() as { id: number; record_id: string; revision: number; doc: AlertDocument };
+    const customDoc = structuredClone(alert.doc);
+    const mainLayer = customDoc.layers.find((layer) => layer.type === "text" && layer.role === "main");
+    if (!mainLayer || mainLayer.type !== "text") throw new Error("seed_alert_main_text_missing");
+    mainLayer.text = "Selected main: {event}";
+    const updateAlert = await handleRequest(sessionRequest(`${firstPath}/alerts/${alert.id}`, ownerCookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Standard", doc: customDoc, expected_revision: alert.revision,
+        expected_record_id: alert.record_id })
+    }), env);
+    expect(updateAlert.status, await updateAlert.clone().text()).toBe(200);
+    const alternateAlertId = alerts.alerts.find((item) => item.id !== alert.id)!.id;
+    const alternateAlertDetailsResponse = await handleRequest(sessionRequest(
+      `${firstPath}/alerts/${alternateAlertId}`, managerCookie), env);
+    const alternateAlert = await alternateAlertDetailsResponse.json() as {
+      id: number; record_id: string; revision: number; doc: AlertDocument
+    };
+    const neutralDoc = structuredClone(alternateAlert.doc);
+    const neutralMain = neutralDoc.layers.find((layer) => layer.type === "text" && layer.role === "main");
+    if (!neutralMain || neutralMain.type !== "text") throw new Error("alternate_alert_main_text_missing");
+    neutralMain.text = "{message}";
+    const neutralCopy = structuredClone(neutralMain);
+    neutralCopy.id = "neutral2";
+    neutralCopy.name = "Visible neutral copy";
+    neutralCopy.role = null;
+    neutralCopy.text = "Visible neutral copy";
+    neutralCopy.z += 1;
+    neutralDoc.layers.push(neutralCopy);
+    const updateNeutralAlert = await handleRequest(sessionRequest(`${firstPath}/alerts/${alternateAlert.id}`, ownerCookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Raid", doc: neutralDoc, expected_revision: alternateAlert.revision,
+        expected_record_id: alternateAlert.record_id })
+    }), env);
+    expect(updateNeutralAlert.status, await updateNeutralAlert.clone().text()).toBe(200);
+    expect(await channelObject.ingest("stream.online", "1", "preview-live-state", Date.now(),
+      fixtureFor("stream.online", { broadcasterId: first.channelId }))).toBe("accepted");
+    const disabledPreviewRule = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
+      event_type: "channel.raid", name: "Disabled preview context", enabled: false, priority: 0,
+      conditions: { v: 1, all: [
+        { field: "ctx.event_rate", op: "gte", value: 1 },
+        { field: "ctx.is_live", op: "eq", value: true },
+        { field: "ctx.local_time", op: "between", value: { from: "00:00", to: "23:59", days: [1, 2, 3, 4, 5, 6, 7] } },
+        { field: "ctx.session_count", op: "gte", value: 1 }
+      ] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+    }), env);
+    expect(disabledPreviewRule.status).toBe(201);
+    const disabledRule = await disabledPreviewRule.json() as { id: number };
+    const disabledPreview = await handleRequest(json(`${firstPath}/rules/${disabledRule.id}/preview`, managerCookie, {
+      event: fixtureFor("channel.raid", { broadcasterId: first.channelId })
+    }), env);
+    expect(disabledPreview.status).toBe(200);
+    expect(await disabledPreview.json()).toMatchObject({ matched: true,
+      conditions: [
+        { field: "ctx.event_rate", matched: true },
+        { field: "ctx.is_live", matched: true },
+        { field: "ctx.local_time", matched: true },
+        { field: "ctx.session_count", matched: true }
+      ], text: "Selected main: raided mit 5 Zuschauern" });
+    const neutralPreviewRule = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
+      event_type: "channel.cheer", name: "Neutral preview text", enabled: false, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "alert", alert_id: alternateAlert.id }], choices: [], expected_revision: 0
+    }), env);
+    expect(neutralPreviewRule.status).toBe(201);
+    const neutralRule = await neutralPreviewRule.json() as { id: number };
+    const neutralPreview = await handleRequest(json(`${firstPath}/rules/${neutralRule.id}/preview`, managerCookie, {
+      event: { ...fixtureFor("channel.cheer", { broadcasterId: first.channelId }), is_anonymous: true,
+        user_id: null, user_login: null, user_name: null }
+    }), env);
+    expect(neutralPreview.status).toBe(200);
+    expect(await neutralPreview.json()).toMatchObject({ matched: true, text: "Visible neutral copy" });
+    const created = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
+      event_type: "channel.follow", name: "Forced choice", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "never-this-fixture-user" }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
+      expected_revision: 0
+    }), env);
+    expect(created.status).toBe(201);
+    const forcedRule = await created.json() as { id: number };
+    const previewConditional = await handleRequest(json(`${firstPath}/rules/${forcedRule.id}/preview`, managerCookie, {
+      fields: { user_id: "different-user" }, force_choice: 0
+    }), env);
+    expect(previewConditional.status).toBe(200);
+    expect(await previewConditional.json()).toMatchObject({ matched: false,
+      conditions: [{ field: "twitch.user_id", matched: false }], text: null });
+    const invalidConditionalChoice = await handleRequest(json(`${firstPath}/rules/${forcedRule.id}/preview`, managerCookie, {
+      fields: { user_id: "different-user" }, force_choice: 1
+    }), env);
+    expect(invalidConditionalChoice.status).toBe(400);
+    expect(await invalidConditionalChoice.json()).toMatchObject({ fields: [{ field: "force_choice", code: "range" }] });
+    const tested = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", force_choice: 0, force_rule_id: forcedRule.id, run_fx: false
+    }), env);
+    expect(tested.status).toBe(202);
+    const testBody = await tested.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(testBody.message_id)).toMatchObject({ choice_index: 0, rule_id: forcedRule.id });
+    const specShapeTest = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      event_type: "channel.follow", fields: { followed_at: "2025-01-02T03:04:05Z" }, force_rule_id: forcedRule.id,
+      force_choice: 0, run_fx: false
+    }), env);
+    expect(specShapeTest.status).toBe(202);
+    const specShapeBody = await specShapeTest.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(specShapeBody.message_id)).toMatchObject({
+      rule_id: forcedRule.id, choice_index: 0, payload: expect.stringContaining("2025-01-02T03:04:05Z")
+    });
+    const runFx = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", force_rule_id: forcedRule.id, run_fx: true
+    }), env);
+    expect(runFx.status).toBe(202);
+    const runFxBody = await runFx.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(runFxBody.message_id)).toMatchObject({
+      opts: expect.stringContaining('"runFx":true')
+    });
+
+    const invalidChoice = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", force_choice: 1, force_rule_id: forcedRule.id
+    }), env);
+    expect(invalidChoice.status).toBe(400);
+    expect(await invalidChoice.json()).toMatchObject({ fields: [{ field: "force_choice", code: "range" }] });
+    const mismatch = await handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.raid", force_rule_id: forcedRule.id
+    }), env);
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ fields: [{ field: "force_rule_id", code: "event_type" }] });
+    const wrongOrigin = await handleRequest(sessionRequest(`${firstPath}/test`, managerCookie, {
+      method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ type: "channel.follow" })
+    }), env);
+    expect(wrongOrigin.status).toBe(403);
+    const nonMember = await handleRequest(json(`${firstPath}/rules/${fallback.id}/preview`, secondOwnerCookie, {
+      event: fixtureFor("channel.raid", { broadcasterId: first.channelId })
+    }), env);
+    expect(nonMember.status).toBe(404);
+    const crossChannel = await handleRequest(sessionRequest(`${secondPath}/rules?event_type=channel.raid`, ownerCookie), env);
+    expect(crossChannel.status).toBe(404);
+    await directory().bumpEpoch(managerId);
+    const revoked = await handleRequest(sessionRequest(`${firstPath}/rules`, managerCookie), env);
+    expect(revoked.status).toBe(401);
+    await (env.CHANNEL.getByName(second.channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
+    await directory().setStatus(second.channelId, "suspended");
+    expect((await handleRequest(sessionRequest(`${secondPath}/rules`, secondOwnerCookie), env)).status).toBe(404);
+  });
+
+  it("enforces the Directory chat-rule capacity when rules are enabled and disabled", async () => {
+    const channels: Array<{ channelId: string; login: string; cookie: string }> = [];
+    for (let index = 0; index < 3; index += 1) {
+      const channelId = nextNumericId();
+      const login = `chat_capacity_${fixtureSequence}`;
+      await directory().touchUser(channelId, login);
+      await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+      await directory().setStatus(channelId, "active");
+      channels.push({ channelId, login, cookie: await sessionCookie(channelId, login) });
+    }
+
+    const fakeChannels = new Map<string, {
+      fetch(request: Request): Promise<Response>;
+      eventSubTypes(): Promise<string[]>;
+      chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+      beginEventSubReconcile(): Promise<{ generation: number; state: { ids: string[] }; leaseId: string }>;
+      endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
+      getAppAccessToken(): Promise<string>;
+      getEventSubState(): Promise<{ ids: string[] }>;
+      isEventSubReconcileCurrent(generation: number): Promise<boolean>;
+      persistEventSubState(generation: number, state: { ids: string[] }): Promise<boolean>;
+      setEventSubState(state: { ids: string[] }): Promise<void>;
+      setEventSubSyncStatus(status: Record<string, unknown>): Promise<void>;
+      pauseNextRuleWrite(): { started: Promise<void>; release(): void };
+    }>();
+    const makeFakeChannel = (channelId: string) => {
+      const fallback = { id: 1, record_id: "fallback", revision: 0, event_type: "channel.chat.message",
+        name: "Sonst", enabled: true, is_fallback: true, conditions: { v: 1, all: [] },
+        always_actions: [{ type: "ignore", count_as: null }], choices: [] };
+      let rule: Record<string, unknown> | null = null;
+      let chatRevision = 0;
+      let generation = 0;
+      let subscriptionState = { ids: [] as string[] };
+      let writeGate: { started(): void; wait: Promise<void> } | null = null;
+      const canFire = (): boolean => rule?.enabled === true && Array.isArray(rule.always_actions) &&
+        rule.always_actions.some((action) => typeof action === "object" && action !== null &&
+          (action as Record<string, unknown>).type === "alert");
+      const setRule = (next: Record<string, unknown>): void => {
+        const before = canFire();
+        rule = next;
+        if (before !== canFire()) chatRevision += 1;
+      };
+      const fake = {
+        async fetch(request: Request): Promise<Response> {
+          const url = new URL(request.url);
+          if (url.pathname === "/alerts" && request.method === "GET") {
+            return Response.json({ alerts: [{ id: 1, name: "Fixture alert" }] });
+          }
+          if (url.pathname === "/rules" && request.method === "GET") {
+            return Response.json({ rules: rule ? [fallback, rule] : [fallback] });
+          }
+          if (url.pathname === "/rules" && request.method === "POST") {
+            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await gate.wait; }
+            const body = await request.json() as Record<string, unknown>;
+            const created = { ...body, id: 2, record_id: `record-${channelId}`, revision: 1, is_fallback: false };
+            setRule(created);
+            return Response.json(created, { status: 201 });
+          }
+          const update = url.pathname.match(/^\/rules\/2$/u);
+          if (update && request.method === "PUT" && rule) {
+            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await gate.wait; }
+            const body = await request.json() as Record<string, unknown>;
+            const updated = { ...rule, ...body, id: 2, record_id: `record-${channelId}`,
+              revision: Number(rule.revision) + 1, is_fallback: false };
+            setRule(updated);
+            return Response.json(updated);
+          }
+          return Response.json({ error: "not_found" }, { status: 404 });
+        },
+        async eventSubTypes(): Promise<string[]> { return canFire() ? ["channel.chat.message"] : []; },
+        async chatRuleState(): Promise<{ enabled: boolean; revision: number }> {
+          return { enabled: canFire(), revision: chatRevision };
+        },
+        async beginEventSubReconcile(): Promise<{ generation: number; state: { ids: string[] }; leaseId: string }> {
+          generation += 1;
+          return { generation, state: { ids: [...subscriptionState.ids] }, leaseId: String(generation) };
+        },
+        async endEventSubReconcile(): Promise<void> {},
+        async getAppAccessToken(): Promise<string> { return "fixture-app-token"; },
+        async getEventSubState(): Promise<{ ids: string[] }> { return { ids: [...subscriptionState.ids] }; },
+        async isEventSubReconcileCurrent(candidate: number): Promise<boolean> { return candidate === generation; },
+        async resolvePendingChatCreateIntent(candidate: number): Promise<boolean> { return candidate === generation; },
+        async persistPendingChatCreateIntent(candidate: number): Promise<boolean> { return candidate === generation; },
+        async clearPendingChatCreateIntent(candidate: number): Promise<boolean> { return candidate === generation; },
+        async persistEventSubState(candidate: number, state: { ids: string[] }): Promise<boolean> {
+          if (candidate !== generation) return false;
+          subscriptionState = { ids: [...state.ids] };
+          return true;
+        },
+        async setEventSubState(state: { ids: string[] }): Promise<void> {
+          subscriptionState = { ids: [...state.ids] };
+        },
+        async setEventSubSyncStatus(): Promise<void> {},
+        pauseNextRuleWrite(): { started: Promise<void>; release(): void } {
+          let announceStarted!: () => void;
+          let release!: () => void;
+          const started = new Promise<void>((resolve) => { announceStarted = resolve; });
+          const wait = new Promise<void>((resolve) => { release = resolve; });
+          writeGate = { started: announceStarted, wait };
+          return { started, release };
+        }
+      };
+      fakeChannels.set(channelId, fake);
+      return fake;
+    };
+    const fakeEnv = {
+      ...testEnv,
+      CHANNEL: { getByName: (channelId: string) => fakeChannels.get(channelId) ?? makeFakeChannel(channelId) }
+    } as unknown as WorkerEnvironment;
+    const subscriptions = new Map<string, Record<string, unknown>>();
+    let deletedWithSlotHeld: boolean | null = null;
+    let chatDeleteChannel = "";
+    subscriptions.set("owned-chat-sub", { id: "owned-chat-sub", type: "channel.chat.message", version: "1",
+      status: "enabled", condition: { broadcaster_user_id: "", user_id: "" },
+      transport: { method: "webhook", callback: "https://alertwerk.test/eventsub" } });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/eventsub/subscriptions") && (init?.method ?? "GET") === "GET") {
+        return Response.json({ data: [...subscriptions.values()] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && init?.method === "DELETE") {
+        deletedWithSlotHeld = await directory().chatSlotCommitted(chatDeleteChannel);
+        subscriptions.delete(url.searchParams.get("id") ?? "");
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected_reconcile_request:${init?.method ?? "GET"}:${url.pathname}`);
+    }));
+    const createChatRule = async (target: { channelId: string; login: string; cookie: string }) => {
+      const [alertsResponse, rulesResponse] = await Promise.all([
+        handleRequest(sessionRequest(`/api/c/${target.channelId}/alerts`, target.cookie), fakeEnv),
+        handleRequest(sessionRequest(`/api/c/${target.channelId}/rules?event_type=channel.chat.message`, target.cookie), fakeEnv)
+      ]);
+      const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+      const existing = await rulesResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+      const fallback = existing.rules.find((rule) => rule.is_fallback)!;
+      const body = {
+        event_type: "channel.chat.message", name: "Chat capacity", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "capacity" }] },
+        text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+      };
+      const response = await handleRequest(sessionRequest(`/api/c/${target.channelId}/rules`, target.cookie, {
+        method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+        body: JSON.stringify(body)
+      }), fakeEnv);
+      return { cookie: target.cookie, fallback, body, response };
+    };
+
+    const first = await createChatRule(channels[0]!);
+    const second = await createChatRule(channels[1]!);
+    expect(first.response.status).toBe(201);
+    expect(second.response.status).toBe(201);
+    expect(await directory().chatSlotEnabled(channels[0]!.channelId)).toBe(true);
+    expect(await directory().chatSlotEnabled(channels[1]!.channelId)).toBe(true);
+    expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(true);
+    expect(await directory().chatSlotCommitted(channels[1]!.channelId)).toBe(true);
+    const rejected = await createChatRule(channels[2]!);
+    expect(rejected.response.status).toBe(409);
+    expect(await rejected.response.json()).toMatchObject({
+      fields: [{ field: "always_actions[0]", code: "chat_capacity" }]
+    });
+    expect(await directory().chatSlotEnabled(channels[2]!.channelId)).toBe(false);
+
+    const createdRule = await first.response.json() as { id: number; revision: number; record_id: string };
+    const firstChannel = fakeChannels.get(channels[0]!.channelId)!;
+    await firstChannel.setEventSubState({ ids: ["owned-chat-sub"] });
+    chatDeleteChannel = channels[0]!.channelId;
+    const ownedChat = subscriptions.get("owned-chat-sub")!;
+    subscriptions.set("owned-chat-sub", { ...ownedChat, condition: { broadcaster_user_id: chatDeleteChannel,
+      user_id: chatDeleteChannel } });
+    const reconcileRace = firstChannel.pauseNextRuleWrite();
+    const racedUpdate = handleRequest(sessionRequest(`/api/c/${channels[0]!.channelId}/rules/${createdRule.id}`, first.cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ ...first.body, name: "Concurrent rename", expected_revision: createdRule.revision,
+        expected_record_id: createdRule.record_id })
+    }), fakeEnv);
+    await reconcileRace.started;
+    expect(await directory().chatSlotReserved(channels[0]!.channelId)).toBe(true);
+    expect(await directory().syncChatSlot(channels[0]!.channelId, false, 1)).toBe(true);
+    expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(false);
+    expect((await createChatRule(channels[2]!)).response.status).toBe(409);
+    reconcileRace.release();
+    const racedUpdateResponse = await racedUpdate;
+    expect(racedUpdateResponse.status).toBe(200);
+    expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(true);
+    const updatedRule = await racedUpdateResponse.json() as { revision: number; record_id: string };
+    const disabledBody = { ...first.body, enabled: false, expected_revision: updatedRule.revision,
+      expected_record_id: updatedRule.record_id };
+    const disable = await handleRequest(sessionRequest(`/api/c/${channels[0]!.channelId}/rules/${createdRule.id}`, first.cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(disabledBody)
+    }), fakeEnv);
+    expect(disable.status).toBe(200);
+    expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(true);
+    expect(await createChatRule(channels[2]!).then((result) => result.response.status)).toBe(409);
+    const reconciled = await handleRequest(sessionRequest(`/api/c/${channels[0]!.channelId}/subscriptions/reconcile`,
+      first.cookie, { method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+        body: "{}" }), fakeEnv);
+    expect(reconciled.status, await reconciled.clone().text()).toBe(200);
+    expect(deletedWithSlotHeld).toBe(true);
+    expect(await directory().chatSlotEnabled(channels[0]!.channelId)).toBe(false);
+    expect(await createChatRule(channels[2]!).then((result) => result.response.status)).toBe(201);
+    await directory().releaseChatSlot(channels[1]!.channelId);
+    await directory().releaseChatSlot(channels[2]!.channelId);
+  });
+
+  it("keeps a valid same-channel chat reservation after a concurrent invalid write", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const [alertResponse, rulesResponse] = await Promise.all([
+      handleRequest(sessionRequest(`/api/c/${channelId}/alerts`, cookie), env),
+      handleRequest(sessionRequest(`/api/c/${channelId}/rules?event_type=channel.chat.message`, cookie), env)
+    ]);
+    const alerts = await alertResponse.json() as { alerts: Array<{ id: number }> };
+    const rules = await rulesResponse.json() as { rules: Array<{ is_fallback: boolean }> };
+    expect(rules.rules.some((rule) => rule.is_fallback)).toBe(true);
+    const base = { event_type: "channel.chat.message", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 };
+    const post = (name: string, conditions: unknown) => handleRequest(sessionRequest(`/api/c/${channelId}/rules`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ ...base, name, conditions })
+    }), env);
+    const [valid, invalid] = await Promise.all([
+      post("Valid concurrent chat", { v: 1, all: [] }),
+      post("Invalid concurrent chat", { v: 1, all: [{ field: "ctx.role", op: "eq", value: "mod" }] })
+    ]);
+    expect(valid.status).toBe(201);
+    expect(invalid.status).toBe(400);
+    expect(await directory().chatSlotEnabled(channelId)).toBe(true);
+    const state = await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).chatRuleState();
+    expect(await directory().syncChatSlot(channelId, false, state.revision - 1)).toBe(true);
+    expect(await directory().chatSlotEnabled(channelId)).toBe(true);
+    await directory().releaseChatSlot(channelId);
+  });
+
+  it("resolves bounded list-member logins through Helix, upserts, and paginates results", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const jsonRequest = (path: string, body: unknown): Request => sessionRequest(path, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const listResponse = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, {
+      name: "Login List", expected_revision: 0
+    }), env);
+    const list = await listResponse.json() as { id: number; record_id: string; revision: number };
+    const helixCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      helixCalls.push(url.toString());
+      const logins = url.searchParams.getAll("login");
+      const ids = url.searchParams.getAll("id");
+      if (ids.length > 0) return Response.json({ data: ids.map((id) => ({
+        id, login: id === "501" ? "alpha" : "beta", display_name: id === "501" ? "Alpha" : "Beta"
+      })) });
+      return Response.json({ data: logins.filter((userLogin) => userLogin !== "missing_user").map((userLogin) => ({
+        id: userLogin === "alpha" ? "501" : "502", login: userLogin,
+        display_name: userLogin === "alpha" && helixCalls.length > 1 ? "Alpha Updated" :
+          userLogin.charAt(0).toUpperCase() + userLogin.slice(1)
+      })) });
+    }));
+    const add = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      logins: ["alpha", "beta"], expected_revision: list.revision, expected_record_id: list.record_id
+    }), env);
+    expect(add.status).toBe(201);
+    expect(helixCalls[0]).toContain("login=alpha&login=beta");
+    expect(helixCalls[0]).not.toContain("%2C");
+    const firstPage = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1`, cookie), env);
+    expect(await firstPage.json()).toMatchObject({ members: [{ login: "alpha" }], next_cursor: "1" });
+    const secondPage = await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1&after=1`, cookie), env);
+    expect(await secondPage.json()).toMatchObject({ members: [{ login: "beta" }], next_cursor: null });
+
+    const upsert = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      logins: ["alpha"], expected_revision: 2, expected_record_id: list.record_id
+    }), env);
+    expect(upsert.status).toBe(201);
+    expect(await handleRequest(sessionRequest(`/api/c/${channelId}/lists/${list.id}/members?limit=1`, cookie), env)
+      .then((response) => response.json())).toMatchObject({ members: [{ display_name: "Alpha Updated" }] });
+    const beforeInvalid = helixCalls.length;
+    const tooMany = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      logins: Array.from({ length: 101 }, (_, index) => `fixture${index}`),
+      expected_revision: 3, expected_record_id: list.record_id
+    }), env);
+    expect(tooMany.status).toBe(400);
+    expect(helixCalls).toHaveLength(beforeInvalid);
+    const missing = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      logins: ["missing_user"], expected_revision: 3, expected_record_id: list.record_id
+    }), env);
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toMatchObject({ fields: [{ field: "logins", code: "user_not_found" }] });
+    const partial = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      logins: ["alpha", "missing_user"], expected_revision: 3, expected_record_id: list.record_id
+    }), env);
+    expect(partial.status).toBe(201);
+    expect(await partial.json()).toMatchObject({ added: 1, not_found: { field: "logins", values: ["missing_user"] } });
+    const byIds = await handleRequest(jsonRequest(`/api/c/${channelId}/lists/${list.id}/members`, {
+      user_ids: ["501"], expected_revision: 4, expected_record_id: list.record_id
+    }), env);
+    expect(byIds.status).toBe(201);
+    expect(helixCalls.at(-1)).toContain("id=501");
+  });
+
+  it("protects fallback invariants, dense reorder positions, record identity, and the rule cap", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const jsonRequest = (path: string, method: string, body: unknown): Request => sessionRequest(path, cookie, {
+      method, headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const base = `/api/c/${channelId}`;
+    const readRules = async (type: string) => {
+      const response = await handleRequest(sessionRequest(`${base}/rules?event_type=${type}`, cookie), env);
+      return (await response.json() as { rules: Array<Record<string, unknown>> }).rules;
+    };
+    const fallback = (await readRules("channel.follow")).find((row) => row.is_fallback === true)! as {
+      id: number; record_id: string; revision: number; name: string
+    };
+    const fallbackDisabled = await handleRequest(jsonRequest(`${base}/rules/${fallback.id}`, "PUT", {
+      event_type: "channel.follow", name: fallback.name, enabled: false, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: fallback.revision,
+      expected_record_id: fallback.record_id
+    }), env);
+    expect(fallbackDisabled.status).toBe(400);
+    expect(await fallbackDisabled.json()).toMatchObject({ error: "fallback_always_on" });
+    const fallbackConditions = await handleRequest(jsonRequest(`${base}/rules/${fallback.id}`, "PUT", {
+      event_type: "channel.follow", name: fallback.name, enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "viewer" }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: fallback.revision,
+      expected_record_id: fallback.record_id
+    }), env);
+    expect(fallbackConditions.status).toBe(400);
+    expect(await fallbackConditions.json()).toMatchObject({ error: "fallback_conditions_empty" });
+    const fallbackDeleted = await handleRequest(jsonRequest(`${base}/rules/${fallback.id}`, "DELETE", {
+      expected_revision: fallback.revision, expected_record_id: fallback.record_id
+    }), env);
+    expect(fallbackDeleted.status).toBe(403);
+
+    const makeRule = async (type: string, name: string) => handleRequest(jsonRequest(`${base}/rules`, "POST", {
+      event_type: type, name, enabled: true, priority: 0, conditions: { v: 1, all: [] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
+    }), env);
+    const createdA = await makeRule("channel.follow", "Move A");
+    const createdB = await makeRule("channel.follow", "Move B");
+    const a = await createdA.json() as { id: number; revision: number; record_id: string };
+    const b = await createdB.json() as { id: number; revision: number; record_id: string };
+    const rules = await readRules("channel.follow") as Array<{
+      id: number; revision: number; record_id: string; position: number; is_fallback: boolean
+    }>;
+    expect(rules.map((row) => row.position)).toEqual([0, 1, 2]);
+    const expected_revisions = Object.fromEntries(rules.map((row) => [String(row.id), row.revision]));
+    const expected_record_ids = Object.fromEntries(rules.map((row) => [String(row.id), row.record_id]));
+    const reorder = (ids: number[], revisions = expected_revisions) => jsonRequest(`${base}/rules/reorder`, "POST", {
+      event_type: "channel.follow", ids, expected_revisions: revisions, expected_record_ids
+    });
+    const unknownReorderKey = await handleRequest(jsonRequest(`${base}/rules/reorder`, "POST", {
+      event_type: "channel.follow", ids: [a.id, b.id], expected_revisions, expected_record_ids, unexpected: true
+    }), env);
+    expect(unknownReorderKey.status).toBe(400);
+    expect(await unknownReorderKey.json()).toMatchObject({ fields: [{ field: "unexpected", code: "unknown_key" }] });
+    expect((await handleRequest(reorder([b.id]), env)).status).toBe(400);
+    const reordered = await handleRequest(reorder([b.id, a.id]), env);
+    expect(reordered.status).toBe(200);
+    expect((await readRules("channel.follow")).map((row) => [row.name, row.position]))
+      .toEqual([["Move B", 0], ["Move A", 1], ["Sonst", 2]]);
+    expect((await handleRequest(reorder([a.id, b.id]), env)).status).toBe(409);
+
+    const afterReorder = await readRules("channel.follow") as Array<{
+      id: number; revision: number; record_id: string; position: number; is_fallback: boolean
+    }>;
+    const bAfter = afterReorder.find((row) => row.id === b.id)!;
+    const deleted = await handleRequest(jsonRequest(`${base}/rules/${b.id}`, "DELETE", {
+      expected_revision: bAfter.revision, expected_record_id: b.record_id
+    }), env);
+    expect(deleted.status).toBe(204);
+    expect((await readRules("channel.follow")).map((row) => [row.name, row.position]))
+      .toEqual([["Move A", 0], ["Sonst", 1]]);
+    const replacementResponse = await makeRule("channel.follow", "Replacement");
+    const replacement = await replacementResponse.json() as { id: number; revision: number; record_id: string };
+    const stale = await handleRequest(jsonRequest(`${base}/rules/${replacement.id}`, "PUT", {
+      event_type: "channel.follow", name: "Stale replacement edit", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 1,
+      expected_record_id: b.record_id
+    }), env);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: "record_identity_conflict" });
+    expect((await readRules("channel.follow")).map((row) => row.position)).toEqual([0, 1, 2]);
+
+    const unknownList = await handleRequest(jsonRequest(`${base}/rules`, "POST", {
+      event_type: "channel.follow", name: "Unknown list", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "twitch.user_id", op: "in_list", value: { list_id: 99999 } }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
+    }), env);
+    expect(unknownList.status).toBe(400);
+    expect(await unknownList.json()).toMatchObject({ fields: [{ field: "conditions.all[0].value.list_id" }] });
+
+    for (let index = 0; index < 99; index += 1) {
+      expect((await makeRule("alertwerk.test", `Cap ${index}`)).status).toBe(201);
+    }
+    const overLimit = await makeRule("alertwerk.test", "One too many");
+    expect(overLimit.status).toBe(409);
+    expect(await overLimit.json()).toMatchObject({ error: "rule_limit" });
   });
 });

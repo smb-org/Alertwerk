@@ -1,0 +1,12 @@
+{
+  "event_type": "stream.online",
+  "version": "1",
+  "event": {
+    "id": "stream-abc",
+    "broadcaster_user_id": "202",
+    "broadcaster_user_login": "alertwerk_channel",
+    "broadcaster_user_name": "Alertwerk Channel",
+    "type": "live",
+    "started_at": "2026-11-29T10:00:00Z"
+  }
+}

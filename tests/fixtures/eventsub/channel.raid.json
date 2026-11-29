@@ -1,0 +1,13 @@
+{
+  "event_type": "channel.raid",
+  "version": "1",
+  "event": {
+    "from_broadcaster_user_id": "101",
+    "from_broadcaster_user_login": "raid_source",
+    "from_broadcaster_user_name": "Raid Source",
+    "to_broadcaster_user_id": "202",
+    "to_broadcaster_user_login": "alertwerk_channel",
+    "to_broadcaster_user_name": "Alertwerk Channel",
+    "viewers": 7
+  }
+}

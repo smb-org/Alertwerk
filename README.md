@@ -30,6 +30,14 @@ curl -i -X POST "$PUBLIC_BASE_URL/api/c/$CHANNEL_ID/test" \
 
 `type` kann zum Beispiel `channel.raid`, `channel.follow` oder `channel.channel_points_custom_reward_redemption.add` sein. Optionale Werte in `fixture` überschreiben die generischen Testdaten; `user_id` wird immer zufällig erzeugt.
 
+Der Test-Endpunkt akzeptiert jeden Typ aus `GET /api/c/<channel_id>/catalog`. Die Fixtures liegen in `src/fixtures.ts`; Stream-Status, Hype Train, Chat, Geschenk-Subs und Alertwerk-eigene Ereignisse lassen sich damit ebenfalls über denselben Button auslösen. Testereignisse verändern keine Historie oder Cooldowns.
+
+## Regeln und Alert-Vorlagen
+
+`GET /settings/<channel_id>` öffnet das kataloggetriebene Regelformular. `GET /api/c/<channel_id>/catalog` liefert die Ereignistypen, Felder, Gruppen und erlaubten Operatoren. Regeln lassen sich mit `GET/POST /api/c/<channel_id>/rules`, `PUT/DELETE /api/c/<channel_id>/rules/<id>` und `POST /api/c/<channel_id>/rules/reorder` lesen und bearbeiten; `?event_type=channel.follow` filtert nach Ereignistyp.
+
+Alert-Vorlagen und Nutzerlisten verwenden `/api/c/<channel_id>/alerts` beziehungsweise `/api/c/<channel_id>/lists`. Neue Dokumente senden `expected_revision: 0`; Änderungen und Löschungen senden die zuletzt gelesene `revision` als `expected_revision` und `record_id` als `expected_record_id`. Reorders senden die erwarteten Revisionen und Record-IDs aller Regeln als `expected_revisions` und `expected_record_ids`. Eine veraltete Revision wird mit `409 revision_conflict`, eine ersetzte Regel, Vorlage oder Liste mit `409 record_identity_conflict` abgelehnt. Bedingungen akzeptieren nur Katalogfelder und typisierte Operatoren; Fehler enthalten Feldpfade. Listen oder Alerts, die noch referenziert werden, können nicht gelöscht werden.
+
 ## Lokal starten
 
 `pnpm dev` startet Wrangler auf Port 22173.
