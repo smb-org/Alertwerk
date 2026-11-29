@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 
 interface DirectoryRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
+  storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
+  identityTokenForValidation(userId: string): Promise<{ accessToken: string; validatedAt: number; generation: number } | null>;
+  markIdentityTokenValidated(userId: string, generation: number, validatedAt?: number): Promise<boolean>;
+  invalidateIdentityToken(userId: string, generation: number): Promise<number>;
+  bumpEpochOnce(userId: string, operationId: string): Promise<number>;
+  sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<"owner" | "manager" | "admin" | null>;
   channelsFor(userId: string, epoch: number): Promise<Array<{
     channelId: string; login: string; displayName: string; status: string; role: "owner" | "manager" | "admin"
@@ -19,6 +25,7 @@ interface DirectoryRpc {
   isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
   claimChatSlot(channelId: string): Promise<boolean>;
   releaseChatSlot(channelId: string): Promise<boolean>;
+  consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
   schemaVersionForTest(): Promise<number>;
 }
 
@@ -29,6 +36,14 @@ function directory(): DirectoryRpc {
 }
 
 describe("DirectoryObject", () => {
+  it("consumes OAuth state once and rejects expired state", async () => {
+    const store = directory();
+
+    expect(await store.consumeOAuthState("one-time-state-which-is-long-enough", 700, 100)).toBe(true);
+    expect(await store.consumeOAuthState("one-time-state-which-is-long-enough", 700, 100)).toBe(false);
+    expect(await store.consumeOAuthState("expired-state-which-is-long-enough", 100, 100)).toBe(false);
+  });
+
   it("authorizes only current sessions with channel membership and an allowed status", async () => {
     const store = directory();
     await store.touchUser("1001", "owner", 1);
@@ -101,7 +116,7 @@ describe("DirectoryObject", () => {
       { ok: true }, { ok: true }, { ok: true }
     ]);
     expect(await store.setStatus(ids[3]!, "active")).toEqual({ ok: false, error: "active_channel_limit" });
-    expect(await store.schemaVersionForTest()).toBe(2);
+    expect(await store.schemaVersionForTest()).toBe(4);
 
     expect(await store.claimChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
@@ -119,5 +134,27 @@ describe("DirectoryObject", () => {
     expect(await store.releaseChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
     expect(await store.releaseChatSlot(ids[2]!)).toBe(true);
+  });
+
+  it("stores identity access tokens encrypted and invalidates stale generations", async () => {
+    const store = directory();
+    await store.touchUser("401", "identity_user", 1);
+    expect(await store.storeIdentityToken("401", "identity-access-token", 10)).toBe(true);
+    const stored = await store.identityTokenForValidation("401");
+
+    expect(stored).toMatchObject({ accessToken: "identity-access-token", validatedAt: 10, generation: 1 });
+    expect(await store.markIdentityTokenValidated("401", 1, 20)).toBe(true);
+    expect(await store.invalidateIdentityToken("401", 1)).toBe(1);
+    expect(await store.identityTokenForValidation("401")).toBeNull();
+    expect(await store.sessionIsCurrent("401", 0)).toBe(false);
+  });
+
+  it("makes revocation epoch bumps idempotent across retries", async () => {
+    const store = directory();
+    await store.touchUser("402", "retry_user", 1);
+
+    expect(await store.bumpEpochOnce("402", "subscription-revoked")).toBe(1);
+    expect(await store.bumpEpochOnce("402", "subscription-revoked")).toBe(1);
+    expect(await store.sessionIsCurrent("402", 0)).toBe(false);
   });
 });

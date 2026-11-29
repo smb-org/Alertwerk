@@ -15,13 +15,25 @@ export interface SessionClaims {
   exp: number;
 }
 
+export interface OAuthStateClaims {
+  state: string;
+  purpose: "login" | "authorize";
+  issuedAt: number;
+  expiresAt: number;
+  channelId?: string;
+  userId?: string;
+  epoch?: number;
+}
+
 export interface AesGcmEnvelope {
   iv: string;
   ct: string;
 }
 
 export const SESSION_COOKIE_NAME = "__Host-aw_session";
+export const OAUTH_COOKIE_NAME = "__Host-aw_oauth";
 export const SESSION_TTL_SECONDS = 86_400;
+export const OAUTH_STATE_TTL_SECONDS = 600;
 
 const LINK_TOKEN_PATTERN = /^([0-9]{1,25})\.([ogs])(0|[1-9][0-9]*)\.([0-9a-f]{64})$/u;
 const SESSION_TOKEN_PATTERN = /^([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/u;
@@ -128,6 +140,40 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 }
 
+export async function createOAuthStateCookie(secret: string, claims: OAuthStateClaims): Promise<string> {
+  if (!isStrongOAuthClaims(claims) || claims.expiresAt - claims.issuedAt !== OAUTH_STATE_TTL_SECONDS) {
+    throw new TypeError("invalid_oauth_state");
+  }
+  const payload = encodeBase64Url(encoder.encode(JSON.stringify(claims)));
+  const mac = await hmacHex(secret, `oauth1|${payload}`);
+  return `${OAUTH_COOKIE_NAME}=${payload}.${mac}; Path=/; Max-Age=${OAUTH_STATE_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+export async function readOAuthStateCookie(cookieHeader: string | null, secret: string,
+  nowSeconds = Math.floor(Date.now() / 1000)): Promise<OAuthStateClaims | null> {
+  if (!cookieHeader || !secret) return null;
+  const part = cookieHeader.split(";").map((value) => value.trim())
+    .find((value) => value.startsWith(`${OAUTH_COOKIE_NAME}=`));
+  const token = part?.slice(OAUTH_COOKIE_NAME.length + 1);
+  if (!token || token.length > 2_048) return null;
+  const match = /^([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/u.exec(token);
+  if (!match) return null;
+  try {
+    const expected = await hmacHex(secret, `oauth1|${match[1]!}`);
+    if (!await constantTimeEqual(expected, match[2]!)) return null;
+    const claims: unknown = JSON.parse(decoder.decode(decodeBase64Url(match[1]!)));
+    if (!isStrongOAuthClaims(claims) || claims.expiresAt <= nowSeconds || claims.issuedAt > nowSeconds + 30 ||
+        claims.expiresAt - claims.issuedAt !== OAUTH_STATE_TTL_SECONDS) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+export function clearOAuthStateCookie(): string {
+  return `${OAUTH_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+}
+
 export async function encryptAesGcm(keyBytes: Uint8Array, plaintext: string, additionalData: string): Promise<AesGcmEnvelope> {
   if (keyBytes.byteLength !== 32) throw new TypeError("invalid_encryption_key");
   const key = await crypto.subtle.importKey("raw", new Uint8Array(keyBytes).buffer as ArrayBuffer, "AES-GCM", false, ["encrypt"]);
@@ -171,6 +217,18 @@ function isValidSessionClaims(value: unknown): value is SessionClaims {
   const claims = value as Partial<SessionClaims>;
   return isChannelId(claims.uid) && typeof claims.login === "string" && /^[a-z0-9_]{1,25}$/u.test(claims.login) &&
     isGeneration(claims.epoch) && Number.isSafeInteger(claims.exp) && (claims.exp as number) > 0;
+}
+
+function isStrongOAuthClaims(value: unknown): value is OAuthStateClaims {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const claims = value as Partial<OAuthStateClaims>;
+  const common = typeof claims.state === "string" && /^[A-Za-z0-9_-]{32,128}$/u.test(claims.state) &&
+    (claims.purpose === "login" || claims.purpose === "authorize") && Number.isSafeInteger(claims.issuedAt) &&
+    Number.isSafeInteger(claims.expiresAt);
+  if (!common) return false;
+  if (claims.purpose === "login") return claims.channelId === undefined && claims.userId === undefined && claims.epoch === undefined;
+  return isChannelId(claims.channelId) && isChannelId(claims.userId) && claims.channelId === claims.userId &&
+    isGeneration(claims.epoch);
 }
 
 function encodeBase64Url(bytes: Uint8Array): string {

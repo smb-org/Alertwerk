@@ -182,6 +182,12 @@ export function resolveScene(
 
   const visualMs = options.visualMs ?? resolveDuration(doc, options.mediaDurations);
   const ttsAt = options.ttsAt ?? 0;
+  const tts = doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
+    ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
+    : null;
+  const visibleMs = Math.min(60_000, tts
+    ? Math.max(visualMs, tts.start_ms + tts.ms + 2_000)
+    : visualMs);
   const hasViewerText = state === "neutral";
   const layers: Array<{ layer: ResolvedLayer; arrayIndex: number }> = [];
   for (const [arrayIndex, layer] of doc.layers.entries()) {
@@ -215,6 +221,7 @@ export function resolveScene(
       resolved.loop = layer.loop;
     }
     if (layer.type === "avatar") {
+      resolved.fit = layer.fit;
       resolved.shape = layer.shape;
       if (state === "normal" && event.avatarUrl) resolved.avatar_url = event.avatarUrl;
     }
@@ -234,11 +241,10 @@ export function resolveScene(
     canvas: { ...canvas },
     state,
     visual_ms: visualMs,
+    visible_ms: visibleMs,
     volume: doc.volume,
     sound: doc.sound_media_id !== null && options.soundUrl ? { url: options.soundUrl } : null,
-    tts: doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
-      ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
-      : null,
+    tts,
     layers: layers.map(({ layer }) => layer)
   };
 }

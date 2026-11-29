@@ -1,0 +1,337 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  createAppAccessToken,
+  getChannelInfo,
+  getStreams,
+  getUserByLogin,
+  getUsers,
+  reconcileEventSubSubscriptions,
+  exchangeAuthorizationCode,
+  validateUserToken,
+  refreshUserToken,
+  isValidEventSubSecret
+} from "../../src/twitch";
+
+describe("Twitch Helix and EventSub helpers", () => {
+  it("accepts null scopes in token and validation responses as empty scope lists", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/validate")
+      ? Response.json({ client_id: "client-id", user_id: "42", login: "caster", scopes: null, expires_in: 3600 })
+      : Response.json({ access_token: "user-token", refresh_token: "refresh-token", scope: null, expires_in: 3600 }));
+
+    const token = await exchangeAuthorizationCode({
+      clientId: "client-id", clientSecret: "client-secret", code: "auth-code",
+      redirectUri: "https://alertwerk.test/auth/callback", fetcher
+    });
+    const identity = await validateUserToken(token.accessToken, fetcher);
+
+    expect(token.scopes).toEqual([]);
+    expect(identity.scopes).toEqual([]);
+  });
+
+  it("identifies a revoked refresh token from Twitch's 401 response", async () => {
+    const fetcher = vi.fn(async () => new Response(null, { status: 401 }));
+
+    await expect(refreshUserToken({
+      clientId: "client-id", clientSecret: "client-secret", refreshToken: "refresh-token", generation: 1, fetcher
+    })).rejects.toThrow("twitch_token_revoked");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognizes only Twitch's invalid refresh token message as revocation", async () => {
+    const invalid = vi.fn(async () => Response.json({ status: 400, message: "Invalid refresh token" }, { status: 400 }));
+    const unrelated = vi.fn(async () => Response.json({ status: 400, message: "Invalid client" }, { status: 400 }));
+
+    await expect(refreshUserToken({
+      clientId: "client-id", clientSecret: "client-secret", refreshToken: "refresh-token", generation: 1, fetcher: invalid
+    })).rejects.toThrow("twitch_token_revoked");
+    await expect(refreshUserToken({
+      clientId: "client-id", clientSecret: "client-secret", refreshToken: "refresh-token", generation: 1, fetcher: unrelated
+    })).rejects.toThrow("twitch_auth_failed");
+  });
+
+  it("accepts only printable ASCII EventSub secrets from ten through one hundred characters", () => {
+    expect(isValidEventSubSecret("abcdefghij")).toBe(true);
+    expect(isValidEventSubSecret("space secret")).toBe(true);
+    expect(isValidEventSubSecret("x".repeat(100))).toBe(true);
+    expect(isValidEventSubSecret("short")).toBe(false);
+    expect(isValidEventSubSecret("é".repeat(10))).toBe(false);
+    expect(isValidEventSubSecret("x".repeat(101))).toBe(false);
+  });
+
+  it("creates an app token and wraps Users, Channel info, and Streams with bounded manual requests", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(input), init });
+      if (String(input).endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "app-token", expires_in: 3600 });
+      }
+      const url = new URL(String(input));
+      const data = url.pathname.endsWith("/channels") ? [{ broadcaster_id: "1234", game_name: "Test" }]
+        : url.pathname.endsWith("/streams") ? [{ user_id: "1234", type: "live" }]
+          : [{ id: "1234", login: "caster", display_name: "Caster", profile_image_url: "https://static-cdn.jtvnw.net/avatar.png" }];
+      return Response.json({ data });
+    });
+
+    const token = await createAppAccessToken("client-id", "client-secret", fetcher);
+    await expect(getUsers(token.accessToken, "client-id", ["1234"], fetcher)).resolves.toHaveLength(1);
+    await expect(getUserByLogin(token.accessToken, "client-id", "caster", fetcher)).resolves.toMatchObject({ id: "1234" });
+    await expect(getChannelInfo(token.accessToken, "client-id", "1234", fetcher)).resolves.toMatchObject({ game_name: "Test" });
+    await expect(getStreams(token.accessToken, "client-id", ["1234"], fetcher)).resolves.toMatchObject([{ type: "live" }]);
+
+    expect(token.expiresAt).toBeGreaterThan(Date.now());
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://id.twitch.tv/oauth2/token",
+      "https://api.twitch.tv/helix/users?id=1234",
+      "https://api.twitch.tv/helix/users?login=caster",
+      "https://api.twitch.tv/helix/channels?broadcaster_id=1234",
+      "https://api.twitch.tv/helix/streams?user_id=1234"
+    ]);
+    expect(calls.every((call) => call.init.redirect === "manual" && call.init.signal instanceof AbortSignal)).toBe(true);
+  });
+
+  it("reconciles desired subscriptions and deletes only stale ids owned by the channel", async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    let created = 0;
+    const callback = "https://alertwerk.test/eventsub";
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = init.method ?? "GET";
+      calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [
+          { id: "owned-stale", type: "channel.subscribe", version: "1", status: "enabled",
+            condition: { broadcaster_user_id: "1234" }, transport: { method: "webhook", callback } },
+          { id: "foreign-stale", type: "channel.shoutout.create", version: "1", status: "enabled",
+            condition: { broadcaster_user_id: "1234", moderator_user_id: "1234" }, transport: { method: "webhook", callback } },
+          { id: "foreign-follow", type: "channel.follow", version: "2", status: "enabled",
+            condition: { broadcaster_user_id: "1234", moderator_user_id: "1234" }, transport: { method: "webhook", callback } }
+        ] });
+      }
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      created += 1;
+      return Response.json({ data: [{ id: `owned-new-${created}` }] }, { status: 202 });
+    });
+
+    const result = await reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: ["owned-stale"] }, fetcher
+    });
+
+    expect(result.created).toBe(4);
+    expect(result.removed).toBe(1);
+    expect(result.state.ids).toEqual(["owned-new-1", "owned-new-2", "owned-new-3", "owned-new-4"]);
+    expect(result.state.observedIds).toEqual(["foreign-follow"]);
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.url)).toEqual([
+      "https://api.twitch.tv/helix/eventsub/subscriptions?id=owned-stale"
+    ]);
+    expect(calls.every((call) => call.url.startsWith("https://api.twitch.tv/helix/")
+      ? true : call.url.startsWith("https://id.twitch.tv/"))).toBe(true);
+    expect(calls.filter((call) => new URL(call.url).pathname.endsWith("/eventsub/subscriptions")).every((call) =>
+      !new URL(call.url).searchParams.has("first"))).toBe(true);
+  });
+
+  it("recreates owned subscriptions when the EventSub signing secret changes", async () => {
+    const callback = "https://alertwerk.test/eventsub";
+    const current: Array<Record<string, unknown>> = [];
+    let created = 0;
+    let persisted: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> } = { ids: [] };
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET") return Response.json({ data: current });
+      if (method === "DELETE") {
+        const id = new URL(String(input)).searchParams.get("id");
+        const index = current.findIndex((item) => item.id === id);
+        if (index >= 0) current.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+      created += 1;
+      const requestBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const transport = requestBody.transport as Record<string, unknown>;
+      const item = { id: `rotated-${created}`, ...requestBody, status: "enabled", transport: { ...transport } };
+      current.push(item);
+      return Response.json({ data: [item] }, { status: 202 });
+    });
+    const reconcile = (secret: string) => reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback, secret,
+      state: persisted,
+      persistState: (state) => { persisted = state; },
+      fetcher
+    });
+
+    const initial = await reconcile("first signing secret");
+    const rotated = await reconcile("second signing secret");
+
+    expect(initial.created).toBe(5);
+    expect(rotated).toMatchObject({ created: 5, removed: 5 });
+    expect(rotated.state.ids).toHaveLength(5);
+    expect(rotated.state.ids.every((id) => id.startsWith("rotated-"))).toBe(true);
+    expect(Object.keys(rotated.state.secretVersions ?? {})).toEqual(rotated.state.ids);
+    expect(Object.values(rotated.state.secretVersions ?? {}).every((value) => /^[0-9a-f]{64}$/u.test(value))).toBe(true);
+    expect(JSON.stringify(rotated.state)).not.toContain("second signing secret");
+  });
+
+  it("stops reconciliation before Twitch mutations after the owning channel is suspended", async () => {
+    const calls: string[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      calls.push(method);
+      return Response.json({ data: [] });
+    });
+
+    await expect(reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id",
+      callback: "https://alertwerk.test/eventsub", secret: "eventsub-secret-which-is-long-enough",
+      state: { ids: [] }, isCurrent: () => false, fetcher
+    })).rejects.toThrow("eventsub_reconcile_superseded");
+
+    expect(calls).toEqual(["GET"]);
+  });
+
+  it("cleans up a subscription created while a reconcile is being suspended", async () => {
+    const calls: string[] = [];
+    let current = true;
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      calls.push(method);
+      if (method === "GET") return Response.json({ data: [] });
+      if (method === "POST") {
+        current = false;
+        return Response.json({ data: [{ id: "created-subscription" }] }, { status: 202 });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    await expect(reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id",
+      callback: "https://alertwerk.test/eventsub", secret: "eventsub-secret-which-is-long-enough",
+      state: { ids: [] }, isCurrent: () => current, fetcher
+    })).rejects.toThrow("eventsub_reconcile_superseded");
+
+    expect(calls).toEqual(["GET", "POST", "DELETE"]);
+  });
+
+  it("persists successful subscription creates, resumes partial failures, and retains pending challenges", async () => {
+    const callback = "https://alertwerk.test/eventsub";
+    const calls: Array<{ url: string; method: string }> = [];
+    const current: Array<Record<string, unknown>> = [];
+    let created = 0;
+    let failSecondCreate = true;
+    let persisted = { ids: [] as string[] };
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = init.method ?? "GET";
+      calls.push({ url, method });
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: current, pagination: {} });
+      }
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (failSecondCreate && created === 1) return Response.json({ error: "temporary" }, { status: 503 });
+      created += 1;
+      const requestBody = JSON.parse(String(init.body)) as {
+        type: string; version: string; condition: Record<string, string>; transport: { method: string; callback: string }
+      };
+      const item = { id: `new-${created}`, ...requestBody, status: "webhook_callback_verification_pending" };
+      current.push(item);
+      return Response.json({ data: [item] }, { status: 202 });
+    });
+    const input = {
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: persisted,
+      persistState: (state: { ids: string[] }) => { persisted = state; }, fetcher
+    };
+
+    await expect(reconcileEventSubSubscriptions(input)).rejects.toThrow("helix_request_failed");
+    expect(persisted.ids).toEqual(["new-1"]);
+    failSecondCreate = false;
+
+    const resumed = await reconcileEventSubSubscriptions({ ...input, state: persisted });
+
+    expect(resumed.created).toBe(4);
+    expect(resumed.state.ids).toHaveLength(5);
+    expect(resumed.state.ids).toContain("new-1");
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(6);
+  });
+
+  it("stops when a revocation or newer reconcile invalidates the persistence generation", async () => {
+    const callback = "https://alertwerk.test/eventsub";
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && (init.method ?? "GET") === "GET") {
+        return Response.json({ data: [] });
+      }
+      return Response.json({ data: [{ id: "new-owned-id", status: "webhook_callback_verification_pending" }] },
+        { status: 202 });
+    });
+
+    await expect(reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: [] },
+      persistState: () => false, fetcher
+    })).rejects.toThrow("eventsub_reconcile_superseded");
+    expect(fetcher.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
+  });
+
+  it("confirms a concurrent 409 subscription by exact callback and condition, then continues", async () => {
+    const callback = "https://alertwerk.test/eventsub";
+    let listCalls = 0;
+    let created = 0;
+    let conflicted = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = init.method ?? "GET";
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        listCalls += 1;
+        return Response.json({ data: listCalls === 1 ? [] : [{
+          id: "concurrent-raid", type: "channel.raid", version: "1", status: "enabled",
+          condition: { to_broadcaster_user_id: "1234" },
+          transport: { method: "webhook", callback }
+        }] });
+      }
+      if (method === "POST" && !conflicted) {
+        conflicted = true;
+        return Response.json({ error: "subscription already exists" }, { status: 409 });
+      }
+      created += 1;
+      return Response.json({ data: [{ id: `created-${created}` }] }, { status: 202 });
+    });
+    let persisted: { ids: string[]; observedIds?: string[] } = { ids: [] };
+
+    const result = await reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: [] },
+      persistState: (state) => { persisted = state; }, fetcher
+    });
+
+    expect(result.created).toBe(4);
+    expect(result.state.ids).toEqual(["created-1", "created-2", "created-3", "created-4"]);
+    expect(result.state.observedIds).toEqual(["concurrent-raid"]);
+    expect(persisted.observedIds).toEqual(["concurrent-raid"]);
+  });
+
+  it("treats a concurrent 404 deletion as already removed and completes reconciliation", async () => {
+    const callback = "https://alertwerk.test/eventsub";
+    let created = 0;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = init.method ?? "GET";
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [{
+          id: "owned-stale", type: "channel.subscribe", version: "1", status: "enabled",
+          condition: { broadcaster_user_id: "1234" }, transport: { method: "webhook", callback }
+        }] });
+      }
+      if (method === "DELETE") return Response.json({ error: "not found" }, { status: 404 });
+      created += 1;
+      return Response.json({ data: [{ id: `created-${created}` }] }, { status: 202 });
+    });
+
+    const result = await reconcileEventSubSubscriptions({
+      channelId: "1234", appToken: "app-token", clientId: "client-id", callback,
+      secret: "eventsub-secret-which-is-long-enough", state: { ids: ["owned-stale"] }, fetcher
+    });
+
+    expect(result.created).toBe(5);
+    expect(result.state.ids).toEqual(["created-1", "created-2", "created-3", "created-4", "created-5"]);
+    expect(result.state.ids).not.toContain("owned-stale");
+  });
+});

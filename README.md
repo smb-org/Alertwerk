@@ -10,9 +10,25 @@ Voraussetzungen: Node.js 24 oder neuer, pnpm 12 oder neuer und ein Cloudflare-Ko
 
 1. Setze `SUPER_ADMIN_IDS` auf deine Twitch-User-ID und `ADMIN_TOKEN` als Secret. Für Produktion ist `PUBLIC_BASE_URL` `https://alertwerk.esembe.app`; trage `PUBLIC_BASE_URL/auth/callback` als Twitch-Redirect-URI ein.
 2. Als Super-Admin lege den Kanal an: `POST /admin/channels` mit `Authorization: Bearer <ADMIN_TOKEN>`, `Origin: <PUBLIC_BASE_URL>`, `Content-Type: application/json` und JSON `{ "login": "kanalname" }`. Die Antwort enthält die Einstellungs-URL `/settings/<channel_id>`.
-3. Der Broadcaster meldet sich mit Twitch an. Als eingeladener Kanalbesitzer autorisiert er danach den Kanal über `/auth/authorize?c=<channel_id>`.
+3. Der eingeladene Broadcaster öffnet `PUBLIC_BASE_URL/auth/login` im Browser und meldet sich mit Twitch an. Nach dem Rücksprung öffnet er `PUBLIC_BASE_URL/auth/authorize?c=<channel_id>` und bestätigt die angeforderten EventSub-Scopes. Der Callback speichert das verschlüsselte Token, aktiviert den Kanal und gleicht die EventSub-Abos ab.
 
-Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und verwende die lokale Redirect-URI in der Twitch-App. Twitch-Login und Broadcaster-Autorisierung werden in der späteren Auth-Scheibe ergänzt.
+Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und verwende die lokale Redirect-URI in der Twitch-App. Der Identitätslogin fordert keine Scopes an; die Broadcaster-Autorisierung fordert die Scopes für die EventSub- und Helix-Funktionen an. Bei einer lokalen HTTP-Adresse schließt OAuth die Autorisierung ab, überspringt aber die Live-Webhook-Registrierung; der Status steht unter `/api/c/<channel_id>/subscriptions`. Für echte Webhooks ist eine öffentliche HTTPS-Adresse auf Port 443 erforderlich.
+
+Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Der jeweils neueste Overlay-Socket übernimmt die Wiedergabe; ein zusätzlicher Tab verschiebt sie vorübergehend von OBS in den Tab.
+
+## Test-Alert senden
+
+Nach der Autorisierung kann der Besitzer oder ein Manager einen synthetischen Event über dieselbe Ingest- und Overlay-Pipeline senden. Der Test ändert keine Statistiken, Cooldowns oder Follow-Wellen. Im Beispiel `SESSION_COOKIE` auf den Inhalt des `__Host-aw_session`-Cookies setzen:
+
+```sh
+curl -i -X POST "$PUBLIC_BASE_URL/api/c/$CHANNEL_ID/test" \
+  -H "Cookie: __Host-aw_session=$SESSION_COOKIE" \
+  -H "Origin: $PUBLIC_BASE_URL" \
+  -H "Content-Type: application/json" \
+  --data '{"type":"channel.raid","fixture":{"viewers":5}}'
+```
+
+`type` kann zum Beispiel `channel.raid`, `channel.follow` oder `channel.channel_points_custom_reward_redemption.add` sein. Optionale Werte in `fixture` überschreiben die generischen Testdaten; `user_id` wird immer zufällig erzeugt.
 
 ## Lokal starten
 
@@ -31,4 +47,4 @@ Lege die benötigten Cloudflare-Secrets mit `pnpm exec wrangler secret put <NAME
 
 ## Secrets und Variablen
 
-Die vollständige Variablenliste und lokale Platzhalter stehen in `.dev.vars.example`: Twitch-App, EventSub-Signatur, Super-Admin-IDs, Admin-/Link-/Session-Schlüssel, Token-Verschlüsselung, Topfi-Origin-Allowlist, öffentliche Basis-URL, AI Gateway und Google TTS. Die Topfi-Schlüssel sind kanalbezogen und werden verschlüsselt gespeichert.
+Die vollständige Variablenliste und lokale Platzhalter stehen in `.dev.vars.example`: Twitch-App, EventSub-Signatur mit 10-100 druckbaren ASCII-Zeichen, Super-Admin-IDs, Admin-/Link-/Session-Schlüssel, Token-Verschlüsselung, Topfi-Origin-Allowlist, öffentliche Basis-URL, AI Gateway und Google TTS. Die Topfi-Schlüssel sind kanalbezogen und werden verschlüsselt gespeichert.
