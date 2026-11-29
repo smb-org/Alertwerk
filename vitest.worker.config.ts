@@ -12,6 +12,9 @@ export default defineConfig({
           LINK_KEY: "test-link-key-for-worker-tests-32",
           SESSION_KEY: "test-session-key-for-worker-tests-32",
           TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+          TWITCH_CLIENT_ID: "test-twitch-client-id",
+          TWITCH_CLIENT_SECRET: "test-twitch-client-secret",
+          EVENTSUB_SECRET: "test-eventsub-secret-for-worker-tests",
           TOPFI_ALLOWED_ORIGINS: "https://topfi.example",
           PUBLIC_BASE_URL: "https://alertwerk.test",
           TEST_MODE: "1"

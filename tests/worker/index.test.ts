@@ -2,9 +2,16 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie, signLink, signSession, verifyLink } from "../../src/crypto";
 import { activateChannel, handleRequest, type HelixLoginResolver, type WorkerEnvironment } from "../../src/index";
+import { getUserByLogin as lookupTwitchUser } from "../../src/twitch";
 
 interface DirectoryFixtureRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
+  storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
+  identityTokenForValidation(userId: string): Promise<{
+    accessToken: string; validatedAt: number; generation: number
+  } | null>;
+  markIdentityTokenValidated(userId: string, generation: number, validatedAt?: number): Promise<boolean>;
+  invalidateIdentityToken(userId: string, generation: number): Promise<number>;
   addChannel(input: {
     broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number
   }): Promise<{ ok: boolean; error?: string }>;
@@ -41,6 +48,10 @@ function nextNumericId(): string {
 }
 
 async function sessionCookie(userId: string, login: string, epoch = 0): Promise<string> {
+  const store = directory();
+  if (!(await store.identityTokenForValidation(userId))) {
+    await store.storeIdentityToken(userId, "fixture-identity-token", Date.now());
+  }
   const now = Math.floor(Date.now() / 1_000);
   return (await createSessionCookie(testEnv.SESSION_KEY!, {
     uid: userId, login, epoch, exp: now + 86_400
@@ -84,7 +95,7 @@ beforeEach(async () => {
 });
 
 describe("multichannel Worker routes", () => {
-  it("serves health, clears a session cookie, and leaves Twitch network routes for the auth slice", async () => {
+  it("serves health, clears a session cookie, and requires Twitch configuration for OAuth", async () => {
     const health = await handleRequest(request("/health"), env);
     const logout = await handleRequest(request("/auth/logout", {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }
@@ -97,8 +108,8 @@ describe("multichannel Worker routes", () => {
     expect(logout.status).toBe(204);
     expect(logout.headers.get("set-cookie")).toContain("__Host-aw_session=");
     expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(login.status).toBe(501);
-    expect(callback.status).toBe(501);
+    expect(login.status).toBe(302);
+    expect(callback.status).toBe(400);
   });
 
   it("checks owner identity and channel membership before allowing Twitch authorization", async () => {
@@ -108,10 +119,14 @@ describe("multichannel Worker routes", () => {
     await directory().touchUser(outsiderId, "outsider");
     const outsiderCookie = await sessionCookie(outsiderId, "outsider");
     const owner = await handleRequest(sessionRequest(`/auth/authorize?c=${channelId}`, ownerCookie), env);
+    const me = await handleRequest(sessionRequest("/auth/me", ownerCookie), env);
     const outsider = await handleRequest(sessionRequest(`/auth/authorize?c=${channelId}`, outsiderCookie), env);
     const wrongAccount = await handleRequest(sessionRequest(`/auth/authorize?c=${nextNumericId()}`, ownerCookie), env);
 
-    expect(owner.status).toBe(501);
+    expect(owner.status).toBe(302);
+    expect(await me.json()).toMatchObject({
+      channels: [{ channelId, oauth: { status: "not_authorized", missingScopes: expect.arrayContaining(["channel:read:redemptions"]) } }]
+    });
     expect(outsider.status).toBe(403);
     expect(wrongAccount.status).toBe(403);
   });
@@ -130,7 +145,7 @@ describe("multichannel Worker routes", () => {
       await sessionCookie(channelId, login)), env);
 
     expect(activated.ok).toBe(true);
-    expect(response.status).toBe(501);
+    expect(response.status).toBe(302);
   });
 
   it("bumps the user epoch on logout and clears the cookie", async () => {
@@ -189,10 +204,45 @@ describe("multichannel Worker routes", () => {
     expect(tampered.status).toBe(401);
   });
 
+  it("revalidates an old identity token lazily and bumps the session epoch after a Twitch 401", async () => {
+    const userId = nextNumericId();
+    await directory().touchUser(userId, "expired_identity");
+    await directory().storeIdentityToken(userId, "expired-identity-token", Date.now() - 60 * 60_000 - 1);
+    const cookie = await sessionCookie(userId, "expired_identity");
+    const fetcher = vi.fn(async () => new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await handleRequest(sessionRequest("/api/channels", cookie), env);
+
+    expect(response.status).toBe(401);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await directory().sessionIsCurrent(userId, 0)).toBe(false);
+    expect(await directory().identityTokenForValidation(userId)).toBeNull();
+  });
+
+  it("refreshes the identity validation timestamp after a successful lazy check", async () => {
+    const userId = nextNumericId();
+    await directory().touchUser(userId, "valid_identity");
+    const oldValidation = Date.now() - 60 * 60_000 - 1;
+    await directory().storeIdentityToken(userId, "old-identity-token", oldValidation);
+    const cookie = await sessionCookie(userId, "valid_identity");
+    const fetcher = vi.fn(async () => Response.json({
+      client_id: testEnv.TWITCH_CLIENT_ID, user_id: userId, login: "valid_identity", scopes: null, expires_in: 3600
+    }));
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await handleRequest(sessionRequest("/api/channels", cookie), env);
+
+    expect(response.status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await directory().identityTokenForValidation(userId))?.validatedAt).toBeGreaterThan(oldValidation);
+  });
+
   it("claims Directory capacity before activating the channel object", async () => {
     const calls: string[] = [];
     const fakeEnv = {
       DIRECTORY: { getByName: () => ({
+        allChannels: async () => [],
         setStatus: async (_id: string, status: string) => {
           calls.push(`directory:${status}`);
           return { ok: true };
@@ -209,6 +259,7 @@ describe("multichannel Worker routes", () => {
     const blockedActivate = vi.fn(async () => true);
     const blocked = await activateChannel({
       DIRECTORY: { getByName: () => ({
+        allChannels: async () => [],
         setStatus: async () => ({ ok: false, error: "channel_suspended" })
       }) },
       CHANNEL: { getByName: () => ({ activate: blockedActivate }) }
@@ -220,6 +271,7 @@ describe("multichannel Worker routes", () => {
     const failedCalls: string[] = [];
     const failed = await activateChannel({
       DIRECTORY: { getByName: () => ({
+        allChannels: async () => [],
         setStatus: async (_id: string, status: string) => {
           failedCalls.push(`directory:${status}`);
           return { ok: true };
@@ -231,7 +283,24 @@ describe("multichannel Worker routes", () => {
     } as unknown as WorkerEnvironment, "6789");
 
     expect(failed).toEqual({ ok: false, error: "channel_suspended" });
-    expect(failedCalls).toEqual(["directory:active", "channel:activate"]);
+    expect(failedCalls).toEqual(["directory:active", "channel:activate", "directory:invited"]);
+  });
+
+  it("preserves an already active Directory status when replacement credentials fail validation", async () => {
+    const statuses: string[] = [];
+    const result = await activateChannel({
+      DIRECTORY: { getByName: () => ({
+        allChannels: async () => [{ channelId: "6789", status: "active" }],
+        setStatus: async (_id: string, status: string) => {
+          statuses.push(status);
+          return { ok: true };
+        }
+      }) },
+      CHANNEL: { getByName: () => ({ activate: async () => false }) }
+    } as unknown as WorkerEnvironment, "6789");
+
+    expect(result).toEqual({ ok: false, error: "channel_suspended" });
+    expect(statuses).toEqual(["active"]);
   });
 
   it("rejects forged links before calling getByName on every token route", async () => {
@@ -304,11 +373,90 @@ describe("multichannel Worker routes", () => {
 
     expect(foreignMedia.status).toBe(404);
     expect(goalWithCounter.status).toBe(200);
-    expect(await goalWithCounter.text()).toContain("r=goal&c='+encodeURIComponent(\"raids\")");
+    expect(await goalWithCounter.text()).toContain("createSocketClient(token,'goal&c='+encodeURIComponent(counter)");
     expect(overlay.status).toBe(200);
     expect(overlay.headers.get("cache-control")).toBe("no-store");
-    expect(await overlay.text()).toContain(`tok.'+${JSON.stringify(token)}`);
+    expect(await overlay.text()).toContain(`const token=${JSON.stringify(token)}`);
     expect(websocket.status).toBe(101);
+  });
+
+  it("rechecks media authorization before every protected read", async () => {
+    const channelId = nextNumericId();
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const checkLink = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const mediaGet = vi.fn(async () => ({
+      body: new Response("fixture media").body!, size: 13, httpMetadata: { contentType: "text/plain" },
+      httpEtag: "fixture-etag", uploaded: new Date()
+    }));
+    const fakeEnv = {
+      LINK_KEY: testEnv.LINK_KEY,
+      CHANNEL: { getByName: () => ({ checkLink }) },
+      MEDIA: { get: mediaGet }
+    } as unknown as WorkerEnvironment;
+    const path = `/media/c/${channelId}/media/file.txt?t=${encodeURIComponent(token)}`;
+
+    const first = await handleRequest(request(path), fakeEnv);
+    const second = await handleRequest(request(path), fakeEnv);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(404);
+    expect(checkLink).toHaveBeenCalledTimes(2);
+    expect(mediaGet).toHaveBeenCalledTimes(1);
+    expect(first.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  });
+
+  it("lists and owner-reconciles EventSub subscriptions through the channel API", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const managerId = nextNumericId();
+    const managerLogin = `reconcile_manager_${fixtureSequence}`;
+    await directory().touchUser(managerId, managerLogin);
+    await directory().addMember(channelId, managerId, managerLogin, "manager", channelId);
+    const managerCookie = await sessionCookie(managerId, managerLogin);
+    let sequence = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (new URL(url).pathname.endsWith("/eventsub/subscriptions") && (init.method ?? "GET") === "GET") {
+        return Response.json({ data: [] });
+      }
+      sequence += 1;
+      return Response.json({ data: [{ id: `fixture-sub-${sequence}` }] }, { status: 202 });
+    }));
+
+    const reconciled = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+    const listed = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions`, cookie), env);
+    const managerAttempt = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, managerCookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+
+    expect(reconciled.status).toBe(200);
+    expect(await reconciled.json()).toMatchObject({ ok: true, created: 5, subscriptionCount: 5 });
+    expect(await listed.json()).toMatchObject({
+      subscriptions: { ids: ["fixture-sub-1", "fixture-sub-2", "fixture-sub-3", "fixture-sub-4", "fixture-sub-5"] },
+      sync: { status: "ok" }
+    });
+    expect(managerAttempt.status).toBe(403);
+  });
+
+  it("does not make Twitch subscription changes for an invited channel", async () => {
+    const channelId = nextNumericId();
+    const login = `invited_${fixtureSequence}`;
+    await directory().touchUser(channelId, login);
+    await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    const cookie = await sessionCookie(channelId, login);
+    const fetcher = vi.fn(async () => { throw new Error("inactive_channel_must_not_call_twitch"); });
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "channel_not_active" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("rejects goal tokens on the overlay route", async () => {
@@ -393,6 +541,10 @@ describe("multichannel Worker routes", () => {
       SESSION_KEY: testEnv.SESSION_KEY,
       DIRECTORY: { getByName: () => ({
         sessionIsCurrent: async () => true,
+        identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
+        markIdentityTokenValidated: async () => true,
+        invalidateIdentityToken: async () => 1,
+        bumpEpoch: async () => 1,
         authorize: async () => null
       }) },
       CHANNEL: { getByName: channelLookup }
@@ -603,18 +755,22 @@ describe("multichannel Worker routes", () => {
   it("uses manual redirects for Helix requests and reports a 302 as unavailable", async () => {
     const requests: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
     const addChannel = vi.fn(async () => ({ ok: true }));
+    const getAppAccessToken = vi.fn(async () => "access-token");
     const fakeEnv = {
       ADMIN_TOKEN: testEnv.ADMIN_TOKEN,
       PUBLIC_BASE_URL: "https://alertwerk.test",
       TWITCH_CLIENT_ID: "twitch-client-id",
       TWITCH_CLIENT_SECRET: "twitch-client-secret",
-      DIRECTORY: { getByName: () => ({ addChannel }) }
+      DIRECTORY: { getByName: () => ({ addChannel }) },
+      CHANNEL: { getByName: (name: string) => {
+        expect(name).toBe("application");
+        return { getAppAccessToken, getUserByLogin: async (login: string) =>
+          lookupTwitchUser(await getAppAccessToken(), "twitch-client-id", login) };
+      } }
     } as unknown as WorkerEnvironment;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(input), redirect: init?.redirect });
-      return requests.length === 1
-        ? Response.json({ access_token: "access-token" })
-        : new Response(null, { status: 302, headers: { location: "https://api.twitch.tv/helix/redirected" } });
+      return new Response(null, { status: 302, headers: { location: "https://api.twitch.tv/helix/redirected" } });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -629,10 +785,10 @@ describe("multichannel Worker routes", () => {
     }), fakeEnv);
 
     expect(requests).toEqual([
-      { url: "https://id.twitch.tv/oauth2/token", redirect: "manual" },
       { url: "https://api.twitch.tv/helix/users?login=redirected", redirect: "manual" }
     ]);
-    expect(response.status).toBe(501);
+    expect(getAppAccessToken).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "helix_unavailable" });
     expect(addChannel).not.toHaveBeenCalled();
   });
@@ -642,7 +798,14 @@ describe("multichannel Worker routes", () => {
     const fakeEnv = {
       SESSION_KEY: testEnv.SESSION_KEY,
       PUBLIC_BASE_URL: "https://alertwerk.test",
-      DIRECTORY: { getByName: () => ({ sessionIsCurrent: async () => true, authorize: async () => "owner" }) },
+      DIRECTORY: { getByName: () => ({
+        sessionIsCurrent: async () => true,
+        identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
+        markIdentityTokenValidated: async () => true,
+        invalidateIdentityToken: async () => 1,
+        bumpEpoch: async () => 1,
+        authorize: async () => "owner"
+      }) },
       CHANNEL: { getByName }
     } as unknown as WorkerEnvironment;
     const cookie = await sessionCookie("456", "caster");
@@ -670,6 +833,10 @@ describe("multichannel Worker routes", () => {
       TEST_MODE: testMode,
       DIRECTORY: { getByName: () => ({
         sessionIsCurrent: async () => true,
+        identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
+        markIdentityTokenValidated: async () => true,
+        invalidateIdentityToken: async () => 1,
+        bumpEpoch: async () => 1,
         authorize: async () => "owner"
       }) },
       CHANNEL: { getByName }

@@ -1,6 +1,8 @@
 export const EVENT_TYPES = [
   "channel.raid",
   "channel.follow",
+  "stream.online",
+  "stream.offline",
   "channel.subscribe",
   "channel.subscription.gift",
   "channel.subscription.message",
@@ -244,6 +246,7 @@ export interface ResolvedScene {
   canvas: CanvasSize;
   state: RenderState;
   visual_ms: number;
+  visible_ms: number;
   volume: number;
   sound: { url: string } | null;
   tts: { url: string; start_ms: number; ms: number } | null;

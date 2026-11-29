@@ -63,6 +63,7 @@ describe("alert composition", () => {
     expect(scene.layers.map((layer) => layer.id)).toEqual(["avatar", "personal", "event", "viewer", "speaker"]);
     expect(scene.layers.find((layer) => layer.id === "event")?.text)
       .toBe("Mira raidet mit 42 Zuschauern Hallo 42 Stufe 1 10");
+    expect(scene.layers.find((layer) => layer.id === "avatar")?.fit).toBe("cover");
     expect(scene.canvas).toEqual({ w: 1920, h: 1080 });
   });
 
@@ -134,16 +135,17 @@ describe("alert composition", () => {
       soundUrl: "/media/chime.mp3",
       ttsUrl: "/media/voice.mp3",
       ttsAt: 250,
-      ttsMs: 1_200
+      ttsMs: 4_000
     });
     const wireScene = scene as unknown as Record<string, unknown>;
     const layers = scene.layers as unknown as Array<Record<string, unknown>>;
 
     expect(wireScene).toMatchObject({
       visual_ms: 4_000,
+      visible_ms: 6_250,
       volume: 0.8,
       sound: { url: "/media/chime.mp3" },
-      tts: { url: "/media/voice.mp3", start_ms: 250, ms: 1_200 }
+      tts: { url: "/media/voice.mp3", start_ms: 250, ms: 4_000 }
     });
     expect(layers[0]?.media).toEqual({ url: "/media/image.png", kind: "image" });
     expect(layers[0]).not.toHaveProperty("media_id");

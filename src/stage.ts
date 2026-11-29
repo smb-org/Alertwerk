@@ -1,8 +1,19 @@
+import type { LayerAnimation } from "./shared/types";
+
 export interface StageEmbed {
   x: number;
   foot: number;
   size: number;
   subtitles: boolean;
+}
+
+export function overlayCanvasFit(viewport: { width: number; height: number },
+  canvas: { w: number; h: number }): { scale: number; centerX: number; centerY: number } {
+  return {
+    scale: Math.min(viewport.width / canvas.w, viewport.height / canvas.h),
+    centerX: viewport.width / 2,
+    centerY: viewport.height / 2
+  };
 }
 
 export function renderStageHtml(
@@ -26,7 +37,7 @@ export function renderStageHtml(
   const debugScriptValue = debug ? "true" : "false";
   const script = configured ? stageScript(stageToken, originScriptValue, debugScriptValue) : "";
   const style = `<style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent}#debug{position:fixed;z-index:2;left:8px;top:8px;max-width:40vw;max-height:30vh;overflow:auto;padding:8px;background:#111d;color:#fff;font:12px monospace;white-space:pre-wrap}#debug[hidden]{display:none}</style>`;
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Stage</title>${style}</head><body>${frame}<pre id="debug" hidden></pre>${script ? `<script nonce="${nonce}">${script}</script>` : ""}</body></html>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Stage</title>${style}</head><body>${frame}<pre id="debug" hidden></pre>${script ? `<script nonce="${nonce}">${socketClientRuntime()}${script}</script>` : ""}</body></html>`;
   const frameDirective = origin ? `frame-src ${origin}` : "frame-src 'none'";
   return {
     body,
@@ -36,12 +47,224 @@ export function renderStageHtml(
 
 export function renderOverlayHtml(token: string, workerOrigin: string): { body: string; contentSecurityPolicy: string } {
   const nonce = makeNonce();
-  const safeToken = safeScriptJson(token);
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}</style></head><body><script nonce="${nonce}">(()=>{const p=location.protocol==='https:'?'wss:':'ws:';const ws=new WebSocket(p+'//'+location.host+'/ws?r=overlay',['alertwerk.v1','tok.'+${safeToken}]);ws.addEventListener('open',()=>ws.send(JSON.stringify({t:'hello',v:1,w:1920,h:1080})));})();</script></body></html>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}#root{position:fixed;inset:0;display:block;overflow:hidden}#canvas{position:absolute;left:50%;top:50%;overflow:hidden;transform-origin:center center}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
+}
+
+export function overlayTiming(visibleMs: number, exits: Array<Pick<LayerAnimation, "delay_ms" | "duration_ms">>): {
+  visibleMs: number; exitWindowMs: number; exitStartMs: number;
+} {
+  const exitWindowMs = exits.reduce((maximum, exit) => Math.max(maximum, exit.delay_ms + exit.duration_ms), 0);
+  return {
+    visibleMs,
+    exitWindowMs,
+    exitStartMs: Math.max(0, visibleMs - exitWindowMs)
+  };
+}
+
+export function overlayAnimationStyle(
+  animation: LayerAnimation | null | undefined,
+  entering: boolean,
+  opacity: number,
+  geometry: { x: number; y: number; w: number; h: number }
+): { transform: string; opacity: string } {
+  const type = animation?.type ?? "none";
+  let transform = "none";
+  let alpha = opacity;
+  if (type === "fade") alpha = entering ? 0 : opacity;
+  if (type === "scale") transform = entering ? "scale(.8)" : "scale(1)";
+  if (type === "slide" && animation) {
+    const direction = animation.from ?? "left";
+    const xRatio = 100 / Math.max(1, geometry.w);
+    const yRatio = 100 / Math.max(1, geometry.h);
+    const offsets: Record<string, string> = {
+      left: `translateX(${-geometry.x * xRatio}%)`,
+      right: `translateX(${(100 - geometry.x - geometry.w) * xRatio}%)`,
+      top: `translateY(${-geometry.y * yRatio}%)`,
+      bottom: `translateY(${(100 - geometry.y - geometry.h) * yRatio}%)`
+    };
+    transform = entering ? offsets[direction] ?? offsets.left! : "none";
+  }
+  return { transform, opacity: String(alpha) };
+}
+
+export function overlayCanFinish(visualComplete: boolean, pendingAudio: number): boolean {
+  return visualComplete && pendingAudio <= 0;
+}
+
+function socketClientRuntime(): string {
+  return `const createSocketClient=(token,route,handlers)=>{
+    let socket=null,retry=0,failures=0,stopped=false,reconnectTimer=null,heartbeatTimer=null,watchdogTimer=null,stableTimer=null;
+    let lastPong=0,visiblePing=null;
+    const key='alertwerk.reload.'+route.split('&')[0];
+    const send=(value)=>{if(socket&&socket.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify(value));return true;}catch{}}return false;};
+    const clearMarker=()=>{try{sessionStorage.removeItem(key);}catch{}};
+    const hasMarker=()=>{try{const value=Number(sessionStorage.getItem(key));return Number.isFinite(value)&&value>0&&Date.now()-value<5*60_000;}catch{return false;}};
+    const markReload=()=>{try{sessionStorage.setItem(key,String(Date.now()));return true;}catch{return false;}};
+    const clearTimers=()=>{
+      if(heartbeatTimer!==null)clearInterval(heartbeatTimer);if(watchdogTimer!==null)clearInterval(watchdogTimer);
+      if(stableTimer!==null)clearTimeout(stableTimer);heartbeatTimer=watchdogTimer=stableTimer=null;
+      if(visiblePing)document.removeEventListener('visibilitychange',visiblePing);visiblePing=null;
+    };
+    const ping=()=>{
+      if(!socket||socket.readyState!==WebSocket.OPEN)return;
+      if(Date.now()-lastPong>45000){try{socket.close(4000,'heartbeat_timeout');}catch{}return;}
+      try{socket.send('ping');}catch{try{socket.close();}catch{}}
+    };
+    const checkPong=()=>{if(socket&&socket.readyState===WebSocket.OPEN&&Date.now()-lastPong>45000){try{socket.close(4000,'heartbeat_timeout');}catch{}}};
+    const probeReload=async()=>{
+      if(stopped||hasMarker())return;
+      try{
+        const response=await fetch(location.href,{cache:'no-store'});
+        if(response.status===404){stopped=true;return;}
+        if(response.status===200&&markReload()){location.reload();}
+      }catch{}
+    };
+    const scheduleRetry=()=>{
+      if(stopped||reconnectTimer!==null)return;
+      failures++;if(failures===5)void probeReload();
+      const wait=Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400);
+      reconnectTimer=setTimeout(()=>{reconnectTimer=null;connect();},wait);
+    };
+    const connect=()=>{
+      if(stopped)return;
+      const protocol=location.protocol==='https:'?'wss:':'ws:';
+      let current;
+      try{current=new WebSocket(protocol+'//'+location.host+'/ws?r='+route,['alertwerk.v1','tok.'+token]);}
+      catch{scheduleRetry();return;}
+      socket=current;
+      current.addEventListener('open',()=>{
+        if(socket!==current)return;lastPong=Date.now();handlers.onOpen&&handlers.onOpen(current,send);
+        heartbeatTimer=setInterval(ping,20000);watchdogTimer=setInterval(checkPong,5000);
+        visiblePing=()=>{if(document.visibilityState==='visible')ping();};document.addEventListener('visibilitychange',visiblePing);
+        stableTimer=setTimeout(()=>{retry=0;failures=0;clearMarker();stableTimer=null;},20000);
+      });
+      current.addEventListener('message',(event)=>{
+        if(socket!==current)return;if(event.data==='pong'){lastPong=Date.now();return;}
+        if(handlers.onMessage)handlers.onMessage(event,send,current);
+      });
+      current.addEventListener('close',(event)=>{
+        clearTimers();if(socket===current)socket=null;if(handlers.onClose)handlers.onClose(event);
+        if(event.code===1008&&(event.reason==='link_rotated'||event.reason==='channel_suspended')){stopped=true;return;}
+        scheduleRetry();
+      });
+      current.addEventListener('error',()=>{try{current.close();}catch{}});
+    };
+    connect();
+    return {send,stop:()=>{stopped=true;clearTimers();if(reconnectTimer!==null)clearTimeout(reconnectTimer);try{socket&&socket.close();}catch{}}};
+  };`;
+}
+
+function overlayScript(token: string): string {
+  return `(()=>{
+    const token=${safeScriptJson(token)};
+    const overlayTiming=${overlayTiming.toString()};
+    const overlayAnimationStyle=${overlayAnimationStyle.toString()};
+    const overlayCanFinish=${overlayCanFinish.toString()};
+    const overlayCanvasFit=${overlayCanvasFit.toString()};
+    const canvas=document.getElementById('canvas');
+    let client=null,pendingDone=null,canvasSize={w:1920,h:1080},active=null;
+    const send=(value)=>{
+      if(client&&client.send(value))return true;
+      if(value&&value.t==='done')pendingDone=value;
+      return false;
+    };
+    const sizeCanvas=(size)=>{
+      if(Number.isFinite(size.w)&&Number.isFinite(size.h)&&size.w>0&&size.h>0)canvasSize={w:size.w,h:size.h};
+      const fit=overlayCanvasFit({width:innerWidth,height:innerHeight},canvasSize);
+      canvas.style.width=canvasSize.w+'px';canvas.style.height=canvasSize.h+'px';canvas.style.transformOrigin='center center';canvas.style.transform='translate(-50%,-50%) scale('+fit.scale+')';
+    };
+    addEventListener('resize',()=>sizeCanvas(canvasSize));sizeCanvas(canvasSize);
+    const animate=(element,animation,entering,opacity,geometry)=>{
+      if(!animation||animation.type==='none')return;
+      const initial=overlayAnimationStyle(animation,entering,opacity,geometry);
+      element.style.transition='none';element.style.transform=initial.transform;element.style.opacity=initial.opacity;
+      setTimeout(()=>requestAnimationFrame(()=>{
+        element.style.transition='transform '+animation.duration_ms+'ms ease '+animation.delay_ms+'ms,opacity '+animation.duration_ms+'ms ease '+animation.delay_ms+'ms';
+        const final=overlayAnimationStyle(animation,!entering,opacity,geometry);
+        element.style.transform=final.transform;element.style.opacity=final.opacity;
+      }),0);
+    };
+    const makeLayer=(layer,media)=>{
+      const element=document.createElement('div');element.className='aw-layer';
+      Object.assign(element.style,{left:layer.x+'%',top:layer.y+'%',width:layer.w+'%',height:layer.h+'%',zIndex:String(layer.z),opacity:String(layer.opacity)});
+      if(layer.type==='image'||layer.type==='avatar'){
+        const source=layer.type==='avatar'?layer.avatar_url:media&&media.url;if(!source)return null;
+        const image=document.createElement('img');image.src=source;image.alt='';image.draggable=false;image.referrerPolicy='no-referrer';
+        image.style.cssText='width:100%;height:100%;object-fit:'+(layer.fit||'contain')+';display:block';
+        if(layer.shape==='circle')image.style.borderRadius='50%';if(layer.shape==='rounded')image.style.borderRadius='12%';element.append(image);
+      }else if(layer.type==='video'){
+        if(!media||!media.url)return null;const video=document.createElement('video');video.src=media.url;video.playsInline=true;video.autoplay=true;video.loop=layer.loop===true;video.muted=layer.audio!==true;video.volume=active.scene.volume;video.preload='auto';
+        video.style.cssText='width:100%;height:100%;object-fit:'+(layer.fit||'contain');element.append(video);active.media.push(video);
+      }else if(layer.type==='text'){
+        const style=layer.style||{};const text=document.createElement('span');text.textContent=layer.text||'';text.style.cssText='display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;width:100%;-webkit-line-clamp:'+String(style.max_lines||1);element.append(text);
+        Object.assign(element.style,{display:'flex',alignItems:style.valign==='top'?'flex-start':style.valign==='bottom'?'flex-end':'center',justifyContent:style.align==='left'?'flex-start':style.align==='right'?'flex-end':'center',textAlign:style.align||'center',whiteSpace:'pre-wrap',overflow:'hidden',fontFamily:style.font||'system-ui',fontWeight:String(style.weight||700),fontSize:(canvasSize.h*(style.size_pct||5)/100)+'px',lineHeight:'1.1',color:style.color||'#fff'});
+        if(style.stroke)text.style.webkitTextStroke=(canvasSize.h*style.stroke.width_pct/100)+'px '+style.stroke.color;
+        if(style.shadow)element.style.textShadow=(canvasSize.w*style.shadow.dx_pct/100)+'px '+(canvasSize.h*style.shadow.dy_pct/100)+'px '+(canvasSize.h*style.shadow.blur_pct/100)+'px '+style.shadow.color;
+        if(style.bg){element.style.background=style.bg.color;element.style.borderRadius=(canvasSize.h*style.bg.radius_pct/100)+'px';element.style.padding=(canvasSize.h*style.bg.pad_pct/100)+'px';}
+      }else if(layer.type==='speaking'){
+        element.classList.add('aw-speaking');element.style.visibility='hidden';const speaking=layer.speaking||{};element.style.color=speaking.color||'#fff';
+        if(speaking.style==='bars'){for(let index=0;index<4;index++){const bar=document.createElement('i');bar.style.background=speaking.color||'#fff';element.append(bar);}}
+        else element.classList.add(speaking.style==='ring'?'ring':'pulse');
+      }else return null;
+      return element;
+    };
+    const later=(playing,callback,delay)=>{const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},Math.max(0,delay));playing.timers.push(timer);};
+    const finish=(playing,reason)=>{
+      if(active!==playing)return;active=null;for(const timer of playing.timers)clearTimeout(timer);
+      for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
+      try{playing.sound&&playing.sound.pause();playing.tts&&playing.tts.pause();}catch{}
+      canvas.replaceChildren();const done={t:'done',id:playing.id,delivery_id:playing.deliveryId,reason};
+      if(!send(done))pendingDone=done;else pendingDone=null;
+    };
+    const maybeFinish=(playing)=>{if(overlayCanFinish(playing.visualComplete,playing.pendingAudio))finish(playing,'ok');};
+    const playAudio=(url,volume,onFinish)=>{
+      const audio=new Audio(url);let settled=false;const complete=()=>{if(settled)return;settled=true;onFinish();};
+      audio.volume=Math.max(0,Math.min(1,volume));audio.preload='auto';audio.addEventListener('ended',complete,{once:true});audio.addEventListener('error',complete,{once:true});audio.play().catch(complete);return audio;
+    };
+    const playAlert=(message)=>{
+      if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
+      sizeCanvas(scene.canvas);canvas.replaceChildren();const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      for(const layer of [...scene.layers].sort((a,b)=>a.z-b.z)){
+        if(!layer||typeof layer!=='object')continue;const element=makeLayer(layer,layer.media);if(!element)continue;
+        canvas.append(element);playing.layers.push({element,exit:layer.exit,opacity:layer.opacity,type:layer.type,geometry:layer});animate(element,layer.enter,true,layer.opacity,layer);
+      }
+      for(const video of playing.media)if(!video.muted)video.play().catch(()=>{});
+      if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});
+      if(scene.tts&&scene.tts.url){
+        const start=Math.max(0,scene.tts.start_ms||0),end=start+Math.max(0,scene.tts.ms||0);
+        later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='visible';playing.tts=playAudio(scene.tts.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});},start);
+        later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},end);
+      }
+      send({t:'started',id:message.id,delivery_id:message.delivery_id});
+      const visible=Number.isSafeInteger(scene.visible_ms)?Math.max(0,Math.min(60000,scene.visible_ms)):Math.max(0,scene.visual_ms||0);
+      const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
+      later(playing,()=>{for(const layer of playing.layers)animate(layer.element,layer.exit,false,layer.opacity,layer.geometry);},timing.exitStartMs);
+      later(playing,()=>{
+        for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
+        if(active===playing)canvas.replaceChildren();playing.visualComplete=true;maybeFinish(playing);
+      },timing.visibleMs);
+      const deadline=Number.isSafeInteger(message.deadline_ms)?Math.max(0,Math.min(60000,message.deadline_ms)):visible;
+      later(playing,()=>finish(playing,'timeout'),deadline);
+    };
+    const prefetch=(items)=>{for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const media=document.createElement(kind);media.preload=kind==='video'?'metadata':'auto';media.src=parsed.href;}}catch{}}};
+    client=createSocketClient(token,'overlay',{
+      onOpen:(socket,sendSocket)=>{
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h});
+        if(active)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
+        if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
+      },
+      onMessage:(event)=>{
+        let value;try{value=JSON.parse(event.data)}catch{return}if(!value||typeof value!=='object')return;
+        if(value.t==='alert')playAlert(value);
+        else if(value.t==='stop'&&active&&active.deliveryId===value.delivery_id)finish(active,'stopped');
+        else if(value.t==='prefetch'&&Array.isArray(value.media))prefetch(value.media);
+      }
+    });
+  })();`;
 }
 
 export function renderGoalHtml(token: string, workerOrigin: string, counter: string | null = null): {
@@ -51,7 +274,7 @@ export function renderGoalHtml(token: string, workerOrigin: string, counter: str
   const nonce = makeNonce();
   const safeToken = safeScriptJson(token);
   const safeCounter = safeScriptJson(counter ?? "");
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}body{display:grid;place-items:center}#goal{white-space:pre-wrap}</style></head><body><div id="goal"></div><script nonce="${nonce}">(()=>{const p=location.protocol==='https:'?'wss:':'ws:';const ws=new WebSocket(p+'//'+location.host+'/ws?r=goal&c='+encodeURIComponent(${safeCounter}),['alertwerk.v1','tok.'+${safeToken}]);ws.addEventListener('open',()=>ws.send(JSON.stringify({t:'hello',v:1})));ws.addEventListener('message',event=>{let value;try{value=JSON.parse(event.data)}catch{return}if(value&&value.t==='counter')document.getElementById('goal').textContent=String(value.label||value.name)+': '+String(value.value)+(value.goal===null?'':' / '+String(value.goal));});})();</script></body></html>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Ziel</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;color:#fff;font:700 8vh system-ui}body{display:grid;place-items:center}#goal{white-space:pre-wrap}</style></head><body><div id="goal"></div><script nonce="${nonce}">${socketClientRuntime()}(()=>{const token=${safeToken};const counter=${safeCounter};createSocketClient(token,'goal&c='+encodeURIComponent(counter),{onOpen:(_socket,send)=>send({t:'hello',v:1}),onMessage:event=>{let value;try{value=JSON.parse(event.data)}catch{return}if(value&&value.t==='counter')document.getElementById('goal').textContent=String(value.label||value.name)+': '+String(value.value)+(value.goal===null?'':' / '+String(value.goal));}});})();</script></body></html>`;
   return {
     body,
     contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; base-uri 'none'; object-src 'none'`
@@ -78,19 +301,9 @@ function stageScript(stageToken: string, expectedOriginJson: string, debugEnable
     if(debugEnabled) debug.hidden=false;
     const log=(state)=>{if(!debugEnabled)return;const stamp=new Date().toISOString();debug.textContent=(debug.textContent+'\\n'+stamp+' '+state).trim().slice(-6000);};
     const frame=document.getElementById('topfi');
-    const protocol=location.protocol==='https:'?'wss:':'ws:';
     const token=${safeScriptJson(stageToken)};
-    let socket;
+    let client;
     let expected=null;
-    let retry=1000;
-    let stopped=false;
-    const connect=()=>{
-      socket=new WebSocket(protocol+'//'+location.host+'/ws?r=stage',['alertwerk.v1','tok.'+token]);
-      socket.addEventListener('open',()=>{retry=1000;socket.send(JSON.stringify({t:'hello',v:1,w:1920,h:1080}));log('stage connected');});
-      socket.addEventListener('message',(event)=>{let message;try{message=JSON.parse(event.data)}catch{return}if(message&&message.t==='stage_expect'){expected={event_id:message.event_id,job_id:message.job_id??null};log('expect '+String(message.event_id||''));}else if(message&&message.t==='stage_clear'){expected=null;log('stage clear');}});
-      socket.addEventListener('close',()=>{log('stage disconnected');expected=null;if(stopped)return;const wait=retry;retry=Math.min(retry*2,15000);setTimeout(connect,wait);});
-      socket.addEventListener('error',()=>log('stage socket error'));
-    };
     const stringField=(data,key)=>data[key]===undefined||(typeof data[key]==='string'&&data[key].length<=256);
     const handle=(event)=>{
       if(event.origin!==expectedOrigin){log('rejected origin');return;}
@@ -106,10 +319,14 @@ function stageScript(stageToken: string, expectedOriginJson: string, debugEnable
         if(!expected||data.event_id!==expected.event_id||(expected.job_id!==null&&data.job_id!==expected.job_id)){log('rejected job');return;}
       }
       log('topfi '+data.type);
-      if(socket.readyState===WebSocket.OPEN){const relay={t:'topfi_msg',type:data.type};for(const key of ['job_id','event_id','duration_ms','latest_end_at','reason','sent_to_widget'])if(data[key]!==undefined)relay[key]=data[key];socket.send(JSON.stringify(relay));}
+      if(client){const relay={t:'topfi_msg',type:data.type};for(const key of ['job_id','event_id','duration_ms','latest_end_at','reason','sent_to_widget'])if(data[key]!==undefined)relay[key]=data[key];client.send(relay);}
     };
     window.addEventListener('message',handle);
-    connect();
+    client=createSocketClient(token,'stage',{
+      onOpen:(_socket,send)=>{send({t:'hello',v:1,w:1920,h:1080});log('stage connected');},
+      onMessage:(event)=>{let message;try{message=JSON.parse(event.data)}catch{return}if(message&&message.t==='stage_expect'){expected={event_id:message.event_id,job_id:message.job_id??null};log('expect '+String(message.event_id||''));}else if(message&&message.t==='stage_clear'){expected=null;log('stage clear');}},
+      onClose:()=>{log('stage disconnected');expected=null;}
+    });
   })();`;
 }
 

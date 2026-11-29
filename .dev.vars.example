@@ -1,8 +1,8 @@
 # Twitch-App (dev.twitch.tv), Redirect-URI = PUBLIC_BASE_URL + /auth/callback
 TWITCH_CLIENT_ID=replace-me
 TWITCH_CLIENT_SECRET=replace-me
-# Zufallswert, 32+ Zeichen: EventSub-Signatur
-EVENTSUB_SECRET=replace-me-random-32-chars-min
+# EventSub-Signatur: 10-100 druckbare ASCII-Zeichen; 32-64 sind ein guter Zufallswert
+EVENTSUB_SECRET=replace-me-with-random-ascii-secret
 # Twitch-IDs der Super-Admins, kommasepariert
 SUPER_ADMIN_IDS=replace-me
 # Geheimnisse: min. 32 Zeichen, z. B. `openssl rand -hex 32`

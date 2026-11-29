@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { constantTimeEqual, decryptAesGcm, encryptAesGcm, hmacHex } from "../../src/crypto";
+import {
+  constantTimeEqual, createOAuthStateCookie, decryptAesGcm, encryptAesGcm, hmacHex, readOAuthStateCookie
+} from "../../src/crypto";
 
 const multichannelCrypto = await import("../../src/crypto") as unknown as {
   signLink?: (secret: string, channelId: string, role: "o" | "g" | "s", generation: number) => Promise<string>;
@@ -64,6 +66,17 @@ describe("crypto helpers", () => {
       .resolves.toBeNull();
     await expect(multichannelCrypto.createSessionCookie!("session-secret", { ...claims, exp: 2_000 }, 1_000))
       .rejects.toThrow("invalid_session_expiry");
+  });
+
+  it("signs and verifies the short-lived OAuth state cookie", async () => {
+    const claims = { state: "A".repeat(40), purpose: "login" as const, issuedAt: 1_000, expiresAt: 1_600 };
+    const cookie = await createOAuthStateCookie("oauth-state-secret", claims);
+
+    expect(cookie).toContain("__Host-aw_oauth=");
+    expect(cookie).toContain("HttpOnly; Secure; SameSite=Lax");
+    await expect(readOAuthStateCookie(cookie.split(";")[0]!, "oauth-state-secret", 1_100)).resolves.toEqual(claims);
+    await expect(readOAuthStateCookie(cookie.split(";")[0]!, "wrong-secret", 1_100)).resolves.toBeNull();
+    await expect(readOAuthStateCookie(cookie.split(";")[0]!, "oauth-state-secret", 1_600)).resolves.toBeNull();
   });
 
   it("binds encrypted values to their channel and key name with AES-GCM additional data", async () => {

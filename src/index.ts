@@ -1,6 +1,11 @@
 import {
+  clearOAuthStateCookie,
   clearSessionCookie,
   constantTimeEqual,
+  createOAuthStateCookie,
+  createSessionCookie,
+  OAUTH_STATE_TTL_SECONDS,
+  readOAuthStateCookie,
   readSessionCookie,
   signLink,
   verifyLink,
@@ -8,8 +13,25 @@ import {
   type SessionClaims
 } from "./crypto";
 import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
+import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
+import {
+  channelIdForEvent,
+  EVENTSUB_DEFINITIONS,
+  eventSubConditionMatches,
+  exchangeAuthorizationCode,
+  isValidEventSubSecret,
+  OAUTH_REQUIRED_SCOPES,
+  oauthAuthorizationUrl,
+  reconcileEventSubSubscriptions,
+  validateUserToken,
+  verifyEventSubMessage,
+  type SubscriptionState,
+  type UserToken
+} from "./twitch";
+import { EVENT_TYPES, type EventType } from "./shared/types";
+import { EVENT_VERSIONS } from "./channel";
 
 export { ChannelObject } from "./channel";
 export { DirectoryObject } from "./directory";
@@ -25,6 +47,8 @@ export interface HelixUser {
 export type HelixLoginResolver = (login: string) => Promise<HelixUser | null>;
 
 interface DirectoryRpc {
+  touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
+  consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<DirectoryRole | null>;
   isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
   channelsFor(userId: string, epoch: number): Promise<DirectoryChannelRow[]>;
@@ -36,6 +60,11 @@ interface DirectoryRpc {
   setStatus(channelId: string, status: "invited" | "active" | "suspended", afterChannelUnsuspended?: boolean):
     Promise<{ ok: boolean; error?: string }>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
+  storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
+  identityTokenForValidation(userId: string): Promise<{ accessToken: string; validatedAt: number; generation: number } | null>;
+  markIdentityTokenValidated(userId: string, generation: number, validatedAt?: number): Promise<boolean>;
+  invalidateIdentityToken(userId: string, generation: number): Promise<number>;
+  bumpEpochOnce(userId: string, operationId: string): Promise<number>;
   addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<boolean>;
   removeMember(channelId: string, userId: string): Promise<boolean>;
 }
@@ -45,6 +74,8 @@ interface ChannelRpc {
   activate(channelId: string): Promise<boolean>;
   checkLink(channelId: string, role: LinkRole, generation: number): Promise<boolean>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number; stage: number }>;
+  oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
+    missingScopes: string[] }>;
   rotateLink(role: "overlay" | "goal" | "stage"): Promise<number | null>;
   setSuspended(suspended: boolean): Promise<void>;
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
@@ -56,6 +87,20 @@ interface ChannelRpc {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     error?: string; latency_ms?: number
   } }>;
+  storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }>;
+  getAppAccessToken(): Promise<string>;
+  invalidateAppAccessToken(accessToken: string): Promise<boolean>;
+  getUserByLogin(login: string): Promise<unknown | null>;
+  getEventSubState(): Promise<SubscriptionState>;
+  getEventSubSyncStatus(): Promise<Record<string, unknown>>;
+  setEventSubSyncStatus(status: Record<string, unknown>): Promise<void>;
+  setEventSubState(state: SubscriptionState): Promise<void>;
+  beginEventSubReconcile(): Promise<{ generation: number; state: SubscriptionState } | null>;
+  isEventSubReconcileCurrent(generation: number): Promise<boolean>;
+  persistEventSubState(generation: number, state: SubscriptionState): Promise<boolean>;
+  onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
+    subscriptionId: string): Promise<"ignored" | "handled" | "retry">;
+  hasEventSub(subscriptionId: string, type: string, version: string, condition: Record<string, unknown>): Promise<boolean>;
 }
 
 type AdminAccess = { session: SessionClaims | null } | { unconfigured: true };
@@ -64,14 +109,24 @@ export async function activateChannel(
   env: WorkerEnvironment,
   channelId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const directoryRpc = directory(env);
-  const status = await directoryRpc.setStatus(channelId, "active");
-  if (!status.ok) return { ok: false, error: status.error ?? "channel_activation_failed" };
+  const store = directory(env);
+  let previousStatus: DirectoryChannelRow["status"] | null = null;
+  let statusAttempted = false;
   try {
+    previousStatus = (await store.allChannels()).find((channel) => channel.channelId === channelId)?.status ?? null;
+    statusAttempted = true;
+    const status = await store.setStatus(channelId, "active");
+    if (!status.ok) return { ok: false, error: status.error ?? "channel_activation_failed" };
     const activated = await env.CHANNEL.getByName(channelId).activate(channelId);
-    if (!activated) return { ok: false, error: "channel_suspended" };
+    if (!activated) {
+      if (previousStatus !== "active") await store.setStatus(channelId, "invited");
+      return { ok: false, error: "channel_suspended" };
+    }
     return { ok: true };
   } catch {
+    if (statusAttempted && previousStatus !== "active") {
+      try { await store.setStatus(channelId, "invited"); } catch { /* Keep activation failure as the response. */ }
+    }
     return { ok: false, error: "channel_activation_failed" };
   }
 }
@@ -97,8 +152,14 @@ export async function handleRequest(
     return Response.json({ ok: true, version: "0.1.0" }, { headers: noStoreHeaders() });
   }
 
-  if (url.pathname === "/auth/login" || url.pathname === "/auth/callback") {
-    return errorResponse("twitch_auth_unavailable", 501);
+  if (url.pathname === "/eventsub") {
+    return handleEventSub(request, env);
+  }
+  if (url.pathname === "/auth/login" && request.method === "GET") {
+    return startOAuth(env, "login");
+  }
+  if (url.pathname === "/auth/callback" && request.method === "GET") {
+    return finishOAuth(request, env);
   }
   if (url.pathname === "/auth/authorize" && request.method === "GET") {
     if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
@@ -108,7 +169,7 @@ export async function handleRequest(
     if (session.uid !== channelId || !await directory(env).isOwner(session.uid, session.epoch, channelId)) {
       return errorResponse("forbidden", 403);
     }
-    return errorResponse("twitch_auth_unavailable", 501);
+    return startOAuth(env, "authorize", channelId, session);
   }
   if (url.pathname === "/auth/logout" && request.method === "POST") {
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
@@ -123,10 +184,15 @@ export async function handleRequest(
     if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
     const session = await currentSession(request, env);
     if (!session) return errorResponse("unauthorized", 401);
+    const channels = await directory(env).channelsFor(session.uid, session.epoch);
+    const channelStatuses = await Promise.all(channels.map(async (channel) => ({
+      ...channel,
+      oauth: await env.CHANNEL.getByName(channel.channelId).oauthStatus()
+    })));
     return Response.json({
       user_id: session.uid,
       login: session.login,
-      channels: await directory(env).channelsFor(session.uid, session.epoch)
+      channels: channelStatuses
     }, { headers: noStoreHeaders() });
   }
 
@@ -162,7 +228,7 @@ export async function handleRequest(
     try {
       resolved = await resolveHelixLogin(parsed.value.login);
     } catch {
-      return errorResponse("helix_unavailable", 501);
+      return errorResponse("helix_unavailable", 502);
     }
     if (!resolved) return errorResponse("channel_not_found", 404);
     if (!isHelixUser(resolved) || resolved.login.toLowerCase() !== parsed.value.login.toLowerCase()) {
@@ -278,6 +344,315 @@ const worker = {
 
 export default worker;
 
+async function startOAuth(env: WorkerEnvironment, purpose: "login" | "authorize",
+  channelId?: string, session?: SessionClaims): Promise<Response> {
+  if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return errorResponse("twitch_auth_unavailable", 503);
+  if (purpose === "authorize" && !isValidEventSubSecret(env.EVENTSUB_SECRET)) {
+    return errorResponse("eventsub_unavailable", 503);
+  }
+  const base = publicBaseUrl(env);
+  if (!base) return errorResponse("public_base_unavailable", 503);
+  const now = Math.floor(Date.now() / 1000);
+  const state = randomState();
+  const stateClaims = {
+    state, purpose, issuedAt: now, expiresAt: now + OAUTH_STATE_TTL_SECONDS,
+    ...(purpose === "authorize" && channelId && session
+      ? { channelId, userId: session.uid, epoch: session.epoch }
+      : {})
+  } as const;
+  const cookie = await createOAuthStateCookie(env.SESSION_KEY, stateClaims);
+  const location = oauthAuthorizationUrl({
+    clientId: env.TWITCH_CLIENT_ID,
+    redirectUri: `${base}/auth/callback`,
+    state,
+    ...(purpose === "authorize" ? { scopes: OAUTH_REQUIRED_SCOPES, forceVerify: true } : {})
+  });
+  return new Response(null, { status: 302, headers: { ...noStoreHeaders(), Location: location, "Set-Cookie": cookie } });
+}
+
+async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Response> {
+  const clearCookie = clearOAuthStateCookie();
+  if (!isStrongSecret(env.SESSION_KEY)) return oauthFailure("session_signing_unavailable", 503, clearCookie);
+  const stateCookie = await readOAuthStateCookie(request.headers.get("cookie"), env.SESSION_KEY);
+  const url = new URL(request.url);
+  const suppliedState = url.searchParams.get("state") ?? "";
+  if (!stateCookie || !suppliedState || !await constantTimeEqual(stateCookie.state, suppliedState)) {
+    return oauthFailure("invalid_oauth_state", 400, clearCookie);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (!await directory(env).consumeOAuthState(stateCookie.state, stateCookie.expiresAt, now)) {
+    return oauthFailure("invalid_oauth_state", 400, clearCookie);
+  }
+  if (url.searchParams.has("error")) return oauthFailure("oauth_denied", 400, clearCookie);
+  const code = url.searchParams.get("code") ?? "";
+  const base = publicBaseUrl(env);
+  if (!code || code.length > 4_096 || !base || !env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) {
+    return oauthFailure("invalid_oauth_callback", 400, clearCookie);
+  }
+  try {
+    const token = await exchangeAuthorizationCode({
+      clientId: env.TWITCH_CLIENT_ID,
+      clientSecret: env.TWITCH_CLIENT_SECRET,
+      code,
+      redirectUri: `${base}/auth/callback`
+    });
+    const identity = await validateUserToken(token.accessToken);
+    if (identity.clientId !== env.TWITCH_CLIENT_ID || !isTwitchUserId(identity.userId) ||
+        !isLogin(identity.login)) return oauthFailure("invalid_twitch_identity", 403, clearCookie);
+    if (stateCookie.purpose === "login") {
+      const user = await directory(env).touchUser(identity.userId, identity.login);
+      if (!await directory(env).storeIdentityToken(identity.userId, token.accessToken, Date.now())) {
+        return oauthFailure("identity_token_storage_failed", 503, clearCookie);
+      }
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const sessionCookie = await createSessionCookie(env.SESSION_KEY, {
+        uid: identity.userId, login: identity.login, epoch: user.epoch, exp: issuedAt + 86_400
+      }, issuedAt);
+      return oauthRedirect(`${base}/api/channels`, [clearCookie, sessionCookie]);
+    }
+    const channelId = stateCookie.channelId;
+    if (!channelId || stateCookie.userId !== channelId || identity.userId !== channelId) {
+      return oauthFailure("oauth_account_mismatch", 403, clearCookie);
+    }
+    const current = await currentSession(request, env);
+    if (!current || current.uid !== channelId || current.epoch !== stateCookie.epoch ||
+        !await directory(env).isOwner(current.uid, current.epoch, channelId)) {
+      return oauthFailure("oauth_session_changed", 403, clearCookie);
+    }
+    const missingScopes = OAUTH_REQUIRED_SCOPES.filter((scope) => !identity.scopes.includes(scope));
+    if (missingScopes.length > 0) return oauthFailure("missing_oauth_scopes", 403, clearCookie);
+    const channel = env.CHANNEL.getByName(channelId);
+    const stored = await channel.storeUserToken(channelId, {
+      accessToken: token.accessToken,
+      refreshToken: token.refreshToken,
+      expiresAt: Math.min(token.expiresAt, Date.now() + identity.expiresIn * 1000),
+      scopes: identity.scopes
+    });
+    if (!stored.ok) return oauthFailure(stored.error ?? "token_storage_failed", 503, clearCookie);
+    const activated = await activateChannel(env, channelId);
+    if (!activated.ok) return oauthFailure(activated.error, 409, clearCookie);
+    const liveWebhook = eventSubWebhookSupported(base);
+    if (!liveWebhook) {
+      await channel.setEventSubSyncStatus({ status: "skipped_local", updatedAt: Date.now() });
+      return oauthRedirect(`${base}/api/channels?eventsub=skipped_local`, [clearCookie]);
+    }
+    try {
+      const result = await reconcileChannelSubscriptions({
+        channelId, channel, clientId: env.TWITCH_CLIENT_ID, callback: `${base}/eventsub`,
+        secret: env.EVENTSUB_SECRET!
+      });
+      await channel.setEventSubSyncStatus({ status: "ok", updatedAt: Date.now(), ...result });
+      return oauthRedirect(`${base}/api/channels?eventsub=ok`, [clearCookie]);
+    } catch {
+      await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      return oauthRedirect(`${base}/api/channels?eventsub=reconcile_failed`, [clearCookie]);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
+      return oauthFailure(error.message, 409, clearCookie);
+    }
+    return oauthFailure("twitch_auth_failed", 502, clearCookie);
+  }
+}
+
+function oauthRedirect(location: string, cookies: string[]): Response {
+  const headers = new Headers({ ...noStoreHeaders(), Location: location });
+  for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+  return new Response(null, { status: 303, headers });
+}
+
+function oauthFailure(error: string, status: number, clearCookie: string): Response {
+  return Response.json({ error }, { status, headers: { ...noStoreHeaders(), "Set-Cookie": clearCookie } });
+}
+
+async function reconcileChannelSubscriptions(input: {
+  channelId: string;
+  channel: ChannelRpc;
+  clientId: string;
+  callback: string;
+  secret: string;
+}): Promise<{ created: number; removed: number; subscriptionCount: number }> {
+  const reconciliation = await input.channel.beginEventSubReconcile();
+  if (!reconciliation) throw new Error("channel_not_active");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const appToken = await input.channel.getAppAccessToken();
+    try {
+      const result = await reconcileEventSubSubscriptions({
+        channelId: input.channelId,
+        appToken,
+        clientId: input.clientId,
+        callback: input.callback,
+        secret: input.secret,
+        state: await input.channel.getEventSubState(),
+        isCurrent: () => input.channel.isEventSubReconcileCurrent(reconciliation.generation),
+        persistState: (nextState) => input.channel.persistEventSubState(reconciliation.generation, nextState)
+      });
+      return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length };
+    } catch (error) {
+      if (attempt !== 0 || !(error instanceof Error) || error.message !== "twitch_app_token_rejected") throw error;
+      await input.channel.invalidateAppAccessToken(appToken);
+    }
+  }
+  throw new Error("twitch_app_token_rejected");
+}
+
+function eventSubWebhookSupported(base: string): boolean {
+  try {
+    const url = new URL(base);
+    return url.protocol === "https:" && (url.port === "" || url.port === "443");
+  } catch { return false; }
+}
+
+function eventSubMessageType(payload: Record<string, unknown>): string | null {
+  if (typeof payload.challenge === "string") return "webhook_callback_verification";
+  if (isRecord(payload.event)) return "notification";
+  if (isRecord(payload.subscription) && typeof payload.subscription.status === "string" &&
+      payload.subscription.status !== "enabled" &&
+      payload.subscription.status !== "webhook_callback_verification_pending") return "revocation";
+  return null;
+}
+
+async function handleEventSub(request: Request, env: WorkerEnvironment): Promise<Response> {
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: noStoreHeaders() });
+  if (!isValidEventSubSecret(env.EVENTSUB_SECRET)) return errorResponse("eventsub_unavailable", 503);
+  const announced = request.headers.get("content-length");
+  if (announced && (!/^\d+$/u.test(announced) || Number(announced) > 65_536)) {
+    await cancelRequestBody(request);
+    return errorResponse("eventsub_body_too_large", 413);
+  }
+  let rawBody: Uint8Array | null;
+  try { rawBody = await readLimitedBody(request, 65_536); } catch {
+    return errorResponse("invalid_eventsub_body", 400);
+  }
+  if (!rawBody) return errorResponse("eventsub_body_too_large", 413);
+  const messageId = request.headers.get("Twitch-Eventsub-Message-Id") ?? "";
+  const timestamp = request.headers.get("Twitch-Eventsub-Message-Timestamp") ?? "";
+  const signature = request.headers.get("Twitch-Eventsub-Message-Signature") ?? "";
+  if (!await verifyEventSubMessage(messageId, timestamp, rawBody, signature, env.EVENTSUB_SECRET)) {
+    return errorResponse("invalid_eventsub_signature", 403);
+  }
+  let payload: unknown;
+  try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody)) as unknown; } catch {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  if (!isRecord(payload) || !isRecord(payload.subscription)) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  const subscription = payload.subscription;
+  const type = typeof subscription.type === "string" ? subscription.type : "";
+  const version = typeof subscription.version === "string" ? subscription.version : "";
+  const messageType = eventSubMessageType(payload);
+  if (!messageType ||
+      (request.headers.has("Twitch-Eventsub-Subscription-Type") &&
+        request.headers.get("Twitch-Eventsub-Subscription-Type") !== type) ||
+      (request.headers.has("Twitch-Eventsub-Subscription-Version") &&
+        request.headers.get("Twitch-Eventsub-Subscription-Version") !== version) ||
+      (request.headers.has("Twitch-Eventsub-Message-Type") &&
+        request.headers.get("Twitch-Eventsub-Message-Type") !== messageType)) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  const callback = `${publicBaseUrl(env) ?? ""}/eventsub`;
+  if (!callbackIsExpected(subscription, type, version, callback)) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  if (messageType === "webhook_callback_verification") {
+    return typeof payload.challenge === "string" && payload.challenge.length <= 256
+      ? new Response(payload.challenge, { status: 200, headers: { ...noStoreHeaders(), "Content-Type": "text/plain; charset=utf-8" } })
+      : new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  const condition = subscription.condition as Record<string, unknown>;
+  const channelId = channelIdForCondition(type, condition);
+  const definition = EVENTSUB_DEFINITIONS.find((item) => item.type === type && item.version === version);
+  if (!channelId || !definition || !eventSubConditionMatches(type, channelId, condition)) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  const channel = env.CHANNEL.getByName(channelId);
+  const subscriptionId = typeof subscription.id === "string" ? subscription.id : "";
+  if (!subscriptionId) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  if (messageType === "revocation") {
+    const outcome = await channel.onRevocation(type, version, condition,
+      typeof subscription.status === "string" ? subscription.status : "unknown",
+      subscriptionId);
+    if (outcome === "retry") return errorResponse("revocation_retry", 503);
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  if (messageType !== "notification" || !isRecord(payload.event)) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  if (channelIdForEvent(type, payload.event) !== channelId) {
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+  await channel.ingest(type, version, messageId, Date.parse(timestamp), payload.event, {
+    eventSub: { subscriptionId, condition }
+  });
+  return new Response(null, { status: 204, headers: noStoreHeaders() });
+}
+
+function callbackIsExpected(subscription: Record<string, unknown>, type: string, version: string,
+  callback: string): boolean {
+  const definition = EVENTSUB_DEFINITIONS.find((item) => item.type === type && item.version === version);
+  const condition = isRecord(subscription.condition) ? subscription.condition : null;
+  const channelId = condition ? channelIdForCondition(type, condition) : null;
+  return Boolean(definition && condition && channelId && eventSubConditionMatches(type, channelId, condition)) &&
+    subscription.type === type && subscription.version === version && isRecord(subscription.condition) &&
+    isRecord(subscription.transport) && subscription.transport.method === "webhook" &&
+    subscription.transport.callback === callback && type.length > 0 && version.length > 0;
+}
+
+function channelIdForCondition(type: string, condition: Record<string, unknown>): string | null {
+  const key = type === "channel.raid" ? "to_broadcaster_user_id" : "broadcaster_user_id";
+  const value = condition[key];
+  return typeof value === "string" && /^[0-9]{1,25}$/u.test(value) ? value : null;
+}
+
+function makeTestFixture(type: EventType, channelId: string, overrides?: Record<string, unknown>): Record<string, unknown> {
+  const userId = `test-${randomState()}`;
+  const common = {
+    broadcaster_user_id: channelId,
+    broadcaster_user_login: "channel",
+    broadcaster_user_name: "Channel",
+    user_id: userId,
+    user_login: "fixture_viewer",
+    user_name: "Fixture Viewer"
+  };
+  const base: Record<string, unknown> = type === "channel.raid"
+    ? { ...common, to_broadcaster_user_id: channelId, from_broadcaster_user_id: userId,
+      from_broadcaster_user_login: "fixture_raider", from_broadcaster_user_name: "Fixture Raider", viewers: 5 }
+    : type === "channel.follow"
+      ? { ...common, followed_at: new Date().toISOString() }
+      : type === "channel.channel_points_custom_reward_redemption.add"
+        ? { ...common, reward: { id: "test-reward", title: "Test-Belohnung", cost: 100 }, user_input: "Test" }
+        : type === "stream.online"
+          ? { broadcaster_user_id: channelId, broadcaster_user_login: "channel", broadcaster_user_name: "Channel", id: randomState(), type: "live", started_at: new Date().toISOString() }
+          : type === "stream.offline"
+            ? { broadcaster_user_id: channelId, broadcaster_user_login: "channel", broadcaster_user_name: "Channel" }
+            : common;
+  const event = { ...base, ...(overrides ?? {}) };
+  event.broadcaster_user_id = channelId;
+  event.user_id = userId;
+  if (type === "channel.raid") {
+    event.to_broadcaster_user_id = channelId;
+    event.from_broadcaster_user_id = userId;
+    event.from_broadcaster_user_login = "fixture_raider";
+    event.from_broadcaster_user_name = "Fixture Raider";
+  }
+  return event;
+}
+
+function randomState(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
+}
+
+function isTwitchUserId(value: string): boolean {
+  return /^[0-9]{1,25}$/u.test(value);
+}
+
 async function handleChannelApi(request: Request, env: WorkerEnvironment, url: URL, channelId: string,
   channelPath: string, resolveHelixLogin: HelixLoginResolver): Promise<Response> {
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
@@ -335,7 +710,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     try {
       resolved = await resolveHelixLogin(parsed.value.login);
     } catch {
-      return errorResponse("helix_unavailable", 501);
+      return errorResponse("helix_unavailable", 502);
     }
     if (!resolved) return errorResponse("user_not_found", 404);
     if (!isHelixUser(resolved) || resolved.login.toLowerCase() !== parsed.value.login.toLowerCase()) {
@@ -384,6 +759,62 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     return Response.json(result.body, { status: result.status, headers: noStoreHeaders() });
   }
 
+  if (channelPath === "/subscriptions" && request.method === "GET") {
+    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
+    const channel = env.CHANNEL.getByName(channelId);
+    return Response.json({ subscriptions: await channel.getEventSubState(), sync: await channel.getEventSubSyncStatus() }, {
+      headers: noStoreHeaders()
+    });
+  }
+
+  if (channelPath === "/subscriptions/reconcile" && request.method === "POST") {
+    if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const base = publicBaseUrl(env);
+    if (!base || !env.TWITCH_CLIENT_ID || !isValidEventSubSecret(env.EVENTSUB_SECRET) ||
+        !eventSubWebhookSupported(base)) return errorResponse("eventsub_unavailable", 503);
+    const channel = env.CHANNEL.getByName(channelId);
+    try {
+      const result = await reconcileChannelSubscriptions({
+        channelId, channel, clientId: env.TWITCH_CLIENT_ID, callback: `${base}/eventsub`,
+        secret: env.EVENTSUB_SECRET
+      });
+      await channel.setEventSubSyncStatus({ status: "ok", updatedAt: Date.now(), ...result });
+      return Response.json({ ok: true, ...result }, { headers: noStoreHeaders() });
+    } catch (error) {
+      await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
+      if (error instanceof Error && error.message === "channel_not_active") {
+        return errorResponse("channel_not_active", 409);
+      }
+      return errorResponse("eventsub_reconcile_failed", 502);
+    }
+  }
+
+  if (channelPath === "/test" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 4_096);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || typeof parsed.value.type !== "string" ||
+        !EVENT_TYPES.includes(parsed.value.type as EventType) ||
+        (parsed.value.fixture !== undefined && !isRecord(parsed.value.fixture))) {
+      return errorResponse("invalid_test_event", 400);
+    }
+    const type = parsed.value.type as EventType;
+    const event = makeTestFixture(type, channelId, parsed.value.fixture as Record<string, unknown> | undefined);
+    const messageId = `test-${randomState()}`;
+    const result = await env.CHANNEL.getByName(channelId).ingest(
+      type, EVENT_VERSIONS[type], messageId, Date.now(), event, { isTest: true }
+    );
+    return result === "invalid_input"
+      ? errorResponse("invalid_test_event", 400)
+      : result === "suspended"
+        ? errorResponse("channel_suspended", 409)
+        : Response.json({ accepted: result === "accepted", result, message_id: messageId }, {
+          status: result === "accepted" ? 202 : 200, headers: noStoreHeaders()
+        });
+  }
+
   if (request.method !== "GET" && (!validOrigin(request, env) || !isJsonContent(request))) {
     return errorResponse("invalid_request", 403);
   }
@@ -407,7 +838,7 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
     if (!await stub.checkLink(verified.channelId, verified.role, verified.generation)) {
       return new Response(null, { status: 404 });
     }
-    return errorResponse("media_not_implemented", 501);
+    return serveMedia(request, env, key);
   }
   if (!channelId) return new Response(null, { status: 404 });
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
@@ -415,7 +846,7 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   if (!session || !await directory(env).authorize(session.uid, session.epoch, channelId)) {
     return new Response(null, { status: 404 });
   }
-  return errorResponse("media_not_implemented", 501);
+  return serveMedia(request, env, key);
 }
 
 async function resolveLink(env: WorkerEnvironment, token: string, role: LinkRole): Promise<{
@@ -433,7 +864,28 @@ async function resolveLink(env: WorkerEnvironment, token: string, role: LinkRole
 async function currentSession(request: Request, env: WorkerEnvironment): Promise<SessionClaims | null> {
   if (!isStrongSecret(env.SESSION_KEY)) return null;
   const claims = await readSessionCookie(request.headers.get("cookie"), env.SESSION_KEY ?? "");
-  if (!claims || !await directory(env).sessionIsCurrent(claims.uid, claims.epoch)) return null;
+  const store = directory(env);
+  if (!claims || !await store.sessionIsCurrent(claims.uid, claims.epoch)) return null;
+  let identity: Awaited<ReturnType<DirectoryRpc["identityTokenForValidation"]>>;
+  try { identity = await store.identityTokenForValidation(claims.uid); } catch { return null; }
+  if (!identity) {
+    await store.bumpEpoch(claims.uid, claims.epoch);
+    return null;
+  }
+  if (Date.now() - identity.validatedAt <= 60 * 60_000) return claims;
+  try {
+    const validation = await validateUserToken(identity.accessToken);
+    if (validation.clientId !== env.TWITCH_CLIENT_ID || validation.userId !== claims.uid) {
+      await store.invalidateIdentityToken(claims.uid, identity.generation);
+      return null;
+    }
+    if (!await store.markIdentityTokenValidated(claims.uid, identity.generation, Date.now())) return null;
+  } catch (error) {
+    if (error instanceof Error && error.message === "twitch_token_revoked") {
+      await store.invalidateIdentityToken(claims.uid, identity.generation);
+    }
+    return null;
+  }
   return claims;
 }
 
@@ -535,6 +987,34 @@ async function cancelRequestBody(request: Request): Promise<void> {
   try { await request.body?.cancel(); } catch { /* Body may already be locked or closed. */ }
 }
 
+async function readLimitedBody(request: Request, limit: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      length += part.value.byteLength;
+      if (length > limit) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(part.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -549,10 +1029,6 @@ function isHelixUser(value: unknown): value is HelixUser {
     typeof value.displayName === "string" && value.displayName.length > 0 && value.displayName.length <= 100;
 }
 
-function isSuccessfulHelixResponse(response: Response): boolean {
-  return response.status >= 200 && response.status < 300 && response.type !== "opaqueredirect";
-}
-
 function decodePathKey(value: string): string | null {
   try {
     const decoded = decodeURIComponent(value);
@@ -565,38 +1041,16 @@ function decodePathKey(value: string): string | null {
 
 async function resolveTwitchLogin(login: string, env: WorkerEnvironment): Promise<HelixUser | null> {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new Error("helix_unavailable");
-  const tokenResponse = await fetch("https://id.twitch.tv/oauth2/token", {
-    method: "POST",
-    redirect: "manual",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: env.TWITCH_CLIENT_ID,
-      client_secret: env.TWITCH_CLIENT_SECRET,
-      grant_type: "client_credentials"
-    }),
-    signal: AbortSignal.timeout(2_000)
-  });
-  if (!isSuccessfulHelixResponse(tokenResponse)) throw new Error("helix_unavailable");
-  const tokenBody: unknown = await tokenResponse.json();
-  if (!isRecord(tokenBody) || typeof tokenBody.access_token !== "string" || !tokenBody.access_token) {
+  const user: unknown = await env.CHANNEL.getByName("application").getUserByLogin(login) as unknown;
+  if (user === null) return null;
+  if (!isRecord(user)) throw new Error("helix_unavailable");
+  const id = user.id;
+  const resolvedLogin = user.login;
+  const displayName = user.display_name;
+  if (typeof id !== "string" || typeof resolvedLogin !== "string" || typeof displayName !== "string") {
     throw new Error("helix_unavailable");
   }
-  const usersResponse = await fetch(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, {
-    redirect: "manual",
-    headers: {
-      "Client-Id": env.TWITCH_CLIENT_ID,
-      Authorization: `Bearer ${tokenBody.access_token}`
-    },
-    signal: AbortSignal.timeout(2_000)
-  });
-  if (!isSuccessfulHelixResponse(usersResponse)) throw new Error("helix_unavailable");
-  const usersBody: unknown = await usersResponse.json();
-  if (!isRecord(usersBody) || !Array.isArray(usersBody.data)) throw new Error("helix_unavailable");
-  const user = usersBody.data[0];
-  if (user === undefined) return null;
-  if (!isRecord(user) || typeof user.id !== "string" || typeof user.login !== "string" ||
-      typeof user.display_name !== "string") throw new Error("helix_unavailable");
-  return { id: user.id, login: user.login, displayName: user.display_name };
+  return { id, login: resolvedLogin, displayName };
 }
 
 function htmlResponse(body: string, contentSecurityPolicy: string): Response {

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope } from "./crypto";
 import { isConfiguredSuperAdmin } from "./shared/auth";
 
 export type DirectoryChannelStatus = "invited" | "active" | "suspended";
@@ -31,11 +32,24 @@ interface ChannelSqlRow extends Record<string, string | number | null> {
 
 interface UserSqlRow extends Record<string, string | number | null> {
   epoch: number;
+  identity_token: string | null;
+  identity_validated_at: number | null;
+  identity_token_generation: number;
+}
+
+interface EncryptedIdentityToken extends AesGcmEnvelope {
+  kid: string;
+}
+
+interface IdentityTokenForValidation {
+  accessToken: string;
+  validatedAt: number;
+  generation: number;
 }
 
 export const MAX_ACTIVE_CHANNELS = 3;
 export const MAX_CHAT_RULE_CHANNELS = 2;
-const DIRECTORY_SCHEMA_VERSION = 2;
+const DIRECTORY_SCHEMA_VERSION = 4;
 
 export class DirectoryObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -103,6 +117,75 @@ export class DirectoryObject extends DurableObject<Env> {
 
   sessionIsCurrent(userId: string, epoch: number): boolean {
     return this.isCurrentSession(userId, epoch);
+  }
+
+  async storeIdentityToken(userId: string, accessToken: string, validatedAt = Date.now()): Promise<boolean> {
+    if (!isChannelId(userId) || typeof accessToken !== "string" || accessToken.length < 1 ||
+        accessToken.length > 4_096 || !Number.isSafeInteger(validatedAt) || validatedAt < 0) return false;
+    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
+    if (!key) return false;
+    const envelope = await encryptAesGcm(key.bytes, accessToken, `${userId}|identity_token`);
+    return this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
+      `UPDATE "user" SET identity_token = ?, identity_validated_at = ?,
+         identity_token_generation = identity_token_generation + 1 WHERE user_id = ?`,
+      JSON.stringify({ kid: key.kid, ...envelope } satisfies EncryptedIdentityToken), validatedAt, userId
+    ).rowsWritten === 1);
+  }
+
+  async identityTokenForValidation(userId: string): Promise<IdentityTokenForValidation | null> {
+    if (!isChannelId(userId)) return null;
+    const row = this.ctx.storage.sql.exec<UserSqlRow>(
+      `SELECT epoch, identity_token, identity_validated_at, identity_token_generation
+       FROM "user" WHERE user_id = ?`, userId
+    ).toArray()[0];
+    if (!row || !row.identity_token || row.identity_validated_at === null) return null;
+    let parsed: unknown;
+    try { parsed = JSON.parse(row.identity_token) as unknown; } catch { return null; }
+    if (!isRecord(parsed) || typeof parsed.kid !== "string" || typeof parsed.iv !== "string" ||
+        typeof parsed.ct !== "string") return null;
+    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS).find((candidate) => candidate.kid === parsed.kid);
+    if (!key) return null;
+    try {
+      const accessToken = await decryptAesGcm(key.bytes, { iv: parsed.iv, ct: parsed.ct }, `${userId}|identity_token`);
+      return { accessToken, validatedAt: row.identity_validated_at, generation: row.identity_token_generation };
+    } catch { return null; }
+  }
+
+  markIdentityTokenValidated(userId: string, generation: number, validatedAt = Date.now()): boolean {
+    if (!isChannelId(userId) || !Number.isSafeInteger(generation) || generation < 1 ||
+        !Number.isSafeInteger(validatedAt) || validatedAt < 0) return false;
+    return this.ctx.storage.sql.exec(
+      `UPDATE "user" SET identity_validated_at = ?
+       WHERE user_id = ? AND identity_token_generation = ? AND identity_token IS NOT NULL`,
+      validatedAt, userId, generation
+    ).rowsWritten === 1;
+  }
+
+  invalidateIdentityToken(userId: string, generation: number): number {
+    if (!isChannelId(userId) || !Number.isSafeInteger(generation) || generation < 1) return 0;
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE "user" SET epoch = epoch + 1, identity_token = NULL, identity_validated_at = NULL,
+           identity_token_generation = identity_token_generation + 1
+         WHERE user_id = ? AND identity_token_generation = ? AND identity_token IS NOT NULL`,
+        userId, generation
+      );
+    });
+    return this.readUserEpoch(userId) ?? 0;
+  }
+
+  bumpEpochOnce(userId: string, operationId: string): number {
+    if (!isChannelId(userId) || typeof operationId !== "string" || operationId.length < 1 ||
+        operationId.length > 128) return 0;
+    this.ctx.storage.transactionSync(() => {
+      const inserted = this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO epoch_invalidation (operation_id, user_id) VALUES (?, ?)", operationId, userId
+      ).rowsWritten;
+      if (inserted === 1) this.ctx.storage.sql.exec(
+        "UPDATE \"user\" SET epoch = epoch + 1 WHERE user_id = ?", userId
+      );
+    });
+    return this.readUserEpoch(userId) ?? 0;
   }
 
   isOwner(userId: string, epoch: number, channelId: string): boolean {
@@ -214,6 +297,18 @@ export class DirectoryObject extends DurableObject<Env> {
     return this.readUserEpoch(userId) ?? 0;
   }
 
+  consumeOAuthState(state: string, expiresAt: number, now = Math.floor(Date.now() / 1000)): boolean {
+    if (typeof state !== "string" || !/^[A-Za-z0-9_-]{32,128}$/u.test(state) ||
+        !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now + 600 ||
+        !Number.isSafeInteger(now) || now < 0) return false;
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM used_oauth_state WHERE expires_at <= ?", now);
+      return this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO used_oauth_state (state, expires_at) VALUES (?, ?)", state, expiresAt
+      ).rowsWritten === 1;
+    });
+  }
+
   claimChatSlot(channelId: string): boolean {
     if (!isChannelId(channelId)) return false;
     return this.ctx.storage.transactionSync(() => {
@@ -294,7 +389,20 @@ export class DirectoryObject extends DurableObject<Env> {
       },
       () => this.ctx.storage.sql.exec(
         "ALTER TABLE channel ADD COLUMN chat_enabled INTEGER NOT NULL DEFAULT 0 CHECK (chat_enabled IN (0,1))"
-      )
+      ),
+      () => this.ctx.storage.sql.exec(
+        "CREATE TABLE used_oauth_state (state TEXT PRIMARY KEY, expires_at INTEGER NOT NULL) WITHOUT ROWID"
+      ),
+      () => {
+        this.ctx.storage.sql.exec("ALTER TABLE \"user\" ADD COLUMN identity_token TEXT");
+        this.ctx.storage.sql.exec("ALTER TABLE \"user\" ADD COLUMN identity_validated_at INTEGER");
+        this.ctx.storage.sql.exec(
+          "ALTER TABLE \"user\" ADD COLUMN identity_token_generation INTEGER NOT NULL DEFAULT 0"
+        );
+        this.ctx.storage.sql.exec(
+          "CREATE TABLE epoch_invalidation (operation_id TEXT PRIMARY KEY, user_id TEXT NOT NULL) WITHOUT ROWID"
+        );
+      }
     ];
     while (version < DIRECTORY_SCHEMA_VERSION) {
       const next = version + 1;
@@ -314,6 +422,27 @@ export class DirectoryObject extends DurableObject<Env> {
       .toArray()[0]?.epoch ?? null;
   }
 
+}
+
+function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: string; bytes: Uint8Array }> {
+  if (!value) return [];
+  const keys: Array<{ kid: string; bytes: Uint8Array }> = [];
+  for (const item of value.split(",")) {
+    const separator = item.indexOf(":");
+    if (separator < 1) continue;
+    const kid = item.slice(0, separator).trim();
+    const encoded = item.slice(separator + 1).trim();
+    if (!/^[A-Za-z0-9_-]{1,32}$/u.test(kid) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) continue;
+    try {
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      if (bytes.byteLength === 32) keys.push({ kid, bytes });
+    } catch { /* A usable earlier key may still decrypt older rows. */ }
+  }
+  return keys;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isChannelId(value: unknown): value is string {
