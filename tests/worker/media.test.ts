@@ -2,9 +2,57 @@ import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { signLink } from "../../src/crypto";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
-import { serveMedia } from "../../src/media";
+import { deleteMediaObject, exceedsChannelMediaQuota, MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT,
+  mediaKindsForValidation, persistMediaMetadata, serveMedia, type StoredUpload } from "../../src/media";
 
 describe("protected media delivery", () => {
+  it("enforces documented per-channel media count and byte quotas", () => {
+    expect(exceedsChannelMediaQuota(MAX_CHANNEL_MEDIA_COUNT, 0, 1)).toBe(true);
+    expect(exceedsChannelMediaQuota(0, MAX_CHANNEL_MEDIA_BYTES - 1, 2)).toBe(true);
+    expect(exceedsChannelMediaQuota(0, 0, 1)).toBe(false);
+  });
+
+  it("deletes the uploaded R2 object when metadata persistence fails", async () => {
+    const upload: StoredUpload = { key: "c/7000/media/failure.png", kind: "image", mime: "image/png",
+      bytes: 9, durationMs: null, name: "failure.png" };
+    const remove = vi.fn(async () => undefined);
+    const persisted = await persistMediaMetadata(upload, { delete: remove }, () => { throw new Error("sqlite_failed"); });
+    expect(persisted).toBe(false);
+    expect(remove).toHaveBeenCalledWith(upload.key);
+  });
+
+  it("keeps metadata available for retry when R2 deletion fails", async () => {
+    const removeMetadata = vi.fn();
+    const deleteObject = vi.fn(async () => { throw new Error("r2_unavailable"); });
+    await expect(deleteMediaObject("c/7000/media/retry.png", { delete: deleteObject }, removeMetadata)).rejects.toThrow("r2_unavailable");
+    expect(removeMetadata).not.toHaveBeenCalled();
+  });
+
+  it("marks media unavailable before R2 delete and restores it when R2 fails", async () => {
+    let releaseDelete!: () => void;
+    let deleteStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    const started = new Promise<void>((resolve) => { deleteStarted = resolve; });
+    let pending = false;
+    const removeMetadata = vi.fn();
+    const deletion = Reflect.apply(deleteMediaObject, undefined, ["c/7000/media/pending.png", {
+      delete: async () => { deleteStarted(); await gate; throw new Error("r2_unavailable"); }
+    }, removeMetadata, () => { pending = true; }, () => { pending = false; }]) as Promise<void>;
+    await started;
+    expect(pending).toBe(true);
+    releaseDelete();
+    await expect(deletion).rejects.toThrow("r2_unavailable");
+    expect(pending).toBe(false);
+    expect(removeMetadata).not.toHaveBeenCalled();
+  });
+
+  it("omits pending deletions from the media kinds used for alert validation", () => {
+    expect(mediaKindsForValidation([
+      { id: 1, kind: "image", pending_deletion: 0 },
+      { id: 2, kind: "video", pending_deletion: 1 }
+    ])).toEqual(new Map([[1, "image"]]));
+  });
+
   it("uses one ranged R2 read and returns only the requested bytes", async () => {
     const get = vi.fn(async () => ({
       body: new Response("bcd").body!, size: 6, httpMetadata: { contentType: "text/plain" },

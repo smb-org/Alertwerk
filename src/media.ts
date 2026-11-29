@@ -1,3 +1,175 @@
+export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+export const MAX_CHANNEL_MEDIA_COUNT = 100;
+export const MAX_CHANNEL_MEDIA_BYTES = 500 * 1024 * 1024;
+export const MEDIA_RESERVATION_TTL_MS = 60 * 60 * 1_000;
+export const ALLOWED_MEDIA_TYPES = [
+  "image/png", "image/jpeg", "image/webp", "image/gif",
+  "video/webm", "video/mp4", "audio/mpeg", "audio/ogg", "audio/wav"
+] as const;
+
+export interface StoredUpload {
+  key: string;
+  kind: "image" | "video" | "audio";
+  mime: string;
+  bytes: number;
+  durationMs: number | null;
+  name: string;
+}
+
+export type UploadResult = { ok: true; media: StoredUpload } | { ok: false; status: number; error: string };
+
+export function exceedsChannelMediaQuota(count: number, currentBytes: number, incomingBytes: number): boolean {
+  return count >= MAX_CHANNEL_MEDIA_COUNT || currentBytes + incomingBytes > MAX_CHANNEL_MEDIA_BYTES;
+}
+
+export function mediaKindsForValidation(rows: readonly { id: number; kind: string; pending_deletion?: number }[]): Map<number, string> {
+  return new Map(rows.filter((row) => row.pending_deletion !== 1).map((row) => [row.id, row.kind]));
+}
+
+export async function persistMediaMetadata(upload: StoredUpload,
+  bucket: { delete(key: string): Promise<unknown> }, persist: () => void): Promise<boolean> {
+  try { persist(); return true; }
+  catch {
+    try { await bucket.delete(upload.key); } catch { /* Metadata failure remains the primary error. */ }
+    return false;
+  }
+}
+
+export async function deleteMediaObject(key: string,
+  bucket: { delete(key: string): Promise<unknown> }, removeMetadata: () => void,
+  markPending: () => void = () => undefined, restorePending: () => void = () => undefined): Promise<void> {
+  markPending();
+  try { await bucket.delete(key); }
+  catch (error) { restorePending(); throw error; }
+  removeMetadata();
+}
+
+export async function storeMediaUpload(request: Request, env: Env, channelId: string,
+  reserveQuota?: (bytes: number) => boolean): Promise<UploadResult> {
+  const lengthHeader = request.headers.get("content-length");
+  if (lengthHeader === null) return { ok: false, status: 411, error: "length_required" };
+  if (!/^\d+$/u.test(lengthHeader)) return { ok: false, status: 400, error: "invalid_content_length" };
+  const bytes = Number(lengthHeader);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) return { ok: false, status: 400, error: "invalid_content_length" };
+  if (bytes > MAX_MEDIA_BYTES) return { ok: false, status: 413, error: "upload_too_large" };
+  const contentType = (request.headers.get("content-type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
+  const mime = contentType === "audio/x-wav" ? "audio/wav" : contentType;
+  if (!(ALLOWED_MEDIA_TYPES as readonly string[]).includes(mime)) {
+    return { ok: false, status: 415, error: "unsupported_media_type" };
+  }
+  const kind = mediaKind(mime);
+  if (!request.body) return { ok: false, status: 400, error: "empty_upload" };
+  const name = safeUploadName(request.headers.get("x-aw-name"));
+  if (!name) return { ok: false, status: 400, error: "invalid_media_name" };
+  if (reserveQuota && !reserveQuota(bytes)) return { ok: false, status: 413, error: "media_limit" };
+  const durationHeader = request.headers.get("x-aw-duration-ms");
+  const parsedDuration = durationHeader === null ? Number.NaN : Number(durationHeader);
+  const durationMs = Number.isFinite(parsedDuration) && parsedDuration >= 0
+    ? Math.min(60_000, Math.round(parsedDuration))
+    : null;
+  const prefix = new Uint8Array(16);
+  let prefixLength = 0;
+  const reader = request.body.getReader();
+  const initialChunks: Uint8Array[] = [];
+  try {
+    while (prefixLength < magicPrefixLength(mime)) {
+      const next = await reader.read();
+      if (next.done) break;
+      initialChunks.push(next.value);
+      const take = Math.min(prefix.byteLength - prefixLength, next.value.byteLength);
+      if (take > 0) {
+        prefix.set(next.value.subarray(0, take), prefixLength);
+        prefixLength += take;
+      }
+    }
+  } catch {
+    return { ok: false, status: 400, error: "upload_stream_failed" };
+  }
+  if (!hasExpectedMagic(mime, prefix.subarray(0, prefixLength))) {
+    await reader.cancel("media_signature_mismatch");
+    return { ok: false, status: 400, error: "media_signature_mismatch" };
+  }
+  let initialIndex = 0;
+  const replayedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (initialIndex < initialChunks.length) {
+        controller.enqueue(initialChunks[initialIndex++]!);
+        return;
+      }
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel(reason) { return reader.cancel(reason); }
+  });
+  const key = `c/${channelId}/media/${crypto.randomUUID()}`;
+  let count = 0;
+  let lengthMismatch = false;
+  const checked = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      count += chunk.byteLength;
+      if (count > bytes) { lengthMismatch = true; throw new Error("upload_length_mismatch"); }
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (count !== bytes) { lengthMismatch = true; throw new Error("upload_length_mismatch"); }
+    }
+  });
+  try {
+    await env.MEDIA.put(key, replayedBody.pipeThrough(checked).pipeThrough(new FixedLengthStream(bytes)), {
+      httpMetadata: { contentType: mime }
+    });
+  } catch {
+    try { await env.MEDIA.delete(key); } catch { /* Keep the upload error as the response. */ }
+    return lengthMismatch
+      ? { ok: false, status: 400, error: "upload_length_mismatch" }
+      : { ok: false, status: 502, error: "media_storage_failed" };
+  }
+  return { ok: true, media: { key, kind, mime, bytes, durationMs, name } };
+}
+
+function mediaKind(mime: string): StoredUpload["kind"] {
+  return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : "audio";
+}
+
+function safeUploadName(value: string | null): string {
+  if (!value) return "";
+  let decoded: string;
+  try { decoded = decodeURIComponent(value); } catch { return ""; }
+  return Array.from(decoded.replace(/[\\/]/gu, "")).filter((character) => {
+    const code = character.codePointAt(0)!;
+    return code > 31 && code !== 127;
+  }).join("").trim().slice(0, 120);
+}
+
+function magicPrefixLength(mime: string): number {
+  if (mime === "image/png" || mime === "video/mp4") return 8;
+  if (mime === "image/webp" || mime === "audio/wav") return 12;
+  if (mime === "image/gif") return 6;
+  if (mime === "image/jpeg" || mime === "audio/mpeg") return 3;
+  return 4;
+}
+
+function hasExpectedMagic(mime: string, bytes: Uint8Array): boolean {
+  const ascii = (start: number, value: string): boolean => [...value].every((character, index) =>
+    bytes[start + index] === character.charCodeAt(0));
+  switch (mime) {
+    case "image/png": return bytes.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+      .every((byte, index) => bytes[index] === byte);
+    case "image/jpeg": return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case "image/webp": return bytes.length >= 12 && ascii(0, "RIFF") && ascii(8, "WEBP");
+    case "image/gif": return bytes.length >= 6 && (ascii(0, "GIF87a") || ascii(0, "GIF89a"));
+    case "video/webm": return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 &&
+      bytes[2] === 0xdf && bytes[3] === 0xa3;
+    case "video/mp4": return bytes.length >= 8 && ascii(4, "ftyp");
+    case "audio/mpeg": return bytes.length >= 3 && (ascii(0, "ID3") ||
+      (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0));
+    case "audio/ogg": return bytes.length >= 4 && ascii(0, "OggS");
+    case "audio/wav": return bytes.length >= 12 && ascii(0, "RIFF") && ascii(8, "WAVE");
+    default: return false;
+  }
+}
+
 export async function serveMedia(request: Request, env: Env, key: string): Promise<Response> {
   const rangeHeader = request.headers.get("range");
   const requestedRange = rangeHeader ? parseRequestedRange(rangeHeader) : null;

@@ -1904,7 +1904,7 @@ describe("ChannelObject schema and seed", () => {
     const snapshot = await channel("schema").inspectSchema();
 
     expect(snapshot.tables).toEqual([
-      "alert", "cooldown", "counter", "event", "kv", "list_member", "media", "raider", "recent", "rule",
+      "alert", "cooldown", "counter", "event", "kv", "list_member", "media", "media_upload_reservation", "raider", "recent", "rule",
       "seen_id", "session", "stat", "sub_merge", "sub_seen", "user_cache", "user_list"
     ]);
     expect(snapshot.indexes).toEqual([
@@ -1930,17 +1930,17 @@ describe("ChannelObject schema and seed", () => {
     ]);
   });
 
-  it("runs numbered migrations twice and applies a simulated v5 column once", async () => {
+  it("runs numbered migrations twice and applies a simulated v7 migration once", async () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("7");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("8");
 
-    let version = 5;
+    let version = 7;
     let columnAdds = 0;
     const columns = new Set(["seq"]);
     const futureStep = {
-      version: 6,
+      version: 8,
       statements: ["ALTER TABLE event ADD COLUMN retry_metadata TEXT"]
     };
     const applyStep = (): void => {
@@ -1951,7 +1951,7 @@ describe("ChannelObject schema and seed", () => {
     version = runVersionedMigrations(version, [futureStep], applyStep);
     version = runVersionedMigrations(version, [futureStep], applyStep);
 
-    expect(version).toBe(6);
+    expect(version).toBe(8);
     expect(columnAdds).toBe(1);
     expect([...columns]).toEqual(["seq", "retry_metadata"]);
   });
@@ -1962,7 +1962,8 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("7");
+    expect(snapshot.schemaVersion).toBe("8");
+    expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
       .filter((type) => type !== "stream.online" && type !== "stream.offline")
       .map((type) => [type, 1])));

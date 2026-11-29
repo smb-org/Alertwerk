@@ -1,4 +1,4 @@
-import type { LayerAnimation } from "./shared/types";
+import type { LayerAnimation, ResolvedLayer, ResolvedScene } from "./shared/types";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -54,6 +54,144 @@ export function renderOverlayHtml(token: string, workerOrigin: string): { body: 
     body,
     contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
+}
+
+export interface RenderSceneClock {
+  canvasHeight?: number;
+  muted?: boolean;
+  ttsActive?: boolean;
+  autoplay?: boolean;
+}
+
+export interface RenderedSceneLayer {
+  element: HTMLElement;
+  exit: ResolvedLayer["exit"];
+  opacity: number;
+  type: ResolvedLayer["type"];
+  geometry: ResolvedLayer;
+}
+
+export interface RenderSceneResult {
+  layers: RenderedSceneLayer[];
+  media: HTMLMediaElement[];
+}
+
+/** Shared DOM layer renderer used by the live overlay and the composition preview. */
+export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: RenderSceneClock = {}): RenderSceneResult {
+  const doc = canvasEl.ownerDocument;
+  const canvasHeight = clock.canvasHeight ?? scene.canvas.h;
+  const canvasWidth = canvasHeight * scene.canvas.w / scene.canvas.h;
+  const media: HTMLMediaElement[] = [];
+  const layers: RenderedSceneLayer[] = [];
+  canvasEl.replaceChildren();
+  const supportedTypes = new Set(["video", "image", "text", "avatar", "speaking", "shape"]);
+  const validLayers = (scene.layers as unknown[]).filter((layer): layer is ResolvedLayer =>
+    typeof layer === "object" && layer !== null && supportedTypes.has((layer as { type?: unknown }).type as string));
+  for (const layer of validLayers.sort((left, right) => left.z - right.z)) {
+    const element = doc.createElement("div");
+    element.className = "aw-layer";
+    element.dataset.layerId = layer.id;
+    Object.assign(element.style, {
+      left: `${String(layer.x)}%`, top: `${String(layer.y)}%`, width: `${String(layer.w)}%`,
+      height: `${String(layer.h)}%`, zIndex: String(layer.z), opacity: String(layer.opacity)
+    });
+    if (layer.type === "image" || layer.type === "avatar") {
+      const source = layer.type === "avatar" ? layer.avatar_url : layer.media?.url;
+      if (!source) continue;
+      const image = doc.createElement("img");
+      image.src = source;
+      image.alt = "";
+      image.draggable = false;
+      image.referrerPolicy = "no-referrer";
+      Object.assign(image.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain", display: "block" });
+      if (layer.type === "avatar" && layer.shape === "circle") image.style.borderRadius = "50%";
+      if (layer.type === "avatar" && layer.shape === "rounded") image.style.borderRadius = "12%";
+      if (layer.type === "avatar" && layer.ring) {
+        const borderWidth = `${String(canvasHeight * layer.ring.width_pct / 100)}px`;
+        element.style.border = `${borderWidth} solid ${layer.ring.color}`;
+        element.style.borderRadius = layer.shape === "circle" ? "50%" : layer.shape === "rounded" ? "12%" : "0";
+        element.style.overflow = "hidden";
+      }
+      element.appendChild(image);
+    } else if (layer.type === "video") {
+      if (!layer.media?.url) continue;
+      const video = doc.createElement("video");
+      video.src = layer.media.url;
+      video.playsInline = true;
+      video.autoplay = clock.autoplay !== false;
+      video.loop = layer.loop === true;
+      video.muted = clock.muted === true || layer.audio !== true;
+      video.volume = scene.volume;
+      video.preload = "auto";
+      Object.assign(video.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain" });
+      element.appendChild(video);
+      media.push(video);
+    } else if (layer.type === "text") {
+      const style = layer.style;
+      const text = doc.createElement("span");
+      text.textContent = layer.text ?? "";
+      Object.assign(text.style, {
+        display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", width: "100%",
+        WebkitLineClamp: String(style?.max_lines ?? 1)
+      });
+      element.appendChild(text);
+      Object.assign(element.style, {
+        display: "flex",
+        alignItems: style?.valign === "top" ? "flex-start" : style?.valign === "bottom" ? "flex-end" : "center",
+        justifyContent: style?.align === "left" ? "flex-start" : style?.align === "right" ? "flex-end" : "center",
+        textAlign: style?.align ?? "center", whiteSpace: "pre-wrap", overflow: "hidden",
+        fontFamily: style?.font ?? "system-ui", fontWeight: String(style?.weight ?? 700),
+        fontSize: `${String(canvasHeight * (style?.size_pct ?? 5) / 100)}px`, lineHeight: "1.1",
+        color: style?.color ?? "#fff"
+      });
+      if (style?.stroke) text.style.webkitTextStroke = `${String(canvasHeight * style.stroke.width_pct / 100)}px ${style.stroke.color}`;
+      if (style?.shadow) element.style.textShadow = `${String(canvasWidth * style.shadow.dx_pct / 100)}px ` +
+        `${String(canvasHeight * style.shadow.dy_pct / 100)}px ${String(canvasHeight * style.shadow.blur_pct / 100)}px ${style.shadow.color}`;
+      if (style?.bg) {
+        element.style.background = style.bg.color;
+        element.style.borderRadius = `${String(canvasHeight * style.bg.radius_pct / 100)}px`;
+        element.style.padding = `${String(canvasHeight * style.bg.pad_pct / 100)}px`;
+      }
+    } else if (layer.type === "speaking") {
+      element.classList.add("aw-speaking");
+      element.style.visibility = clock.ttsActive ? "visible" : "hidden";
+      const speaking = layer.speaking;
+      element.style.color = speaking?.color ?? "#fff";
+      if (speaking?.style === "bars") {
+        for (let index = 0; index < 4; index += 1) {
+          const bar = doc.createElement("i");
+          bar.style.background = speaking.color;
+          element.appendChild(bar);
+        }
+      } else element.classList.add(speaking?.style === "ring" ? "ring" : "pulse");
+    } else if (layer.type === "shape") {
+      if (layer.shape === "circle") element.style.borderRadius = "50%";
+      else if (layer.shape === "pill") element.style.borderRadius = "9999px";
+      else if (layer.shape === "rounded") {
+        const width = canvasWidth * layer.w / 100;
+        const height = canvasHeight * layer.h / 100;
+        const radius = Math.min(width, height) * (layer.radius_pct ?? 0) / 100;
+        element.style.borderRadius = `${String(radius)}px`;
+      }
+      if (layer.fill && "color" in layer.fill) element.style.background = layer.fill.color;
+      else if (layer.fill && "gradient" in layer.fill) {
+        const gradient = layer.fill.gradient;
+        element.style.background = `linear-gradient(${String(gradient.angle)}deg, ${gradient.from}, ${gradient.to})`;
+      }
+      if (layer.border) {
+        const borderWidth = `${String(canvasHeight * layer.border.width_pct / 100)}px`;
+        element.style.border = `${borderWidth} solid ${layer.border.color}`;
+      }
+      if (layer.glow) {
+        const blur = canvasHeight * layer.glow.blur_pct / 100;
+        const spread = canvasHeight * layer.glow.spread_pct / 100;
+        element.style.boxShadow = `0 0 ${String(blur)}px ${String(spread)}px ${layer.glow.color}`;
+      }
+    }
+    canvasEl.appendChild(element);
+    layers.push({ element, exit: layer.exit, opacity: layer.opacity, type: layer.type, geometry: layer });
+  }
+  return { layers, media };
 }
 
 export function overlayTiming(visibleMs: number, exits: Array<Pick<LayerAnimation, "delay_ms" | "duration_ms">>): {
@@ -168,6 +306,7 @@ function overlayScript(token: string): string {
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
     const overlayCanvasFit=${overlayCanvasFit.toString()};
+    const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
     const canvas=document.getElementById('canvas');
     let client=null,pendingDone=null,canvasSize={w:1920,h:1080},active=null;
@@ -221,30 +360,6 @@ function overlayScript(token: string): string {
         element.style.transform=final.transform;element.style.opacity=final.opacity;
       }),0);
     };
-    const makeLayer=(layer,media)=>{
-      const element=document.createElement('div');element.className='aw-layer';
-      Object.assign(element.style,{left:layer.x+'%',top:layer.y+'%',width:layer.w+'%',height:layer.h+'%',zIndex:String(layer.z),opacity:String(layer.opacity)});
-      if(layer.type==='image'||layer.type==='avatar'){
-        const source=layer.type==='avatar'?layer.avatar_url:media&&media.url;if(!source)return null;
-        const image=document.createElement('img');image.src=source;image.alt='';image.draggable=false;image.referrerPolicy='no-referrer';
-        image.style.cssText='width:100%;height:100%;object-fit:'+(layer.fit||'contain')+';display:block';
-        if(layer.shape==='circle')image.style.borderRadius='50%';if(layer.shape==='rounded')image.style.borderRadius='12%';element.append(image);
-      }else if(layer.type==='video'){
-        if(!media||!media.url)return null;const video=document.createElement('video');video.src=media.url;video.playsInline=true;video.autoplay=true;video.loop=layer.loop===true;video.muted=layer.audio!==true;video.volume=active.scene.volume;video.preload='auto';
-        video.style.cssText='width:100%;height:100%;object-fit:'+(layer.fit||'contain');element.append(video);active.media.push(video);
-      }else if(layer.type==='text'){
-        const style=layer.style||{};const text=document.createElement('span');text.textContent=layer.text||'';text.style.cssText='display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;width:100%;-webkit-line-clamp:'+String(style.max_lines||1);element.append(text);
-        Object.assign(element.style,{display:'flex',alignItems:style.valign==='top'?'flex-start':style.valign==='bottom'?'flex-end':'center',justifyContent:style.align==='left'?'flex-start':style.align==='right'?'flex-end':'center',textAlign:style.align||'center',whiteSpace:'pre-wrap',overflow:'hidden',fontFamily:style.font||'system-ui',fontWeight:String(style.weight||700),fontSize:(canvasSize.h*(style.size_pct||5)/100)+'px',lineHeight:'1.1',color:style.color||'#fff'});
-        if(style.stroke)text.style.webkitTextStroke=(canvasSize.h*style.stroke.width_pct/100)+'px '+style.stroke.color;
-        if(style.shadow)element.style.textShadow=(canvasSize.w*style.shadow.dx_pct/100)+'px '+(canvasSize.h*style.shadow.dy_pct/100)+'px '+(canvasSize.h*style.shadow.blur_pct/100)+'px '+style.shadow.color;
-        if(style.bg){element.style.background=style.bg.color;element.style.borderRadius=(canvasSize.h*style.bg.radius_pct/100)+'px';element.style.padding=(canvasSize.h*style.bg.pad_pct/100)+'px';}
-      }else if(layer.type==='speaking'){
-        element.classList.add('aw-speaking');element.style.visibility='hidden';const speaking=layer.speaking||{};element.style.color=speaking.color||'#fff';
-        if(speaking.style==='bars'){for(let index=0;index<4;index++){const bar=document.createElement('i');bar.style.background=speaking.color||'#fff';element.append(bar);}}
-        else element.classList.add(speaking.style==='ring'?'ring':'pulse');
-      }else return null;
-      return element;
-    };
     const later=(playing,callback,delay)=>{const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},Math.max(0,delay));playing.timers.push(timer);};
     const finish=(playing,reason)=>{
       if(active!==playing)return;active=null;for(const timer of playing.timers)clearTimeout(timer);
@@ -260,11 +375,9 @@ function overlayScript(token: string): string {
     };
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
-      sizeCanvas(scene.canvas);canvas.replaceChildren();const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
-      for(const layer of [...scene.layers].sort((a,b)=>a.z-b.z)){
-        if(!layer||typeof layer!=='object')continue;const element=makeLayer(layer,layer.media);if(!element)continue;
-        canvas.append(element);playing.layers.push({element,exit:layer.exit,opacity:layer.opacity,type:layer.type,geometry:layer});animate(element,layer.enter,true,layer.opacity,layer);
-      }
+      sizeCanvas(scene.canvas);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h});playing.media=rendered.media;playing.layers=rendered.layers;
+      for(const layer of playing.layers)animate(layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry);
       for(const video of playing.media)if(!video.muted)video.play().catch(()=>{});
       if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});
       if(scene.tts&&scene.tts.url){

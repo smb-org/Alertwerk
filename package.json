@@ -12,11 +12,14 @@
     "dev": "wrangler dev --port 22173",
     "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src tests"
+    "lint": "eslint src tests tests/e2e playwright.config.ts",
+    "e2e": "node scripts/run-e2e.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.7",
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.11",
     "eslint": "10.13.0",
     "happy-dom": "^21.0.4",
     "typescript": "6.0.3",

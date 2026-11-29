@@ -14,6 +14,12 @@ Voraussetzungen: Node.js 24 oder neuer, pnpm 12 oder neuer und ein Cloudflare-Ko
 
 Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und verwende die lokale Redirect-URI in der Twitch-App. Der Identitätslogin fordert keine Scopes an; die Broadcaster-Autorisierung fordert die Scopes für die EventSub- und Helix-Funktionen an. Bei einer lokalen HTTP-Adresse schließt OAuth die Autorisierung ab, überspringt aber die Live-Webhook-Registrierung; der Status steht unter `/api/c/<channel_id>/subscriptions`. Für echte Webhooks ist eine öffentliche HTTPS-Adresse auf Port 443 erforderlich.
 
+| Port | Zweck |
+|---|---|
+| 22173 | Lokaler Wrangler-Worker |
+| 22174 | Für den Twitch-Mock reserviert |
+| 22175 | Playwright-E2E-Worker |
+
 Öffne den Overlay-Link nicht zusätzlich in einem Browser-Tab, wenn er bereits als OBS-Browserquelle läuft. Der jeweils neueste Overlay-Socket übernimmt die Wiedergabe; ein zusätzlicher Tab verschiebt sie vorübergehend von OBS in den Tab.
 
 ## Test-Alert senden
@@ -40,6 +46,16 @@ Alert-Vorlagen und Nutzerlisten verwenden `/api/c/<channel_id>/alerts` beziehung
 
 Entfernte Bedingungen wie Kontoalter, Rollen, aktuelle Kategorie und Spielvergleich werden im nächsten begrenzten Tick mit Twitch-Daten ausgewertet. Bei einem fehlgeschlagenen Abruf fällt die Regel weiter; das Event-Protokoll markiert das betroffene Feld mit `enrich_failed`.
 
+## Einstellungen, Medien und Kompositions-Editor
+
+`/settings/<channel_id>` enthält die Bereiche Regeln, Alerts, Listen, Medien, Stimme, Topfi und Verbindung/Status. Die Alert-Box-Einstellungen zeigen die passende OBS-Quellgröße. Der Editor legt Alerts aus Bild-, Video-, Text-, Avatar-, Form- und Sprechanzeige-Ebenen an. Ebenen lassen sich auf der Vorschau ziehen, skalieren, einrasten, sortieren, ausblenden und sperren; Eigenschaften und Ein-/Ausgangszeiten können in den Seitenleisten bearbeitet werden. Rückgängig/Wiederholen und die feste Speichern-Leiste gelten auch für den Editor. Bei einem Revisionskonflikt zeigt der Editor einen Hinweis mit „Neu laden“.
+
+Medien werden über den Bereich Medien hochgeladen, umbenannt und gelöscht. Unterstützt werden PNG, JPEG, WebP, GIF, WebM, MP4, MP3, Ogg und WAV bis 50 MB je Datei. Pro Kanal sind bis zu 100 eigene Medien mit zusammen 500 MB erlaubt; gemeinsame Standardmedien zählen nicht zum Kontingent. Verwendete Medien zeigen ihre Referenzen und lassen sich erst nach dem Entfernen dieser Referenzen löschen. Nutzerlisten verwalten Mitglieder anhand der von Helix aufgelösten Twitch-User-ID.
+
+## Browser-E2E
+
+`pnpm e2e` startet Wrangler lokal auf `127.0.0.1:22175` im `TEST_MODE` und führt die Playwright-Flows für Einstellungen und Kompositions-Editor aus. Der Start bricht ab, wenn der Port bereits belegt ist. Chromium einmalig installieren mit `pnpm exec playwright install chromium`.
+
 ## Aktionen, Zielleiste und OBS
 
 `GET /api/c/<channel_id>/status` zeigt, welche Aktionsdienste eingerichtet sind und was noch fehlt. Für Claude setzt du `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN` und `ANTHROPIC_API_KEY`; fehlt ein Wert oder schlägt die Anfrage fehl, verwendet Alertwerk den lokalen Fallback-Text. Für Stimme setzt du entweder `GOOGLE_TTS_API_KEY` oder `GOOGLE_SA_KEY_B64` (base64-kodiertes Google-Service-Konto-JSON). Ohne TTS-Konfiguration läuft der Alert ohne Stimme. Die Variablen sind in `.dev.vars.example` aufgeführt.
@@ -63,6 +79,7 @@ Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_s
 - `pnpm test`
 - `pnpm typecheck`
 - `pnpm lint`
+- `pnpm e2e`
 - `! grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example`
 
 ## Deploy

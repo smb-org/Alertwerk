@@ -13,8 +13,8 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("sizeCanvas(scene.canvas)");
     expect(rendered.body).toContain("canvas.style.transform='translate(-50%,-50%) scale('+fit.scale+')'");
     expect(rendered.body).toContain("position:absolute;left:50%;top:50%");
-    expect(rendered.body).toContain("layer.type==='text'");
-    expect(rendered.body).toContain("layer.type==='video'");
+    expect(rendered.body).toContain('layer.type === "text"');
+    expect(rendered.body).toContain('layer.type === "video"');
     expect(rendered.body).toContain("scene.sound&&scene.sound.url");
     expect(rendered.body).toContain("scene.tts&&scene.tts.url");
     expect(rendered.body).toContain("element.style.visibility='hidden'");

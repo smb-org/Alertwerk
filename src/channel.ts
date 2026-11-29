@@ -26,6 +26,9 @@ import { obsSceneMessage } from "./actions/obs_scene";
 import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "./actions/webhook";
 import { greet } from "./greet";
 import { speak, speakPolicy } from "./voice";
+import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "./shared/voice";
+import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
+  persistMediaMetadata, storeMediaUpload } from "./media";
 import { matchesBlockTerms } from "./text-policy";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
@@ -36,7 +39,7 @@ import {
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
@@ -102,7 +105,7 @@ export const EVENT_VERSIONS: Record<EventType, string> = {
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE media (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     r2_key TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL CHECK (kind IN ('image','video','audio')),
     mime TEXT NOT NULL,
@@ -279,6 +282,14 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     `UPDATE user_cache SET roles_fetched_at = CASE WHEN json_valid(roles) THEN MAX(
        COALESCE(CAST(json_extract(roles, '$.at') AS INTEGER), 0),
        COALESCE(CAST(json_extract(roles, '$.follower_at') AS INTEGER), 0)) ELSE fetched_at END WHERE roles IS NOT NULL`
+  ] },
+  { version: 8, statements: [
+    "ALTER TABLE media ADD COLUMN pending_deletion INTEGER NOT NULL DEFAULT 0 CHECK (pending_deletion IN (0,1))",
+    `CREATE TABLE media_upload_reservation (
+      reservation_id TEXT PRIMARY KEY,
+      bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    )`
   ] }
 ];
 
@@ -626,6 +637,31 @@ export class ChannelObject extends DurableObject<Env> {
       return apiJson({ event_types: EVENT_TYPES, fields: EVENT_FIELDS, context_fields: CONTEXT_FIELDS, fields_by_event,
         uncovered_leaves: uncoveredLeaves });
     }
+    if (path === "/config" && request.method === "GET") {
+      return apiJson({ config: parseJson(this.readKv("config")), block_terms: parseJson(this.readKv("block_terms")) ?? [],
+        revision: Number(this.readKv("settings_revision") ?? 1) });
+    }
+    if (path === "/config" && request.method === "PUT") return this.updateSettingsConfig(await readApiJson(request, 16 * 1024));
+    if (path === "/voices" && request.method === "GET") {
+      const voice = parseJson(this.readKv("voice_default"));
+      return apiJson({ provider: "google", voice: isRecord(voice) && isGoogleTtsVoice(voice.voice)
+        ? voice.voice : DEFAULT_GOOGLE_TTS_VOICE, voices: GOOGLE_TTS_VOICES });
+    }
+    if (path === "/voices" && request.method === "PUT") {
+      const parsed = await readApiJson(request, 2_048);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      if (Object.keys(parsed.value).some((key) => key !== "voice") || typeof parsed.value.voice !== "string" ||
+          !isGoogleTtsVoice(parsed.value.voice)) return apiValidation([{ field: "voice", code: "voice" }]);
+      this.writeKv("voice_default", JSON.stringify({ provider: "google", voice: parsed.value.voice }));
+      return apiJson({ provider: "google", voice: parsed.value.voice });
+    }
+    if (path === "/voices/preview" && request.method === "POST") return this.previewVoice(await readApiJson(request, 2_048));
+    if (path === "/topfi" && request.method === "GET") {
+      const value = parseJson(this.readKv("topfi"));
+      return apiJson({ enabled: false,
+        embed: isRecord(value) && isRecord(value.embed) ? value.embed : { x: 1245, foot: 818, size: 510, subtitles: true } });
+    }
+    if (path === "/topfi" && request.method === "PUT") return this.updateTopfiSettings(await readApiJson(request, 2_048));
     if (path === "/rules" && request.method === "GET") {
       const eventType = url.searchParams.get("event_type");
       if (eventType && !isEventType(eventType)) return apiError("invalid_event_type", 400);
@@ -686,6 +722,19 @@ export class ChannelObject extends DurableObject<Env> {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return this.deleteAlert(Number(alertMatch[1]), parsed.value);
+    }
+    if (path === "/media" && request.method === "GET") return this.readMedia();
+    if (path === "/media" && request.method === "POST") return this.createMedia(request);
+    const mediaMatch = path.match(/^\/media\/([1-9][0-9]*)$/u);
+    if (mediaMatch && request.method === "PATCH") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.updateMedia(Number(mediaMatch[1]), parsed.value);
+    }
+    if (mediaMatch && request.method === "DELETE") {
+      const parsed = await readApiJson(request, 4 * 1024);
+      if (!parsed.ok) return apiError(parsed.error, parsed.status);
+      return this.deleteMedia(Number(mediaMatch[1]), parsed.value);
     }
     if (path === "/lists" && request.method === "GET") {
       return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
@@ -1192,10 +1241,225 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {
-    const mediaKinds = new Map(this.ctx.storage.sql.exec<{ id: number; kind: string }>(
-      "SELECT id, kind FROM media"
-    ).toArray().map((row) => [row.id, row.kind]));
+    const mediaKinds = mediaKindsForValidation(this.ctx.storage.sql.exec<{
+      id: number; kind: string; pending_deletion: number;
+    }>("SELECT id, kind, pending_deletion FROM media").toArray());
     return validateComposition(doc, mediaKinds);
+  }
+
+  private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
+    if (!parsed.ok) return apiError(parsed.error, parsed.status);
+    const value = parsed.value;
+    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms"];
+    const unknown = Object.keys(value).find((key) => !allowed.includes(key));
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    const currentRevision = Number(this.readKv("settings_revision") ?? 1);
+    const conflict = checkRevision(value.expected_revision, currentRevision);
+    if (conflict) return conflict;
+    const current = parseJson(this.readKv("config"));
+    const next = isRecord(current) ? { ...current } : {};
+    if (value.alert_box !== undefined) {
+      if (!isRecord(value.alert_box) || typeof value.alert_box.preset !== "string" ||
+          !["16:9", "4:1", "3:1", "1:1", "9:16", "custom"].includes(value.alert_box.preset) ||
+          !Number.isInteger(value.alert_box.w) || (value.alert_box.w as number) < 200 ||
+          (value.alert_box.w as number) > 4096 || !Number.isInteger(value.alert_box.h) ||
+          (value.alert_box.h as number) < 200 || (value.alert_box.h as number) > 4096) {
+        return apiValidation([{ field: "alert_box", code: "shape" }]);
+      }
+      next.alert_box = { preset: value.alert_box.preset, w: value.alert_box.w, h: value.alert_box.h };
+    }
+    if (value.timezone !== undefined) {
+      if (typeof value.timezone !== "string" || value.timezone.length > 80) {
+        return apiValidation([{ field: "timezone", code: "timezone" }]);
+      }
+      try { new Intl.DateTimeFormat("de-DE", { timeZone: value.timezone }); }
+      catch { return apiValidation([{ field: "timezone", code: "timezone" }]); }
+      next.timezone = value.timezone;
+    }
+    if (value.follow_wave !== undefined) {
+      if (!isRecord(value.follow_wave) || !Number.isSafeInteger(value.follow_wave.threshold) ||
+          (value.follow_wave.threshold as number) < 1 || (value.follow_wave.threshold as number) > 1_000 ||
+          !Number.isSafeInteger(value.follow_wave.window_s) || (value.follow_wave.window_s as number) < 1 ||
+          (value.follow_wave.window_s as number) > 3_600) {
+        return apiValidation([{ field: "follow_wave", code: "shape" }]);
+      }
+      next.follow_wave = { threshold: value.follow_wave.threshold, window_s: value.follow_wave.window_s };
+    }
+    let terms: string[] | null = null;
+    if (value.block_terms !== undefined) {
+      if (!Array.isArray(value.block_terms) || value.block_terms.length > 100 ||
+          !value.block_terms.every((term) => typeof term === "string" && term.trim().length > 0 &&
+            term.trim().length <= 100 && !hasControlCharacters(term))) {
+        return apiValidation([{ field: "block_terms", code: "terms" }]);
+      }
+      terms = [...new Set(value.block_terms.map((term) => term.trim()))];
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.writeKv("config", JSON.stringify(next));
+      if (terms) this.writeKv("block_terms", JSON.stringify(terms));
+      this.writeKv("settings_revision", String(currentRevision + 1));
+    });
+    return apiJson({ config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 });
+  }
+
+  private async previewVoice(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
+    if (!parsed.ok) return apiError(parsed.error, parsed.status);
+    if (Object.keys(parsed.value).some((key) => !["text", "voice"].includes(key)) ||
+        typeof parsed.value.text !== "string" || parsed.value.text.trim().length < 1 ||
+        parsed.value.text.length > 200 || !isGoogleTtsVoice(parsed.value.voice)) {
+      return apiValidation([{ field: "text", code: "preview" }]);
+    }
+    const text = speakPolicy({ template: parsed.value.text, placeholders: {}, literal: true, readUserText: false,
+      blockTerms: this.blockTerms() });
+    if (!text.ok) return apiError("voice_policy_rejected", 400);
+    const channelId = this.readKv("channel_id");
+    const mediaToken = this.readKv("overlay_media_token");
+    if (!channelId || !mediaToken) return apiError("channel_unavailable", 503);
+    if (!this.claimVoicePreviewSlot(Date.now())) return apiError("rate_limited", 429);
+    const result = await speak({ text: text.text, channelId, voice: parsed.value.voice, mediaToken,
+      env: this.actionEnvironment(), bucket: this.env.MEDIA, fetcher: this.fetchActionNetwork.bind(this) });
+    return result ? apiJson(result) : apiError("voice_preview_failed", 502);
+  }
+
+  private updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
+    if (!parsed.ok) return apiError(parsed.error, parsed.status);
+    const value = parsed.value;
+    if (Object.keys(value).some((key) => !["enabled", "embed"].includes(key)) || typeof value.enabled !== "boolean" ||
+        !isRecord(value.embed) || !Number.isSafeInteger(value.embed.x) || (value.embed.x as number) < 0 ||
+        (value.embed.x as number) > 1920 || !Number.isSafeInteger(value.embed.foot) || (value.embed.foot as number) < 0 ||
+        (value.embed.foot as number) > 1080 || !Number.isSafeInteger(value.embed.size) ||
+        (value.embed.size as number) < 100 || (value.embed.size as number) > 1920 ||
+        typeof value.embed.subtitles !== "boolean" || Object.keys(value.embed).some((key) =>
+          !["x", "foot", "size", "subtitles"].includes(key))) {
+      return apiValidation([{ field: "topfi", code: "shape" }]);
+    }
+    if (value.enabled) return apiError("topfi_integration_unavailable", 409);
+    const config = { enabled: value.enabled, embed: { x: value.embed.x, foot: value.embed.foot,
+      size: value.embed.size, subtitles: value.embed.subtitles } };
+    this.writeKv("topfi", JSON.stringify(config));
+    return apiJson(config);
+  }
+
+  private readMedia(): Response {
+    const rows = this.ctx.storage.sql.exec<{
+      id: number; r2_key: string; kind: "image" | "video" | "audio"; mime: string; bytes: number;
+      duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
+    }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
+      .toArray();
+    const references = this.mediaReferences();
+    return apiJson({ media: rows.map((row) => ({
+      id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
+      width: row.width, height: row.height, name: row.name, created_at: row.created_at,
+      url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
+    })) });
+  }
+
+  private async createMedia(request: Request): Promise<Response> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
+    let reservationId: string | null = null;
+    try {
+      const result = await storeMediaUpload(request, this.env, channelId, (bytes) => {
+        const id = crypto.randomUUID();
+        if (!this.reserveMediaQuota(id, bytes)) return false;
+        reservationId = id;
+        return true;
+      });
+      if (!result.ok) return apiError(result.error, result.status);
+      const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
+        this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+            result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
+            result.media.name, Date.now()
+          );
+          if (reservationId) this.ctx.storage.sql.exec(
+            "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
+        });
+        reservationId = null;
+      });
+      if (!persisted) return apiError("media_metadata_failed", 500);
+      const row = this.ctx.storage.sql.exec<{
+        id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
+      }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", result.media.key).one();
+      return apiJson({ ...row, url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
+    } finally {
+      if (reservationId) this.ctx.storage.sql.exec(
+        "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
+    }
+  }
+
+  private reserveMediaQuota(reservationId: string, bytes: number): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
+      const usage = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
+        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media WHERE r2_key NOT LIKE 'default/%'").one();
+      const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
+        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
+      if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES (?, ?, ?)",
+        reservationId, bytes, now);
+      return true;
+    });
+  }
+
+  private updateMedia(id: number, value: Record<string, unknown>): Response {
+    const unknown = Object.keys(value).find((key) => key !== "name");
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    if (!name || name.length > 120 || hasControlCharacters(name)) {
+      return apiValidation([{ field: "name", code: "name" }]);
+    }
+    const result = this.ctx.storage.sql.exec("UPDATE media SET name = ? WHERE id = ?", name, id);
+    if (result.rowsWritten === 0) return apiError("media_not_found", 404);
+    const row = this.ctx.storage.sql.exec<{ id: number; name: string; kind: string; bytes: number }>(
+      "SELECT id, name, kind, bytes FROM media WHERE id = ?", id).one();
+    return apiJson(row);
+  }
+
+  private async deleteMedia(id: number, value: Record<string, unknown>): Promise<Response> {
+    if (Object.keys(value).length > 0) return apiValidation([{ field: Object.keys(value)[0]!, code: "unknown_key" }]);
+    const row = this.ctx.storage.sql.exec<{ r2_key: string; pending_deletion: number }>(
+      "SELECT r2_key, pending_deletion FROM media WHERE id = ?", id).toArray()[0];
+    if (!row) return apiError("media_not_found", 404);
+    if (row.r2_key.startsWith("default/")) return apiError("system_media_protected", 403);
+    if (row.pending_deletion === 1) return apiError("media_delete_pending", 409);
+    const usedBy = this.mediaReferences().get(id) ?? [];
+    if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
+    try {
+      await deleteMediaObject(row.r2_key, this.env.MEDIA, () => {
+        this.ctx.storage.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1", id);
+      }, () => {
+        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 1 WHERE id = ? AND pending_deletion = 0", id);
+      }, () => {
+        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 0 WHERE id = ?", id);
+      });
+    } catch { return apiError("media_delete_failed", 503); }
+    return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private mediaReferences(): Map<number, Array<{ kind: "alert"; id: number; name: string; layer?: string }>> {
+    const references = new Map<number, Array<{ kind: "alert"; id: number; name: string; layer?: string }>>();
+    const add = (id: unknown, reference: { kind: "alert"; id: number; name: string; layer?: string }): void => {
+      if (!Number.isSafeInteger(id)) return;
+      const entries = references.get(id as number) ?? [];
+      entries.push(reference);
+      references.set(id as number, entries);
+    };
+    for (const alert of this.ctx.storage.sql.exec<{ id: number; name: string; doc: string }>(
+      "SELECT id, name, doc FROM alert").toArray()) {
+      const doc = parseJson(alert.doc);
+      if (!isRecord(doc)) continue;
+      const base = { kind: "alert" as const, id: alert.id, name: alert.name };
+      add(doc.sound_media_id, { ...base, layer: "sound" });
+      if (Array.isArray(doc.layers)) for (const layer of doc.layers) {
+        if (isRecord(layer)) add(layer.media_id, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
+      }
+    }
+    return references;
   }
 
   private createList(value: Record<string, unknown>): Response {
@@ -1262,14 +1526,21 @@ export class ChannelObject extends DurableObject<Env> {
     if (!list) return apiError("list_not_found", 404);
     const requestedLimit = Number(url.searchParams.get("limit") ?? 100);
     const offset = Number(url.searchParams.get("after") ?? 0);
+    const search = (url.searchParams.get("search") ?? "").trim();
     if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100 ||
-        !Number.isSafeInteger(offset) || offset < 0) return apiValidation([{ field: "pagination", code: "range" }]);
+        !Number.isSafeInteger(offset) || offset < 0 || search.length > 64) return apiValidation([{ field: "pagination", code: "range" }]);
+    const pattern = `%${search.replace(/[\\%_]/gu, "\\$&")}%`;
+    const filter = search ? " AND (LOWER(login) LIKE LOWER(?) ESCAPE '\\' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '\\')" : "";
+    const parameters = search ? [id, pattern, pattern] : [id];
+    const total = this.ctx.storage.sql.exec<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?${filter}`, ...parameters).one().n;
     const rows = this.ctx.storage.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
-      "SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ? ORDER BY display_name COLLATE NOCASE, user_id LIMIT ? OFFSET ?",
-      id, requestedLimit + 1, offset
+      `SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ?${filter}
+       ORDER BY display_name COLLATE NOCASE, user_id LIMIT ? OFFSET ?`,
+      ...parameters, requestedLimit + 1, offset
     ).toArray();
     const hasMore = rows.length > requestedLimit;
-    return apiJson({ members: rows.slice(0, requestedLimit), next_cursor: hasMore ? String(offset + requestedLimit) : null });
+    return apiJson({ members: rows.slice(0, requestedLimit), next_cursor: hasMore ? String(offset + requestedLimit) : null, total });
   }
 
   private addListMember(id: number, value: Record<string, unknown>): Response {
@@ -2831,7 +3102,7 @@ export class ChannelObject extends DurableObject<Env> {
         suppress_anonymous_gifts: false,
         follow_wave: { threshold: 10, window_s: 60 }
       }));
-      this.writeKv("voice_default", JSON.stringify({ provider: "google", voice: "de-DE-Neural2-B" }));
+      this.writeKv("voice_default", JSON.stringify({ provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE }));
       this.writeKv("block_terms", "[]");
       this.writeKv("topfi", JSON.stringify({ enabled: true, embed: { x: 1245, foot: 818, size: 510, subtitles: true } }));
       this.writeKv("topfi_posts", "[]");
@@ -2898,6 +3169,24 @@ export class ChannelObject extends DurableObject<Env> {
     if (!isRecord(patch)) throw new TypeError("invalid_config_fixture");
     const current = parseJson(this.readKv("config"));
     this.writeKv("config", JSON.stringify({ ...(isRecord(current) ? current : {}), ...patch }));
+  }
+
+  async setMediaUsageForTest(count: number, bytes: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(count) || count < 0 || count > 100 || !Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new TypeError("invalid_media_usage_fixture");
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM media WHERE r2_key NOT LIKE 'default/%'");
+      for (let index = 0; index < count; index += 1) {
+        const allocated = index === count - 1 ? bytes - Math.floor(bytes / count) * (count - 1) : Math.floor(bytes / count);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+           VALUES (?, 'image', 'image/png', ?, NULL, NULL, NULL, ?, ?)`,
+          `c/fixture/media/quota-${String(index)}`, allocated, `Quota fixture ${String(index)}`, Date.now()
+        );
+      }
+    });
   }
 
   async rowCountsForTest(): Promise<Record<string, number>> {
@@ -4315,6 +4604,20 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
+  private claimVoicePreviewSlot(now: number): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const stored = parseJson(this.readKv("voice_preview_rate"));
+      const window = isRecord(stored) && Number.isSafeInteger(stored.startedAt) &&
+        Number.isSafeInteger(stored.count) && (stored.count as number) >= 0
+        ? { startedAt: stored.startedAt as number, count: stored.count as number }
+        : { startedAt: now, count: 0 };
+      const current = now - window.startedAt >= 60_000 ? { startedAt: now, count: 0 } : window;
+      if (current.count >= 3) return false;
+      this.writeKv("voice_preview_rate", JSON.stringify({ startedAt: current.startedAt, count: current.count + 1 }));
+      return true;
+    });
+  }
+
   private handleOverlayAck(socket: WebSocket, value: Record<string, unknown>): boolean {
     if (value.t === "fx_result") {
       if (!this.isOwner(socket, "overlay") || typeof value.id !== "string") return false;
@@ -5687,7 +5990,7 @@ function standardDocument(): AlertDocument {
     volume: 0.8,
     sound_media_id: 2,
     ai: { enabled: false, prompt: "" },
-    tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+    tts: { enabled: false, provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE, read_user_text: false },
     duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 },
     layers: [
       imageLayer(),
@@ -5701,7 +6004,7 @@ function standardDocument(): AlertDocument {
 function raidDocument(): AlertDocument {
   const doc = standardDocument();
   doc.ai = { enabled: true, prompt: "Begrüße den Raider freundlich." };
-  doc.tts = { enabled: true, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false };
+  doc.tts = { enabled: true, provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE, read_user_text: false };
   const viewers = textLayer("viewers", "Zuschauer", "{viewers} Zuschauer", null, ["normal"], 4);
   viewers.y = 68;
   doc.layers.push(viewers);
@@ -5932,6 +6235,12 @@ function isTwitchId(value: unknown): value is string {
 }
 
 function isLogin(value: string): boolean { return /^[a-z0-9_]{1,25}$/iu.test(value); }
+function hasControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.codePointAt(0)!;
+    return code <= 31 || code === 127;
+  });
+}
 function isDisplayName(value: string): boolean { return value.trim().length > 0 && value.length <= 50; }
 function isListName(value: string): boolean { return /^[\p{L}\p{N}_ -]{1,40}$/u.test(value); }
 
