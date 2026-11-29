@@ -7,6 +7,8 @@ export interface EventActor {
   name: string | null;
 }
 
+export type ChatBadgeRole = "vip" | "mod" | "sub";
+
 export interface ParsedEvent {
   type: EventType;
   version: string;
@@ -209,6 +211,19 @@ export function getEventActor(type: EventType, event: Record<string, unknown>): 
     login: typeof login === "string" ? login : null,
     name: typeof name === "string" ? name : null
   };
+}
+
+export function getChatBadgeRoles(event: Record<string, unknown>): ChatBadgeRole[] {
+  if (!Array.isArray(event.badges)) return [];
+  const roles = new Set<ChatBadgeRole>();
+  for (const badge of event.badges) {
+    if (!isRecord(badge) || typeof badge.set_id !== "string") continue;
+    if (badge.set_id === "vip") roles.add("vip");
+    if (badge.set_id === "moderator") roles.add("mod");
+    if (badge.set_id === "lead_mod") roles.add("mod");
+    if (badge.set_id === "subscriber" || badge.set_id === "founder") roles.add("sub");
+  }
+  return [...roles];
 }
 
 export function eventPlaceholders(type: EventType, event: Record<string, unknown>, actor = getEventActor(type, event)):

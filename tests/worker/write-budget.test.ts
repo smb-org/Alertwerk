@@ -9,18 +9,21 @@ import { EVENT_TYPES, type EventType, type RuleCondition } from "../../src/share
 interface BudgetChannel {
   activate(channelId: string): Promise<boolean>;
   setConfigForTest(patch: Record<string, unknown>): Promise<void>;
+  suppressPendingEvalAlarmForTest(suppressed: boolean): Promise<void>;
+  setUserAccessTokenForTest(token: string): Promise<void>;
   fetch(request: Request): Promise<Response>;
   ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
     options?: unknown): Promise<string>;
   rowCountsForTest(): Promise<Record<string, number>>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
+  processPendingEvaluationsForTest(): Promise<void>;
   totalSqlRowsWrittenForTest(): Promise<number>;
   setLegacyRuleActionsForTest(ruleId: number, actions: unknown[], choices?: unknown[]): Promise<void>;
   storeUserToken(channelId: string, token: { accessToken: string; refreshToken: string; expiresAt: number;
     scopes: string[] }): Promise<{ ok: boolean; error?: string }>;
   setUserAccessTokenForTest(token: string): Promise<void>;
   setUserValidatedAtForTest(at: number): Promise<void>;
-  setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown }>): Promise<void>;
+  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string }>): Promise<void>;
 }
 
 function channel(id: string): BudgetChannel {
@@ -38,10 +41,10 @@ async function createRule(instance: BudgetChannel, type: EventType, conditions: 
   if (response.status !== 201) throw new Error(`budget_rule_failed:${response.status}:${await response.text()}`);
 }
 
-function chat(channelId: string, actorId: string, message: string): Record<string, unknown> {
+function chat(channelId: string, actorId: string, message: string, login = "budget_viewer"): Record<string, unknown> {
   return {
     broadcaster_user_id: channelId, broadcaster_user_login: "budget_channel", broadcaster_user_name: "Budget Channel",
-    chatter_user_id: actorId, chatter_user_login: "budget_viewer", chatter_user_name: "Budget Viewer",
+    chatter_user_id: actorId, chatter_user_login: login, chatter_user_name: "Budget Viewer",
     message_id: `message-${actorId}-${message}`, message_type: "text",
     message: { text: message, fragments: [{ type: "text", text: message }] }, badges: [], color: null,
     cheer: null, reply: null, channel_points_custom_reward_id: null
@@ -201,6 +204,73 @@ describe("event write budget", () => {
     vi.setSystemTime(new Date(firstAt + 2_500));
     expect(await retryChannel.ingest("channel.chat.message", "1", "chat-after-retry", firstAt + 2_500,
       chat("7613", "401", "command next"))).toBe("accepted");
+  });
+
+  it("bounds pending remote chat work separately from the matched-action quota", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T13:00:00.000Z"));
+    const channelId = String(70_000 + Math.floor(Math.random() * 20_000));
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setConfigForTest({ chat_global_cap_per_min: 1 });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setFetchFixturesForTest(Array.from({ length: 20 }, () => ({
+      path: "/helix/channels/followers", body: { data: [] }
+    })));
+    const addRule = async (name: string, conditions: RuleCondition[]) => {
+      const response = await instance.fetch(new Request("https://channel.internal/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.chat.message", name, enabled: true, priority: 0,
+          conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+          always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+      }));
+      if (response.status !== 201) throw new Error(`budget_rule_failed:${response.status}:${await response.text()}`);
+    };
+    await addRule("Remote follower work", [
+      { field: "twitch.chatter_user_login", op: "eq", value: "follower" },
+      { field: "ctx.role", op: "in", value: ["follower"] }
+    ]);
+    const actionRuleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Local action", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "twitch.chatter_user_login", op: "eq", value: "action_viewer" }] },
+        text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "chat_reply", mode: "fixed", text: "Action" }], choices: [], expected_revision: 0 })
+    }));
+    expect(actionRuleResponse.status).toBe(201);
+    const actionRule = await actionRuleResponse.json() as { id: number };
+    for (let index = 0; index < 10; index += 1) {
+      const id = `pending-remote-${index}`;
+      const outcome = await instance.ingest("channel.chat.message", "1", id, Date.now(),
+        chat(channelId, String(300 + index), "waiting", "follower"));
+      const row = await instance.eventByMessageIdForTest(id);
+      expect({ outcome, row }).toMatchObject({
+        outcome: "accepted", row: { status: "pending_eval" }
+      });
+    }
+
+    await instance.processPendingEvaluationsForTest();
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 0, seen_id: 10 });
+    expect(await instance.ingest("channel.chat.message", "1", "pending-remote-over-cap", Date.now(),
+      chat(channelId, "399", "waiting", "follower"))).toBe("silent");
+    expect(await instance.eventByMessageIdForTest("pending-remote-over-cap")).toBeNull();
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 0, seen_id: 10 });
+    const actionPreview = await instance.fetch(new Request(`https://channel.internal/rules/${actionRule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: chat(channelId, "400", "action now", "action_viewer") })
+    }));
+    expect(await actionPreview.json()).toMatchObject({ matched: true });
+    expect(await instance.ingest("channel.chat.message", "1", "local-action-after-pending-cap", Date.now(),
+      chat(channelId, "400", "action now", "action_viewer"))).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("local-action-after-pending-cap"))
+      .resolves.toMatchObject({ status: "done", rule_id: actionRule.id });
+
+    vi.setSystemTime(new Date(Date.now() + 60_001));
+    expect(await instance.ingest("channel.chat.message", "1", "pending-remote-after-window", Date.now(),
+      chat(channelId, "401", "waiting", "follower"))).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("pending-remote-after-window"))
+      .resolves.toMatchObject({ status: "pending_eval" });
   });
 
   it("does not count a silent chat delivery twice toward a combo threshold", async () => {

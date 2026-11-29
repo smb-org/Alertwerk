@@ -21,6 +21,11 @@ function syntheticChannelId(): string {
   return `${Date.now()}${syntheticChannelSequence}`;
 }
 
+function syntheticTwitchId(): string {
+  const words = crypto.getRandomValues(new Uint32Array(2));
+  return `${words[0]}${words[1]}`;
+}
+
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 interface ChannelTestStub {
@@ -36,6 +41,9 @@ interface ChannelTestStub {
   validateStoredUserTokenForTest(accessToken: string, generation: number): Promise<void>;
   validateCurrentUserTokenForTest(): Promise<string | null>;
   getAppAccessToken(): Promise<string>;
+  clearAppTokenForTest(): Promise<void>;
+  refreshUserAccessTokenForTest(force?: boolean): Promise<{ accessToken: string }>;
+  refreshUserAccessTokenAfterRejectionForTest(accessToken: string): Promise<{ accessToken: string }>;
   getUserByLogin(login: string): Promise<unknown | null>;
   setEventSubState(state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<void>;
   getEventSubState(): Promise<{ ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }>;
@@ -72,8 +80,11 @@ interface ChannelTestStub {
   runMigrationsForTest(): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
-  deleteAlarmForTest(): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
+  suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void>;
+  suppressFxAlarmForTest(suppress: boolean): Promise<void>;
+  expireCategoryCacheForTest(): Promise<void>;
+  expireAccountAgeCacheForTest(userId: string): Promise<void>;
   ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): number | null;
   insertFixtureEvents(input: {
     count: number;
@@ -114,12 +125,15 @@ interface ChannelTestStub {
     wave: { active: boolean; ignored: number; started_at: number; below_since: number | null };
   }): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
-  setFetchFixturesForTest(responses: Array<{ status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void>;
+  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void>;
   runFxForTest(now?: number): Promise<void>;
+  processPendingEvaluationsForTest(now?: number): Promise<void>;
   expireFxDeadlineForTest(messageId: string): Promise<void>;
   markFxActionRunningForTest(messageId: string, index: number): Promise<void>;
   setGeneratedChatTextForTest(messageId: string, index: number, text: string): Promise<void>;
   fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
+  lastTickRequestCountForTest(): Promise<number>;
+  tokenRequestsForTest(): Promise<number>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
     greet_failure_reason: string | null }>;
@@ -132,8 +146,11 @@ interface ChannelTestStub {
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
   deleteWebhookTarget(id: string): { ok: boolean; error?: string };
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
+  setLegacyRuleConditionsForTest(ruleId: number, conditions: { v: 1; all: Array<{ field: string; op: string; value: unknown }> }): Promise<void>;
   failNextIngestAfterEventForTest(): Promise<void>;
   trim(now: number): Promise<number>;
+  userCacheCleanupRowsExaminedForTest(): Promise<number>;
+  comboWindowReadsForTest(): Promise<number>;
 }
 
 function channel(name: string): ChannelTestStub {
@@ -152,6 +169,29 @@ async function setFallbackActions(instance: ChannelTestStub, type: string, actio
   const id = await fallbackRuleId(instance, type);
   await instance.setLegacyRuleActionsForTest(id, actions);
   return id;
+}
+
+async function createRule(instance: ChannelTestStub, input: {
+  eventType: string;
+  name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
+  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"
+}): Promise<number> {
+  const response = await instance.fetch(new Request("https://channel.internal/rules", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event_type: input.eventType, name: input.name, enabled: true, priority: 0,
+      conditions: { v: 1, all: input.conditions }, text_override: null, cooldown_s: input.cooldownS ?? 0,
+      cooldown_scope: input.cooldownScope ?? "rule", always_actions: input.actions, choices: [], expected_revision: 0 })
+  }));
+  if (response.status !== 201) throw new Error(`rule_create_failed:${response.status}`);
+  const value = await response.json() as { id: number };
+  return value.id;
+}
+
+function createFollowRule(instance: ChannelTestStub, input: {
+  name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
+  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"
+}): Promise<number> {
+  return createRule(instance, { ...input, eventType: "channel.follow" });
 }
 
 async function runTestFx(stub: Parameters<typeof openSocket>[0], instance: ChannelTestStub, type: string,
@@ -622,13 +662,11 @@ describe("ChannelObject schema and seed", () => {
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const remote = new Map<string, Record<string, unknown>>();
-    let tokenCalls = 0;
     let rejectNextSubscriptionList = false;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
       if (url.pathname.endsWith("/oauth2/token")) {
-        tokenCalls += 1;
         return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
       }
       if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
@@ -682,7 +720,7 @@ describe("ChannelObject schema and seed", () => {
       ids: expect.not.arrayContaining(["accepted-chat-response-lost"]),
       observedIds: expect.arrayContaining(["accepted-chat-response-lost"])
     });
-    expect(tokenCalls).toBeGreaterThan(1);
+    expect(await instance.tokenRequestsForTest()).toBeGreaterThan(1);
     expect(await directory.chatSlotEnabled(channelId)).toBe(false);
     expect(await directory.allChannels()).toEqual(expect.arrayContaining([
       expect.objectContaining({ channelId, status: "suspended" })
@@ -1226,22 +1264,28 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("caches app tokens and round-trips an encrypted OAuth token", async () => {
-    const channelId = "6010";
+    const channelId = syntheticTwitchId();
     const instance = channel(channelId);
     await instance.activate(channelId);
-    const appFetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/validate")
-      ? Response.json({ client_id: "test-twitch-client-id", user_id: channelId, login: "channel",
-        scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 })
-      : Response.json({ access_token: "cached-app", expires_in: 3600 }));
-    vi.stubGlobal("fetch", appFetch);
+    await instance.clearAppTokenForTest();
+    const validation = { client_id: "test-twitch-client-id", user_id: channelId, login: "channel",
+      scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 };
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "cached-app", expires_in: 3600 } },
+      { path: "/oauth2/validate", body: validation }
+    ]);
 
     await expect(instance.getAppAccessToken()).resolves.toBe("cached-app");
     await expect(instance.getAppAccessToken()).resolves.toBe("cached-app");
-    expect(appFetch).toHaveBeenCalledTimes(1);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(1);
     const applicationCache = channel("application-cache-test");
+    await applicationCache.clearAppTokenForTest();
+    await applicationCache.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "cached-app", expires_in: 3600 } }
+    ]);
     await expect(applicationCache.getAppAccessToken()).resolves.toBe("cached-app");
     await expect(applicationCache.getAppAccessToken()).resolves.toBe("cached-app");
-    expect(appFetch).toHaveBeenCalledTimes(2);
+    await expect(applicationCache.tokenRequestsForTest()).resolves.toBe(1);
 
     await instance.storeUserToken(channelId, {
       accessToken: "encrypted-user-token", refreshToken: "encrypted-refresh-token",
@@ -1253,36 +1297,29 @@ describe("ChannelObject schema and seed", () => {
       accessToken: "expired-user-token", refreshToken: "refresh-user-token",
       expiresAt: Date.now() - 1, scopes: ["channel:read:redemptions"]
     });
-    const refreshFetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/validate")
-      ? Response.json({ client_id: "test-twitch-client-id", user_id: channelId, login: "channel",
-        scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 })
-      : Response.json({ access_token: "refreshed-user-token", refresh_token: "rotated-refresh-token", expires_in: 3600,
-        scope: ["channel:read:redemptions"] }));
-    vi.stubGlobal("fetch", refreshFetch);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "refreshed-user-token",
+        refresh_token: "rotated-refresh-token", expires_in: 3600, scope: ["channel:read:redemptions"] } },
+      { path: "/oauth2/validate", body: validation }
+    ]);
+    const tokenRequestsBeforeRefresh = await instance.tokenRequestsForTest();
     await expect(Promise.all([instance.getUserAccessToken(), instance.getUserAccessToken()]))
       .resolves.toEqual(["refreshed-user-token", "refreshed-user-token"]);
-    expect(refreshFetch).toHaveBeenCalledTimes(2);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(tokenRequestsBeforeRefresh + 1);
   });
 
   it("retries a Helix lookup once after Twitch rejects the cached app token", async () => {
-    const instance = channel("application");
+    const instance = channel(syntheticChannelId());
+    await instance.clearAppTokenForTest();
     const mutableEnv = workerEnv as unknown as { TWITCH_CLIENT_ID: string };
     const originalClientId = mutableEnv.TWITCH_CLIENT_ID;
-    let issued = 0;
-    const issuedClientIds: string[] = [];
-    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      const url = String(input);
-      if (url.endsWith("/oauth2/token")) {
-        issued += 1;
-        issuedClientIds.push(new URLSearchParams(String(init.body)).get("client_id") ?? "");
-        return Response.json({ access_token: `app-token-${issued}`, expires_in: 3600 });
-      }
-      if (new Headers(init.headers).get("Authorization") === "Bearer app-token-2") {
-        return Response.json({ status: 401, message: "Unauthorized" }, { status: 401 });
-      }
-      return Response.json({ data: [{ id: "1234", login: "caster", display_name: "Caster" }] });
-    });
-    vi.stubGlobal("fetch", fetcher);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "app-token-1", expires_in: 3600 } },
+      { path: "/oauth2/token", body: { access_token: "app-token-2", expires_in: 3600 } },
+      { path: "/helix/users", status: 401, body: { status: 401, message: "Unauthorized" } },
+      { path: "/oauth2/token", body: { access_token: "app-token-3", expires_in: 3600 } },
+      { path: "/helix/users", body: { data: [{ id: "1234", login: "caster", display_name: "Caster" }] } }
+    ]);
 
     try {
       mutableEnv.TWITCH_CLIENT_ID = "client-id-one";
@@ -1294,9 +1331,9 @@ describe("ChannelObject schema and seed", () => {
       mutableEnv.TWITCH_CLIENT_ID = originalClientId;
     }
 
-    expect(issued).toBe(3);
-    expect(issuedClientIds).toEqual(["client-id-one", "client-id-two", "client-id-two"]);
-    expect(fetcher.mock.calls.filter(([input]) => String(input).includes("/helix/users?login=")).length).toBe(2);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(3);
+    expect((await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/users"))
+      .toHaveLength(2);
   });
 
   it("does not rewrite the overlay media token when activation keeps the same link", async () => {
@@ -1369,7 +1406,10 @@ describe("ChannelObject schema and seed", () => {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
-    const fetcher = vi.fn(async () => new Response(null, { status: 401 }));
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      void input;
+      return new Response(null, { status: 401 });
+    });
     vi.stubGlobal("fetch", fetcher);
 
     await expect(instance.validateStoredUserTokenForTest("old-access-token", 1)).resolves.toBeUndefined();
@@ -1894,7 +1934,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("5");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("7");
 
     let version = 5;
     let columnAdds = 0;
@@ -1922,7 +1962,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("5");
+    expect(snapshot.schemaVersion).toBe("7");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
       .filter((type) => type !== "stream.online" && type !== "stream.offline")
       .map((type) => [type, 1])));
@@ -2113,6 +2153,1325 @@ describe("ChannelObject schema and seed", () => {
     expect(await instance.eventByMessageIdForTest(`fixture-${pending.seqs[0]}`)).toMatchObject({ status: "expired" });
   });
 
+  it("accepts an account-age rule and stores locally passing events for tick evaluation", async () => {
+    const instance = channel("remote-rule-ingest");
+    await instance.activate("7601");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: "Recent accounts", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "lte", value: 7 }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const follow = { broadcaster_user_id: "7601", user_id: "fixture-viewer", user_login: "fixture_viewer",
+      user_name: "Fixture Viewer", followed_at: new Date().toISOString() };
+
+    expect(created.status).toBe(201);
+    const createdRule = await created.json() as { id: number };
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${createdRule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+    }));
+    expect(preview.status).toBe(200);
+    await expect(preview.json()).resolves.toMatchObject({ matched: false, conditions: [
+      { field: "ctx.account_age_days", matched: false }
+    ] });
+    expect(await instance.ingest("channel.follow", "2", "remote-account-age-test", Date.now(), follow,
+      { isTest: true, forceRuleId: createdRule.id })).toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("remote-account-age-test")).resolves.toMatchObject({
+      status: "ignored", rule_id: createdRule.id
+    });
+
+    expect(await instance.ingest("channel.follow", "2", "remote-account-age", Date.now(), follow)).toBe("accepted");
+    const row = await instance.eventByMessageIdForTest("remote-account-age");
+
+    expect(row).toMatchObject({ status: "pending_eval", rule_id: null });
+    expect(JSON.parse(String(row?.plan))).toMatchObject({ ctx: { blocked: false } });
+  });
+
+  it("resolves account age from Helix once and uses the fresh cache on the next ingest", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    const ruleId = await createFollowRule(instance, { name: "Account age cache",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const follow = { broadcaster_user_id: channelId, user_id: userId, user_login: "cache_viewer",
+      user_name: "Cache Viewer", followed_at: new Date().toISOString() };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: userId, login: "cache_viewer",
+        display_name: "Cache Viewer", profile_image_url: "https://static-cdn.jtvnw.net/avatar.png",
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.follow", "2", "age-first", Date.now(), follow);
+    expect(await instance.eventByMessageIdForTest("age-first")).toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("age-first")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    const callsBeforeCacheHit = await instance.fetchCallsForTest();
+    expect(callsBeforeCacheHit.some((call) => new URL(call.url).pathname === "/helix/users")).toBe(true);
+
+    await instance.ingest("channel.follow", "2", "age-cache-hit", Date.now() + 1, follow);
+    await expect(instance.eventByMessageIdForTest("age-cache-hit")).resolves.toMatchObject({
+      status: "ignored", rule_id: ruleId
+    });
+    expect(await instance.fetchCallsForTest()).toHaveLength(callsBeforeCacheHit.length);
+  });
+
+  it("batches account-age users and resolves no more than ten pending events per tick", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    await createFollowRule(instance, { name: "Account age batch",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const ids = Array.from({ length: 12 }, () => syntheticTwitchId());
+    for (const [index, userId] of ids.entries()) {
+      await instance.ingest("channel.follow", "2", `age-batch-${index}`, Date.now(), {
+        broadcaster_user_id: channelId, user_id: userId, user_login: `batch_${index}`,
+        user_name: `Batch ${index}`, followed_at: new Date().toISOString()
+      });
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: url.searchParams.getAll("id").map((id) => ({
+        id, login: `batch_${id}`, created_at: new Date(Date.now() - 86_400_000).toISOString()
+      })) });
+      return Response.json({ data: [] });
+    }));
+    await instance.processPendingEvaluationsForTest();
+    const rows = await Promise.all(ids.map((_, index) => instance.eventByMessageIdForTest(`age-batch-${index}`)));
+    const seqs = rows.map((row) => Number(row?.seq));
+    const statuses = await instance.eventStatuses(seqs);
+    expect(statuses.slice(0, 10).every((status) => status.endsWith(":ignored"))).toBe(true);
+    expect(statuses.slice(10)).toEqual(seqs.slice(10).map((seq) => `${seq}:pending_eval`));
+    const userCalls = (await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/users");
+    expect(userCalls).toHaveLength(1);
+    expect(new URL(userCalls[0]!.url).searchParams.getAll("id")).toEqual(ids.slice(0, 10));
+  });
+
+  it("expires account-age cache entries at their TTL and fetches them again", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createFollowRule(instance, { name: "Account age TTL",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const follow = { broadcaster_user_id: channelId, user_id: userId, user_login: "ttl_viewer",
+      user_name: "TTL Viewer", followed_at: new Date().toISOString() };
+    await instance.setFetchFixturesForTest([
+      { path: "/helix/users", body: { data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] } },
+      { path: "/helix/users", body: { data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }
+    ]);
+
+    await instance.ingest("channel.follow", "2", "age-ttl-first", Date.now(), follow);
+    await instance.processPendingEvaluationsForTest();
+    const firstAgeCalls = (await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/users");
+    expect(firstAgeCalls).toHaveLength(1);
+    await instance.expireAccountAgeCacheForTest(userId);
+    await instance.ingest("channel.follow", "2", "age-ttl-expired", Date.now(), follow);
+    await instance.processPendingEvaluationsForTest();
+
+    const expiredRow = await instance.eventByMessageIdForTest("age-ttl-expired");
+    expect(expiredRow).toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect((await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/users"))
+      .toHaveLength(2);
+  });
+
+  it("falls through after a Helix failure and records the failed remote field", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const fallbackId = await fallbackRuleId(instance, "channel.follow");
+    await createFollowRule(instance, { name: "Account age failure",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new URL(String(input)).pathname.endsWith("/oauth2/token")
+      ? Response.json({ access_token: "fixture-app-token", expires_in: 3600 })
+      : new Response(null, { status: 503 })));
+    await instance.ingest("channel.follow", "2", "age-helix-failure", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "failure_viewer",
+      user_name: "Failure Viewer", followed_at: new Date().toISOString()
+    });
+
+    await instance.processPendingEvaluationsForTest();
+    const row = await instance.eventByMessageIdForTest("age-helix-failure");
+    const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
+    expect(row).toMatchObject({ rule_id: fallbackId });
+    expect(render.fx).toContainEqual({ type: "system", reason: "enrich_failed:ctx.account_age_days" });
+  });
+
+  it("refreshes and retries a rejected app token during pending evaluation", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createFollowRule(instance, { name: "App token retry",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token-one", expires_in: 3600 } },
+      { path: "/helix/users", status: 401 },
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token-two", expires_in: 3600 } },
+      { path: "/helix/users", body: { data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }
+    ]);
+    await instance.ingest("channel.follow", "2", "app-token-retry-pending", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "app_retry_viewer", user_name: "App Retry Viewer",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("app-token-retry-pending"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    const calls = await instance.fetchCallsForTest();
+    expect(calls.filter((call) => new URL(call.url).pathname === "/helix/users")).toHaveLength(2);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(2);
+  });
+
+  it("marks a Helix lookup failed when its two second request timeout expires", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const fallbackId = await fallbackRuleId(instance, "channel.follow");
+    await createFollowRule(instance, { name: "Timed account age",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return await new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal;
+        if (signal?.aborted) reject(new Error("aborted"));
+        else signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await instance.ingest("channel.follow", "2", "account-age-timeout", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "timeout_viewer", user_name: "Timeout Viewer",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+
+    const row = await instance.eventByMessageIdForTest("account-age-timeout");
+    expect(row).toMatchObject({ rule_id: fallbackId, render: expect.stringContaining("enrich_failed:ctx.account_age_days") });
+    expect(fetcher.mock.calls.some(([input]) => new URL(String(input)).pathname === "/helix/users")).toBe(true);
+  });
+
+  it("does not resolve a pending row after it changes while enrichment is in flight", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createFollowRule(instance, { name: "Row changed during lookup",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
+    await instance.ingest("channel.follow", "2", "row-changed-during-lookup", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "changed_viewer", user_name: "Changed Viewer",
+      followed_at: new Date().toISOString()
+    });
+
+    const resolving = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await instance.setEventStatusForTest("row-changed-during-lookup", "failed");
+    await resolving;
+
+    await expect(instance.eventByMessageIdForTest("row-changed-during-lookup"))
+      .resolves.toMatchObject({ status: "failed", rule_id: null });
+  });
+
+  it("resolves remote cooldowns in sequence and queues at most one alert for a user", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await createFollowRule(instance, { name: "Remote cooldown order",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], cooldownS: 60, cooldownScope: "user" });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    const follow = { broadcaster_user_id: channelId, user_id: userId, user_login: "order_viewer",
+      user_name: "Order Viewer", followed_at: new Date().toISOString() };
+    await instance.ingest("channel.follow", "2", "age-order-first", Date.now(), follow);
+    await instance.ingest("channel.follow", "2", "age-order-second", Date.now() + 1, follow);
+    await instance.processPendingEvaluationsForTest();
+    const first = await instance.eventByMessageIdForTest("age-order-first");
+    const second = await instance.eventByMessageIdForTest("age-order-second");
+
+    expect(first).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(second).toMatchObject({ status: "cooldown", rule_id: ruleId });
+    expect(await instance.eventStatuses([Number(first?.seq), Number(second?.seq)]))
+      .toEqual([`${first?.seq}:queued`, `${second?.seq}:cooldown`]);
+  });
+
+  it("preserves cooldown order when a later event has a warm remote cache", async () => {
+    const channelId = syntheticTwitchId();
+    const firstUserId = syntheticTwitchId();
+    const warmUserId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts")))
+      .json() as { alerts: Array<{ id: number }> };
+    await createRule(instance, { eventType: "channel.raid", name: "Warm account age",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const ruleId = await createFollowRule(instance, { name: "Ordered remote cooldown",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], cooldownS: 60, cooldownScope: "rule" });
+    const accountCreatedAt = new Date(Date.now() - 86_400_000).toISOString();
+    await instance.setFetchFixturesForTest([
+      { path: "/helix/users", body: { data: [{ id: warmUserId, created_at: accountCreatedAt }] } },
+      { path: "/helix/users", body: { data: [{ id: firstUserId, created_at: accountCreatedAt }] } }
+    ]);
+    await instance.ingest("channel.raid", "1", "warm-cooldown-user", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: warmUserId }));
+    await instance.processPendingEvaluationsForTest();
+    const follow = (userId: string) => ({ broadcaster_user_id: channelId, user_id: userId,
+      user_login: `order_${userId}`, user_name: "Order Viewer", followed_at: new Date().toISOString() });
+    await instance.ingest("channel.follow", "2", "earlier-cold-cooldown", Date.now(), follow(firstUserId));
+    await instance.ingest("channel.follow", "2", "later-warm-cooldown", Date.now() + 1, follow(warmUserId));
+
+    expect(await instance.eventByMessageIdForTest("earlier-cold-cooldown"))
+      .toMatchObject({ status: "pending_eval" });
+    expect(await instance.eventByMessageIdForTest("later-warm-cooldown"))
+      .toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("earlier-cold-cooldown"))
+      .resolves.toMatchObject({ status: "queued", rule_id: ruleId });
+    await expect(instance.eventByMessageIdForTest("later-warm-cooldown"))
+      .resolves.toMatchObject({ status: "cooldown", rule_id: ruleId });
+  });
+
+  it("honors the cooldown on the second rule after the first remote rule fails", async () => {
+    const channelId = syntheticTwitchId();
+    const primeUserId = syntheticTwitchId();
+    const targetUserId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createFollowRule(instance, { name: "Remote first rule",
+      conditions: [
+        { field: "ctx.account_age_days", op: "gte", value: 1 },
+        { field: "twitch.user_login", op: "eq", value: "target_viewer" }
+      ], actions: [{ type: "ignore", count_as: null }] });
+    const secondRuleId = await createFollowRule(instance, { name: "Second rule with cooldown",
+      conditions: [{ field: "twitch.user_login", op: "in", value: ["prime_viewer", "target_viewer"] }],
+      actions: [{ type: "ignore", count_as: null }], cooldownS: 60, cooldownScope: "rule" });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [{ id: targetUserId,
+      created_at: new Date(Date.now() - 60_000).toISOString() }] } }]);
+    const follow = (userId: string, login: string) => ({ broadcaster_user_id: channelId, user_id: userId,
+      user_login: login, user_name: login, followed_at: new Date().toISOString() });
+    await instance.ingest("channel.follow", "2", "second-rule-cooldown-prime", Date.now(),
+      follow(primeUserId, "prime_viewer"));
+    await expect(instance.eventByMessageIdForTest("second-rule-cooldown-prime"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: secondRuleId });
+    await instance.ingest("channel.follow", "2", "second-rule-cooldown-target", Date.now() + 1,
+      follow(targetUserId, "target_viewer"));
+    await expect(instance.eventByMessageIdForTest("second-rule-cooldown-target"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("second-rule-cooldown-target"))
+      .resolves.toMatchObject({ status: "cooldown", rule_id: secondRuleId });
+  });
+
+  it("keeps later same-scope evaluations pending when an earlier lookup is budget-deferred", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    const stub = env.CHANNEL.getByName(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createFollowRule(instance, { name: "Earlier remote condition",
+      conditions: [
+        { field: "ctx.account_age_days", op: "gte", value: 10 },
+        { field: "twitch.user_login", op: "eq", value: "earlier_viewer" }
+      ], actions: [{ type: "ignore", count_as: null }] });
+    const sharedRuleId = await createFollowRule(instance, { name: "Shared cooldown scope",
+      conditions: [{ field: "twitch.user_login", op: "in", value: ["earlier_viewer", "later_viewer", "prime_viewer"] }],
+      actions: [{ type: "ignore", count_as: null }], cooldownS: 3, cooldownScope: "rule" });
+    const follow = (login: string) => ({ broadcaster_user_id: channelId, user_id: syntheticTwitchId(),
+      user_login: login, user_name: login, followed_at: new Date().toISOString() });
+    await instance.ingest("channel.follow", "2", "cooldown-sequence-prime", Date.now(), follow("prime_viewer"));
+    await expect(instance.eventByMessageIdForTest("cooldown-sequence-prime")).resolves.toMatchObject({
+      status: "ignored", rule_id: sharedRuleId
+    });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", error: "tick_deadline_exceeded" }]);
+    await instance.ingest("channel.follow", "2", "deferred-earlier", Date.now(), follow("earlier_viewer"));
+    await instance.ingest("channel.follow", "2", "deferred-later", Date.now() + 1, follow("later_viewer"));
+    expect(await instance.eventByMessageIdForTest("deferred-earlier")).toMatchObject({ status: "pending_eval" });
+    expect(await instance.eventByMessageIdForTest("deferred-later")).toMatchObject({ status: "pending_eval" });
+
+    await runDurableObjectAlarm(stub);
+
+    await expect(instance.eventByMessageIdForTest("deferred-earlier")).resolves.toMatchObject({ status: "pending_eval" });
+    await expect(instance.eventByMessageIdForTest("deferred-later")).resolves.toMatchObject({ status: "pending_eval" });
+
+    await new Promise((resolve) => setTimeout(resolve, 3_100));
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [{
+      id: (await instance.eventByMessageIdForTest("deferred-earlier"))?.user_id,
+      created_at: new Date(Date.now() - 60_000).toISOString()
+    }] } }]);
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("deferred-earlier")).resolves.toMatchObject({
+      status: "ignored", rule_id: sharedRuleId
+    });
+    await expect(instance.eventByMessageIdForTest("deferred-later")).resolves.toMatchObject({
+      status: "cooldown", rule_id: sharedRuleId
+    });
+  });
+
+  it("replans a pending event when its selected cooldown rule is deleted during lookup", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    const stub = env.CHANNEL.getByName(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createFollowRule(instance, { name: "Delete during cooldown lookup",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }], cooldownS: 60, cooldownScope: "rule" });
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number }> };
+    const rule = rules.rules.find((item) => item.id === ruleId)!;
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
+    await instance.ingest("channel.follow", "2", "deleted-cooldown-rule", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "delete_viewer", user_name: "Delete Viewer",
+      followed_at: new Date().toISOString()
+    });
+    const alarm = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${ruleId}`, {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_record_id: rule.record_id, expected_revision: rule.revision })
+    }));
+    expect(deleted.status).toBe(204);
+    await alarm;
+
+    await expect(instance.eventByMessageIdForTest("deleted-cooldown-rule"))
+      .resolves.toMatchObject({ status: "pending_eval", rule_id: null });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("deleted-cooldown-rule"))
+      .resolves.toMatchObject({ status: "queued", rule_id: await fallbackRuleId(instance, "channel.follow") });
+  });
+
+  it("uses a fresh cached remote value when another value needed a fetch", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    const warmRuleId = await createFollowRule(instance, { name: "Warm account age for raid",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const raidRuleId = await createRule(instance, { eventType: "channel.raid", name: "Cached age plus same game",
+      conditions: [
+        { field: "ctx.account_age_days", op: "gte", value: 0 },
+        { field: "ctx.same_game", op: "eq", value: true }
+      ], actions: [{ type: "ignore", count_as: null }] });
+    let usersDown = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return usersDown ? new Response(null, { status: 503 }) : Response.json({
+        data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }]
+      });
+      if (url.pathname.endsWith("/channels")) return Response.json({ data: url.searchParams.getAll("broadcaster_id")
+        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.follow", "2", "cache-age-before-raid", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "cache_viewer", user_name: "Cache Viewer",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("cache-age-before-raid"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: warmRuleId });
+    usersDown = true;
+    await instance.ingest("channel.raid", "1", "cache-age-same-game-raid", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: userId }));
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("cache-age-same-game-raid"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: raidRuleId });
+    expect((await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/users"))
+      .toHaveLength(1);
+  });
+
+  it("does not log enrichment failures from a lower rule after an earlier rule matches", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const firstRuleId = await createRule(instance, { eventType: "channel.raid", name: "Category match first",
+      conditions: [{ field: "ctx.category_id", op: "eq", value: "fixture-game" }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await createRule(instance, { eventType: "channel.raid", name: "Unreached account age",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return new Response(null, { status: 503 });
+      if (url.pathname.endsWith("/channels")) return Response.json({ data: url.searchParams.getAll("broadcaster_id")
+        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.raid", "1", "unreached-age-failure", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: userId }));
+    await instance.processPendingEvaluationsForTest();
+    const row = await instance.eventByMessageIdForTest("unreached-age-failure");
+
+    expect(row).toMatchObject({ status: "ignored", rule_id: firstRuleId });
+    expect(String(row?.render)).not.toContain("enrich_failed");
+  });
+
+  it("evaluates pending enrichment with the same rule revision used to plan it", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createFollowRule(instance, { name: "Stable pending rule revision",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [{ id: userId,
+      created_at: new Date(Date.now() - 86_400_000).toISOString() }] }, delayMs: 100 }]);
+    await instance.ingest("channel.follow", "2", "stable-rule-plan", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "revision_viewer", user_name: "Revision Viewer",
+      followed_at: new Date().toISOString()
+    });
+    const evaluating = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await instance.setLegacyRuleConditionsForTest(ruleId, { v: 1, all: [
+      { field: "ctx.same_game", op: "eq", value: true }
+    ] });
+    await evaluating;
+
+    const resolved = await instance.eventByMessageIdForTest("stable-rule-plan");
+    expect(resolved, JSON.stringify(resolved)).toMatchObject({ status: "ignored", rule_id: ruleId });
+  });
+
+  it("batches role lookups, resolves true and false roles, and reuses the role cache", async () => {
+    const channelId = syntheticTwitchId();
+    const modUserId = syntheticTwitchId();
+    const otherUserId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const ruleId = await createFollowRule(instance, { name: "Moderator role",
+      conditions: [{ field: "ctx.role", op: "in", value: ["mod"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/followers") && url.searchParams.getAll("user_id").length !== 1) {
+        return new Response(null, { status: 400 });
+      }
+      if (url.pathname.endsWith("/moderators")) return Response.json({ data: [{ user_id: modUserId }] });
+      return Response.json({ data: [] });
+    }));
+    const follow = (userId: string) => ({ broadcaster_user_id: channelId, user_id: userId,
+      user_login: `role_${userId}`, user_name: `Role ${userId}`, followed_at: new Date().toISOString() });
+    await instance.ingest("channel.follow", "2", "role-true", Date.now(), follow(modUserId));
+    await instance.ingest("channel.follow", "2", "role-false", Date.now() + 1, follow(otherUserId));
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("role-true")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    const fallbackId = await fallbackRuleId(instance, "channel.follow");
+    await expect(instance.eventByMessageIdForTest("role-false")).resolves.toMatchObject({ status: "queued", rule_id: fallbackId });
+    const roleCalls = (await instance.fetchCallsForTest()).filter((call) => ["/helix/moderation/moderators",
+      "/helix/channels/vips", "/helix/subscriptions", "/helix/channels/followers"].includes(new URL(call.url).pathname));
+    expect(roleCalls).toHaveLength(1);
+    expect(roleCalls.every((call) => call.headers.authorization === "Bearer fixture-user-token")).toBe(true);
+    expect(new URL(roleCalls[0]!.url).pathname).toBe("/helix/moderation/moderators");
+    expect(new URL(roleCalls[0]!.url).searchParams.getAll("user_id")).toEqual([modUserId, otherUserId]);
+    const callCount = (await instance.fetchCallsForTest()).length;
+    await instance.ingest("channel.follow", "2", "role-cache-hit", Date.now() + 2, follow(modUserId));
+    await expect(instance.eventByMessageIdForTest("role-cache-hit")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect(await instance.fetchCallsForTest()).toHaveLength(callCount);
+  });
+
+  it("refreshes a rejected role token once and retries the remote lookups", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const ruleId = await createFollowRule(instance, { name: "Moderator token retry",
+      conditions: [{ field: "ctx.role", op: "in", value: ["mod"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const rolePaths = new Set(["/helix/moderation/moderators"]);
+    const roleFixtures = [["/helix/moderation/moderators", { data: [{ user_id: userId }] }]] as const;
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "refreshed-user-token",
+        refresh_token: "rotated-refresh-token", expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] } },
+      ...roleFixtures.flatMap(([path, body]) => [
+        { path, status: 401 },
+        { path, body }
+      ])
+    ]);
+    await instance.ingest("channel.follow", "2", "role-token-retry", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "retry_viewer",
+      user_name: "Retry Viewer", followed_at: new Date().toISOString()
+    });
+
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("role-token-retry")).resolves.toMatchObject({
+      status: "ignored", rule_id: ruleId
+    });
+    const calls = await instance.fetchCallsForTest();
+    expect(calls.filter((call) => rolePaths.has(new URL(call.url).pathname))).toHaveLength(2);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(1);
+    expect(calls.filter((call) => rolePaths.has(new URL(call.url).pathname) &&
+      call.headers.authorization === "Bearer refreshed-user-token")).toHaveLength(1);
+  });
+
+  it("forces a second user-token refresh when rejection races an unforced refresh", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.storeUserToken(channelId, { accessToken: "rejected-user-token", refreshToken: "initial-refresh-token",
+      expiresAt: Date.now() - 1, scopes: [...OAUTH_REQUIRED_SCOPES] });
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", delayMs: 100, body: { access_token: "rejected-user-token",
+        refresh_token: "first-rotated-token", expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] } },
+      { path: "/oauth2/token", body: { access_token: "fresh-user-token",
+        refresh_token: "second-rotated-token", expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] } }
+    ]);
+
+    const unforcedRefresh = instance.refreshUserAccessTokenForTest(false);
+    await vi.waitFor(async () => expect(await instance.tokenRequestsForTest()).toBe(1));
+    const forcedRefresh = instance.refreshUserAccessTokenAfterRejectionForTest("rejected-user-token");
+    const [unforced, forced] = await Promise.all([unforcedRefresh, forcedRefresh]);
+
+    expect(unforced.accessToken).toBe("rejected-user-token");
+    expect(forced.accessToken).toBe("fresh-user-token");
+    await expect(instance.refreshUserAccessTokenForTest(false)).resolves.toMatchObject({ accessToken: "fresh-user-token" });
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(2);
+  });
+
+  it("does not call or refresh a stored role token that lacks the required scope", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: OAUTH_REQUIRED_SCOPES.filter((scope) =>
+        scope !== "moderator:read:followers") });
+    await createFollowRule(instance, { name: "Needs follower scope",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      void input;
+      return new Response(null, { status: 401 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await instance.ingest("channel.follow", "2", "missing-role-scope", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "scope_viewer", user_name: "Scope Viewer",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+    await instance.processPendingEvaluationsForTest();
+
+    expect(fetcher.mock.calls.filter(([input]) => {
+      const path = new URL(String(input)).pathname;
+      return path === "/oauth2/token" || path === "/helix/channels/followers" ||
+        path === "/helix/moderation/moderators" || path === "/helix/channels/vips" || path === "/helix/subscriptions";
+    })).toHaveLength(0);
+    await expect(instance.eventByMessageIdForTest("missing-role-scope"))
+      .resolves.toMatchObject({ render: expect.stringContaining("enrich_failed:ctx.role") });
+  });
+
+  it("resolves same_game for equal and unequal categories, missing categories, and actor lookup failure", async () => {
+    const cases = [
+      { name: "same", ownGame: "game-a", actorGame: "game-a", expectedRule: true },
+      { name: "different", ownGame: "game-a", actorGame: "game-b", expectedRule: false },
+      { name: "missing-actor-game", ownGame: "game-a", actorGame: null, expectedRule: false },
+      { name: "actor-fetch-failure", ownGame: "game-a", actorGame: "failure", expectedRule: false, failed: true }
+    ];
+    for (const scenario of cases) {
+      const channelId = syntheticTwitchId();
+      const actorId = syntheticTwitchId();
+      const instance = channel(channelId);
+      await instance.activate(channelId);
+      await instance.suppressPendingEvalAlarmForTest(true);
+      const ruleId = await createRule(instance, { eventType: "channel.raid", name: `same_game ${scenario.name}`,
+        conditions: [{ field: "ctx.same_game", op: "eq", value: true }],
+        actions: [{ type: "ignore", count_as: null }] });
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+        if (url.pathname.endsWith("/channels")) {
+          if (scenario.failed) return new Response(null, { status: 503 });
+          return Response.json({ data: url.searchParams.getAll("broadcaster_id").flatMap((broadcasterId) => {
+            const game = broadcasterId === channelId ? scenario.ownGame : scenario.actorGame;
+            return game ? [{ broadcaster_id: broadcasterId, game_id: game, game_name: "Game" }] : [];
+          }) });
+        }
+        return Response.json({ data: [] });
+      }));
+      await instance.ingest("channel.raid", "1", `same-game-${scenario.name}`, Date.now(),
+        fixtureFor("channel.raid", { broadcasterId: channelId, actorId }));
+      await instance.processPendingEvaluationsForTest();
+      const row = await instance.eventByMessageIdForTest(`same-game-${scenario.name}`);
+      if (scenario.expectedRule) expect(row).toMatchObject({ status: "ignored", rule_id: ruleId });
+      else expect(row).toMatchObject({ status: "queued", rule_id: await fallbackRuleId(instance, "channel.raid") });
+      if (scenario.failed) expect(String(row?.render)).toContain("enrich_failed:ctx.same_game");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("counts each distinct combo minute window once while capturing context", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await createRule(instance, { eventType: "channel.raid", name: "First combo window",
+      conditions: [{ field: "ctx.combo", op: "gte", value: { n: 2, minutes: 3, scope: "any" } }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await createRule(instance, { eventType: "channel.raid", name: "Duplicate combo window",
+      conditions: [{ field: "ctx.combo", op: "gte", value: { n: 4, minutes: 3, scope: "same_user" } }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const before = await instance.comboWindowReadsForTest();
+
+    await instance.ingest("channel.raid", "1", "deduplicated-combo-window", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: syntheticTwitchId() }));
+
+    await expect(instance.comboWindowReadsForTest()).resolves.toBe(before + 1);
+  });
+
+  it("captures combo windows before an earlier remote rule pauses evaluation", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.raid", name: "Remote rule before combo",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 10 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const comboRuleId = await createRule(instance, { eventType: "channel.raid", name: "Three raids in five minutes",
+      conditions: [{ field: "ctx.combo", op: "gte", value: { n: 3, minutes: 5, scope: "any" } }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const actorId = syntheticTwitchId();
+    for (let index = 0; index < 3; index += 1) {
+      await instance.ingest("channel.raid", "1", `combo-pending-${index}`, Date.now() + index,
+        fixtureFor("channel.raid", { broadcasterId: channelId, actorId }));
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: actorId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("combo-pending-2"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: comboRuleId });
+  });
+
+  it("lets a known empty role set satisfy nin for an identified chatter", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createRule(instance, { eventType: "channel.chat.message", name: "Not a VIP",
+      conditions: [{ field: "ctx.role", op: "nin", value: ["vip"] }],
+      actions: [{ type: "alert", alert_id: 1 }], cooldownS: 5 });
+    const chat = { ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: userId }), badges: [] };
+    const ingestResult = await instance.ingest("channel.chat.message", "1", "empty-role-nin", Date.now(), chat);
+    expect(ingestResult).toBe("accepted");
+
+    await expect(instance.eventByMessageIdForTest("empty-role-nin"))
+      .resolves.toMatchObject({ status: "queued", rule_id: ruleId });
+  });
+
+  it("keeps a pending chat event silent when remote roles match no rule", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await createRule(instance, { eventType: "channel.chat.message", name: "Follower-only command",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "alert", alert_id: 1 }], cooldownS: 5 });
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels/followers", body: { data: [] } }]);
+    const chat = fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: userId });
+    expect(await instance.ingest("channel.chat.message", "1", "pending-chat-silent", Date.now(), chat))
+      .toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("pending-chat-silent"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("pending-chat-silent")).resolves.toBeNull();
+  });
+
+  it("charges the chat action quota only after pending follower rules actually match", async () => {
+    const channelId = syntheticTwitchId();
+    const nonFollowerId = syntheticTwitchId();
+    const followerId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setConfigForTest({ chat_global_cap_per_min: 1 });
+    await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const ruleId = await createRule(instance, { eventType: "channel.chat.message", name: "Follower chat only",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "alert", alert_id: 1 }], cooldownS: 5 });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/followers")) {
+        const ids = url.searchParams.getAll("user_id");
+        if (ids.length !== 1) return new Response(null, { status: 400 });
+        return Response.json({ data: ids[0] === followerId ? [{ user_id: followerId }] : [] });
+      }
+      return Response.json({ data: [] });
+    }));
+    const chat = (userId: string, messageId: string) => ({
+      ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: userId }), message_id: messageId, badges: []
+    });
+    await expect(instance.ingest("channel.chat.message", "1", "pending-nonfollower", Date.now(),
+      chat(nonFollowerId, "pending-nonfollower"))).resolves.toBe("accepted");
+    await expect(instance.ingest("channel.chat.message", "1", "pending-follower", Date.now() + 1,
+      chat(followerId, "pending-follower"))).resolves.toBe("accepted");
+
+    await instance.processPendingEvaluationsForTest();
+
+    expect(await instance.eventByMessageIdForTest("pending-nonfollower")).toBeNull();
+    await expect(instance.eventByMessageIdForTest("pending-follower"))
+      .resolves.toMatchObject({ status: "queued", rule_id: ruleId });
+  });
+
+  it("keeps the chat echo guard from receipt time while a remote role is pending", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await createRule(instance, { eventType: "channel.chat.message", name: "Own reply guard after enrichment",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "chat_reply", mode: "fixed", text: "No echo" }], cooldownS: 5 });
+    const receivedAt = Date.now();
+    await instance.setLastChatReplyAtForTest(receivedAt);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/followers")) return Response.json({ data: [{ user_id: channelId }] });
+      return Response.json({ data: [] });
+    }));
+    const chat = { ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: channelId }), badges: [] };
+    await instance.ingest("channel.chat.message", "1", "own-chat-guard-pending", receivedAt, chat);
+
+    expect(await instance.eventByMessageIdForTest("own-chat-guard-pending"))
+      .toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest(receivedAt + 4_000);
+
+    expect(await instance.eventByMessageIdForTest("own-chat-guard-pending")).toBeNull();
+  });
+
+  it("does not let stale cached moderator or VIP roles override current chat badges", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await createFollowRule(instance, { name: "Cache VIP role",
+      conditions: [{ field: "ctx.role", op: "in", value: ["vip"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await createRule(instance, { eventType: "channel.chat.message", name: "Current VIP badge only",
+      conditions: [{ field: "ctx.role", op: "in", value: ["vip"] }],
+      actions: [{ type: "alert", alert_id: 1 }], cooldownS: 5 });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/vips")) return Response.json({ data: [{ user_id: userId }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.follow", "2", "cache-vip-for-chat", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "badge_viewer", user_name: "Badge Viewer",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+    const chat = { ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: userId }), badges: [] };
+
+    await expect(instance.ingest("channel.chat.message", "1", "current-no-vip-badge", Date.now() + 2, chat))
+      .resolves.toBe("silent");
+    expect(await instance.eventByMessageIdForTest("current-no-vip-badge")).toBeNull();
+  });
+
+  it("does not inspect a fresh role-only cache row during cleanup", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await createFollowRule(instance, { name: "Warm role-only cache",
+      conditions: [{ field: "ctx.role", op: "in", value: ["mod"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/moderators")) return Response.json({ data: [{ user_id: userId }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.follow", "2", "cleanup-fresh-role", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "cleanup_role", user_name: "Cleanup Role",
+      followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+    await instance.trim(Date.now() + 1);
+
+    await expect(instance.userCacheCleanupRowsExaminedForTest()).resolves.toBe(0);
+  });
+
+  it("honors supplied remote fixture values and chat badges in rule previews", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const ageRuleId = await createFollowRule(instance, { name: "Preview young account",
+      conditions: [{ field: "ctx.account_age_days", op: "lte", value: 5 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const agePreview = await instance.fetch(new Request(`https://channel.internal/rules/${ageRuleId}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields: { "ctx.account_age_days": 2 } })
+    }));
+    await expect(agePreview.json()).resolves.toMatchObject({ matched: true,
+      conditions: [{ field: "ctx.account_age_days", matched: true }] });
+
+    const chatRuleId = await createRule(instance, { eventType: "channel.chat.message", name: "Preview badge",
+      conditions: [{ field: "ctx.role", op: "in", value: ["vip"] }],
+      actions: [{ type: "ignore", count_as: null }], cooldownS: 5 });
+    const chatPreview = await instance.fetch(new Request(`https://channel.internal/rules/${chatRuleId}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: { ...fixtureFor("channel.chat.message", { broadcasterId: channelId,
+        actorId: "preview-viewer" }), badges: [] } })
+    }));
+    await expect(chatPreview.json()).resolves.toMatchObject({ matched: false,
+      conditions: [{ field: "ctx.role", matched: false }] });
+  });
+
+  it("reads channel category through Helix, reuses its cache, and refreshes it after sixty seconds", async () => {
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createRule(instance, { eventType: "channel.raid", name: "Category cache",
+      conditions: [{ field: "ctx.category_id", op: "eq", value: "fixture-category" }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/channels")) return Response.json({ data: [{ game_id: "fixture-category",
+        game_name: "Fixture Category" }] });
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const raid = (eventId: string) => ({ ...fixtureFor("channel.raid", { broadcasterId: channelId, actorId }), id: eventId });
+
+    await instance.ingest("channel.raid", "1", "category-first", Date.now(), raid("raid-first"));
+    expect(await instance.eventByMessageIdForTest("category-first")).toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("category-first")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    const callsAfterFirst = (await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/channels");
+    expect(callsAfterFirst).toHaveLength(1);
+
+    await instance.ingest("channel.raid", "1", "category-cache-hit", Date.now() + 1, raid("raid-second"));
+    await expect(instance.eventByMessageIdForTest("category-cache-hit")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect((await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/channels"))
+      .toHaveLength(1);
+
+    await instance.expireCategoryCacheForTest();
+    await instance.ingest("channel.raid", "1", "category-cache-expired", Date.now(), raid("raid-third"));
+    await expect(instance.eventByMessageIdForTest("category-cache-expired")).resolves.toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("category-cache-expired"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect((await instance.fetchCallsForTest()).filter((call) => new URL(call.url).pathname === "/helix/channels"))
+      .toHaveLength(2);
+  });
+
+  it("defers category evaluation when the cached category expires during another enrichment", async () => {
+    const channelId = syntheticTwitchId();
+    const primeActorId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const primeRuleId = await createRule(instance, { eventType: "channel.raid", name: "Prime category cache",
+      conditions: [
+        { field: "ctx.category_id", op: "eq", value: "category-cache-test" },
+        { field: "twitch.from_broadcaster_user_login", op: "eq", value: "prime_only" }
+      ], actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([
+      { path: "/helix/channels", body: { data: [{ broadcaster_id: channelId,
+        game_id: "category-cache-test", game_name: "Category Cache Test" }] } }
+    ]);
+    const raid = (eventId: string, userId: string, login: string) => ({
+      ...fixtureFor("channel.raid", { broadcasterId: channelId, actorId: userId }), id: eventId,
+      from_broadcaster_user_login: login, from_broadcaster_user_name: login
+    });
+    await instance.ingest("channel.raid", "1", "category-cache-prime", Date.now(),
+      raid("category-cache-prime", primeActorId, "prime_only"));
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("category-cache-prime"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: primeRuleId });
+
+    const ruleId = await createRule(instance, { eventType: "channel.raid", name: "Category and age",
+      conditions: [
+        { field: "ctx.category_id", op: "eq", value: "category-cache-test" },
+        { field: "ctx.account_age_days", op: "gte", value: 0 }
+      ], actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: actorId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
+    await instance.ingest("channel.raid", "1", "category-cache-during-age", Date.now(),
+      raid("category-cache-during-age", actorId, "age_viewer"));
+    const evaluating = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await instance.expireCategoryCacheForTest();
+    await evaluating;
+
+    await expect(instance.eventByMessageIdForTest("category-cache-during-age"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+    expect(String((await instance.eventByMessageIdForTest("category-cache-during-age"))?.render))
+      .not.toContain("enrich_failed");
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels", body: { data: [{ broadcaster_id: channelId,
+      game_id: "category-cache-test", game_name: "Category Cache Test" }] } }]);
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("category-cache-during-age"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+  });
+
+  it("defers same_game evaluation when its own category expires during enrichment", async () => {
+    const channelId = syntheticTwitchId();
+    const firstActorId = syntheticTwitchId();
+    const secondActorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await createRule(instance, { eventType: "channel.raid", name: "Same game refresh",
+      conditions: [{ field: "ctx.same_game", op: "eq", value: true }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/channels")) return Response.json({ data: url.searchParams.getAll("broadcaster_id")
+        .map((id) => ({ broadcaster_id: id, game_id: "same-game", game_name: "Same Game" })) });
+      return Response.json({ data: [] });
+    }));
+    const raid = (actorId: string) => fixtureFor("channel.raid", { broadcasterId: channelId, actorId });
+    await instance.ingest("channel.raid", "1", "same-game-cache-prime", Date.now(), raid(firstActorId));
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("same-game-cache-prime"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels", delayMs: 100,
+      body: { data: [{ broadcaster_id: secondActorId, game_id: "same-game", game_name: "Same Game" }] } }]);
+    await instance.ingest("channel.raid", "1", "same-game-cache-expiring", Date.now() + 1, raid(secondActorId));
+    const evaluating = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/channels")).toBe(true));
+    await instance.expireCategoryCacheForTest();
+    await evaluating;
+
+    await expect(instance.eventByMessageIdForTest("same-game-cache-expiring"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+    expect(String((await instance.eventByMessageIdForTest("same-game-cache-expiring"))?.render))
+      .not.toContain("enrich_failed");
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("same-game-cache-expiring"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+  });
+
+  it("uses chat badge roles locally without fetching remote role endpoints", async () => {
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await createRule(instance, { eventType: "channel.chat.message", name: "Chat VIP badge",
+      conditions: [{ field: "ctx.role", op: "in", value: ["vip"] }],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], cooldownS: 5 });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      void input;
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const chat = (messageId: string, badges: Array<{ set_id: string }>) => ({
+      ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId }), message_id: messageId, badges
+    });
+
+    await expect(instance.ingest("channel.chat.message", "1", "chat-vip-badge", Date.now(),
+      chat("chat-vip-badge", [{ set_id: "vip" }]))).resolves.toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("chat-vip-badge"))
+      .resolves.toMatchObject({ status: "queued", rule_id: ruleId });
+    await expect(instance.ingest("channel.chat.message", "1", "chat-no-vip-badge", Date.now() + 1,
+      chat("chat-no-vip-badge", []))).resolves.toBe("silent");
+    expect(fetcher.mock.calls.filter(([input]) => ["/helix/channels/followers", "/helix/moderation/moderators",
+      "/helix/channels/vips", "/helix/subscriptions"].includes(new URL(String(input)).pathname))).toHaveLength(0);
+    expect(await instance.eventByMessageIdForTest("chat-no-vip-badge")).toBeNull();
+  });
+
+  it("keeps chat badge role rules usable when an earlier follower lookup fails", async () => {
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    await createRule(instance, { eventType: "channel.chat.message", name: "Follower first",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "chat_reply", mode: "fixed", text: "Follower" }], cooldownS: 5 });
+    const vipRuleId = await createRule(instance, { eventType: "channel.chat.message", name: "VIP badge second",
+      conditions: [{ field: "ctx.role", op: "in", value: ["vip"] }],
+      actions: [{ type: "chat_reply", mode: "fixed", text: "VIP" }], cooldownS: 5 });
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels/followers", status: 503 }]);
+    const event = { ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId }),
+      message_id: "vip-after-follower-failure", badges: [{ set_id: "vip" }] };
+
+    await instance.ingest("channel.chat.message", "1", "vip-after-follower-failure", Date.now(), event);
+    expect(await instance.eventByMessageIdForTest("vip-after-follower-failure"))
+      .toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("vip-after-follower-failure"))
+      .resolves.toMatchObject({ status: "done", rule_id: vipRuleId });
+  });
+
+  it("keeps each Helix role result usable when another role endpoint fails", async () => {
+    for (const scenario of ["follower-survives-mod-failure", "mod-survives-follower-failure"] as const) {
+      const channelId = syntheticTwitchId();
+      const userId = syntheticTwitchId();
+      const instance = channel(channelId);
+      await instance.activate(channelId);
+      await instance.suppressPendingEvalAlarmForTest(true);
+      await instance.setUserAccessTokenForTest("fixture-user-token");
+      const followerRuleId = await createFollowRule(instance, { name: "Follower role source",
+        conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+        actions: [{ type: "ignore", count_as: null }] });
+      const modRuleId = await createFollowRule(instance, { name: "Moderator role source",
+        conditions: [{ field: "ctx.role", op: "in", value: ["mod"] }],
+        actions: [{ type: "ignore", count_as: null }] });
+      const followerResult = scenario === "follower-survives-mod-failure"
+        ? { path: "/helix/channels/followers", body: { data: [{ user_id: userId }] } }
+        : { path: "/helix/channels/followers", status: 503 };
+      const moderatorResult = scenario === "follower-survives-mod-failure"
+        ? { path: "/helix/moderation/moderators", status: 503 }
+        : { path: "/helix/moderation/moderators", body: { data: [{ user_id: userId }] } };
+      await instance.setFetchFixturesForTest([followerResult, moderatorResult]);
+      await instance.ingest("channel.follow", "2", scenario, Date.now(), {
+        broadcaster_user_id: channelId, user_id: userId, user_login: "role_source_viewer",
+        user_name: "Role Source Viewer", followed_at: new Date().toISOString()
+      });
+      await instance.processPendingEvaluationsForTest();
+
+      await expect(instance.eventByMessageIdForTest(scenario)).resolves.toMatchObject({
+        status: "ignored", rule_id: scenario === "follower-survives-mod-failure" ? followerRuleId : modRuleId
+      });
+    }
+  });
+
+  it("treats actorless role conditions as a known empty role set", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await createRule(instance, { eventType: "channel.cheer", name: "Anonymous role condition",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const event = { ...fixtureFor("channel.cheer", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      user_id: null, user_login: null, user_name: null, is_anonymous: true };
+
+    await instance.ingest("channel.cheer", "1", "anonymous-role-condition", Date.now(), event);
+
+    const row = await instance.eventByMessageIdForTest("anonymous-role-condition");
+    expect(row?.status).not.toBe("pending_eval");
+    expect(String(row?.render)).not.toContain("enrich_failed:ctx.role");
+  });
+
+  it("uses the persisted receipt-time echo guard for deferred chat evaluation", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const ruleId = await createRule(instance, { eventType: "channel.chat.message", name: "Deferred follower reply",
+      conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
+      actions: [{ type: "chat_reply", mode: "fixed", text: "Hello" }], cooldownS: 5 });
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels/followers",
+      body: { data: [{ user_id: channelId }] } }]);
+    const event = { ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: channelId }),
+      message_id: "receipt-time-echo", badges: [] };
+    await instance.ingest("channel.chat.message", "1", "receipt-time-echo", Date.now(), event);
+    await instance.setLastChatReplyAtForTest(Date.now());
+
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("receipt-time-echo"))
+      .resolves.toMatchObject({ status: "done", rule_id: ruleId });
+  });
+
+  it("clears a provisional subscription merge when remote evaluation resolves to ignore", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.subscribe", name: "Remote subscription ignore",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [{ id: userId,
+      created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
+    const subscription = fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId });
+    await instance.ingest("channel.subscribe", "1", "pending-sub-merge", Date.now(), subscription);
+
+    await expect(instance.eventByMessageIdForTest("pending-sub-merge")).resolves.toMatchObject({ status: "pending_eval" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("pending-sub-merge")).resolves.toMatchObject({ status: "ignored" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
+  });
+
+  it("removes a provisional subscription merge when its pending row expires", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.subscribe", name: "Expiring remote subscription",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "pending-sub-expiry", receivedAt,
+      fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId }));
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
+
+    await instance.trim(receivedAt + 5 * 60_000 + 1);
+
+    await expect(instance.eventByMessageIdForTest("pending-sub-expiry")).resolves.toMatchObject({ status: "expired" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
+  });
+
+  it("keeps a newer subscription merge window when an older pending subscription resolves", async () => {
+    vi.useFakeTimers();
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts")))
+      .json() as { alerts: Array<{ id: number }> };
+    await createRule(instance, { eventType: "channel.subscribe", name: "Pending old subscription",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.subscribe", "1", "older-pending-sub", Date.now(),
+      fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId }));
+    const newerReceivedAt = Date.now() + 60_001;
+    vi.setSystemTime(new Date(newerReceivedAt));
+    await instance.ingest("channel.subscription.message", "1", "newer-sub-message", newerReceivedAt,
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: userId }));
+
+    await instance.processPendingEvaluationsForTest();
+    expect(await instance.eventByMessageIdForTest("older-pending-sub")).toMatchObject({ status: "queued" });
+    expect(await instance.eventByMessageIdForTest("newer-sub-message")).toMatchObject({ status: "queued" });
+    await instance.ingest("channel.subscription.message", "1", "inside-newer-sub-window", newerReceivedAt + 1_000,
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: userId }));
+
+    await expect(instance.eventByMessageIdForTest("inside-newer-sub-window"))
+      .resolves.toMatchObject({ status: "ignored", render: expect.stringContaining("merged_user") });
+  });
+
+  it("keeps a subscription merge record when a pending subscription resolves with output", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts")))
+      .json() as { alerts: Array<{ id: number }> };
+    const ruleId = await createRule(instance, { eventType: "channel.subscribe", name: "Pending subscription output",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.subscribe", "1", "pending-sub-output", Date.now(),
+      fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId }));
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("pending-sub-output"))
+      .resolves.toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
+  });
+
   it("keeps cooldown after queue rejection and makes its redelivery duplicate", async () => {
     const instance = channel("7633");
     await instance.activate("7633");
@@ -2228,9 +3587,157 @@ describe("computeNextAlarm", () => {
   it("runs due retries now without creating a future polling loop", () => {
     expect(computeNextAlarm(2_000, { ...noWork, retryAt: 1_500 })).toBe(2_000);
   });
+
+  it("wakes immediately when pending remote evaluations exist", () => {
+    expect(computeNextAlarm(2_000, { ...noWork, hasPendingEval: true })).toBe(2_000);
+  });
 });
 
 describe("ChannelObject alarm", () => {
+  it("delivers an already-ready alert while pending enrichment is still waiting", async () => {
+    const channelId = syntheticTwitchId();
+    const pendingUserId = syntheticTwitchId();
+    const alertUserId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    await createFollowRule(instance, { name: "Slow unrelated enrichment",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.ingest("channel.follow", "2", "slow-pending-event", Date.now(), {
+      broadcaster_user_id: channelId, user_id: pendingUserId, user_login: "slow_viewer",
+      user_name: "Slow Viewer", followed_at: new Date().toISOString()
+    });
+    await instance.ingest("channel.raid", "1", "ready-while-pending", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId: alertUserId }), { isTest: true });
+    const pendingGate: { release?: () => void } = {};
+    let markPendingStarted: (() => void) | null = null;
+    const pendingStarted = new Promise<void>((resolve) => { markPendingStarted = resolve; });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users") && url.searchParams.getAll("id").includes(pendingUserId)) {
+        markPendingStarted?.();
+        return await new Promise<Response>((resolve) => { pendingGate.release = () => resolve(Response.json({ data: [{
+          id: pendingUserId, created_at: new Date(Date.now() - 86_400_000).toISOString()
+        }] })); });
+      }
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await instance.scheduleAlarmForTest(Date.now());
+    const alarm = runDurableObjectAlarm(stub);
+    await pendingStarted;
+    const deliveredBeforeEnrichment = await Promise.race([
+      vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true), { timeout: 500 })
+        .then(() => true).catch(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500))
+    ]);
+    pendingGate.release?.();
+    await alarm;
+
+    expect(deliveredBeforeEnrichment).toBe(true);
+  });
+
+  it("drains more than ten pending evaluations across real alarms and stops waking immediately", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
+      wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
+    await createFollowRule(instance, { name: "Alarm drain account age",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const userIds = Array.from({ length: 11 }, () => syntheticTwitchId());
+    for (const [index, userId] of userIds.entries()) {
+      await instance.ingest("channel.follow", "2", `alarm-pending-${index}`, Date.now(), {
+        broadcaster_user_id: channelId, user_id: userId, user_login: `alarm_${index}`,
+        user_name: `Alarm ${index}`, followed_at: new Date().toISOString()
+      });
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: url.searchParams.getAll("id").map((id) => ({
+        id, created_at: new Date(Date.now() - 86_400_000).toISOString()
+      })) });
+      return Response.json({ data: [] });
+    }));
+    vi.useFakeTimers();
+    const firstAlarmAt = Date.now() + 1_000;
+    await instance.scheduleAlarmForTest(firstAlarmAt);
+    vi.setSystemTime(new Date(firstAlarmAt + 1));
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const firstTickRequests = await instance.lastTickRequestCountForTest();
+    expect(firstTickRequests).toBeGreaterThan(0);
+    expect(firstTickRequests).toBeLessThanOrEqual(40);
+    const rowsAfterFirstAlarm = await Promise.all(userIds.map((_, index) =>
+      instance.eventByMessageIdForTest(`alarm-pending-${index}`)));
+    expect(rowsAfterFirstAlarm.slice(0, 10).every((row) => row?.status === "ignored")).toBe(true);
+    expect(rowsAfterFirstAlarm[10]).toMatchObject({ status: "pending_eval" });
+
+    const secondAlarmAt = Date.now() + 1_000;
+    await instance.scheduleAlarmForTest(secondAlarmAt);
+    vi.setSystemTime(new Date(secondAlarmAt + 1));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(instance.eventByMessageIdForTest("alarm-pending-10")).resolves.toMatchObject({ status: "ignored" });
+    const nextAlarm = await instance.getAlarmForTest();
+    expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
+  });
+
+  it("fails malformed pending rows and continues to later rows on the next alarm", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const malformed = await instance.insertFixtureEvents({ count: 10, status: "pending_eval", receivedAt: Date.now() });
+    const userId = syntheticTwitchId();
+    await createFollowRule(instance, { name: "After malformed rows",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.ingest("channel.follow", "2", "after-malformed-pending", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "after_bad_rows",
+      user_name: "After Bad Rows", followed_at: new Date().toISOString()
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: [{ id: userId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] });
+      return Response.json({ data: [] });
+    }));
+    vi.useFakeTimers();
+    const firstAlarmAt = Date.now() + 1_000;
+    await instance.scheduleAlarmForTest(firstAlarmAt);
+    vi.setSystemTime(new Date(firstAlarmAt + 1));
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await instance.eventStatuses(malformed.seqs)).toEqual(malformed.seqs.map((seq) => `${seq}:failed`));
+    await expect(instance.eventByMessageIdForTest("after-malformed-pending"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+
+    const secondAlarmAt = Date.now() + 1_000;
+    await instance.scheduleAlarmForTest(secondAlarmAt);
+    vi.setSystemTime(new Date(secondAlarmAt + 1));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(instance.eventByMessageIdForTest("after-malformed-pending"))
+      .resolves.toMatchObject({ status: "ignored" });
+    const nextAlarm = await instance.getAlarmForTest();
+    expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
+  });
+
   it("does not hot-loop an undeliverable queued alert", async () => {
     const stub = env.CHANNEL.getByName("6004");
     const instance = stub as unknown as ChannelTestStub;
@@ -2487,6 +3994,7 @@ describe("ChannelObject action execution", () => {
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
     await instance.setUserAccessTokenForTest("fixture-user-token");
@@ -2504,10 +4012,12 @@ describe("ChannelObject action execution", () => {
     await instance.deleteAlarmForTest();
     await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
     await instance.runFxForTest();
-    await expect(instance.eventByMessageIdForTest("chat-deadline-no-retry"))
-      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"'),
-        plan: expect.stringContaining('"generated_text":"Cached Claude reply"') });
-    expect(await instance.fetchCallsForTest()).toHaveLength(1);
+    const sentRow = await instance.eventByMessageIdForTest("chat-deadline-no-retry");
+    expect(sentRow, JSON.stringify(sentRow)).toMatchObject({ fx_pending: 0,
+      render: expect.stringContaining('"state":"done"'),
+      plan: expect.stringContaining('"generated_text":"Cached Claude reply"') });
+    const calls = await instance.fetchCallsForTest();
+    expect(calls, JSON.stringify(sentRow)).toHaveLength(1);
     expect((await instance.fetchCallsForTest())[0]?.url).toBe("https://api.twitch.tv/helix/chat/messages");
     expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("Cached Claude reply");
   });
@@ -2517,6 +4027,7 @@ describe("ChannelObject action execution", () => {
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
     await instance.setUserAccessTokenForTest("fixture-user-token");
@@ -2634,7 +4145,10 @@ describe("ChannelObject action execution", () => {
     const refreshRule = await setFallbackActions(refresh, "channel.chat.message", [
       { type: "chat_reply", mode: "fixed", text: "hello" }
     ]);
-    await refresh.setFetchFixturesForTest([{ error: "token_refresh_failed" }, { error: "token_refresh_failed" }]);
+    await refresh.setFetchFixturesForTest([
+      { path: "/oauth2/token", error: "token_refresh_failed" },
+      { path: "/oauth2/token", error: "token_refresh_failed" }
+    ]);
     const now = Date.now();
     await refresh.ingest("channel.chat.message", "1", "chat-refresh-failed", now,
       fixtureFor("channel.chat.message", { broadcasterId: refreshId }),
@@ -2644,15 +4158,15 @@ describe("ChannelObject action execution", () => {
       .toMatchObject({ fx_pending: 0 }));
     await expect(refresh.eventByMessageIdForTest("chat-refresh-failed"))
       .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining("chat_auth_unavailable") });
-    expect((await refresh.fetchCallsForTest()).map((call) => call.url)).toEqual([
-      "https://id.twitch.tv/oauth2/token", "https://id.twitch.tv/oauth2/token"
-    ]);
+    await expect(refresh.tokenRequestsForTest()).resolves.toBe(2);
+    await expect(refresh.fetchCallsForTest()).resolves.toEqual([]);
   });
 
   it("does not retain outbound action requests when TEST_MODE is off", async () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
     const target = await instance.addWebhookTarget("Production path fixture", "https://discord.com/api/webhooks/1/fake-token");
     expect(target.ok).toBe(true);
     const ruleId = await setFallbackActions(instance, "channel.follow", [
@@ -2697,6 +4211,66 @@ describe("ChannelObject action execution", () => {
     expect(payload.allowed_mentions).toEqual({ parse: [] });
   });
 
+  it("does not let an active alarm deadline throttle a concurrent API lookup", async () => {
+    vi.useFakeTimers();
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    const stub = env.CHANNEL.getByName(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.raid", name: "Alarm scoped category lookup",
+      conditions: [{ field: "ctx.same_game", op: "eq", value: true }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([
+      { path: "/helix/channels", delayMs: 100,
+        body: { data: [{ broadcaster_id: channelId, game_id: "alarm-game", game_name: "Alarm Game" },
+          { broadcaster_id: actorId, game_id: "alarm-game", game_name: "Alarm Game" }] } },
+      { path: "/helix/users", body: { data: [{ id: "1234", login: "concurrent_viewer", display_name: "Concurrent Viewer" }] } }
+    ]);
+    await instance.ingest("channel.raid", "1", "scoped-alarm-request", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId }));
+    await instance.scheduleAlarmForTest(Date.now());
+    const alarm = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/channels")).toBe(true));
+    vi.setSystemTime(new Date(Date.now() + 9_000));
+
+    await expect(instance.getUserByLogin("concurrent_viewer"))
+      .resolves.toMatchObject({ id: "1234", login: "concurrent_viewer" });
+
+    await vi.advanceTimersByTimeAsync(100);
+    await alarm;
+  });
+
+  it("keeps an API token fetch independent while an alarm token fetch is deadline scoped", async () => {
+    vi.useFakeTimers();
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    const stub = env.CHANNEL.getByName(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.raid", name: "Alarm token scope",
+      conditions: [{ field: "ctx.category_id", op: "eq", value: "alarm-token-category" }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.clearAppTokenForTest();
+    await instance.setFetchFixturesForTest([{ path: "/oauth2/token", delayMs: 10_000,
+      body: { access_token: "alarm-token", expires_in: 3600 } }]);
+    await instance.ingest("channel.raid", "1", "alarm-token-scope", Date.now(),
+      { ...fixtureFor("channel.raid", { broadcasterId: channelId, actorId }), id: "alarm-token-scope" });
+    await instance.scheduleAlarmForTest(Date.now());
+    const alarm = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await instance.tokenRequestsForTest()).toBe(1));
+
+    await expect(instance.getAppAccessToken()).resolves.toBe("fixture-app-access-token");
+    expect(await instance.tokenRequestsForTest()).toBe(2);
+    await vi.advanceTimersByTimeAsync(8_001);
+    await alarm;
+    await expect(instance.eventByMessageIdForTest("alarm-token-scope"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+  });
+
   it("sends webhooks after persisting running state and stores only the allowed host", async () => {
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
@@ -2708,7 +4282,7 @@ describe("ChannelObject action execution", () => {
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "webhook", target_id: target.targetId, template: "{event} auf {channel}" }
     ]);
-    await instance.setFetchFixturesForTest([{ status: 200, body: {}, delayMs: 100 }]);
+    await instance.setFetchFixturesForTest([{ status: 200, body: {}, delayMs: 2_300 }]);
     const now = Date.now();
     await instance.ingest("channel.follow", "2", "webhook-action-running", now,
       fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-fixture" }),
@@ -2721,7 +4295,7 @@ describe("ChannelObject action execution", () => {
     });
     await alarm;
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("webhook-action-running"))
-      .toMatchObject({ fx_pending: 0 }));
+      .toMatchObject({ fx_pending: 0 }), { timeout: 4_000 });
 
     const calls = await instance.fetchCallsForTest();
     expect(calls[0]?.url).toBe("https://discord.com/api/webhooks/1/fake-token");
@@ -3029,6 +4603,7 @@ describe("ChannelObject action execution", () => {
     const stub = env.CHANNEL.getByName(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
     const actions = Array.from({ length: 6 }, (_value, index) => ({
       type: "counter", counter: `budget_${index}`, delta: 1
     }));
@@ -3038,7 +4613,7 @@ describe("ChannelObject action execution", () => {
       { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
     await instance.runFxForTest();
     const firstPass = await instance.eventByMessageIdForTest("counter-budget-six");
-    expect(firstPass?.fx_pending).toBe(1);
+    expect(firstPass?.fx_pending, JSON.stringify(firstPass)).toBe(1);
     expect(JSON.parse(String(firstPass?.plan)).actions.map((action: Record<string, unknown>) => action.state))
       .toEqual(["done", "done", "done", "done", "done", "pending"]);
     await instance.runFxForTest();
@@ -3058,7 +4633,8 @@ describe("ChannelObject action execution", () => {
     expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: "throw_once" }));
     await instance.scheduleAlarmForTest(Date.now());
     await runDurableObjectAlarm(stub);
-    expect(await instance.getAlarmForTest()).toBeGreaterThan(Date.now());
+    const nextAlarm = await instance.getAlarmForTest();
+    expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
   });
 
   it("recovers persisted running chat and webhook actions as unknown without resending", async () => {

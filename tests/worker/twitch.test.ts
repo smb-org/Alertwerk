@@ -3,6 +3,10 @@ import {
   createAppAccessToken,
   EVENTSUB_DEFINITIONS,
   getChannelInfo,
+  getChannelFollowers,
+  getModerators,
+  getSubscriptions,
+  getVips,
   getStreams,
   getUserByLogin,
   getUsers,
@@ -80,6 +84,8 @@ describe("Twitch Helix and EventSub helpers", () => {
 
     const token = await createAppAccessToken("client-id", "client-secret", fetcher);
     await expect(getUsers(token.accessToken, "client-id", ["1234"], fetcher)).resolves.toHaveLength(1);
+    await expect(getUsers(token.accessToken, "client-id", Array.from({ length: 101 }, (_, index) => String(index + 1)), fetcher))
+      .rejects.toThrow("invalid_user_batch");
     await expect(getUserByLogin(token.accessToken, "client-id", "caster", fetcher)).resolves.toMatchObject({ id: "1234" });
     await expect(getChannelInfo(token.accessToken, "client-id", "1234", fetcher)).resolves.toMatchObject({ game_name: "Test" });
     await expect(getStreams(token.accessToken, "client-id", ["1234"], fetcher)).resolves.toMatchObject([{ type: "live" }]);
@@ -93,6 +99,32 @@ describe("Twitch Helix and EventSub helpers", () => {
       "https://api.twitch.tv/helix/streams?user_id=1234"
     ]);
     expect(calls.every((call) => call.init.redirect === "manual" && call.init.signal instanceof AbortSignal)).toBe(true);
+  });
+
+  it("uses a user token for batched role lookups and distinguishes a rejected user token", async () => {
+    const calls: Array<{ url: string; authorization: string | null }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(input), authorization: new Headers(init.headers).get("Authorization") });
+      return Response.json({ data: [{ user_id: "2345" }] });
+    });
+
+    for (const lookup of [getModerators, getVips, getSubscriptions]) {
+      await expect(lookup("user-token", "client-id", "1234", ["2345", "3456"], fetcher)).resolves.toHaveLength(1);
+    }
+    expect(calls).toHaveLength(3);
+    expect(calls.every((call) => call.authorization === "Bearer user-token")).toBe(true);
+    await expect(getChannelFollowers("user-token", "client-id", "1234", ["2345"], fetcher)).resolves.toHaveLength(1);
+    expect(calls).toHaveLength(4);
+    for (const call of calls.slice(0, 3)) {
+      expect(new URL(call.url).searchParams.getAll("user_id")).toEqual(["2345", "3456"]);
+    }
+    expect(new URL(calls[3]!.url).searchParams.getAll("user_id")).toEqual(["2345"]);
+    await expect(getChannelFollowers("user-token", "client-id", "1234", ["2345", "3456"], fetcher))
+      .rejects.toThrow("invalid_user_filter");
+
+    const rejected = vi.fn(async () => new Response(null, { status: 401 }));
+    await expect(getChannelFollowers("bad-token", "client-id", "1234", ["2345"], rejected))
+      .rejects.toThrow("twitch_user_token_rejected");
   });
 
   it("reconciles desired subscriptions and deletes only stale ids owned by the channel", async () => {

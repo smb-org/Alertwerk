@@ -121,7 +121,7 @@ describe("typed conditions", () => {
       always_actions: [{ type: "ignore", count_as: null }], choices: []
     });
     expect(invalidContext).toEqual(expect.arrayContaining([
-      { field: "conditions.all[0].field", code: "available_later_version" },
+      { field: "conditions.all[0].value", code: "value" },
       { field: "conditions.all[1].op", code: "operator" }
     ]));
   });
@@ -360,24 +360,19 @@ describe("evaluate", () => {
     } }, event, { blocked: false, local_time: { time: "02:00", day: 6 } }, env([]))).toBe(true);
   });
 
-  it("rejects unavailable remote fields, oversized combo windows, and unknown schema keys", () => {
+  it("accepts supported remote fields and rejects oversized combo windows and unknown schema keys", () => {
     const make = (field: string, op: ConditionOperator, value: unknown, extra: Record<string, unknown> = {}) => ({
       event_type: "channel.follow", name: "Checked", enabled: true, priority: 0, cooldown_s: 0,
       cooldown_scope: "rule", text_override: null,
       conditions: { v: 1, all: [{ field, op, value }] },
       always_actions: [{ type: "ignore", count_as: null }], choices: [], ...extra
     });
-    expect(validateRule(make("ctx.role", "in", ["mod"]))).toEqual(expect.arrayContaining([
-      { field: "conditions.all[0].field", code: "available_later_version" }
-    ]));
+    expect(validateRule(make("ctx.role", "in", ["mod"]))).toEqual([]);
     for (const [field, op, value] of [
       ["ctx.account_age_days", "gte", 1], ["ctx.category_id", "eq", "game-id"],
-      ["ctx.category_name", "contains", "game"], ["ctx.same_game", "eq", true]
-    ] as const) {
-      expect(validateRule(make(field, op, value))).toContainEqual({
-        field: "conditions.all[0].field", code: "available_later_version"
-      });
-    }
+      ["ctx.category_name", "contains", "game"]
+    ] as const) expect(validateRule(make(field, op, value))).toEqual([]);
+    expect(validateRule(make("ctx.same_game", "eq", true, { event_type: "channel.raid" }))).toEqual([]);
     expect(validateRule(make("ctx.combo", "gte", { n: 5_001, minutes: 1, scope: "any" }))).toEqual(expect.arrayContaining([
       { field: "conditions.all[0].value.n", code: "range" }
     ]));

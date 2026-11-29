@@ -8,7 +8,7 @@ export interface CooldownWrite { ruleId: number; key: string; untilMs: number }
 export type Decision =
   | { kind: "needs"; fields: string[]; snapshot: CtxSnapshot }
   | { kind: "silent" }
-  | { kind: "cooldown"; rule: Rule; scopeKey: string }
+  | { kind: "cooldown"; rule: Rule; scopeKey: string; snapshot: CtxSnapshot }
   | { kind: "match"; rule: Rule; plan: EventPlan; priority: 0 | 1; blocked: boolean; cooldownWrite?: CooldownWrite };
 
 export interface EventPlan {
@@ -22,7 +22,7 @@ export interface EventPlan {
 
 export type RemoteResult =
   | { state: "ok"; values: Record<string, unknown> }
-  | { state: "missing"; fields: string[] }
+  | { state: "missing"; fields: string[]; values?: Record<string, unknown> }
   | { state: "failed"; fields: string[] };
 
 export interface EvalEnv {
@@ -36,6 +36,7 @@ export interface EvalEnv {
   cooldownUntil(ruleId: number, key: string): number;
   comboWindow?(minutes: number): { any: number; same_user: number } | undefined;
   remote(rule: Rule, event: ParsedEvent): RemoteResult;
+  onRemoteFailure?(fields: string[]): void;
 }
 
 export interface EvaluateOptions {
@@ -81,9 +82,7 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     if (opts.forceRuleId == null || opts.skipConditions === false) {
       const remoteConditions = conditions.filter((condition) =>
         fieldForCondition(event.type, condition.field)?.source === "remote");
-      const localConditions = conditions.filter((condition) =>
-        fieldForCondition(event.type, condition.field)?.source !== "remote");
-      if (!localConditions.every((condition) => matchesCondition(condition, event, snapshot, env))) continue;
+      if (!matchesLocal(conditions, event, snapshot, env)) continue;
       // Ignore stale needs_remote metadata from older schemas. Only actual fields
       // can require enrichment; unsupported remote fields fail closed below.
       if (remoteConditions.length > 0) {
@@ -95,6 +94,8 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
             snapshot
           };
         }
+        if (remote.state === "missing" && opts.allowRemote) env.onRemoteFailure?.(remote.fields.length > 0
+          ? remote.fields : remoteConditions.map((condition) => condition.field));
         if (remote.state === "failed" || remoteConditions.some((condition) =>
           !matchesCondition(condition, event, snapshot, env, remote.state === "ok" ? remote.values : {}))) continue;
       }
@@ -103,7 +104,7 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     let cooldownWrite: CooldownWrite | undefined;
     if (rule.cooldown_s > 0 && !opts.isTest && opts.forceRuleId == null) {
       const key = rule.cooldown_scope === "user" ? actor?.id ?? "anon" : "rule";
-      if (env.cooldownUntil(rule.id, key) > env.now) return { kind: "cooldown", rule, scopeKey: key };
+      if (env.cooldownUntil(rule.id, key) > env.now) return { kind: "cooldown", rule, scopeKey: key, snapshot };
       cooldownWrite = { ruleId: rule.id, key, untilMs: env.now + rule.cooldown_s * 1000 };
     }
 
@@ -135,6 +136,32 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
   return { kind: "silent" };
 }
 
+export function matchesLocal(conditions: RuleCondition[], event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv): boolean {
+  return conditions.filter((condition) => fieldForCondition(event.type, condition.field)?.source !== "remote")
+    .every((condition) => matchesCondition(condition, event, snapshot, env));
+}
+
+export function remoteFieldsForEvaluation(event: ParsedEvent, rules: Rule[], snapshot: CtxSnapshot,
+  env: EvalEnv): string[] {
+  const fields = new Set<string>();
+  for (const rule of [...rules].filter((item) => item.enabled)
+    .sort((left, right) => left.position - right.position || left.id - right.id)) {
+    if (!matchesLocal(rule.conditions.all, event, snapshot, env)) continue;
+    const conditions = rule.conditions.all.filter((condition) =>
+      fieldForCondition(event.type, condition.field)?.source === "remote");
+    if (conditions.length === 0) continue;
+    const result = env.remote(rule, event);
+    if (result.state === "failed") continue;
+    const missing = new Set(result.state === "missing"
+      ? result.fields.length > 0 ? result.fields : conditions.map((condition) => condition.field)
+      : []);
+    if (conditions.some((condition) => !missing.has(condition.field) &&
+        !matchesCondition(condition, event, snapshot, env, result.values ?? {}))) continue;
+    for (const field of missing) fields.add(field);
+  }
+  return [...fields];
+}
+
 export function matchesCondition(condition: RuleCondition, event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv,
   remoteValues: Record<string, unknown> = {}): boolean {
   const descriptor = fieldForCondition(event.type, condition.field);
@@ -158,6 +185,8 @@ export function matchesCondition(condition: RuleCondition, event: ParsedEvent, s
     const any = values.some((userId) => env.listContains(listId as number, userId));
     return condition.op === "in_list" ? any : !any;
   }
+  if (condition.field === "ctx.role" && condition.op === "nin" && Array.isArray(actual) && actual.length === 0 &&
+      event.actor?.id) return Array.isArray(condition.value) && condition.value.every((role) => typeof role === "string");
   if (condition.field === "ctx.local_time" && condition.op === "between") {
     return matchesLocalTime(snapshot.local_time, condition.value);
   }
@@ -216,12 +245,7 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
       rejectUnknownKeys(condition, ["field", "op", "value"], path, add);
       const descriptor = fieldForCondition(type, condition.field);
       if (!descriptor) {
-        const remote = CONTEXT_REMOTE_FIELDS.has(condition.field);
-        add(`${path}.field`, remote ? "available_later_version" : "unknown_field");
-        return;
-      }
-      if (descriptor.source === "remote") {
-        add(`${path}.field`, "available_later_version");
+        add(`${path}.field`, "unknown_field");
         return;
       }
       if (!descriptor.operators.includes(condition.op as ConditionOperator)) {
@@ -488,7 +512,6 @@ function rejectUnknownKeys(value: Record<string, unknown>, allowed: string[], pa
     add(path ? `${path}.${key}` : key, "unknown_key");
   }
 }
-const CONTEXT_REMOTE_FIELDS = new Set(["ctx.account_age_days", "ctx.role", "ctx.category_id", "ctx.category_name", "ctx.same_game"]);
 const requireEventTypeSet: Record<string, true> = {
   "channel.raid": true, "channel.follow": true, "stream.online": true, "stream.offline": true,
   "channel.subscribe": true, "channel.subscription.gift": true, "channel.subscription.message": true,

@@ -88,6 +88,7 @@ export interface Rule {
 
 export interface CtxSnapshot {
   blocked?: boolean;
+  chat_echo_guarded?: boolean;
   local_time?: { time: string; day: number };
   is_live?: boolean;
   first_sub?: boolean;
@@ -125,6 +126,7 @@ export interface IngestOptions {
   forceChoice?: number;
   forceRuleId?: number;
   runFx?: boolean;
+  fields?: Record<string, unknown>;
 }
 
 export type RenderState = "normal" | "neutral";
