@@ -1,4 +1,46 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function ensureLayerMenu(page: Page): Promise<void> {
+  const details = page.locator(".layer-add-menu details");
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
+async function addLayer(page: Page, type: string): Promise<void> {
+  await ensureLayerMenu(page);
+  await page.locator(`[data-add-layer="${type}"]`).click();
+}
+
+async function selectLayerMenuOption(page: Page, selector: string, value: string): Promise<void> {
+  await ensureLayerMenu(page);
+  await page.locator(selector).selectOption(value);
+}
+
+async function insertPreset(page: Page, value: string): Promise<void> {
+  await selectLayerMenuOption(page, "[data-editor-preset]", value);
+  await page.locator("[data-preset-insert]").click();
+}
+
+async function importStarter(page: Page, value: string): Promise<void> {
+  await selectLayerMenuOption(page, "[data-starter-composition]", value);
+  await page.locator("[data-starter-import]").click();
+}
+
+async function createAlert(page: Page): Promise<void> {
+  if (await page.locator("body").getAttribute("data-editor-open") === "true") {
+    await page.locator("[data-alert-back]").click();
+  }
+  await page.locator("[data-alert-create]").click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+}
+
+async function ensureAlertSettingsOpen(page: Page): Promise<void> {
+  const details = page.locator("[data-alert-settings]");
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", { headers: { origin: "http://localhost:22175" } });
@@ -13,13 +55,39 @@ test.beforeEach(async ({ page }) => {
   const data = JSON.parse(body) as { settings: string };
   await page.goto(data.settings);
   await page.getByRole("tab", { name: "Alerts" }).click();
-  await expect(page.locator("[data-alert-list] .alert-card").first()).toBeVisible();
+  await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+  await page.locator("[data-alert-open]").first().click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+});
+
+test("short phones can scroll to composition properties while the save bar stays available", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 600 });
+  const layout = page.locator(".editor-layout");
+  const properties = page.locator(".editor-properties [data-property]").first();
+  const savebar = page.locator(".savebar");
+  await expect(properties).toBeVisible();
+  await expect(savebar).toBeVisible();
+
+  const scrollState = await layout.evaluate((element) => {
+    const node = element as HTMLElement;
+    node.scrollTop = node.scrollHeight;
+    const row = node.querySelector<HTMLElement>(".editor-properties")!.getBoundingClientRect();
+    const bounds = node.getBoundingClientRect();
+    return { scrollTop: node.scrollTop, rowTop: row.top, rowBottom: row.bottom, top: bounds.top, bottom: bounds.bottom };
+  });
+  expect(scrollState.scrollTop).toBeGreaterThan(0);
+  expect(scrollState.rowTop).toBeGreaterThanOrEqual(scrollState.top);
+  expect(scrollState.rowBottom).toBeLessThanOrEqual(scrollState.bottom);
+
+  const saveBounds = await savebar.boundingBox();
+  expect(saveBounds).not.toBeNull();
+  expect(saveBounds!.y + saveBounds!.height).toBeLessThanOrEqual(600);
 });
 
 test("composition editor supports placement, snapping, timeline, history, save, and revision conflicts", async ({ page }) => {
-  await page.locator("[data-alert-create]").first().click();
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill(`E2E Layout ${Date.now().toString(36)}`);
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "text");
 
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   await property("x").fill("10"); await property("x").press("Tab");
@@ -61,10 +129,13 @@ test("composition editor supports placement, snapping, timeline, history, save, 
   await expect(property("w")).toHaveValue(resizedWidth);
   await expect(property("h")).toHaveValue(resizedHeight);
 
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "text");
   await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(2);
-  await page.locator('[data-layer-list] [data-layer-id="layer_2"] [aria-label*="nach unten"]').click();
+  await page.locator('[data-layer-actions] [data-layer-action="down"]').click();
   await expect(page.locator("[data-layer-list] .layer-row").last()).toHaveAttribute("data-layer-id", "layer_2");
+  await property("enter.type").selectOption("fade");
+  await property("enter.duration_ms").fill("400");
+  await property("enter.duration_ms").press("Tab");
 
   const track = page.locator('[data-timeline-track="layer_2"]');
   const enter = page.locator('[data-timeline-layer="layer_2"][data-timeline-field="enter"][data-timeline-mode="delay"]');
@@ -83,13 +154,13 @@ test("composition editor supports placement, snapping, timeline, history, save, 
   await page.locator("[data-editor-redo]").click();
   await expect(property("enter.delay_ms")).toHaveValue(String(movedDelay));
 
-  await page.locator("[data-preview-state]").selectOption("neutral");
+  await page.locator('[data-preview-state="neutral"]').click();
   await page.locator("[data-editor-play]").click();
   await expect(page.locator("[data-canvas] .aw-layer")).toHaveCount(2);
   await page.locator("[data-editor-play]").click();
 
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
   const editedName = `E2E Saved ${Date.now().toString(36)}`;
   await page.locator("[data-alert-name]").fill(editedName);
 
@@ -106,12 +177,12 @@ test("composition editor supports placement, snapping, timeline, history, save, 
   await expect(page.locator("[data-editor-conflict]")).toBeVisible();
   expect(conflictAttempts).toBe(1);
   await expect(page.locator("[data-toast]")).toBeHidden();
-  await page.locator("[data-editor-conflict]").getByRole("button", { name: "Neu laden" }).click();
+  await page.locator("[data-editor-conflict]").getByRole("button", { name: "Neu laden und vergleichen" }).click();
   await expect(page.locator("[data-editor-conflict]")).toBeHidden();
 
   await page.locator("[data-alert-name]").fill(editedName);
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 });
 
 test("first visible preview is measured after layout and authenticated default media loads", async ({ page }) => {
@@ -131,16 +202,38 @@ test("first visible preview is measured after layout and authenticated default m
   });
   expect(measurements.height).toBeGreaterThan(0);
   expect(measurements.fontSize).toBeGreaterThan(0);
-  expect(Math.abs(measurements.fontSize - measurements.height * 0.09)).toBeLessThan(2);
+  expect(Math.abs(measurements.fontSize - measurements.height * 0.037)).toBeLessThan(2);
   expect(measurements.defaults.length).toBeGreaterThan(0);
   expect(measurements.defaults.every((item) => item.status === 200)).toBe(true);
 });
 
+test("avatar and circle resize handles preserve their canvas-pixel aspect ratio", async ({ page }) => {
+  const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
+  for (const type of ["avatar", "shape"] as const) {
+    await addLayer(page, type);
+    if (type === "shape") await property("shape").selectOption("circle");
+    const layerId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
+    expect(layerId).not.toBeNull();
+    const layer = page.locator(`[data-canvas] [data-layer-id="${layerId}"]`);
+    const handle = layer.locator('[data-resize="e"]');
+    const handleBox = await handle.boundingBox();
+    expect(handleBox).not.toBeNull();
+    const start = { x: handleBox!.x + handleBox!.width / 2, y: handleBox!.y + handleBox!.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 56, start.y, { steps: 4 });
+    await page.mouse.up();
+    const width = Number(await property("w").inputValue());
+    const height = Number(await property("h").inputValue());
+    expect(width / height, `${type} geometry on a 16:9 canvas`).toBeCloseTo(1080 / 1920, 2);
+  }
+});
+
 test("multi-step history, property focus, local validation, arrow movement, and locked layers work", async ({ page }) => {
-  await page.locator("[data-alert-create]").first().click();
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill("History regression");
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
-  for (const type of ["text", "shape", "avatar"]) await page.locator(`[data-add-layer="${type}"]`).click();
+  for (const type of ["text", "shape", "avatar"]) await addLayer(page, type);
   const count = () => page.locator("[data-layer-list] .layer-row").count();
   await expect.poll(count).toBe(3);
   await page.locator("[data-editor-undo]").click();
@@ -169,7 +262,7 @@ test("multi-step history, property focus, local validation, arrow movement, and 
   await property("x").fill("151");
   await property("x").press("Tab");
   await expect(property("x")).toHaveAttribute("aria-invalid", "true");
-  await expect(page.locator("[data-editor-notice]")).toContainText("X muss zwischen");
+  await expect(page.locator("[data-toast]")).toContainText("X muss zwischen");
 
   const properties = page.locator("[data-properties]");
   await properties.evaluate((element) => { element.scrollTop = element.scrollHeight; });
@@ -180,8 +273,8 @@ test("multi-step history, property focus, local validation, arrow movement, and 
     .toBe("duration.max_ms");
   await expect.poll(() => properties.evaluate((element) => element.scrollTop)).toBeGreaterThanOrEqual(scrollBefore);
 
-  await page.locator("[data-layer-list] [data-layer-action=remove]").first().click();
-  await page.locator("[data-layer-list] [data-layer-action=remove]").first().click();
+  await page.locator("[data-layer-actions] [data-layer-action=remove]").first().click();
+  await page.locator("[data-layer-actions] [data-layer-action=remove]").first().click();
   const layerSelect = page.locator('[data-layer-list] [data-layer-action="select"]').last();
   await layerSelect.click();
   const before = Number(await property("x").inputValue());
@@ -198,11 +291,11 @@ test("multi-step history, property focus, local validation, arrow movement, and 
 });
 
 test("duplicate main text is rejected before save and editor-only visibility or lock is not dirty", async ({ page }) => {
-  await page.locator("[data-alert-create]").first().click();
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill("Main text validation");
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "text");
   await page.locator('[data-properties] [data-property="role-main"]').check();
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "text");
   await page.locator('[data-properties] [data-property="role-main"]').check();
   let creates = 0;
   await page.route("**/api/c/4567/alerts", async (route) => {
@@ -210,39 +303,43 @@ test("duplicate main text is rejected before save and editor-only visibility or 
     await route.continue();
   });
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("Nur eine Textebene darf als Haupttext markiert sein.");
+  await expect(page.locator("[data-toast]")).toContainText("Nur eine Textebene darf als Haupttext markiert sein.");
   expect(creates).toBe(0);
 
   await page.locator('[data-properties] [data-property="role-main"]').uncheck();
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
   await page.locator('[data-layer-list] [data-layer-action="visibility"]').first().click();
   await page.locator('[data-layer-list] [data-layer-action="lock"]').first().click();
   await expect(page.locator("[data-page-save]")).toBeDisabled();
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 });
 
-test("timeline zoom, exit window, and TTS start marker follow the resolved timing", async ({ page }) => {
-  await page.locator("[data-alert-create]").first().click();
-  await page.locator('[data-add-layer="text"]').click();
+test("canvas zoom, exit window, and TTS start marker follow the resolved timing", async ({ page }) => {
+  await createAlert(page);
+  await addLayer(page, "text");
+  await ensureAlertSettingsOpen(page);
   const sound = page.locator('[data-properties] [data-property="sound_media_id"]');
   await sound.selectOption("2");
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
+  await page.locator('[data-properties] [data-property="exit.type"]').selectOption("fade");
+  await page.locator('[data-properties] [data-property="exit.duration_ms"]').fill("250");
+  await page.locator('[data-properties] [data-property="exit.duration_ms"]').press("Tab");
   const tts = page.locator("[data-timeline] .timeline-tts");
-  await expect(tts).toHaveAttribute("aria-label", "TTS-Start 600 Millisekunden");
-  await expect(tts).toHaveAttribute("style", /left:\s*2%/u);
+  await expect(tts).toHaveAttribute("aria-label", "Sprachausgabe ab 600 Millisekunden");
+  await expect(tts).toHaveAttribute("style", /left:\s*15%/u);
   const exit = page.locator('[data-timeline-field="exit"][data-timeline-mode="delay"]');
   await expect(exit).toHaveAttribute("style", /left:\s*(?!0(?:\.0+)?%)/u);
-  await page.locator("[data-timeline-zoom]").fill("100");
-  await expect(page.locator("[data-timeline-zoom-label]")).toHaveText("100%");
-  await expect(tts).toHaveAttribute("style", /left:\s*4%/u);
+  await page.locator("[data-canvas-zoom]").selectOption("75");
+  await expect(page.locator("[data-canvas-zoom]")).toHaveValue("75");
+  await expect(tts).toHaveAttribute("style", /left:\s*15%/u);
 });
 
 test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geometry", async ({ page }) => {
   await page.setViewportSize({ width: 2400, height: 1200 });
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
-  await page.locator("[data-alert-create]").first().click();
-  await page.locator('[data-add-layer="text"]').click();
+  await createAlert(page);
+  await addLayer(page, "text");
   await property("y").fill("10"); await property("y").press("Enter");
   const stage = page.locator("[data-canvas-stage]");
   const stageBox = (await stage.boundingBox())!;
@@ -280,11 +377,11 @@ test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geom
 
 test("edits made while an alert save is pending remain dirty in the editor", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
-  await page.locator("[data-alert-create]").first().click();
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill("Pending save");
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "text");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 
   let releaseRequest: (() => void) | undefined;
   await page.route("**/api/c/4567/alerts/*", async (route) => {
@@ -295,27 +392,27 @@ test("edits made while an alert save is pending remain dirty in the editor", asy
   });
   await page.locator("[data-alert-name]").fill("Submitted name");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("Speichere");
+  await expect(page.locator("[data-toast]")).toContainText("Speichere");
   await property("text").fill("Edited during request");
   releaseRequest?.();
-  await expect(page.locator("[data-editor-notice]")).toContainText("Weitere Änderungen sind noch ungespeichert.");
+  await expect(page.locator("[data-toast]")).toContainText("Weitere Änderungen sind noch ungespeichert.");
   await expect(property("text")).toHaveValue("Edited during request");
   await expect(page.locator("[data-page-save]")).toBeEnabled();
 });
 
 test("editor preview and live overlay render the saved composition with matching rectangles", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
-  await page.locator("[data-alert-create]").first().click();
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill("Renderer parity");
-  await page.locator('[data-add-layer="shape"]').click();
-  await page.locator('[data-add-layer="text"]').click();
+  await addLayer(page, "shape");
+  await addLayer(page, "text");
   await property("text").fill("Parity marker");
   await page.locator("[data-preview-type]").selectOption("alertwerk.test");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await page.locator("[data-alert-back]").click();
   await page.getByRole("tab", { name: "Regeln" }).click();
   const alertId = Number(await page.locator("[data-alert-list] [data-alert-id]").first().getAttribute("data-alert-id"));
-  await expect(page.locator(`#alert-id option[value="${String(alertId)}"]`)).toBeAttached();
   const setup = await page.evaluate(async ({ targetAlertId }) => {
     const ruleResponse = await fetch("/api/c/4567/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -362,23 +459,34 @@ test("editor preview and live overlay render the saved composition with matching
 
 test("unsaved new alerts are protected when changing alerts or leaving the editor", async ({ page }) => {
   const dialogs: string[] = [];
-  page.on("dialog", async (dialog) => { dialogs.push(dialog.message()); await dialog.dismiss(); });
-  await page.locator("[data-alert-create]").first().click();
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.message());
+    if (dialogs.length % 2 === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await createAlert(page);
   await page.locator("[data-alert-name]").fill("Unsaved draft");
-  await page.locator('[data-add-layer="text"]').click();
-  await page.locator("[data-alert-list] [data-alert-id]").first().click();
+  await addLayer(page, "text");
+  await page.locator("[data-alert-back]").click();
   await expect(page.locator("[data-alert-name]")).toHaveValue("Unsaved draft");
+  await page.locator("[data-alert-back]").click();
+  await expect(page.locator("[data-alert-overview]")).toBeVisible();
+  await page.locator("[data-alert-open]").first().click();
+  await page.locator("[data-alert-name]").fill("Unsaved edit");
   await page.getByRole("tab", { name: "Regeln" }).click();
   await expect(page.locator("[data-panel=alerts]")).toBeVisible();
-  expect(dialogs).toHaveLength(2);
-  expect(dialogs.every((message) => message.includes("ungespeicherte Änderungen"))).toBe(true);
+  await page.getByRole("tab", { name: "Regeln" }).click();
+  await expect(page.locator("[data-panel=rules]")).toBeVisible();
+  expect(dialogs).toHaveLength(4);
+  expect(dialogs.slice(0, 2).every((message) => message.toLowerCase().includes("ungespeicherte änderungen"))).toBe(true);
+  expect(dialogs.slice(2).every((message) => message.toLowerCase().includes("ungespeichert"))).toBe(true);
 });
 
 test("shape layers, avatar rings, Baukasten presets, and starter compositions work in the editor", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
 
-  await page.locator('[data-add-layer="shape"]').click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("shape");
+  await addLayer(page, "shape");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Form");
   const shapeRow = page.locator("[data-layer-list] .layer-row.is-selected");
   const shapeId = await shapeRow.getAttribute("data-layer-id");
   await property("shape").selectOption("rounded");
@@ -396,66 +504,57 @@ test("shape layers, avatar rings, Baukasten presets, and starter compositions wo
   await expect(page.locator(`[data-canvas] [data-layer-id="${shapeId}"]`)).toHaveCSS("border-style", "solid");
   await expect(page.locator(`[data-canvas] [data-layer-id="${shapeId}"]`)).toHaveCSS("box-shadow", /rgba?\(233, 162, 59/i);
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 
-  await page.locator('[data-add-layer="avatar"]').click();
+  await addLayer(page, "avatar");
   await property("ring.enabled").check();
   const avatarId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
   await expect(page.locator(`[data-canvas] [data-layer-id="${avatarId}"]`)).toHaveCSS("border-style", "solid");
   await expect(property("ring.width_pct")).toHaveValue("0.6");
 
-  await page.locator("[data-editor-preset]").selectOption("text_title");
-  await page.locator("[data-preset-insert]").click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("Titel · text");
-  await page.locator("[data-editor-preset]").selectOption("text_name");
-  await page.locator("[data-preset-insert]").click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("Name · text");
+  await insertPreset(page, "text_title");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-select")).toHaveText("Titel");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Text");
+  await insertPreset(page, "text_name");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-select")).toHaveText("Name");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Text");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
-  await page.locator("[data-editor-preset]").selectOption("slide_up");
-  await page.locator("[data-preset-insert]").click();
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await insertPreset(page, "slide_up");
   await expect(property("enter.type")).toHaveValue("slide");
   await expect(property("enter.from")).toHaveValue("bottom");
-  await page.locator("[data-editor-preset]").selectOption("shape_accent");
-  await page.locator("[data-preset-insert]").click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("shape");
-  await page.locator("[data-editor-preset]").selectOption("avatar_light");
-  await page.locator("[data-preset-insert]").click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("avatar");
-  await page.locator("[data-editor-preset]").selectOption("speech_pulse");
-  await page.locator("[data-preset-insert]").click();
-  await expect(page.locator("[data-layer-list] .layer-row.is-selected")).toContainText("speaking");
+  await insertPreset(page, "shape_accent");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Form");
+  await insertPreset(page, "avatar_light");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Avatar");
+  await insertPreset(page, "speech_pulse");
+  await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Sprechanzeige");
 
-  await page.locator("[data-starter-composition]").selectOption("raid");
-  await page.locator("[data-starter-import]").click();
+  await importStarter(page, "raid");
   await expect(page.locator("[data-preview-type]")).toHaveValue("channel.raid");
-  const raidLayerText = await page.locator("[data-layer-list] .layer-row").allTextContents();
-  expect(raidLayerText.join(" ")).toContain("shape");
-  expect(raidLayerText.join(" ")).toContain("avatar");
-  expect(raidLayerText.join(" ")).toContain("text");
-  expect(raidLayerText.join(" ")).toContain("speaking");
-  expect(raidLayerText.join(" ")).not.toContain("image");
-  expect(raidLayerText.join(" ")).not.toContain("video");
-  await page.locator("[data-preview-state]").selectOption("neutral");
+  const raidLayerTypes = await page.locator("[data-layer-list] .layer-type-icon").evaluateAll((icons) =>
+    icons.map((icon) => icon.getAttribute("title")));
+  expect(raidLayerTypes).toEqual(expect.arrayContaining(["Form", "Avatar", "Text", "Sprechanzeige"]));
+  expect(raidLayerTypes).not.toContain("Bild");
+  expect(raidLayerTypes).not.toContain("Video");
+  await page.locator('[data-preview-state="neutral"]').click();
   await expect(page.locator('[data-canvas] [data-layer-id="avatar"]')).toHaveCount(0);
   await expect(page.locator('[data-canvas] [data-layer-id="panel"]')).toBeVisible();
 
-  await page.locator("[data-starter-composition]").selectOption("sub");
-  await page.locator("[data-starter-import]").click();
+  await importStarter(page, "sub");
   await expect(page.locator("[data-preview-type]")).toHaveValue("channel.subscribe");
   await page.locator('[data-layer-list] [data-layer-id="title"] .layer-select').click();
   await expect(property("text")).toHaveValue("NEUER SUB");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 });
 
 test("changing a rectangular shape to rounded adds its default radius before saving", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
-  await page.locator("[data-editor-preset]").selectOption("shape_edge");
-  await page.locator("[data-preset-insert]").click();
+  await insertPreset(page, "shape_edge");
   await expect(property("shape")).toHaveValue("rect");
   await property("shape").selectOption("rounded");
   await expect(property("radius_pct")).toHaveValue("8");
   await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-editor-notice]")).toContainText("gespeichert");
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 });

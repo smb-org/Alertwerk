@@ -81,6 +81,27 @@ describe("alert composition", () => {
     expect(resolveScene(shapeDoc, "normal", { type: "channel.follow" }).layers[0]).not.toHaveProperty("fit");
   });
 
+  it("keeps avatar and circle render bounds square and centered on a 16:9 canvas", () => {
+    const avatar = doc.layers[0];
+    if (avatar?.type !== "avatar") throw new Error("avatar fixture required");
+    const circle = {
+      id: "circle", type: "shape", name: "Kreis", shape: "circle", fill: { color: "#ffffff" },
+      border: null, glow: null, x: 25, y: 35, w: 30, h: 30, z: 2, opacity: 1,
+      enter: animation, exit: animation, states: ["normal"]
+    } as const;
+    const scene = resolveScene({ ...doc, layers: [avatar, circle] as unknown as AlertDocument["layers"] },
+      "normal", { type: "channel.follow", avatarUrl: "https://cdn.example/avatar.png" },
+    { canvas: { w: 1920, h: 1080 } });
+    const resolvedAvatar = scene.layers.find((layer) => layer.id === "avatar")!;
+    const resolvedCircle = scene.layers.find((layer) => layer.id === "circle")!;
+
+    for (const [resolved, original] of [[resolvedAvatar, avatar], [resolvedCircle, circle]] as const) {
+      expect(resolved.w * scene.canvas.w).toBeCloseTo(resolved.h * scene.canvas.h);
+      expect(resolved.x + resolved.w / 2).toBeCloseTo(original.x + original.w / 2);
+      expect(resolved.y + resolved.h / 2).toBeCloseTo(original.y + original.h / 2);
+    }
+  });
+
   it("reports shape validation errors at the field paths", () => {
     const base = {
       id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 12,

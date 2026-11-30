@@ -33,11 +33,14 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("overlayAnimationStyle(animation,entering,opacity,geometry)");
     expect(rendered.body).toContain("media.pause();media.removeAttribute('src');media.load()");
     expect(rendered.body).toContain("scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0})");
+    expect(rendered.body).toContain("/fonts/SchibstedGrotesk-latin.woff2");
+    expect(rendered.body).toContain("/fonts/CommitMono-400-latin.woff2");
     expect(rendered.body).toContain("const timing=overlayTiming(visible,");
     expect(rendered.body).toContain("overlayCanFinish(playing.visualComplete,playing.pendingAudio)");
     expect(rendered.body).toContain("value.t==='prefetch'&&Array.isArray(value.media)");
     expect(rendered.body).toContain("document.createElement(kind)");
     expect(rendered.contentSecurityPolicy).toContain("media-src 'self'");
+    expect(rendered.contentSecurityPolicy).toContain("font-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("https://static-cdn.jtvnw.net");
   });
 

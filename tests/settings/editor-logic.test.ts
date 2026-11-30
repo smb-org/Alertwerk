@@ -36,6 +36,14 @@ describe("composition editor logic", () => {
     });
   });
 
+  it("supports a canvas-aware aspect ratio for square avatar resizing", () => {
+    const original = { x: 4.375, y: 0, w: 11.25, h: 20 };
+    const resized = resizeGeometry(original, "e", 3, 0, true, 1080 / 1920);
+
+    expect(resized.w / resized.h).toBeCloseTo(1080 / 1920, 3);
+    expect(resized.y + resized.h / 2).toBeCloseTo(original.y + original.h / 2, 3);
+  });
+
   it("keeps the aspect ratio when a snapped Shift resize moves only one edge", () => {
     const original = { x: 10, y: 20, w: 30, h: 20 };
     const layers = [

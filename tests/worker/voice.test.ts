@@ -182,6 +182,32 @@ describe("voice policy and synthesis", () => {
     expect(bucket.put).toHaveBeenCalledOnce();
   });
 
+  it("keeps cached service-account tokens scoped to their credentials", async () => {
+    vi.resetModules();
+    const { speak: isolatedSpeak } = await import("../../src/voice");
+    const keys = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+    const privateKey = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keys.privateKey));
+    const privateKeyBase64 = btoa(Array.from(privateKey, (byte) => String.fromCharCode(byte)).join(""));
+    const account = (email: string): string => btoa(JSON.stringify({ client_email: email,
+      private_key: `-----BEGIN PRIVATE KEY-----\n${privateKeyBase64}\n-----END PRIVATE KEY-----` }));
+    const makeFetcher = (token: string) => vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/token")) return Response.json({ access_token: token, expires_in: 3600 });
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+      return Response.json({ audioContent: btoa("fixture-audio") });
+    });
+    const firstFetcher = makeFetcher("first-account-token");
+    const secondFetcher = makeFetcher("second-account-token");
+    const bucket = { head: vi.fn(async () => null), put: vi.fn(async () => undefined) };
+    const base = { channelId: "fixture-channel", voice: "de-DE-Neural2-B", mediaToken: "media-token", bucket };
+
+    await isolatedSpeak({ ...base, text: "first", env: { GOOGLE_SA_KEY_B64: account("first@example.test") }, fetcher: firstFetcher });
+    await isolatedSpeak({ ...base, text: "second", env: { GOOGLE_SA_KEY_B64: account("second@example.test") }, fetcher: secondFetcher });
+
+    expect(firstFetcher).toHaveBeenCalledTimes(2);
+    expect(secondFetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("reuses a service-account token until expiry and fetches a replacement after expiry", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));

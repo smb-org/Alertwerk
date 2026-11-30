@@ -191,7 +191,14 @@ describe("media upload API", () => {
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; name: string; doc: Record<string, unknown> }> };
     const seed = alerts.alerts[0]!;
     const doc = structuredClone(seed.doc) as { layers: Array<Record<string, unknown>> };
-    const image = doc.layers.find((layer) => layer.type === "image")!;
+    let image = doc.layers.find((layer) => layer.type === "image");
+    if (!image) {
+      image = { id: "upload_image", type: "image", name: "Uploaded image", media_id: media.id, fit: "contain",
+        x: 0, y: 0, w: 100, h: 100, z: -1, opacity: 1,
+        enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+        states: ["normal", "neutral"] };
+      doc.layers.push(image);
+    }
     image.media_id = media.id;
     const saved = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/alerts`, {
       method: "POST",

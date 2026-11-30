@@ -15,16 +15,31 @@ describe("settings page shell", () => {
     }
     const statusOptions = [...window.document.querySelectorAll("[data-log-status] option")] as unknown as Array<{ value: string }>;
     expect(statusOptions.map((option) => option.value)).toContain("delegated");
+    const eventLogPanel = window.document.querySelector('[data-panel="event-log"]')!;
+    expect(eventLogPanel.querySelectorAll("h1")).toHaveLength(1);
+    expect(eventLogPanel.querySelector("h1")?.textContent).toBe("Event-Log");
+    expect(eventLogPanel.querySelector("[data-event-log-state]")).toBeNull();
+    expect(eventLogPanel.querySelector("[data-event-log-list]")?.getAttribute("role")).toBe("region");
+    expect(eventLogPanel.querySelector("[data-event-log-detail]")?.getAttribute("aria-live")).toBe("polite");
+    const settingsData = JSON.parse(window.document.querySelector("#settings-data")!.textContent!) as {
+      logTypes: string[]; eventLabels: Record<string, string>; actionLabels: Record<string, string>;
+    };
+    expect(settingsData.logTypes).toContain("stream.online");
+    expect(settingsData.eventLabels["channel.raid"]).toBe("Raid");
+    expect(settingsData.actionLabels.alert).toBe("Alert abspielen");
     for (const selector of ["[data-page-save]", "[data-page-discard]", "[data-toast]", "[data-canvas-stage]",
       "[data-layer-list]", "[data-properties]", "[data-timeline]", "[data-media-upload]", "[data-member-logins]"]) {
       expect(window.document.querySelector(selector)).not.toBeNull();
     }
     expect(window.document.querySelector(".savebar")?.getAttribute("class")).toContain("savebar");
+    expect(window.document.querySelector("[data-logout]")?.tagName).toBe("BUTTON");
+    expect(window.document.querySelector('a[href="/auth/logout"]')).toBeNull();
     expect((window.document.querySelector("[data-topfi-enabled]") as unknown as { disabled: boolean }).disabled).toBe(true);
     expect(window.document.querySelector("[data-panel='topfi']")?.textContent)
       .toContain("Verfügbar, sobald Topfi verbunden ist");
     expect(markup).toContain(".savebar{position:fixed");
     expect(markup).toContain(".toast-region{position:fixed");
+    expect(markup).toContain(".event-log-row:focus-visible");
     expect(markup).not.toContain("window.scrollTo");
   });
 
@@ -42,8 +57,13 @@ describe("settings page shell", () => {
     const rulesPanel = window.document.querySelector('[data-panel="rules"]')!;
     expect(rulesPanel.contains(window.document.querySelector("#rules")!)).toBe(true);
     const listPanel = window.document.querySelector('[data-panel="lists"]')!;
-    expect((listPanel.querySelector("[data-block-terms]")!.compareDocumentPosition(listPanel.querySelector("[data-list-items]")!)
-      & window.Node.DOCUMENT_POSITION_FOLLOWING)).toBe(window.Node.DOCUMENT_POSITION_FOLLOWING);
+    const memberItems = listPanel.querySelector("[data-member-items]")!;
+    const memberAdd = listPanel.querySelector(".member-add-row")!;
+    const blockTerms = listPanel.querySelector("[data-block-terms]")!;
+    expect((memberItems.compareDocumentPosition(memberAdd) & window.Node.DOCUMENT_POSITION_FOLLOWING))
+      .toBe(window.Node.DOCUMENT_POSITION_FOLLOWING);
+    expect((memberAdd.compareDocumentPosition(blockTerms) & window.Node.DOCUMENT_POSITION_FOLLOWING))
+      .toBe(window.Node.DOCUMENT_POSITION_FOLLOWING);
     const connectionPanel = window.document.querySelector('[data-panel="connection"]')!;
     expect((connectionPanel.querySelector(".toolbar")!.compareDocumentPosition(connectionPanel.querySelector("[data-connection-details]")!)
       & window.Node.DOCUMENT_POSITION_FOLLOWING)).toBe(window.Node.DOCUMENT_POSITION_FOLLOWING);

@@ -4,7 +4,8 @@ import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText }
 const encoder = new TextEncoder();
 const GOOGLE_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
 const GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
-let googleAccessToken: { value: string; expiresAt: number } | null = null;
+const googleAccessTokens = new Map<string, { value: string; expiresAt: number }>();
+const googleAccessTokenRequests = new WeakMap<typeof fetch, Map<string, Promise<string | null>>>();
 
 export interface SpeechPolicyInput {
   template: string; placeholders: Record<string, string | number | null>; literal?: boolean;
@@ -124,7 +125,24 @@ async function getGoogleAccessToken(encoded: string | undefined, fetcher: typeof
   timeoutMs: number): Promise<string | null> {
   if (!encoded) return null;
   if (timeoutMs < 1) return null;
-  if (googleAccessToken && googleAccessToken.expiresAt > Date.now() + 30_000) return googleAccessToken.value;
+  let cacheKey: string;
+  try { cacheKey = await sha256(encoded); } catch { return null; }
+  const cached = googleAccessTokens.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 30_000) return cached.value;
+  let requests = googleAccessTokenRequests.get(fetcher);
+  if (!requests) { requests = new Map(); googleAccessTokenRequests.set(fetcher, requests); }
+  const existing = requests.get(cacheKey);
+  if (existing) return existing;
+  const pending = fetchGoogleAccessToken(encoded, cacheKey, fetcher, timeoutMs);
+  requests.set(cacheKey, pending);
+  try { return await pending; } finally {
+    if (requests.get(cacheKey) === pending) requests.delete(cacheKey);
+    if (requests.size === 0) googleAccessTokenRequests.delete(fetcher);
+  }
+}
+
+async function fetchGoogleAccessToken(encoded: string, cacheKey: string, fetcher: typeof fetch,
+  timeoutMs: number): Promise<string | null> {
   try {
     const account = JSON.parse(decodeUtf8(decodeBase64(encoded))) as unknown;
     if (!isRecord(account) || typeof account.client_email !== "string" || typeof account.private_key !== "string") return null;
@@ -144,9 +162,10 @@ async function getGoogleAccessToken(encoded: string | undefined, fetcher: typeof
     const tokenBody: unknown = await response.json();
     if (!isRecord(tokenBody) || typeof tokenBody.access_token !== "string" ||
         !Number.isSafeInteger(tokenBody.expires_in)) return null;
-    googleAccessToken = { value: tokenBody.access_token,
+    const token = { value: tokenBody.access_token,
       expiresAt: Date.now() + (tokenBody.expires_in as number) * 1_000 };
-    return googleAccessToken.value;
+    googleAccessTokens.set(cacheKey, token);
+    return token.value;
   } catch { return null; }
 }
 
