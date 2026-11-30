@@ -49,10 +49,10 @@ export function renderStageHtml(
 
 export function renderOverlayHtml(token: string, workerOrigin: string): { body: string; contentSecurityPolicy: string } {
   const nonce = makeNonce();
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}#root{position:fixed;inset:0;display:block;overflow:hidden}#canvas{position:absolute;left:50%;top:50%;overflow:hidden;transform-origin:center center}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:fixed;inset:0;display:block;overflow:hidden}#canvas{position:absolute;left:50%;top:50%;overflow:hidden;transform-origin:center center}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
 }
 
@@ -61,6 +61,7 @@ export interface RenderSceneClock {
   muted?: boolean;
   ttsActive?: boolean;
   autoplay?: boolean;
+  videoPreload?: "none" | "metadata" | "auto";
 }
 
 export interface RenderedSceneLayer {
@@ -83,6 +84,8 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   const canvasWidth = canvasHeight * scene.canvas.w / scene.canvas.h;
   const media: HTMLMediaElement[] = [];
   const layers: RenderedSceneLayer[] = [];
+  const existingVideos = new Map([...canvasEl.querySelectorAll<HTMLVideoElement>(".aw-layer[data-layer-id] video")]
+    .map((video) => [video.parentElement?.dataset.layerId ?? "", video]));
   canvasEl.replaceChildren();
   const supportedTypes = new Set(["video", "image", "text", "avatar", "speaking", "shape"]);
   const validLayers = (scene.layers as unknown[]).filter((layer): layer is ResolvedLayer =>
@@ -115,14 +118,15 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       element.appendChild(image);
     } else if (layer.type === "video") {
       if (!layer.media?.url) continue;
-      const video = doc.createElement("video");
-      video.src = layer.media.url;
+      const previousVideo = existingVideos.get(layer.id);
+      const video = previousVideo?.getAttribute("src") === layer.media.url ? previousVideo : doc.createElement("video");
+      if (video !== previousVideo) video.src = layer.media.url;
       video.playsInline = true;
       video.autoplay = clock.autoplay !== false;
       video.loop = layer.loop === true;
       video.muted = clock.muted === true || layer.audio !== true;
       video.volume = scene.volume;
-      video.preload = "auto";
+      video.preload = clock.videoPreload ?? "auto";
       Object.assign(video.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain" });
       element.appendChild(video);
       media.push(video);
@@ -140,7 +144,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
         alignItems: style?.valign === "top" ? "flex-start" : style?.valign === "bottom" ? "flex-end" : "center",
         justifyContent: style?.align === "left" ? "flex-start" : style?.align === "right" ? "flex-end" : "center",
         textAlign: style?.align ?? "center", whiteSpace: "pre-wrap", overflow: "hidden",
-        fontFamily: style?.font ?? "system-ui", fontWeight: String(style?.weight ?? 700),
+        fontFamily: style?.font ?? "Schibsted Grotesk, Arial, sans-serif", fontWeight: String(style?.weight ?? 700),
         fontSize: `${String(canvasHeight * (style?.size_pct ?? 5) / 100)}px`, lineHeight: "1.1",
         color: style?.color ?? "#fff"
       });

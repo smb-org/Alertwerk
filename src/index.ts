@@ -101,7 +101,9 @@ interface ChannelRpc {
     error?: string; latency_ms?: number
   } }>;
   actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
-    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null }>;
+    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
+    live_since: number | null; overlay_socket: { connected: boolean; count: number }; queue_size: number;
+    last_alert: { at: number; type: string } | null }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
   addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
   deleteWebhookTarget(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -218,7 +220,7 @@ export async function handleRequest(
     const channelId = settingsMatch[1]!;
     const session = await currentSession(request, env);
     const nonce = createSettingsNonce();
-    const policy = `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; ` +
+    const policy = `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; font-src 'self'; ` +
       "media-src 'self' blob:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'";
     if (!session) return htmlResponse(renderRulesLoginPage(), policy);
     if (!await directory(env).authorize(session.uid, session.epoch, channelId)) {

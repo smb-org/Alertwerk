@@ -206,13 +206,15 @@ export function resolveScene(
     if ((layer.type === "video" || layer.type === "image") && options.mediaUrls &&
         !options.mediaUrls.has(layer.media_id)) continue;
 
+    const needsSquareBounds = layer.type === "avatar" || (layer.type === "shape" && layer.shape === "circle");
+    const geometry = needsSquareBounds ? squareBoundsOnCanvas(layer, canvas) : layer;
     const resolved: ResolvedLayer = {
       id: layer.id,
       type: layer.type,
-      x: layer.x,
-      y: layer.y,
-      w: layer.w,
-      h: layer.h,
+      x: geometry.x,
+      y: geometry.y,
+      w: geometry.w,
+      h: geometry.h,
       z: layer.z,
       opacity: layer.opacity,
       enter: layer.enter,
@@ -264,6 +266,14 @@ export function resolveScene(
     tts,
     layers: layers.map(({ layer }) => layer)
   };
+}
+
+function squareBoundsOnCanvas(geometry: { x: number; y: number; w: number; h: number },
+  canvas: CanvasSize): { x: number; y: number; w: number; h: number } {
+  const width = Math.min(geometry.w * canvas.w, geometry.h * canvas.h);
+  const w = width / canvas.w;
+  const h = width / canvas.h;
+  return { x: geometry.x + (geometry.w - w) / 2, y: geometry.y + (geometry.h - h) / 2, w, h };
 }
 
 export function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]> {
@@ -324,7 +334,8 @@ export function eventPhrase(type: string, values: Record<string, string>): strin
 
 /** Browser source for the exact scene resolver used by the overlay worker. */
 export function resolveSceneClientSource(): string {
-  return `${textStyle.toString()};${renderTemplate.toString()};${resolveDuration.toString()};${eventPhrase.toString()};${resolveScene.toString()};`;
+  return `${textStyle.toString()};${renderTemplate.toString()};${resolveDuration.toString()};${eventPhrase.toString()};` +
+    `${squareBoundsOnCanvas.toString()};${resolveScene.toString()};`;
 }
 
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {

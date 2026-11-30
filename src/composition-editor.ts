@@ -12,12 +12,38 @@ import { GOOGLE_TTS_VOICES } from "./shared/voice";
 type EditorConfig = {
   channelId: string;
   eventTypes: string[];
+  eventLabels?: Record<string, string>;
   alertBox?: { preset?: string; w?: number; h?: number };
 };
 
-type AlertRow = { id: number; record_id: string; name: string; doc: AlertDocument; revision: number };
+type AlertRow = { id: number; record_id: string; name: string; doc: AlertDocument; revision: number; used_by?: Array<{ name: string }> };
 type MediaRow = { id: number; kind: "image" | "video" | "audio"; name: string; mime: string; bytes: number;
   duration_ms: number | null; url: string; used_by?: Array<{ name: string }> };
+
+export function fitCanvasPreview(sourceWidth: number, sourceHeight: number, viewportWidth: number, viewportHeight: number):
+  { scale: number; left: number; top: number } {
+  const scale = Math.min(viewportWidth / sourceWidth, viewportHeight / sourceHeight);
+  return { scale, left: (viewportWidth - sourceWidth * scale) / 2, top: (viewportHeight - sourceHeight * scale) / 2 };
+}
+
+export function uniqueAlertCopyName(sourceName: string, existingNames: readonly string[]): string {
+  const existing = new Set(existingNames.map((name) => name.toLocaleLowerCase("de-DE")));
+  let suffixNumber = 1;
+  let candidate: string;
+  do {
+    const suffix = suffixNumber === 1 ? " Kopie" : ` Kopie ${String(suffixNumber)}`;
+    candidate = `${sourceName.slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
+    suffixNumber += 1;
+  } while (existing.has(candidate.toLocaleLowerCase("de-DE")));
+  return candidate;
+}
+
+export function compositionLayerIndexFromErrorPath(path: string): number | null {
+  const match = /^layers(?:\[(\d+)\]|\.(\d+))(?:\.|\[|$)/u.exec(path);
+  if (!match) return null;
+  const index = Number(match[1] ?? match[2]);
+  return Number.isSafeInteger(index) ? index : null;
+}
 
 export function initCompositionEditor(
   root: HTMLElement,
@@ -45,51 +71,63 @@ export function initCompositionEditor(
   const layerList = $<HTMLDivElement>("[data-layer-list]")!;
   const timeline = $<HTMLDivElement>("[data-timeline]")!;
   const alertsList = queryDoc<HTMLDivElement>("[data-alert-list]")!;
-  const notice = $<HTMLDivElement>("[data-editor-notice]");
+  const alertOverview = queryDoc<HTMLElement>("[data-alert-overview]");
+  const editorWorkspace = queryDoc<HTMLElement>("[data-editor-workspace]");
+  const boxSettings = queryDoc<HTMLElement>("[data-box-settings]");
+  const boxSettingsHome = queryDoc<HTMLElement>("[data-box-settings-home]");
+  const boxSettingsSlot = queryDoc<HTMLElement>("[data-box-settings-slot]");
+  const boxConflictOverview = queryDoc<HTMLDivElement>("[data-box-conflict-overview]");
   const conflict = $<HTMLDivElement>("[data-editor-conflict]");
   const saveButton = queryDoc<HTMLButtonElement>("[data-page-save]");
   const discardButton = queryDoc<HTMLButtonElement>("[data-page-discard]");
   const saveState = queryDoc<HTMLElement>("[data-page-save-state]");
   const mediaChoice = $<HTMLSelectElement>("[data-property-media]");
   const placeholderNames: Record<string, string[]> = {
-    "channel.raid": ["name", "event", "channel", "viewers", "category"],
-    "channel.follow": ["name", "event", "channel"],
-    "channel.subscribe": ["name", "event", "channel", "tier"],
-    "channel.subscription.gift": ["name", "event", "channel", "amount", "tier", "total_gifted"],
-    "channel.subscription.message": ["name", "event", "channel", "tier", "months", "streak", "message"],
-    "channel.cheer": ["name", "event", "channel", "amount", "message"],
-    "channel.bits.use": ["name", "event", "channel", "amount", "message", "type"],
-    "channel.channel_points_custom_reward_redemption.add": ["name", "event", "channel", "reward", "cost", "message"],
-    "channel.shoutout.create": ["name", "event", "channel", "viewers"],
-    "channel.shoutout.receive": ["name", "event", "channel", "viewers"],
-    "channel.hype_train.begin": ["name", "event", "channel", "level", "total", "goal", "progress"],
-    "channel.hype_train.progress": ["name", "event", "channel", "level", "total", "goal", "progress"],
-    "channel.hype_train.end": ["name", "event", "channel", "level", "total"],
-    "channel.chat.message": ["name", "event", "channel", "command", "args", "message"],
-    "alertwerk.test": ["name", "event", "channel"],
-    "alertwerk.follow_wave": ["event", "channel", "count"]
+    "channel.raid": ["name", "event", "channel", "viewers", "category", "ai"],
+    "channel.follow": ["name", "event", "channel", "ai"],
+    "channel.subscribe": ["name", "event", "channel", "tier", "ai"],
+    "channel.subscription.gift": ["name", "event", "channel", "amount", "tier", "total_gifted", "ai"],
+    "channel.subscription.message": ["name", "event", "channel", "tier", "months", "streak", "message", "ai"],
+    "channel.cheer": ["name", "event", "channel", "amount", "message", "ai"],
+    "channel.bits.use": ["name", "event", "channel", "amount", "message", "type", "ai"],
+    "channel.channel_points_custom_reward_redemption.add": ["name", "event", "channel", "reward", "cost", "message", "ai"],
+    "channel.shoutout.create": ["name", "event", "channel", "viewers", "ai"],
+    "channel.shoutout.receive": ["name", "event", "channel", "viewers", "ai"],
+    "channel.hype_train.begin": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
+    "channel.hype_train.progress": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
+    "channel.hype_train.end": ["name", "event", "channel", "level", "total", "ai"],
+    "channel.chat.message": ["name", "event", "channel", "command", "args", "message", "ai"],
+    "alertwerk.test": ["name", "event", "channel", "ai"],
+    "alertwerk.follow_wave": ["event", "channel", "count", "ai"]
   };
   const examples: Record<string, string> = {
     name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
     tier: "Stufe 1", amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
     type: "Power-up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
-    progress: "75", command: "!hallo", args: "an alle", count: "12"
+    progress: "75", command: "!hallo", args: "an alle", count: "12",
+    ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
   };
   let alerts: AlertRow[] = [];
+  let sidebarAlertId: number | null = null;
   let media: MediaRow[] = [];
   let selectedId: number | null = null;
   let selectedRecordId = "";
   let editorGeneration = 0;
+  let mediaReloadGeneration = 0;
+  let configReloadInFlight = false;
+  const alertReloadsInFlight = new Set<number>();
   let revision = 0;
   let currentDoc: AlertDocument | null = null;
+  let alertSettingsOpen = true;
   let history: InstanceType<typeof BoundedHistory<Record<string, unknown>>> | null = null;
   let savedSnapshot = "";
   let hiddenLayers = new Set<string>();
   let lockedLayers = new Set<string>();
+  const invalidLayerIds = new Set<string>();
   let selectedLayerId: string | null = null;
   let previewType = "channel.raid";
   let previewState: RenderState = "normal";
-  let timelineZoom = 50;
+  const timelineZoom = 100;
   let timelinePlayheadMs = 0;
   let previewPlaying = false;
   let previewPhase: "enter" | "exit" = "enter";
@@ -97,6 +135,12 @@ export function initCompositionEditor(
   let previewSound = false;
   let previewTimers: number[] = [];
   let previewAudio: HTMLAudioElement | null = null;
+  const alertMutationsInFlight = new Set<number>();
+  let previewResizeObserver: ResizeObserver | null = null;
+  let tilePreviewObserver: IntersectionObserver | null = null;
+  let alertUsageGeneration = 0;
+  let latestRuleSnapshot: any[] | null = null;
+  const savesInFlight = new Set<number>();
   let toastTimer: number | undefined;
   let canvasSize = { w: cfg.alertBox?.w ?? 1920, h: cfg.alertBox?.h ?? 1080 };
   let savedCanvasPreset = cfg.alertBox?.preset ?? "16:9";
@@ -124,16 +168,28 @@ export function initCompositionEditor(
     });
     const data: any = response.status === 204 ? null : await response.json();
     if (!response.ok) {
-      const error = new Error(data?.error ?? "request_failed") as Error & { status: number; data: any };
+      const codes: Record<string, string> = {
+        not_authorized: "Twitch muss neu autorisiert werden.", forbidden: "Du hast keine Berechtigung für diese Aktion.",
+        alert_not_found: "Der Alert ist nicht mehr verfügbar.", alert_name_exists: "Ein Alert mit diesem Namen existiert bereits.",
+        alert_limit: "Das Alert-Limit ist erreicht.", in_use: "Dieser Alert wird noch verwendet.", revision_conflict: "Der Alert wurde zwischenzeitlich geändert.",
+        record_identity_conflict: "Der Alert wurde zwischenzeitlich ersetzt.", invalid_expected_revision: "Die Änderungen konnten nicht übernommen werden.",
+        request_failed: "Die Anfrage konnte nicht abgeschlossen werden.", validation_failed: "Bitte prüfe die Alert-Komposition.",
+        media_not_found: "Das Medium ist nicht mehr verfügbar.", upload_failed: "Der Upload ist fehlgeschlagen."
+      };
+      const code = String(data?.error ?? "request_failed");
+      const error = new Error(codes[code] ?? "Die Aktion konnte nicht abgeschlossen werden.") as Error & { status: number; data: any; code: string };
       error.status = response.status;
       error.data = data;
+      error.code = code;
       throw error;
     }
     return data;
   }
 
   function status(text: string, kind: "ok" | "error" = "ok"): void {
-    if (notice) { notice.textContent = text; notice.dataset.kind = kind; }
+    if (!text) return;
+    const safeText = /^[a-z][a-z0-9_]+$/u.test(text) ? "Die Aktion konnte nicht abgeschlossen werden." : text;
+    showToast(safeText, kind === "error" ? "error" : "status");
   }
 
   function showToast(text: string, kind = "status"): void {
@@ -227,9 +283,18 @@ export function initCompositionEditor(
 
   function mediaFor(id: number): MediaRow | undefined { return media.find((item) => item.id === id); }
 
-  function previewPlaceholders(): Record<string, string> {
-    return Object.fromEntries((placeholderNames[previewType] ?? ["name", "event", "channel"])
+  function samplePreviewContext(type: string) {
+    const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
+    const placeholders = Object.fromEntries((placeholderNames[type] ?? ["name", "event", "channel", "ai"])
       .filter((key) => key !== "event").map((key) => [key, examples[key] ?? ""]));
+    if (type === "channel.raid") {
+      placeholders.name = "Raider42";
+      placeholders.viewers = "24";
+    }
+    return {
+      event: { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` },
+      options: { canvas: { ...canvasSize }, aiText: examples.ai }
+    };
   }
 
   function makePreviewScene(): ResolvedScene {
@@ -240,9 +305,9 @@ export function initCompositionEditor(
     const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
       .map((item) => [item.id, item.duration_ms!]));
     const sound = doc.sound_media_id === null ? null : mediaFor(doc.sound_media_id);
-    return resolve(visibleDoc, previewState, { type: previewType, placeholders: previewPlaceholders(),
-      avatarUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='50' fill='%23e9a23b'/%3E%3C/svg%3E" },
-    { canvas: { ...canvasSize }, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null });
+    const sample = samplePreviewContext(previewType);
+    return resolve(visibleDoc, previewState, sample.event,
+      { ...sample.options, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null });
   }
 
   function drawGuides(guides: Array<{ axis: "x" | "y"; value: number }>): void {
@@ -254,6 +319,10 @@ export function initCompositionEditor(
       line.className = guide.axis === "x" ? "snap-guide snap-guide-x" : "snap-guide snap-guide-y";
       line.style[guide.axis === "x" ? "left" : "top"] = `${String(guide.value)}%`;
       line.setAttribute("aria-hidden", "true");
+      const label = editorDoc.createElement("span");
+      label.className = "snap-guide-label";
+      label.textContent = `${guide.axis} ${guide.value.toFixed(1).replace(".", ",")} %`;
+      line.appendChild(label);
       guideRoot.appendChild(line);
     }
   }
@@ -275,18 +344,22 @@ export function initCompositionEditor(
     canvas.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
     canvasStage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
     canvas.style.setProperty("--canvas-height", String(canvasSize.h));
-    const frameRect = canvasStage.parentElement?.getBoundingClientRect();
-    if (frameRect && frameRect.width > 0 && frameRect.height > 0) {
-      const fit = overlayCanvasFit({ width: frameRect.width, height: frameRect.height }, canvasSize);
-      canvasStage.style.width = `${String(canvasSize.w * fit.scale)}px`;
-      canvasStage.style.height = `${String(canvasSize.h * fit.scale)}px`;
+    const area = canvasStage.closest<HTMLElement>(".canvas-stage-area");
+    const frame = canvasStage.parentElement as HTMLElement | null;
+    if (area && frame && area.clientWidth > 0 && area.clientHeight > 0) {
+      const areaStyle = docWindow.getComputedStyle(area);
+      const available = { width: area.clientWidth - parseFloat(areaStyle.paddingLeft) - parseFloat(areaStyle.paddingRight),
+        height: area.clientHeight - parseFloat(areaStyle.paddingTop) - parseFloat(areaStyle.paddingBottom) };
+      const fit = overlayCanvasFit({ width: Math.min(1040, available.width), height: available.height }, canvasSize);
+      const width = canvasSize.w * fit.scale, height = canvasSize.h * fit.scale;
+      frame.style.width = `${String(width)}px`; frame.style.height = `${String(height)}px`;
+      canvasStage.style.width = `${String(width)}px`; canvasStage.style.height = `${String(height)}px`;
     }
-    const previewHeight = canvasStage.getBoundingClientRect().height;
+    const previewHeight = canvasStage.offsetHeight;
     if (previewHeight <= 0) return;
-    canvas.replaceChildren();
     const scene = makePreviewScene();
     const rendered = render(canvas, scene, { canvasHeight: previewHeight, muted: !previewSound,
-      ttsActive: previewPlaying && currentDoc.tts.enabled, autoplay: false });
+      ttsActive: currentDoc.tts.enabled, autoplay: false });
     previewRendered = rendered;
     for (const result of rendered.layers) {
       const layer = currentDoc.layers.find((item) => item.id === result.geometry.id);
@@ -294,6 +367,7 @@ export function initCompositionEditor(
       result.element.classList.add("editor-layer");
       result.element.classList.toggle("is-selected", selectedLayerId === layer.id);
       result.element.classList.toggle("is-locked", lockedLayers.has(layer.id));
+      result.element.classList.toggle("is-invalid", invalidLayerIds.has(layer.id));
       result.element.dataset.layerId = layer.id;
       addHandles(result.element, layer);
       if (previewPlaying && previewPhase === "enter" && timelinePlayheadMs === 0) {
@@ -310,20 +384,39 @@ export function initCompositionEditor(
         });
       }
     }
+    const selected = selectedLayer();
+    if (selected) {
+      const selectedGeometry = previewRendered?.layers.find((item) => item.geometry.id === selected.id)?.geometry ?? selected;
+      const selectionLabel = editorDoc.createElement("div"); selectionLabel.className = "selection-label";
+      selectionLabel.textContent = `${selected.name} · ${selectedGeometry.w.toFixed(1).replace(".", ",")} × ${selectedGeometry.h.toFixed(1).replace(".", ",")} %`;
+      selectionLabel.style.left = `clamp(0px, ${String(selectedGeometry.x)}%, calc(100% - 240px))`;
+      selectionLabel.style.top = `${String(selectedGeometry.y)}%`;
+      canvasStage.appendChild(selectionLabel);
+    }
     if (previewPlaying) for (const video of rendered.media) void video.play().catch(() => undefined);
     drawGuides(lastGuides);
     const soundToggle = $<HTMLButtonElement>("[data-preview-sound]");
-    if (soundToggle) soundToggle.setAttribute("aria-pressed", String(previewSound));
+    if (soundToggle) {
+      soundToggle.setAttribute("aria-pressed", String(previewSound));
+      soundToggle.setAttribute("aria-label", previewSound ? "Ton ausschalten" : "Ton einschalten");
+      soundToggle.title = previewSound ? "Ton ausschalten" : "Ton einschalten";
+    }
+    const dimensions = queryDoc<HTMLElement>("[data-canvas-dimensions]");
+    const preset = queryDoc<HTMLSelectElement>("[data-box-preset]")?.value ?? "custom";
+    if (dimensions) dimensions.textContent = `Alert-Box ${preset === "custom" ? "benutzerdefiniert" : preset} · OBS-Quelle ${String(canvasSize.w)} × ${String(canvasSize.h)}`;
+    const zoom = queryDoc<HTMLSelectElement>("[data-canvas-zoom]");
+    if (zoom && canvasStage.dataset.zoom) zoom.value = canvasStage.dataset.zoom;
   }
 
-  function setGeometry(layerId: string, geometry: Geometry): void {
+  function setGeometry(layerId: string, geometry: Geometry, displayGeometry?: Geometry): void {
     const layer = currentDoc?.layers.find((item) => item.id === layerId);
     if (!layer) return;
     Object.assign(layer, clampGeometry(geometry));
+    const display = displayGeometry ?? layer;
     const element = [...canvas.querySelectorAll<HTMLElement>("[data-layer-id]")]
       .find((candidate) => candidate.dataset.layerId === layerId);
-    if (element) Object.assign(element.style, { left: `${String(layer.x)}%`, top: `${String(layer.y)}%`,
-      width: `${String(layer.w)}%`, height: `${String(layer.h)}%` });
+    if (element) Object.assign(element.style, { left: `${String(display.x)}%`, top: `${String(display.y)}%`,
+      width: `${String(display.w)}%`, height: `${String(display.h)}%` });
     for (const input of properties.querySelectorAll<HTMLInputElement>("[data-property]")) {
       const key = input.dataset.property;
       if (key === "x" || key === "y" || key === "w" || key === "h") input.value = String(layer[key]);
@@ -340,6 +433,9 @@ export function initCompositionEditor(
     clearPreviewTimers();
     previewPlaying = false;
     previewPhase = "enter";
+    for (const element of previewRendered?.media ?? []) {
+      if (element instanceof docWindow.HTMLMediaElement) element.pause();
+    }
     if (previewAudio) { previewAudio.pause(); previewAudio.removeAttribute("src"); previewAudio = null; }
     const play = $<HTMLButtonElement>("[data-editor-play]"); if (play) play.textContent = "Abspielen";
     renderCanvas();
@@ -372,6 +468,10 @@ export function initCompositionEditor(
 
   function startPreview(): void {
     if (!currentDoc) return;
+    const initialScene = makePreviewScene();
+    const loop = queryDoc<HTMLInputElement>("[data-preview-loop]")?.checked === true;
+    const loopStartWasReset = loop && timelinePlayheadMs >= initialScene.visible_ms;
+    if (loopStartWasReset) timelinePlayheadMs = 0;
     const startAtMs = timelinePlayheadMs;
     clearPreviewTimers();
     previewPlaying = true;
@@ -379,7 +479,6 @@ export function initCompositionEditor(
     const play = $<HTMLButtonElement>("[data-editor-play]"); if (play) play.textContent = "Stoppen";
     renderCanvas();
     seekPreview(startAtMs);
-    if (startAtMs > 0) applyTimelineFrame(startAtMs);
     const scene = makePreviewScene();
     if (previewSound && scene.sound?.url) {
       previewAudio = editorDoc.createElement("audio");
@@ -387,24 +486,86 @@ export function initCompositionEditor(
       previewAudio.volume = scene.volume;
       void previewAudio.play().catch(() => undefined);
     }
+    if (loopStartWasReset) { renderTimeline(); applyTimelineFrame(0); }
+    else if (startAtMs > 0) applyTimelineFrame(startAtMs);
     const schedule = overlayTiming(scene.visible_ms, scene.layers.map((layer) => layer.exit));
     previewTimers.push(docWindow.setTimeout(() => {
       animatePreviewExit();
     }, Math.max(0, schedule.exitStartMs - startAtMs)));
-    previewTimers.push(docWindow.setTimeout(stopPreview, Math.max(0, schedule.visibleMs - startAtMs)));
+    previewTimers.push(docWindow.setTimeout(() => {
+      const loop = queryDoc<HTMLInputElement>("[data-preview-loop]")?.checked === true;
+      if (loop) {
+        stopPreview();
+        timelinePlayheadMs = 0;
+        renderTimeline();
+        applyTimelineFrame(0);
+        startPreview();
+      } else stopPreview();
+    }, Math.max(0, schedule.visibleMs - startAtMs)));
+  }
+
+  function setLayerActionIcon(button: HTMLButtonElement, name: string): void {
+    const svg = editorDoc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("fill", "none"); svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5"); svg.setAttribute("stroke-linecap", "round"); svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false");
+    const shapes: Record<string, Array<["path" | "rect" | "circle", string]>> = {
+      eye: [["path", "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"], ["circle", "cx=12 cy=12 r=2.5"]],
+      eyeOff: [["path", "M3 3l18 18"], ["path", "M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a16 16 0 0 1-3 3.6"], ["path", "M6.2 6.9C3.5 8.4 2 12 2 12s3.5 6 10 6c1.3 0 2.4-.2 3.4-.7"]],
+      lock: [["rect", "x=4 y=10 width=16 height=11 rx=2"], ["path", "M8 10V7a4 4 0 0 1 8 0v3"]],
+      unlock: [["rect", "x=4 y=10 width=16 height=11 rx=2"], ["path", "M8 10V7a4 4 0 0 1 7.5-2"]],
+      up: [["path", "M12 19V5"], ["path", "m6 11 6-6 6 6"]],
+      down: [["path", "M12 5v14"], ["path", "m6 13 6 6 6-6"]],
+      duplicate: [["rect", "x=8 y=8 width=13 height=13 rx=2"], ["path", "M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"]],
+      remove: [["path", "M3 6h18"], ["path", "M8 6V4h8v2"], ["path", "m6 6 1 15h10l1-15"], ["path", "M10 10v7M14 10v7"]]
+    };
+    for (const [tag, value] of shapes[name] ?? []) {
+      const shape = editorDoc.createElementNS("http://www.w3.org/2000/svg", tag);
+      if (tag === "path") shape.setAttribute("d", value);
+      else for (const attribute of value.split(" ")) {
+        const [key, val] = attribute.split("="); if (key && val) shape.setAttribute(key, val);
+      }
+      svg.appendChild(shape);
+    }
+    button.appendChild(svg);
   }
 
   function renderLayerList(): void {
     layerList.replaceChildren();
+    const actionRoot = $<HTMLDivElement>("[data-layer-actions]");
+    if (actionRoot) { actionRoot.replaceChildren(); actionRoot.hidden = !selectedLayer(); }
     if (!currentDoc || currentDoc.layers.length === 0) {
       const empty = editorDoc.createElement("p");
       empty.className = "muted";
       empty.textContent = "Ebene hinzufügen, um zu beginnen.";
       layerList.appendChild(empty);
+      if (actionRoot) actionRoot.hidden = true;
       return;
     }
     const ordered = orderLayersForEditor(currentDoc.layers);
-    ordered.forEach((layer, index) => {
+    const selected = selectedLayer();
+    if (selected && actionRoot) {
+      const selectedIndex = ordered.findIndex((layer) => layer.id === selected.id);
+      actionRoot.dataset.layerId = selected.id;
+      actionRoot.setAttribute("role", "toolbar"); actionRoot.setAttribute("aria-label", `${selected.name} Aktionen`);
+      const addAction = (action: string, label: string, icon: string, disabled: boolean, run: () => void): void => {
+        const button = editorDoc.createElement("button"); button.type = "button";
+        button.dataset.layerAction = action; button.dataset.layerActionId = selected.id;
+        button.setAttribute("aria-label", label); button.title = label; button.disabled = disabled;
+        setLayerActionIcon(button, icon); button.addEventListener("click", run); actionRoot.appendChild(button);
+      };
+      addAction("up", `${selected.name} nach oben`, "up", selectedIndex <= 0, () => moveOrder(selected.id, -1));
+      addAction("down", `${selected.name} nach unten`, "down", selectedIndex < 0 || selectedIndex >= ordered.length - 1,
+        () => moveOrder(selected.id, 1));
+      addAction("duplicate", `${selected.name} duplizieren`, "duplicate", false, () => duplicateLayer(selected.id));
+      addAction("remove", `${selected.name} löschen`, "remove", false, () => mutate(() => {
+        currentDoc!.layers = currentDoc!.layers.filter((item) => item.id !== selected.id);
+        hiddenLayers.delete(selected.id); lockedLayers.delete(selected.id);
+        selectedLayerId = currentDoc!.layers[0]?.id ?? null;
+        normalizeZ();
+      }));
+    }
+    ordered.forEach((layer) => {
       const row = editorDoc.createElement("div");
       row.className = "layer-row";
       row.classList.toggle("is-selected", selectedLayerId === layer.id);
@@ -412,28 +573,63 @@ export function initCompositionEditor(
       const dragHandle = editorDoc.createElement("span");
       dragHandle.className = "layer-drag-handle";
       dragHandle.dataset.layerDragHandle = layer.id;
-      dragHandle.textContent = "⠿";
+      dragHandle.textContent = String(layer.z).padStart(2, "0");
       dragHandle.draggable = true;
       dragHandle.addEventListener("dragstart", (event) => {
         event.dataTransfer?.setData("text/plain", layer.id);
         if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
       });
       dragHandle.setAttribute("role", "img");
-      dragHandle.setAttribute("aria-label", `${layer.name} zum Neuordnen ziehen`);
+      dragHandle.setAttribute("aria-label", `${layer.name} verschieben`);
       row.appendChild(dragHandle);
+      const typeIcon = editorDoc.createElement("span"); typeIcon.className = "layer-type-icon";
+      typeIcon.setAttribute("aria-hidden", "true");
+      const kindLabel = ({ video: "Video", image: "Bild", text: "Text", avatar: "Avatar", speaking: "Sprechanzeige", shape: "Form" })[layer.type];
+      typeIcon.title = kindLabel;
+      const typeMark = editorDoc.createElement("span");
+      typeMark.textContent = layer.type === "text" ? "T" : layer.type === "shape" ? "◇" :
+        layer.type === "avatar" ? "◉" : layer.type === "speaking" ? "≋" : layer.type === "image" ? "▧" : "▶";
+      typeIcon.appendChild(typeMark);
+      row.appendChild(typeIcon);
       const choose = editorDoc.createElement("button");
       choose.type = "button";
       choose.className = "layer-select";
       choose.dataset.layerAction = "select"; choose.dataset.layerActionId = layer.id;
-      choose.textContent = `${layer.name} · ${layer.type}`;
+      choose.textContent = layer.name;
+      const kind = kindLabel;
+      const detail = layer.type === "text" ? ` · „${layer.text}“` : layer.type === "speaking"
+        ? ` · ${{ bars: "Balken", pulse: "Impuls", ring: "Ring" }[layer.style]}` : layer.type === "avatar"
+        ? ` · ${{ square: "Quadrat", circle: "Kreis", rounded: "Abgerundet" }[layer.shape]}`
+        : layer.type === "shape" ? ` · ${layer.fill && "gradient" in layer.fill ? "Verlauf" : "Fläche"}` : "";
+      choose.dataset.kind = `${kind}${detail}`;
+      choose.title = `${layer.name} · ${kind}${detail}`;
+      choose.setAttribute("aria-label", `${layer.name}, ${kind}${detail}`);
       choose.setAttribute("aria-pressed", String(selectedLayerId === layer.id));
       choose.addEventListener("click", () => { selectedLayerId = layer.id; renderAll(); });
+      choose.addEventListener("dblclick", (event) => {
+        event.preventDefault(); event.stopPropagation();
+        const input = editorDoc.createElement("input"); input.value = layer.name; input.setAttribute("aria-label", `${layer.name} umbenennen`);
+        choose.replaceWith(input); input.focus(); input.select();
+        let finished = false;
+        const commit = (save: boolean): void => {
+          if (finished) return; finished = true;
+          const next = input.value.trim();
+          if (save && next && next !== layer.name) mutate(() => { layer.name = next; });
+          else renderLayerList();
+        };
+        input.addEventListener("blur", () => commit(true));
+        input.addEventListener("keydown", (keyEvent) => {
+          if (keyEvent.key === "Enter") { keyEvent.preventDefault(); commit(true); }
+          if (keyEvent.key === "Escape") { keyEvent.preventDefault(); commit(false); }
+        });
+      });
       row.appendChild(choose);
       const visibility = editorDoc.createElement("button");
       visibility.type = "button";
-      visibility.textContent = hiddenLayers.has(layer.id) ? "Anzeigen" : "Ausblenden";
       visibility.setAttribute("aria-label", `${layer.name} ${hiddenLayers.has(layer.id) ? "anzeigen" : "ausblenden"}`);
+      visibility.title = visibility.getAttribute("aria-label") ?? "";
       visibility.setAttribute("aria-pressed", String(!hiddenLayers.has(layer.id)));
+      setLayerActionIcon(visibility, hiddenLayers.has(layer.id) ? "eyeOff" : "eye");
       visibility.dataset.layerAction = "visibility"; visibility.dataset.layerActionId = layer.id;
       visibility.addEventListener("click", () => {
         if (hiddenLayers.has(layer.id)) hiddenLayers.delete(layer.id); else hiddenLayers.add(layer.id);
@@ -441,44 +637,16 @@ export function initCompositionEditor(
       });
       const lock = editorDoc.createElement("button");
       lock.type = "button";
-      lock.textContent = lockedLayers.has(layer.id) ? "Entsperren" : "Sperren";
       lock.setAttribute("aria-label", `${layer.name} ${lockedLayers.has(layer.id) ? "entsperren" : "sperren"}`);
+      lock.title = lock.getAttribute("aria-label") ?? "";
       lock.setAttribute("aria-pressed", String(lockedLayers.has(layer.id)));
+      setLayerActionIcon(lock, lockedLayers.has(layer.id) ? "lock" : "unlock");
       lock.dataset.layerAction = "lock"; lock.dataset.layerActionId = layer.id;
       lock.addEventListener("click", () => {
         if (lockedLayers.has(layer.id)) lockedLayers.delete(layer.id); else lockedLayers.add(layer.id);
         renderAll(true);
       });
-      const up = editorDoc.createElement("button");
-      up.type = "button";
-      up.textContent = "↑";
-      up.setAttribute("aria-label", `${layer.name} nach oben`);
-      up.dataset.layerAction = "up"; up.dataset.layerActionId = layer.id;
-      up.disabled = index === 0;
-      up.addEventListener("click", () => moveOrder(layer.id, -1));
-      const down = editorDoc.createElement("button");
-      down.type = "button";
-      down.textContent = "↓";
-      down.setAttribute("aria-label", `${layer.name} nach unten`);
-      down.dataset.layerAction = "down"; down.dataset.layerActionId = layer.id;
-      down.disabled = index === ordered.length - 1;
-      down.addEventListener("click", () => moveOrder(layer.id, 1));
-      const duplicate = editorDoc.createElement("button");
-      duplicate.type = "button";
-      duplicate.textContent = "Duplizieren";
-      duplicate.dataset.layerAction = "duplicate"; duplicate.dataset.layerActionId = layer.id;
-      duplicate.addEventListener("click", () => duplicateLayer(layer.id));
-      const remove = editorDoc.createElement("button");
-      remove.type = "button";
-      remove.textContent = "Löschen";
-      remove.dataset.layerAction = "remove"; remove.dataset.layerActionId = layer.id;
-      remove.addEventListener("click", () => mutate(() => {
-        currentDoc!.layers = currentDoc!.layers.filter((item) => item.id !== layer.id);
-        hiddenLayers.delete(layer.id); lockedLayers.delete(layer.id);
-        selectedLayerId = currentDoc!.layers[0]?.id ?? null;
-        normalizeZ();
-      }));
-      for (const action of [visibility, lock, up, down, duplicate, remove]) row.appendChild(action);
+      for (const action of [visibility, lock]) row.appendChild(action);
       row.addEventListener("dragover", (event) => { event.preventDefault(); });
       row.addEventListener("drop", (event) => {
         event.preventDefault();
@@ -639,18 +807,20 @@ export function initCompositionEditor(
     });
   }
 
-  function elementField(labelText: string, name: string, value: string | number, type = "text", step?: string): HTMLElement {
+  function elementField(labelText: string, name: string, value: string | number, type = "text", step?: string,
+    unit?: string): HTMLElement {
     const label = editorDoc.createElement("label");
     label.className = "property-field";
+    if (unit) { label.classList.add("has-unit"); label.dataset.unit = unit; }
     label.textContent = labelText;
     const input = editorDoc.createElement("input");
     input.type = type;
     input.dataset.property = name;
-    input.value = String(value);
+    input.value = name === "opacity" ? String(Math.round(Number(value) * 100)) : String(value);
     if (step) input.step = step;
     const bounds: Record<string, [string, string]> = {
       x: ["-50", "150"], y: ["-50", "150"], w: ["0.1", "150"], h: ["0.1", "150"],
-      opacity: ["0", "1"], size_pct: ["1", "50"], weight: ["100", "900"], max_lines: ["1", "6"],
+      opacity: ["0", "100"], size_pct: ["1", "50"], weight: ["100", "900"], max_lines: ["1", "6"],
       radius_pct: ["0", "50"], "fill.gradient.angle": ["0", "359"], "border.width_pct": ["0.1", "10"],
       "glow.blur_pct": ["0", "10"], "glow.spread_pct": ["0", "5"], "ring.width_pct": ["0.1", "5"],
       "blur_pct": ["0", "20"], "dx_pct": ["-20", "20"], "dy_pct": ["-20", "20"], "pad_pct": ["0", "50"],
@@ -669,9 +839,20 @@ export function initCompositionEditor(
     label.textContent = labelText;
     const select = editorDoc.createElement("select");
     select.dataset.property = name;
+    const labels: Record<string, string> = {
+      none: "Keine", fade: "Einblenden", slide: "Hochgleiten", scale: "Aufploppen",
+      left: "Links", right: "Rechts", top: "Oben", bottom: "Unten",
+      contain: "Einpassen", cover: "Ausfüllen", square: "Quadrat", circle: "Kreis", rounded: "Abgerundet",
+      rect: "Rechteck", pill: "Kapsel", color: "Farbe", gradient: "Verlauf", media: "Wie Medium", fixed: "Feste Dauer",
+      bars: "Balken", pulse: "Punkt · Puls", ring: "Ring"
+    };
+    const voiceLabels: Record<string, string> = {
+      "de-DE-Neural2-B": "Deutsch · Neural2 B", "de-DE-Neural2-A": "Deutsch · Neural2 A",
+      "de-DE-Neural2-C": "Deutsch · Neural2 C", "de-DE-Neural2-D": "Deutsch · Neural2 D"
+    };
     for (const choice of choices) {
       const option = editorDoc.createElement("option");
-      option.value = choice; option.textContent = choice; select.appendChild(option);
+      option.value = choice; option.textContent = voiceLabels[choice] ?? labels[choice] ?? choice; select.appendChild(option);
     }
     select.value = value;
     label.appendChild(select);
@@ -698,26 +879,43 @@ export function initCompositionEditor(
   function renderProperties(): void {
     properties.replaceChildren();
     if (!currentDoc) return;
-    const heading = editorDoc.createElement("h3"); heading.textContent = "Eigenschaften"; properties.appendChild(heading);
+    const heading = $<HTMLElement>("[data-property-heading]");
+    if (heading) heading.textContent = `Eigenschaften${selectedLayer() ? ` · ${selectedLayer()!.name}` : ""}`;
     const layer = selectedLayer();
     if (layer) {
       const name = editorDoc.createElement("label"); name.className = "property-field"; name.textContent = "Ebenenname";
       const nameInput = editorDoc.createElement("input"); nameInput.value = layer.name; nameInput.dataset.property = "name"; name.appendChild(nameInput); properties.appendChild(name);
-      for (const field of ["x", "y", "w", "h"] as const) properties.appendChild(elementField(`${field.toUpperCase()} (%)`, field, layer[field], "number", "0.1"));
-      properties.appendChild(elementField("Ebene", "z", layer.z, "number", "1"));
-      properties.appendChild(elementField("Deckkraft", "opacity", layer.opacity, "number", "0.01"));
-      properties.appendChild(checkboxField("Normal anzeigen", "state-normal", layer.states.includes("normal")));
-      properties.appendChild(checkboxField("Neutral anzeigen", "state-neutral", layer.states.includes("neutral")));
-      properties.appendChild(selectField("Eingang", "enter.type", layer.enter.type, ["none", "fade", "slide", "scale"]));
-      if (layer.enter.type === "slide") properties.appendChild(selectField("Eingangsrichtung", "enter.from", layer.enter.from ?? "left", ["left", "right", "top", "bottom"]));
-      properties.appendChild(elementField("Eingangsverzögerung (ms)", "enter.delay_ms", layer.enter.delay_ms, "number", "50"));
-      properties.appendChild(elementField("Eingangsdauer (ms)", "enter.duration_ms", layer.enter.duration_ms, "number", "50"));
-      properties.appendChild(selectField("Ausgang", "exit.type", layer.exit.type, ["none", "fade", "slide", "scale"]));
-      if (layer.exit.type === "slide") properties.appendChild(selectField("Ausgangsrichtung", "exit.from", layer.exit.from ?? "left", ["left", "right", "top", "bottom"]));
-      properties.appendChild(elementField("Ausgangsverzögerung (ms)", "exit.delay_ms", layer.exit.delay_ms, "number", "50"));
-      properties.appendChild(elementField("Ausgangsdauer (ms)", "exit.duration_ms", layer.exit.duration_ms, "number", "50"));
+      const geometry = editorDoc.createElement("div"); geometry.className = "property-value-grid";
+      for (const field of ["x", "y", "w", "h"] as const) geometry.appendChild(elementField(`${field} %`, field, layer[field], "number", "0.1"));
+      properties.appendChild(geometry);
+      const shared = editorDoc.createElement("div"); shared.className = "property-secondary-grid";
+      shared.appendChild(elementField("Reihenfolge", "z", layer.z, "number", "1"));
+      shared.appendChild(elementField("Deckkraft (%)", "opacity", layer.opacity, "number", "1"));
+      if (layer.type === "image" || layer.type === "video" || layer.type === "avatar") shared.appendChild(selectField("Einpassen", "fit", layer.fit, ["cover", "contain"]));
+      properties.appendChild(shared);
+      properties.appendChild(propertyGroup("Sichtbar im Zustand"));
+      const states = editorDoc.createElement("div"); states.className = "property-check-grid";
+      states.appendChild(checkboxField("Normal", "state-normal", layer.states.includes("normal")));
+      states.appendChild(checkboxField("Neutral", "state-neutral", layer.states.includes("neutral")));
+      properties.appendChild(states);
+      properties.appendChild(propertyGroup("Animation"));
+      const animationGrid = editorDoc.createElement("div"); animationGrid.className = "property-animation-grid";
+      for (const [direction, animation] of [["Eingang", layer.enter], ["Ausgang", layer.exit]] as const) {
+        const key = direction === "Eingang" ? "enter" : "exit";
+        const group = editorDoc.createElement("div"); group.className = "property-animation-group";
+        const groupHeading = editorDoc.createElement("h4"); groupHeading.textContent = direction; group.appendChild(groupHeading);
+        group.appendChild(selectField("Bewegung", `${key}.type`, animation.type, ["none", "fade", "slide", "scale"]));
+        group.appendChild(elementField("Verzögerung", `${key}.delay_ms`, animation.delay_ms, "number", "50", "ms"));
+        group.appendChild(elementField("Dauer", `${key}.duration_ms`, animation.duration_ms, "number", "50", "ms"));
+        if (animation.type === "slide") {
+          const directionField = selectField("Richtung", `${key}.from`, animation.from ?? "left", ["left", "right", "top", "bottom"]);
+          directionField.classList.add("property-animation-direction"); group.appendChild(directionField);
+        }
+        animationGrid.appendChild(group);
+      }
+      properties.appendChild(animationGrid);
       if (layer.type === "image" || layer.type === "video" || layer.type === "avatar") {
-        properties.appendChild(selectField("Ausschnitt", "fit", layer.fit, ["cover", "contain"]));
+        properties.appendChild(propertyGroup("Medium"));
       }
       if (layer.type === "image" || layer.type === "video") {
         const field = editorDoc.createElement("label"); field.className = "property-field"; field.textContent = "Medium";
@@ -812,26 +1010,33 @@ export function initCompositionEditor(
         properties.appendChild(chips);
       }
     }
-    const alertHeading = editorDoc.createElement("h3"); alertHeading.textContent = "Alert"; properties.appendChild(alertHeading);
-    properties.appendChild(elementField("Lautstärke", "volume", currentDoc.volume, "number", "0.01"));
+    const alertDetails = editorDoc.createElement("details");
+    alertDetails.className = "alert-settings-details"; alertDetails.dataset.alertSettings = "true";
+    alertDetails.open = alertSettingsOpen || layer === null;
+    alertDetails.addEventListener("toggle", () => { alertSettingsOpen = alertDetails.open; });
+    const alertSummary = editorDoc.createElement("summary"); alertSummary.textContent = "Alert-Einstellungen";
+    alertDetails.appendChild(alertSummary);
+    const alertSettings = editorDoc.createElement("div"); alertSettings.className = "property-secondary-grid alert-property-grid";
+    alertDetails.appendChild(alertSettings); properties.appendChild(alertDetails);
+    alertSettings.appendChild(elementField("Lautstärke", "volume", currentDoc.volume, "number", "0.01"));
     const soundLabel = editorDoc.createElement("label"); soundLabel.className = "property-field"; soundLabel.textContent = "Sound";
     const soundSelect = editorDoc.createElement("select"); soundSelect.dataset.property = "sound_media_id";
     const none = editorDoc.createElement("option"); none.value = ""; none.textContent = "Kein Sound"; soundSelect.appendChild(none);
     media.filter((item) => item.kind === "audio").forEach((item) => { const option = editorDoc.createElement("option"); option.value = String(item.id); option.textContent = item.name; soundSelect.appendChild(option); });
-    soundSelect.value = currentDoc.sound_media_id === null ? "" : String(currentDoc.sound_media_id); soundLabel.appendChild(soundSelect); properties.appendChild(soundLabel);
-    properties.appendChild(selectField("Dauer", "duration.mode", currentDoc.duration.mode, ["media", "fixed"]));
-    properties.appendChild(elementField("Mindestdauer (ms)", "duration.min_ms", currentDoc.duration.min_ms, "number", "50"));
-    properties.appendChild(elementField("Höchstdauer (ms)", "duration.max_ms", currentDoc.duration.max_ms, "number", "50"));
-    properties.appendChild(checkboxField("KI-Text", "ai.enabled", currentDoc.ai.enabled));
+    soundSelect.value = currentDoc.sound_media_id === null ? "" : String(currentDoc.sound_media_id); soundLabel.appendChild(soundSelect); alertSettings.appendChild(soundLabel);
+    alertSettings.appendChild(selectField("Dauer", "duration.mode", currentDoc.duration.mode, ["media", "fixed"]));
+    alertSettings.appendChild(elementField("Mindestdauer ms", "duration.min_ms", currentDoc.duration.min_ms, "number", "50"));
+    alertSettings.appendChild(elementField("Höchstdauer ms", "duration.max_ms", currentDoc.duration.max_ms, "number", "50"));
+    alertSettings.appendChild(checkboxField("KI-Text", "ai.enabled", currentDoc.ai.enabled));
     if (currentDoc.ai.enabled) {
       const promptLabel = editorDoc.createElement("label"); promptLabel.className = "property-field"; promptLabel.textContent = "KI-Prompt";
-      const prompt = editorDoc.createElement("textarea"); prompt.value = currentDoc.ai.prompt; prompt.dataset.property = "ai.prompt"; promptLabel.appendChild(prompt); properties.appendChild(promptLabel);
+      const prompt = editorDoc.createElement("textarea"); prompt.value = currentDoc.ai.prompt; prompt.dataset.property = "ai.prompt"; promptLabel.appendChild(prompt); alertSettings.appendChild(promptLabel);
     }
-    properties.appendChild(checkboxField("Text vorlesen (Google)", "tts.enabled", currentDoc.tts.enabled));
+    alertSettings.appendChild(checkboxField("Text vorlesen (Google)", "tts.enabled", currentDoc.tts.enabled));
     if (currentDoc.tts.enabled) {
-      properties.appendChild(selectField("Stimme", "tts.voice", currentDoc.tts.voice,
+      alertSettings.appendChild(selectField("Stimme", "tts.voice", currentDoc.tts.voice,
         [...voiceOptions]));
-      properties.appendChild(checkboxField("Zuschauertext vorlesen", "tts.read_user_text", currentDoc.tts.read_user_text));
+      alertSettings.appendChild(checkboxField("Zuschauertext vorlesen", "tts.read_user_text", currentDoc.tts.read_user_text));
     }
   }
 
@@ -844,7 +1049,10 @@ export function initCompositionEditor(
 
   function propertyValue(input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): unknown {
     if (input.type === "checkbox") return (input as HTMLInputElement).checked;
-    if (input.tagName === "INPUT" && input.type === "number") return input.value === "" ? Number.NaN : Number(input.value);
+    if (input.tagName === "INPUT" && input.type === "number") {
+      const value = input.value === "" ? Number.NaN : Number(input.value);
+      return input.dataset.property === "opacity" ? value / 100 : value;
+    }
     return input.value;
   }
 
@@ -1010,23 +1218,12 @@ export function initCompositionEditor(
   function renderTimeline(): void {
     timeline.replaceChildren();
     if (!currentDoc) return;
-    const scaleMs = 15_000 * 100 / timelineZoom;
     const visibleMs = makePreviewScene().visible_ms;
+    const scaleMs = Math.max(1, visibleMs) * 100 / timelineZoom;
     timelinePlayheadMs = Math.min(timelinePlayheadMs, visibleMs);
-    const zoomLabel = queryDoc<HTMLOutputElement>("[data-timeline-zoom-label]");
-    if (zoomLabel) zoomLabel.value = `${String(timelineZoom)}%`;
+    const labels = editorDoc.createElement("div"); labels.className = "timeline-label-column";
+    const tracks = editorDoc.createElement("div"); tracks.className = "timeline-track-column";
     const markers = editorDoc.createElement("div"); markers.className = "timeline-markers";
-    const visible = editorDoc.createElement("i"); visible.className = "timeline-marker timeline-visible";
-    visible.style.left = `${String(Math.min(100, visibleMs / scaleMs * 100))}%`;
-    visible.setAttribute("aria-label", "Sichtbare Dauer"); markers.appendChild(visible);
-    if (currentDoc.tts.enabled) {
-      const tts = editorDoc.createElement("i"); tts.className = "timeline-marker timeline-tts";
-      const soundDuration = currentDoc.sound_media_id === null ? 0 :
-        media.find((item) => item.id === currentDoc!.sound_media_id)?.duration_ms ?? 0;
-      const ttsStart = Math.min(4_000, soundDuration);
-      tts.style.left = `${String(Math.min(100, ttsStart / scaleMs * 100))}%`;
-      tts.setAttribute("aria-label", `TTS-Start ${String(ttsStart)} Millisekunden`); markers.appendChild(tts);
-    }
     const playhead = editorDoc.createElement("button"); playhead.type = "button";
     playhead.className = "timeline-marker timeline-playhead"; playhead.dataset.timelinePlayhead = "true";
     playhead.style.left = `${String(Math.min(100, timelinePlayheadMs / scaleMs * 100))}%`;
@@ -1035,26 +1232,164 @@ export function initCompositionEditor(
     playhead.setAttribute("aria-valuemin", "0"); playhead.setAttribute("aria-valuemax", String(visibleMs));
     playhead.setAttribute("aria-valuenow", String(timelinePlayheadMs));
     markers.appendChild(playhead);
-    timeline.appendChild(markers);
+    tracks.appendChild(markers);
     const exitStartMs = timing(visibleMs, currentDoc.layers.map((layer) => layer.exit)).exitStartMs;
+    const soundDuration = currentDoc.sound_media_id === null ? 0 :
+      media.find((item) => item.id === currentDoc!.sound_media_id)?.duration_ms ?? 0;
+    const ttsAt = currentDoc.tts.enabled ? (soundDuration > 0 ? Math.min(4_000, soundDuration) : 1_200) : null;
+    if (ttsAt !== null) {
+      const label = editorDoc.createElement("span"); label.className = "timeline-row-label";
+      label.textContent = "Sprachausgabe"; label.title = "Sprachausgabe"; labels.appendChild(label);
+      const track = editorDoc.createElement("div"); track.className = "timeline-track"; track.dataset.timelineTrack = "tts";
+      const speech = editorDoc.createElement("i"); speech.className = "timeline-tts";
+      speech.style.left = `${String(Math.min(100, ttsAt / scaleMs * 100))}%`;
+      speech.style.width = `${String(Math.max(0, 100 - ttsAt / scaleMs * 100))}%`;
+      speech.setAttribute("aria-label", `Sprachausgabe ab ${String(ttsAt)} Millisekunden`);
+      track.appendChild(speech); tracks.appendChild(track);
+    }
     for (const layer of currentDoc.layers) {
-      const row = editorDoc.createElement("div"); row.className = "timeline-row"; row.dataset.layerId = layer.id;
-      const label = editorDoc.createElement("span"); label.textContent = layer.name; row.appendChild(label);
+      const label = editorDoc.createElement("span"); label.className = "timeline-row-label";
+      label.textContent = layer.name; label.title = layer.name; label.dataset.layerId = layer.id;
+      label.classList.toggle("is-selected", selectedLayerId === layer.id); labels.appendChild(label);
       const track = editorDoc.createElement("div"); track.className = "timeline-track"; track.dataset.timelineTrack = layer.id;
+      track.classList.toggle("is-selected", selectedLayerId === layer.id);
       for (const key of ["enter", "exit"] as const) {
         const animation = layer[key];
+        if (animation.type === "none" || animation.duration_ms === 0) continue;
         const bar = editorDoc.createElement("button"); bar.type = "button"; bar.className = `timeline-bar timeline-${key}`;
         bar.dataset.timelineLayer = layer.id; bar.dataset.timelineField = key; bar.dataset.timelineMode = "delay";
         bar.setAttribute("aria-label", `${layer.name} ${key === "enter" ? "Eingang" : "Ausgang"} verschieben`);
         const startMs = key === "exit" ? exitStartMs + animation.delay_ms : animation.delay_ms;
         bar.style.left = `${String(Math.min(100, startMs / scaleMs * 100))}%`;
-        bar.style.width = `${String(Math.max(1, Math.min(100, animation.duration_ms / scaleMs * 100)))}%`;
-        bar.style.minWidth = "24px";
+        bar.style.width = `${String(Math.max(0, Math.min(100, animation.duration_ms / scaleMs * 100)))}%`;
         const grip = editorDoc.createElement("i"); grip.className = "timeline-end-handle"; grip.dataset.timelineMode = "duration"; grip.dataset.timelineField = key; grip.dataset.timelineLayer = layer.id; grip.setAttribute("aria-hidden", "true");
         bar.appendChild(grip); track.appendChild(bar);
       }
-      row.appendChild(track); timeline.appendChild(row);
+      if (!track.children.length) {
+        const visible = editorDoc.createElement("i"); visible.className = "timeline-visible";
+        visible.setAttribute("aria-hidden", "true"); track.appendChild(visible);
+      }
+      tracks.appendChild(track);
     }
+    timeline.appendChild(labels); timeline.appendChild(tracks);
+    const readout = queryDoc<HTMLElement>("[data-timeline-readout]");
+    if (readout) {
+      const seconds = (value: number): string => (value / 1_000).toFixed(1).replace(".", ",");
+      readout.textContent = `${(timelinePlayheadMs / 1_000).toFixed(2).replace(".", ",")} s · sichtbar ${seconds(visibleMs)} s${ttsAt === null ? "" : ` · TTS ab ${seconds(ttsAt)} s`}`;
+    }
+  }
+
+  function tileScene(alert: AlertRow): ResolvedScene {
+    const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
+      .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
+    const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
+      .map((item) => [item.id, item.duration_ms!]));
+    const hasWaveCount = alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"));
+    const type = alert.name.toLocaleLowerCase("de-DE").includes("follow-welle") || hasWaveCount
+      ? "alertwerk.follow_wave" : "channel.raid";
+    const sample = samplePreviewContext(type);
+    return resolve(alert.doc, "normal", sample.event,
+      { ...sample.options, mediaUrls, mediaDurations, availableMediaIds: new Set(media.map((item) => item.id)) });
+  }
+
+  function renderTilePreview(preview: HTMLElement, alert: AlertRow): void {
+    const width = preview.clientWidth;
+    const height = preview.clientHeight;
+    if (!width || !height) return;
+    const canvasEl = preview.querySelector<HTMLElement>(".alert-preview-canvas");
+    if (!canvasEl) return;
+    const fit = fitCanvasPreview(canvasSize.w, canvasSize.h, width, height);
+    canvasEl.style.width = `${String(canvasSize.w)}px`;
+    canvasEl.style.height = `${String(canvasSize.h)}px`;
+    canvasEl.style.left = `${String(fit.left)}px`;
+    canvasEl.style.top = `${String(fit.top)}px`;
+    canvasEl.style.transform = `scale(${String(fit.scale)})`;
+    render(canvasEl, tileScene(alert), { canvasHeight: canvasSize.h, muted: true, autoplay: false, videoPreload: "metadata",
+      ttsActive: alert.doc.tts.enabled });
+    for (const video of canvasEl.querySelectorAll<HTMLVideoElement>("video")) {
+      if (video.dataset.previewFrameRequested === "true") continue;
+      video.dataset.previewFrameRequested = "true";
+      const seekPreviewFrame = (): void => {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        try { video.currentTime = Math.min(0.05, video.duration / 2); } catch { /* Seeking is optional in test and media environments. */ }
+      };
+      if (video.readyState >= video.HAVE_METADATA) seekPreviewFrame();
+      else video.addEventListener("loadedmetadata", seekPreviewFrame, { once: true });
+    }
+  }
+
+  function renderVisibleTilePreviews(invalidateOffscreen = false): void {
+    for (const tile of alertsList!.querySelectorAll<HTMLElement>(".alert-tile")) {
+      const preview = tile.querySelector<HTMLElement>(".alert-preview");
+      const alert = alerts.find((item) => item.id === Number(tile.dataset.alertId));
+      if (!preview || !alert) continue;
+      if (!tilePreviewObserver) { renderTilePreview(preview, alert); continue; }
+      const bounds = preview.getBoundingClientRect();
+      const viewportHeight = docWindow.innerHeight || editorDoc.documentElement.clientHeight;
+      const viewportWidth = docWindow.innerWidth || editorDoc.documentElement.clientWidth;
+      if (bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.right > 0 &&
+          bounds.top < viewportHeight && bounds.left < viewportWidth) {
+        delete preview.dataset.previewDeferred;
+        tilePreviewObserver.unobserve(preview);
+        renderTilePreview(preview, alert);
+      } else if (invalidateOffscreen) {
+        const canvasEl = preview.querySelector<HTMLElement>(".alert-preview-canvas");
+        if (canvasEl) {
+          canvasEl.replaceChildren();
+          for (const property of ["width", "height", "left", "top", "transform"]) canvasEl.style.removeProperty(property);
+        }
+        preview.dataset.previewDeferred = "true";
+        tilePreviewObserver.unobserve(preview);
+        tilePreviewObserver.observe(preview);
+      }
+    }
+  }
+
+  function renderSidebarPreview(alert?: AlertRow): void {
+    const preview = queryDoc<HTMLElement>("[data-sidebar-preview]");
+    const canvasEl = queryDoc<HTMLElement>("[data-sidebar-preview-canvas]");
+    const selectedAlert = alert ?? alerts.find((item) => item.id === sidebarAlertId) ??
+      alerts.find((item) => item.name.toLocaleLowerCase("de-DE") === "raid") ?? alerts[0];
+    if (!preview || !canvasEl || !selectedAlert || !preview.clientWidth || !preview.clientHeight) return;
+    const fit = fitCanvasPreview(canvasSize.w, canvasSize.h, preview.clientWidth, preview.clientHeight);
+    canvasEl.style.width = `${String(canvasSize.w)}px`;
+    canvasEl.style.height = `${String(canvasSize.h)}px`;
+    canvasEl.style.left = `${String(fit.left)}px`;
+    canvasEl.style.top = `${String(fit.top)}px`;
+    canvasEl.style.transform = `scale(${String(fit.scale)})`;
+    render(canvasEl, tileScene(selectedAlert), { canvasHeight: canvasSize.h, muted: true, autoplay: false, ttsActive: selectedAlert.doc.tts.enabled });
+    const caption = queryDoc<HTMLElement>("[data-sidebar-caption]");
+    if (caption) caption.textContent = `${selectedAlert.name} · Vorschau mit Beispielwerten`;
+  }
+
+  function openEditor(): void {
+    if (!editorWorkspace) return;
+    if (boxSettings && boxSettingsSlot && boxSettings.parentElement !== boxSettingsSlot) boxSettingsSlot.appendChild(boxSettings);
+    if (alertOverview) alertOverview.hidden = true;
+    editorWorkspace.hidden = false;
+    editorDoc.body.dataset.editorOpen = "true";
+    properties.scrollTop = 0;
+    renderAll();
+    const bounds = properties.getBoundingClientRect();
+    const partialControl = [...properties.querySelectorAll<HTMLElement>("input,select,textarea")]
+      .find((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.height > 0 && rect.top < bounds.bottom && rect.bottom > bounds.bottom;
+      });
+    if (partialControl) properties.scrollTop += partialControl.getBoundingClientRect().bottom - bounds.bottom;
+    docWindow.requestAnimationFrame(() => renderCanvas());
+  }
+
+  function closeEditor(): boolean {
+    if (isDirty() && !docWindow.confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return false;
+    if (isDirty()) discard();
+    stopPreview();
+    if (boxSettings && boxSettingsHome && boxSettings.parentElement !== boxSettingsHome) boxSettingsHome.appendChild(boxSettings);
+    if (editorWorkspace) editorWorkspace.hidden = true;
+    if (alertOverview) alertOverview.hidden = false;
+    delete editorDoc.body.dataset.editorOpen;
+    renderAlertList();
+    return true;
   }
 
   function renderAll(preservePropertyFocus = false, focusTarget?: HTMLElement | null): void {
@@ -1068,6 +1403,7 @@ export function initCompositionEditor(
       ? { start: active.selectionStart, end: active.selectionEnd } : null;
     renderCanvas(); renderLayerList(); renderProperties(); renderTimeline();
     for (const area of scrollAreas) area.element.scrollTop = area.top;
+    layerList.querySelector<HTMLElement>(".layer-row.is-selected")?.scrollIntoView?.({ block: "nearest" });
     if (property) {
       const replacement = [...properties.querySelectorAll<HTMLElement>("[data-property]")]
         .find((field) => field.dataset.property === property);
@@ -1077,7 +1413,7 @@ export function initCompositionEditor(
         try { replacement.setSelectionRange(selection.start, selection.end); } catch { /* Number inputs have no selection range. */ }
       }
     } else if (layerAction && layerActionId) {
-      const replacement = [...layerList.querySelectorAll<HTMLElement>("[data-layer-action]")]
+      const replacement = [...root.querySelectorAll<HTMLElement>("[data-layer-action]")]
         .find((field) => field.dataset.layerAction === layerAction && field.dataset.layerActionId === layerActionId);
       replacement?.focus({ preventScroll: true });
     }
@@ -1085,25 +1421,162 @@ export function initCompositionEditor(
       button.disabled = !media.some((item) => item.kind === button.dataset.addLayer);
       button.title = button.disabled ? "Zuerst ein passendes Medium hochladen." : "";
     }
-    const warning = $<HTMLElement>("[data-composition-warning]");
+    const warning = $<HTMLElement>("[data-composition-warning-inline]");
     if (warning) warning.textContent = currentDoc?.layers.some((layer) => layer.type === "text" && layer.role === "main")
-      ? "" : "Ohne Haupttext entfallen KI und TTS.";
+      ? "Keine Fehler in der Komposition." : "Ohne Haupttext entfallen KI und TTS.";
   }
 
   function renderAlertList(): void {
+    const scrollTop = alertsList!.scrollTop;
+    previewResizeObserver?.disconnect();
+    tilePreviewObserver?.disconnect();
     alertsList!.replaceChildren();
     for (const alert of alerts) {
-      const row = editorDoc.createElement("div"); row.className = "alert-card";
-      const choose = editorDoc.createElement("button"); choose.type = "button"; choose.dataset.alertId = String(alert.id);
-      choose.textContent = alert.name; choose.setAttribute("role", "option");
-      choose.setAttribute("aria-selected", String(selectedId === alert.id));
-      choose.tabIndex = selectedId === alert.id ? 0 : -1;
-      choose.addEventListener("click", () => selectAlert(alert)); row.appendChild(choose);
-      alertsList!.appendChild(row);
+      const tile = editorDoc.createElement("article"); tile.className = "alert-tile"; tile.dataset.alertId = String(alert.id);
+      tile.setAttribute("role", "listitem");
+      const open = editorDoc.createElement("button"); open.type = "button"; open.className = "alert-tile-open";
+      open.dataset.alertOpen = String(alert.id); open.setAttribute("aria-label", `${alert.name} öffnen`);
+      open.title = `${alert.name} öffnen`;
+      open.addEventListener("click", () => { selectAlert(alert); openEditor(); });
+      const preview = editorDoc.createElement("div"); preview.className = "alert-preview";
+      preview.setAttribute("aria-label", `Vorschau: ${alert.name}`);
+      const previewCanvas = editorDoc.createElement("div"); previewCanvas.className = "alert-preview-canvas";
+      preview.appendChild(previewCanvas); open.appendChild(preview);
+      const name = editorDoc.createElement("h2"); name.className = "alert-tile-name"; name.textContent = alert.name;
+      tile.appendChild(open);
+      const heading = editorDoc.createElement("div"); heading.className = "alert-tile-heading";
+      heading.appendChild(name); tile.appendChild(heading);
+      const body = editorDoc.createElement("div"); body.className = "alert-tile-body";
+      const usage = editorDoc.createElement("p"); usage.className = "alert-used-by";
+      const names = alert.used_by?.map((entry) => entry.name) ?? [];
+      usage.textContent = names.length ? `Verwendet von: ${names.join(", ")}` : "Noch in keiner Regel verwendet";
+      const actions = editorDoc.createElement("div"); actions.className = "alert-tile-actions";
+      const duplicate = editorDoc.createElement("button"); duplicate.type = "button";
+      duplicate.dataset.alertDuplicate = String(alert.id);
+      duplicate.disabled = alertMutationsInFlight.has(alert.id);
+      duplicate.setAttribute("aria-label", `${alert.name} duplizieren`); duplicate.title = `${alert.name} duplizieren`;
+      setLayerActionIcon(duplicate, "duplicate");
+      duplicate.addEventListener("click", () => { void duplicateAlert(alert); });
+      const remove = editorDoc.createElement("button"); remove.type = "button"; remove.className = "danger";
+      remove.dataset.alertDelete = String(alert.id);
+      remove.disabled = alertMutationsInFlight.has(alert.id);
+      remove.setAttribute("aria-label", `${alert.name} löschen`); remove.title = `${alert.name} löschen`;
+      setLayerActionIcon(remove, "remove");
+      actions.appendChild(duplicate); actions.appendChild(remove);
+      heading.appendChild(actions);
+      body.appendChild(usage); tile.appendChild(body);
+      alertsList!.appendChild(tile);
+      if (tilePreviewObserver) {
+        const bounds = preview.getBoundingClientRect();
+        const viewportHeight = docWindow.innerHeight || editorDoc.documentElement.clientHeight;
+        const viewportWidth = docWindow.innerWidth || editorDoc.documentElement.clientWidth;
+        const visible = bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.right > 0 &&
+          bounds.top < viewportHeight && bounds.left < viewportWidth;
+        if (visible) renderTilePreview(preview, alert);
+        else {
+          preview.dataset.previewDeferred = "true";
+          tilePreviewObserver.observe(preview);
+        }
+      } else renderTilePreview(preview, alert);
+      previewResizeObserver?.observe(preview);
     }
     if (alerts.length === 0) {
       const empty = editorDoc.createElement("p"); empty.textContent = "Noch keine Alerts. Lege einen Alert an."; empty.className = "muted"; alertsList!.appendChild(empty);
     }
+    alertsList!.scrollTop = Math.min(scrollTop, Math.max(0, alertsList!.scrollHeight - alertsList!.clientHeight));
+  }
+
+  async function duplicateAlert(alert: AlertRow): Promise<void> {
+    if (alertMutationsInFlight.has(alert.id)) return;
+    alertMutationsInFlight.add(alert.id);
+    const duplicateButton = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-duplicate="${String(alert.id)}"]`);
+    if (duplicateButton) duplicateButton.disabled = true;
+    const name = uniqueAlertCopyName(alert.name, alerts.map((item) => item.name));
+    try {
+      const copyAlert = await request("/alerts", "POST", { name, doc: alert.doc, expected_revision: 0 }) as AlertRow;
+      alerts.push(copyAlert); renderAlertList();
+      showToast("Alert dupliziert.");
+      editorDoc.dispatchEvent(new docWindow.CustomEvent("alertwerk:alerts-changed"));
+    } catch (error) { showToast((error as Error & { code?: string }).code === "alert_name_exists" ? "Ein Alert mit diesem Namen existiert bereits." : "Alert konnte nicht dupliziert werden.", "error"); }
+    finally {
+      alertMutationsInFlight.delete(alert.id);
+      const currentDuplicate = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-duplicate="${String(alert.id)}"]`);
+      const currentDelete = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-delete="${String(alert.id)}"]`);
+      if (currentDuplicate) currentDuplicate.disabled = false;
+      if (currentDelete) currentDelete.disabled = false;
+    }
+  }
+
+  async function deleteAlertFromOverview(alert: AlertRow): Promise<void> {
+    if (alertMutationsInFlight.has(alert.id)) return;
+    if (!docWindow.confirm(`Alert „${alert.name}“ löschen?`)) return;
+    alertMutationsInFlight.add(alert.id);
+    const deleteButton = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-delete="${String(alert.id)}"]`);
+    const duplicateButton = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-duplicate="${String(alert.id)}"]`);
+    if (deleteButton) deleteButton.disabled = true;
+    if (duplicateButton) duplicateButton.disabled = true;
+    try {
+      await request(`/alerts/${String(alert.id)}`, "DELETE", { expected_revision: alert.revision, expected_record_id: alert.record_id });
+      alerts = alerts.filter((item) => item.id !== alert.id); renderAlertList();
+      editorDoc.dispatchEvent(new docWindow.CustomEvent("alertwerk:alerts-changed"));
+      showToast("Alert gelöscht.");
+    } catch (error) {
+      const issue = error as Error & { data?: any };
+      if (issue.data?.error === "in_use") {
+        const names = issue.data.used_by?.map((entry: { name: string }) => entry.name).join(", ") ?? "";
+        showToast(names ? `Dieser Alert wird noch verwendet: ${names}` : "Dieser Alert wird noch verwendet.", "error");
+      } else showToast("Alert konnte nicht gelöscht werden.", "error");
+    }
+    finally {
+      alertMutationsInFlight.delete(alert.id);
+      const currentDelete = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-delete="${String(alert.id)}"]`);
+      const currentDuplicate = alertsList!.querySelector<HTMLButtonElement>(`[data-alert-duplicate="${String(alert.id)}"]`);
+      if (currentDelete) currentDelete.disabled = false;
+      if (currentDuplicate) currentDuplicate.disabled = false;
+    }
+  }
+
+  function applyAlertUsage(rules: any[]): void {
+    const idsByAlert = new Map<number, Map<string, string>>();
+    const visit = (actions: unknown, ruleName: string): void => {
+      if (!Array.isArray(actions)) return;
+      for (const action of actions) {
+        if (!action || typeof action !== "object") continue;
+        const item = action as { type?: string; alert_id?: number; fallback_alert_id?: number };
+        const id = item.type === "alert" ? item.alert_id : item.type === "topfi" ? item.fallback_alert_id : undefined;
+        if (!Number.isSafeInteger(id)) continue;
+        const names = idsByAlert.get(id!) ?? new Map<string, string>();
+        names.set(ruleName, ruleName); idsByAlert.set(id!, names);
+      }
+    };
+    for (const rule of rules) {
+      if (!rule || typeof rule.name !== "string") continue;
+      visit(rule.always_actions, rule.name);
+      for (const choice of Array.isArray(rule.choices) ? rule.choices : []) visit(choice?.actions, rule.name);
+    }
+    for (const alert of alerts) alert.used_by = [...(idsByAlert.get(alert.id)?.values() ?? [])].map((name) => ({ name }));
+  }
+
+  function renderAlertUsage(): void {
+    for (const tile of alertsList!.querySelectorAll<HTMLElement>(".alert-tile")) {
+      const alert = alerts.find((item) => item.id === Number(tile.dataset.alertId));
+      const usage = tile.querySelector<HTMLElement>(".alert-used-by");
+      if (!alert || !usage) continue;
+      const names = alert.used_by?.map((entry) => entry.name) ?? [];
+      usage.textContent = names.length ? `Verwendet von: ${names.join(", ")}` : "Noch in keiner Regel verwendet";
+    }
+  }
+
+  async function refreshAlertUsage(): Promise<void> {
+    const generation = ++alertUsageGeneration;
+    try {
+      const data = await request("/rules");
+      if (generation !== alertUsageGeneration) return;
+      const currentRules = data.rules ?? [];
+      latestRuleSnapshot = currentRules;
+      applyAlertUsage(currentRules);
+      renderAlertUsage();
+    } catch { /* Usage is supplementary; keep the last confirmed references visible. */ }
   }
 
   function saveBaseline(): void {
@@ -1118,11 +1591,12 @@ export function initCompositionEditor(
     editorGeneration += 1;
     selectedId = alert.id; selectedRecordId = alert.record_id; revision = alert.revision;
     currentDoc = copy(alert.doc); hiddenLayers = new Set(); lockedLayers = new Set();
-    selectedLayerId = currentDoc.layers[0]?.id ?? null;
+    alertSettingsOpen = false;
+    selectedLayerId = currentDoc.layers.find((layer) => layer.id === "panel")?.id ??
+      orderLayersForEditor(currentDoc.layers)[0]?.id ?? null;
     const name = $<HTMLInputElement>("[data-alert-name]"); if (name) name.value = alert.name;
     history = new History(editorState(), 50);
     if (conflict) { conflict.hidden = true; conflict.textContent = ""; }
-    if (notice) notice.textContent = "";
     saveBaseline(); renderAlertList(); renderAll();
   }
 
@@ -1132,42 +1606,54 @@ export function initCompositionEditor(
     flushTextHistory();
     editorGeneration += 1;
     selectedId = null; selectedRecordId = ""; revision = 0; currentDoc = newDocument();
+    alertSettingsOpen = true;
     hiddenLayers = new Set(); lockedLayers = new Set(); selectedLayerId = null;
     const name = $<HTMLInputElement>("[data-alert-name]"); if (name) name.value = "Neuer Alert";
     history = new History(editorState(), 50);
-    if (notice) notice.textContent = "Neuer Alert. Ebene hinzufügen und anschließend speichern.";
+    status("Neuer Alert. Füge eine Ebene hinzu und speichere über die feste Leiste.");
     saveBaseline(); renderAlertList(); renderAll();
   }
 
-  function showConflict(error: any): void {
+  function showConflict(): void {
     if (!conflict) return;
     conflict.hidden = false;
     conflict.replaceChildren();
     const text = editorDoc.createElement("span");
-    text.textContent = `Konflikt: Dieser Alert wurde zwischenzeitlich geändert (Revision ${String(error.data?.revision ?? "neu")}).`;
-    const reload = editorDoc.createElement("button"); reload.type = "button"; reload.textContent = "Neu laden";
-    reload.addEventListener("click", () => { void reloadSelected(); });
+        text.textContent = "Dieser Alert wurde zwischenzeitlich geändert. Lade die aktuelle Version neu.";
+    const reload = editorDoc.createElement("button"); reload.type = "button"; reload.textContent = "Neu laden und vergleichen";
+    reload.addEventListener("click", () => { void reloadSelected(reload); });
     conflict.appendChild(text);
     conflict.appendChild(reload);
   }
 
-  function showConfigConflict(error: any): void {
-    if (!conflict) return;
-    conflict.hidden = false;
-    conflict.replaceChildren();
+  function showConfigConflict(): void {
+    const target = boxConflictOverview;
+    if (!target) return;
+    const sharedSettings = target.closest("details");
+    if (sharedSettings) sharedSettings.open = true;
+    target.hidden = false;
+    target.replaceChildren();
     const text = editorDoc.createElement("span");
-    text.textContent = `Konflikt: Alert-Box-Einstellungen wurden zwischenzeitlich geändert (Revision ${String(error.data?.revision ?? "neu")}).`;
-    const reload = editorDoc.createElement("button"); reload.type = "button"; reload.textContent = "Neu laden";
-    reload.addEventListener("click", () => { void reloadConfig(); });
-    conflict.appendChild(text);
-    conflict.appendChild(reload);
+    text.textContent = "Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.";
+    const reload = editorDoc.createElement("button"); reload.type = "button"; reload.textContent = "Neu laden und vergleichen";
+    reload.addEventListener("click", () => { void reloadConfig(reload); });
+    target.appendChild(text);
+    target.appendChild(reload);
   }
 
-  async function reloadConfig(): Promise<void> {
+  async function reloadConfig(button?: HTMLButtonElement): Promise<void> {
+    if (configReloadInFlight) return;
+    configReloadInFlight = true;
+    if (button) button.disabled = true;
+    const requestedCanvas = JSON.stringify({ size: canvasSize,
+      preset: queryDoc<HTMLSelectElement>("[data-box-preset]")?.value ?? savedCanvasPreset });
     try {
       const loaded = await request("/config") as any;
       const box = loaded.config?.alert_box;
       if (!box || !Number.isSafeInteger(box.w) || !Number.isSafeInteger(box.h)) throw new Error("Ungültige Alert-Box-Einstellungen.");
+      const currentCanvas = JSON.stringify({ size: canvasSize,
+        preset: queryDoc<HTMLSelectElement>("[data-box-preset]")?.value ?? savedCanvasPreset });
+      if (currentCanvas !== requestedCanvas) return;
       settingsConfig = { ...(loaded.config ?? {}), block_terms: loaded.block_terms ?? [] };
       settingsRevision = loaded.revision ?? settingsRevision;
       canvasSize = { w: box.w, h: box.h }; savedCanvasSize = { ...canvasSize };
@@ -1181,28 +1667,40 @@ export function initCompositionEditor(
       const custom = queryDoc<HTMLElement>("[data-custom-size]"); if (custom) custom.hidden = (box.preset ?? "custom") !== "custom";
       const out = queryDoc<HTMLElement>("[data-obs-size]"); if (out) out.textContent = `${String(box.w)} × ${String(box.h)} px`;
       if (conflict) { conflict.hidden = true; conflict.textContent = ""; }
-      renderCanvas(); markDirty(); showToast("Aktuelle Alert-Box-Einstellungen geladen.");
+      if (boxConflictOverview) { boxConflictOverview.hidden = true; boxConflictOverview.textContent = ""; }
+      renderCanvas(); renderVisibleTilePreviews(); markDirty(); showToast("Aktuelle Alert-Box-Einstellungen geladen.");
     } catch (error) { status((error as Error).message, "error"); }
+    finally { configReloadInFlight = false; if (button) button.disabled = false; }
   }
 
-  async function reloadSelected(): Promise<void> {
+  async function reloadSelected(button?: HTMLButtonElement): Promise<void> {
     if (selectedId === null) { startNewAlert(true); return; }
+    const requestedId = selectedId;
+    if (alertReloadsInFlight.has(requestedId)) return;
+    alertReloadsInFlight.add(requestedId);
+    if (button) button.disabled = true;
+    const requestedGeneration = editorGeneration;
+    const requestedState = JSON.stringify(editorState());
     try {
-      const latest = await request(`/alerts/${String(selectedId)}`) as AlertRow;
+      const latest = await request(`/alerts/${String(requestedId)}`) as AlertRow;
       const index = alerts.findIndex((alert) => alert.id === latest.id);
       if (index >= 0) alerts[index] = latest;
-      selectAlert(latest, true);
+      renderAlertList();
+      if (selectedId === requestedId && editorGeneration === requestedGeneration &&
+          JSON.stringify(editorState()) === requestedState) selectAlert(latest, true);
       showToast("Aktuelle Version geladen.");
     } catch (error) { status((error as Error).message, "error"); }
+    finally { alertReloadsInFlight.delete(requestedId); if (button) button.disabled = false; }
   }
 
   async function save(): Promise<void> {
     if (!currentDoc || !isDirty()) return;
     flushTextHistory();
+    const submittedGeneration = editorGeneration;
+    if (savesInFlight.has(submittedGeneration)) return;
     const saveAlert = isAlertDirty();
     const saveBox = isBoxDirty();
     const submittedId = selectedId;
-    const submittedGeneration = editorGeneration;
     const submittedRecordId = selectedRecordId;
     const submittedRevision = revision;
     const submittedDoc = copy(currentDoc);
@@ -1212,6 +1710,7 @@ export function initCompositionEditor(
     const submittedPreset = queryDoc<HTMLSelectElement>("[data-box-preset]")?.value ?? "custom";
     let configAttempted = false;
     if (saveAlert && !validateDraft(submittedDoc, submittedName)) return;
+    savesInFlight.add(submittedGeneration);
     const activeToast = queryDoc<HTMLElement>("[data-toast]");
     if (toastTimer !== undefined) docWindow.clearTimeout(toastTimer);
     toastTimer = undefined;
@@ -1257,27 +1756,33 @@ export function initCompositionEditor(
         JSON.stringify(editorState()) !== submittedSnapshot;
       const message = saveAlert && saveBox ? "Alert und Alert-Box gespeichert." : saveBox ? "Alert-Box gespeichert." : "Alert gespeichert.";
       const finalMessage = changedWhileSaving ? `${message} Weitere Änderungen sind noch ungespeichert.` : message;
-      status(finalMessage); showToast(finalMessage);
+      status(""); showToast(finalMessage);
     } catch (error) {
       const issue = error as Error & { status?: number; data?: any };
       if (issue.status === 409 && issue.data?.error === "revision_conflict") {
-        if (configAttempted) showConfigConflict(issue);
-        else if (saveBox && !saveAlert) showConfigConflict(issue);
-        else showConflict(issue);
+        if (configAttempted) showConfigConflict();
+        else if (saveBox && !saveAlert) showConfigConflict();
+        else showConflict();
       } else if (issue.status === 409 && issue.data?.error === "record_identity_conflict") {
-        showConflict(issue);
+        showConflict();
       } else if (issue.data?.error === "validation_failed") {
         const field = issue.data?.fields?.[0] as { field?: string; code?: string } | undefined;
         if (field?.field) {
           for (const element of editorDoc.querySelectorAll<HTMLElement>("[data-layer-id].is-invalid")) element.classList.remove("is-invalid");
-          const layerIndex = /^layers\.(\d+)(?:\.|$)/u.exec(field.field)?.[1];
-          const layer = layerIndex === undefined ? null : submittedDoc.layers[Number(layerIndex)];
-          if (layer) [...canvas.querySelectorAll<HTMLElement>("[data-layer-id]")]
-            .find((element) => element.dataset.layerId === layer.id)?.classList.add("is-invalid");
-          status(`Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
+          const layerIndex = compositionLayerIndexFromErrorPath(field.field);
+          const layer = layerIndex === null ? null : submittedDoc.layers[layerIndex];
+          if (layer) {
+            invalidLayerIds.add(layer.id);
+            for (const element of editorDoc.querySelectorAll<HTMLElement>("[data-canvas] [data-layer-id]")) {
+              if (element.dataset.layerId === layer.id) element.classList.add("is-invalid");
+            }
+            status(`Bitte prüfe die markierte Ebene „${layer.name}“: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
+          } else {
+            status(`Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
+          }
         } else status("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
       } else status(issue.message, "error");
-    } finally { markDirty(); }
+    } finally { savesInFlight.delete(submittedGeneration); markDirty(); }
   }
 
   function validateDraft(doc: AlertDocument, name: string): boolean {
@@ -1286,6 +1791,7 @@ export function initCompositionEditor(
     if (canvasSize.w < 200 || canvasSize.w > 4096 || canvasSize.h < 200 || canvasSize.h > 4096) {
       status("Breite und Höhe der Alert-Box müssen zwischen 200 und 4096 Pixeln liegen.", "error"); return false;
     }
+    invalidLayerIds.clear();
     for (const element of editorDoc.querySelectorAll(".is-invalid")) element.classList.remove("is-invalid");
     const invalidGeometry = doc.layers.flatMap((layer) => (["x", "y", "w", "h"] as const)
       .filter((field) => !Number.isFinite(layer[field]) || layer[field] < (field === "x" || field === "y" ? -50 : 0.1) || layer[field] > 150)
@@ -1364,12 +1870,14 @@ export function initCompositionEditor(
     const layerId = element.dataset.layerId!;
     const layer = currentDoc.layers.find((candidate) => candidate.id === layerId);
     if (!layer) return;
+    const handle = target.closest<HTMLElement>("[data-resize]")?.dataset.resize;
+    const visibleGeometry = previewRendered?.layers.find((item) => item.geometry.id === layerId)?.geometry ?? layer;
     selectedLayerId = layerId;
     renderAll();
     if (lockedLayers.has(layerId)) return;
-    const handle = target.closest<HTMLElement>("[data-resize]")?.dataset.resize;
     pointer = { id: event.pointerId, layerId, action: handle ? "resize" : "move", handle: handle ?? "",
-      startX: event.clientX, startY: event.clientY, original: { x: layer.x, y: layer.y, w: layer.w, h: layer.h },
+      startX: event.clientX, startY: event.clientY,
+      original: { x: visibleGeometry.x, y: visibleGeometry.y, w: visibleGeometry.w, h: visibleGeometry.h },
       before: JSON.stringify(editorState()) };
     dragHistoryStart = pointer.before;
     try { canvasStage!.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional in DOM test environments. */ }
@@ -1382,20 +1890,34 @@ export function initCompositionEditor(
       if (!rect.width || !rect.height) return;
       const dx = (event.clientX - pointer.startX) / rect.width * 100;
       const dy = (event.clientY - pointer.startY) / rect.height * 100;
+      const layer = currentDoc!.layers.find((candidate) => candidate.id === pointer!.layerId);
+      const aspectRatio = layer?.type === "avatar" || (layer?.type === "shape" && layer.shape === "circle")
+        ? canvasSize.h / canvasSize.w : undefined;
+      const keepAspect = event.shiftKey || aspectRatio !== undefined;
       const proposed = pointer.action === "move"
         ? { ...pointer.original, x: pointer.original.x + dx, y: pointer.original.y + dy }
-        : resize(pointer.original, pointer.handle, dx, dy, event.shiftKey);
+        : resize(pointer.original, pointer.handle, dx, dy, keepAspect, aspectRatio);
+      const layerPositions = currentDoc!.layers.map((candidate) => {
+        const geometry = previewRendered?.layers.find((item) => item.geometry.id === candidate.id)?.geometry ?? candidate;
+        return { id: candidate.id, x: geometry.x, y: geometry.y, w: geometry.w, h: geometry.h };
+      });
       const result = pointer.action === "resize"
-        ? snapResizeGeometry(currentDoc!.layers as PositionedLayer[], pointer.layerId, pointer.original,
-          pointer.handle, proposed, event.shiftKey, event.altKey)
-        : snap(currentDoc!.layers as PositionedLayer[], pointer.layerId, proposed, event.altKey);
+        ? snapResizeGeometry(layerPositions, pointer.layerId, pointer.original,
+          pointer.handle, proposed, keepAspect, event.altKey, 1, aspectRatio)
+        : snap(layerPositions as PositionedLayer[], pointer.layerId, proposed, event.altKey);
       lastGuides = result.guides;
-      setGeometry(pointer.layerId, result.geometry);
+      const applied = pointer.action === "move" && layer
+        ? { ...result.geometry,
+          x: result.geometry.x - (layer.w - result.geometry.w) / 2,
+          y: result.geometry.y - (layer.h - result.geometry.h) / 2,
+          w: layer.w, h: layer.h } : result.geometry;
+      setGeometry(pointer.layerId, applied,
+        pointer.action === "move" && layer ? result.geometry : undefined);
       drawGuides(lastGuides);
       return;
     }
     if (timelinePointer?.id === event.pointerId) {
-      const scaleMs = 15_000 * 100 / timelineZoom;
+      const scaleMs = Math.max(1, makePreviewScene().visible_ms) * 100 / timelineZoom;
       if (timelinePointer.mode === "playhead") {
         timelinePlayheadMs = Math.min(makePreviewScene().visible_ms,
           Math.max(0, Math.round((event.clientX - timelinePointer.left) / timelinePointer.width * scaleMs / 50) * 50));
@@ -1482,26 +2004,33 @@ export function initCompositionEditor(
       return;
     }
     canvasSize = { w: width, h: height };
+    const presetSelect = queryDoc<HTMLSelectElement>("[data-box-preset]"); if (presetSelect) presetSelect.value = preset;
     const out = queryDoc<HTMLElement>("[data-obs-size]");
     if (out) out.textContent = `${String(width)} × ${String(height)} px`;
     const custom = queryDoc<HTMLElement>("[data-custom-size]");
     if (custom) custom.hidden = preset !== "custom";
     renderCanvas();
+    renderVisibleTilePreviews(true);
     markDirty();
   }
 
   function installHandlers(): void {
     renderPresetChoices();
-    alertsList?.setAttribute("role", "listbox");
+    if (typeof IntersectionObserver !== "undefined") {
+      tilePreviewObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const preview = entry.target as HTMLElement;
+          delete preview.dataset.previewDeferred;
+          const id = Number(preview.closest<HTMLElement>(".alert-tile")?.dataset.alertId);
+          const alert = alerts.find((item) => item.id === id);
+          if (alert) renderTilePreview(preview, alert);
+          tilePreviewObserver?.unobserve(preview);
+        }
+      });
+    }
+    alertsList?.setAttribute("role", "list");
     alertsList?.setAttribute("aria-label", "Alerts");
-    alertsList?.addEventListener("keydown", (event) => {
-      if (!(event instanceof docWindow.KeyboardEvent) || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
-      const options = [...alertsList.querySelectorAll<HTMLButtonElement>("[role='option']")];
-      if (!options.length) return;
-      const current = options.indexOf(event.target as HTMLButtonElement);
-      const next = options[(current + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length];
-      next?.focus(); event.preventDefault();
-    });
     root.addEventListener("input", (event) => {
       const input = event.target as HTMLInputElement | HTMLTextAreaElement;
       if (input.matches("[data-property]") && input.dataset.property === "text" && selectedLayer()?.type === "text") {
@@ -1516,11 +2045,11 @@ export function initCompositionEditor(
     });
     root.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-add-layer]");
-      if (button) { addLayer(button.dataset.addLayer as CompositionLayer["type"]); return; }
+      if (button) { button.closest("details")?.removeAttribute("open"); addLayer(button.dataset.addLayer as CompositionLayer["type"]); return; }
       const insert = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-preset-insert]");
-      if (insert) { insertPreset(queryDoc<HTMLSelectElement>("[data-editor-preset]")?.value ?? ""); return; }
+      if (insert) { insert.closest("details")?.removeAttribute("open"); insertPreset(queryDoc<HTMLSelectElement>("[data-editor-preset]")?.value ?? ""); return; }
       const importButton = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-starter-import]");
-      if (importButton) { importStarter(queryDoc<HTMLSelectElement>("[data-starter-composition]")?.value ?? ""); return; }
+      if (importButton) { importButton.closest("details")?.removeAttribute("open"); importStarter(queryDoc<HTMLSelectElement>("[data-starter-composition]")?.value ?? ""); return; }
       const undo = (event.target as HTMLElement).closest("[data-editor-undo]");
       if (undo) { flushTextHistory(); const state = history?.undo(); if (state) restoreHistory(state); return; }
       const redo = (event.target as HTMLElement).closest("[data-editor-redo]");
@@ -1534,9 +2063,17 @@ export function initCompositionEditor(
       const discardNow = (event.target as HTMLElement).closest("[data-editor-discard]");
       if (discardNow) { discard(); return; }
       const create = (event.target as HTMLElement).closest("[data-alert-create]");
-      if (create) { startNewAlert(); return; }
+      if (create) { startNewAlert(); openEditor(); return; }
+      const back = (event.target as HTMLElement).closest("[data-alert-back]");
+      if (back) { closeEditor(); return; }
       const remove = (event.target as HTMLElement).closest("[data-alert-delete]");
-      if (remove) { void deleteSelected(); return; }
+      if (remove) {
+        const tile = remove.closest<HTMLElement>(".alert-tile");
+        const alertId = Number((remove as HTMLElement).dataset.alertDelete);
+        const alert = tile ? alerts.find((item) => item.id === alertId) : null;
+        if (alert) void deleteAlertFromOverview(alert); else if (!tile) void deleteSelected();
+        return;
+      }
     });
     canvasStage.addEventListener("pointerdown", pointerDown);
     canvasStage.addEventListener("pointermove", pointerMove);
@@ -1557,19 +2094,23 @@ export function initCompositionEditor(
       timeline.querySelector<HTMLElement>("[data-timeline-playhead]")?.focus({ preventScroll: true });
       event.preventDefault();
     });
-    queryDoc<HTMLInputElement>("[data-timeline-zoom]")?.addEventListener("input", (event) => {
-      timelineZoom = Number((event.target as HTMLInputElement).value);
-      renderTimeline();
+    queryDoc<HTMLSelectElement>("[data-canvas-zoom]")?.addEventListener("change", (event) => {
+      canvasStage.dataset.zoom = (event.target as HTMLSelectElement).value;
     });
     root.addEventListener("keydown", onKeyDown);
     $<HTMLSelectElement>("[data-preview-type]")?.addEventListener("change", (event) => {
       previewType = (event.target as HTMLSelectElement).value;
       renderAll();
     });
-    $<HTMLSelectElement>("[data-preview-state]")?.addEventListener("change", (event) => {
-      previewState = (event.target as HTMLSelectElement).value as RenderState;
-      renderAll();
-    });
+    for (const stateButton of root.querySelectorAll<HTMLButtonElement>("[data-preview-state]")) {
+      stateButton.addEventListener("click", () => {
+        previewState = stateButton.dataset.previewState as RenderState;
+        for (const button of root.querySelectorAll<HTMLButtonElement>("[data-preview-state]")) {
+          button.setAttribute("aria-pressed", String(button === stateButton));
+        }
+        renderAll();
+      });
+    }
     queryDoc<HTMLSelectElement>("[data-box-preset]")?.addEventListener("change", (event) => {
       const preset = (event.target as HTMLSelectElement).value;
       const sizes: Record<string, [number, number]> = { "16:9": [1920, 1080], "4:1": [1600, 400], "3:1": [1500, 500],
@@ -1584,10 +2125,12 @@ export function initCompositionEditor(
     }
     const previewTypeSelect = $<HTMLSelectElement>("[data-preview-type]");
     if (previewTypeSelect) for (const type of cfg.eventTypes) {
-      const option = editorDoc.createElement("option"); option.value = type; option.textContent = type; previewTypeSelect.appendChild(option);
+      const option = editorDoc.createElement("option"); option.value = type; option.textContent = cfg.eventLabels?.[type] ?? "Ereignis"; previewTypeSelect.appendChild(option);
     }
     const boxPreset = queryDoc<HTMLSelectElement>("[data-box-preset]");
     if (boxPreset && cfg.alertBox?.preset) boxPreset.value = cfg.alertBox.preset;
+    const canvasZoom = queryDoc<HTMLSelectElement>("[data-canvas-zoom]");
+    if (canvasZoom) canvasStage.dataset.zoom = canvasZoom.value;
     const editorSave = $<HTMLButtonElement>("[data-editor-save]");
     if (editorSave) {
       editorSave.addEventListener("click", () => { void save(); });
@@ -1597,8 +2140,22 @@ export function initCompositionEditor(
     editorDoc.addEventListener("alertwerk:discard-alerts", discard);
     editorDoc.addEventListener("alertwerk:section", (event) => {
       const panel = (event as CustomEvent<{ panel?: string }>).detail?.panel;
-      if (panel === "alerts") renderCanvas();
+      if (panel === "alerts") {
+        if (editorWorkspace && !editorWorkspace.hidden) openEditor();
+        else {
+          if (boxSettings && boxSettingsHome && boxSettings.parentElement !== boxSettingsHome) boxSettingsHome.appendChild(boxSettings);
+          renderAlertList();
+        }
+        renderCanvas();
+      } else if (editorWorkspace && !editorWorkspace.hidden) {
+        stopPreview();
+        editorWorkspace.hidden = true; if (alertOverview) alertOverview.hidden = false;
+        delete editorDoc.body.dataset.editorOpen;
+        if (boxSettings && boxSettingsHome) boxSettingsHome.appendChild(boxSettings);
+      }
     });
+    editorDoc.addEventListener("alertwerk:rules-changed", () => { void refreshAlertUsage(); });
+    editorDoc.addEventListener("alertwerk:alerts-changed", () => { void refreshAlertUsage(); });
     editorDoc.addEventListener("alertwerk:default-voice", (event) => {
       const voice = (event as CustomEvent<{ voice?: string }>).detail?.voice;
       if (typeof voice === "string") defaultVoice = voice;
@@ -1621,7 +2178,7 @@ export function initCompositionEditor(
         const preset = queryDoc<HTMLSelectElement>("[data-box-preset]"); if (preset) preset.value = savedCanvasPreset;
         const custom = queryDoc<HTMLElement>("[data-custom-size]"); if (custom) custom.hidden = savedCanvasPreset !== "custom";
         const out = queryDoc<HTMLElement>("[data-obs-size]"); if (out) out.textContent = `${String(box.w)} × ${String(box.h)} px`;
-        renderCanvas(); markDirty();
+        renderCanvas(); renderVisibleTilePreviews(); markDirty();
       }
     });
     editorDoc.addEventListener("alertwerk:media-changed", () => { void reloadMedia(); });
@@ -1630,17 +2187,39 @@ export function initCompositionEditor(
         if (entries.some((entry) => entry.contentRect.height > 0)) renderCanvas();
       });
       observer.observe(canvasStage);
+      const asidePreview = queryDoc<HTMLElement>("[data-sidebar-preview]");
+      if (asidePreview) new ResizeObserver(() => renderSidebarPreview()).observe(asidePreview);
+      previewResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const preview = entry.target as HTMLElement;
+          if (preview.dataset.previewDeferred === "true") continue;
+          const id = Number(preview.closest<HTMLElement>(".alert-tile")?.dataset.alertId);
+          const alert = alerts.find((item) => item.id === id);
+          if (alert) renderTilePreview(preview, alert);
+        }
+      });
     }
   }
 
   async function load(): Promise<void> {
+    const initialMediaGeneration = mediaReloadGeneration;
+    const initialUsageGeneration = alertUsageGeneration;
     try {
-      const [alertData, mediaData, rawConfigData, voiceData] = await Promise.all([
-        request("/alerts"), request("/media"), request("/config").catch(() => ({})), request("/voices").catch(() => ({}))
+      const [alertData, mediaData, rawConfigData, voiceData, ruleData] = await Promise.all([
+        request("/alerts"), request("/media"), request("/config").catch(() => ({})), request("/voices").catch(() => ({})), request("/rules").catch(() => ({ rules: [] }))
       ]);
       const configData = rawConfigData as any;
       alerts = alertData.alerts as AlertRow[];
-      media = mediaData.media as MediaRow[];
+      const currentRules = initialUsageGeneration === alertUsageGeneration
+        ? ruleData.rules ?? [] : latestRuleSnapshot ?? ruleData.rules ?? [];
+      latestRuleSnapshot ??= currentRules;
+      applyAlertUsage(currentRules);
+      const raidRule = currentRules.find((rule: any) => rule.event_type === "channel.raid" && !rule.is_fallback);
+      const raidActions = [...(Array.isArray(raidRule?.always_actions) ? raidRule.always_actions : []),
+        ...(Array.isArray(raidRule?.choices) ? raidRule.choices.flatMap((choice: any) => Array.isArray(choice?.actions) ? choice.actions : []) : [])];
+      const raidAlert = raidActions.find((action: any) => action?.type === "alert" && Number.isSafeInteger(action.alert_id));
+      sidebarAlertId = Number.isSafeInteger(raidAlert?.alert_id) ? raidAlert.alert_id : null;
+      if (initialMediaGeneration === mediaReloadGeneration) media = mediaData.media as MediaRow[];
       const box = configData.config?.alert_box ?? cfg.alertBox;
       settingsConfig = { ...(configData.config ?? {}), block_terms: configData.block_terms ?? [] };
       settingsRevision = configData.revision ?? 1;
@@ -1655,7 +2234,8 @@ export function initCompositionEditor(
         const custom = queryDoc<HTMLElement>("[data-custom-size]"); if (custom) custom.hidden = (box.preset ?? "custom") !== "custom";
       }
       renderAlertList();
-      if (alerts.length) selectAlert(alerts[0]!); else startNewAlert();
+      renderSidebarPreview();
+      if (alerts.length) selectAlert(alerts[0]!, true); else startNewAlert(true);
       const obsSize = queryDoc<HTMLElement>("[data-obs-size]");
       if (obsSize) obsSize.textContent = `${String(canvasSize.w)} × ${String(canvasSize.h)} px`;
       if (mediaChoice) mediaChoice.replaceChildren();
@@ -1663,8 +2243,11 @@ export function initCompositionEditor(
   }
 
   async function reloadMedia(): Promise<void> {
+    const generation = ++mediaReloadGeneration;
     try {
-      media = ((await request("/media")) as { media: MediaRow[] }).media;
+      const loaded = await request("/media") as { media: MediaRow[] };
+      if (generation !== mediaReloadGeneration) return;
+      media = loaded.media;
       renderAll();
     } catch (error) { status(`Medien konnten nicht aktualisiert werden: ${(error as Error).message}`, "error"); }
   }
@@ -1674,5 +2257,5 @@ export function initCompositionEditor(
 }
 
 export function compositionEditorClientScript(): string {
-  return `(()=>{const render=${renderScene.toString()};const overlayCanvasFit=${overlayCanvasFit.toString()};const snapGeometry=${snapGeometry.toString()};const snap=snapGeometry;const snapResizeGeometry=${snapResizeGeometry.toString()};const orderLayersForEditor=${orderLayersForEditor.toString()};const resize=${resizeGeometry.toString()};const clampGeometry=${clampGeometry.toString()};const History=${BoundedHistory.toString()};const animationStyle=${overlayAnimationStyle.toString()};const timing=${overlayTiming.toString()};${resolveSceneClientSource()}const presets=${JSON.stringify(COMPOSITION_PRESETS)};const starters=${JSON.stringify(STARTER_COMPOSITIONS)};const voiceOptions=${JSON.stringify(GOOGLE_TTS_VOICES)};(${initCompositionEditor.toString()})(document.getElementById('composition-editor'),JSON.parse(document.getElementById('settings-data').textContent),render,snap,resize,History,animationStyle,timing,resolveScene,presets,starters,voiceOptions);})();`;
+  return `(()=>{const render=${renderScene.toString()};const overlayCanvasFit=${overlayCanvasFit.toString()};const snapGeometry=${snapGeometry.toString()};const snap=snapGeometry;const snapResizeGeometry=${snapResizeGeometry.toString()};const orderLayersForEditor=${orderLayersForEditor.toString()};const resize=${resizeGeometry.toString()};const clampGeometry=${clampGeometry.toString()};const History=${BoundedHistory.toString()};const animationStyle=${overlayAnimationStyle.toString()};const timing=${overlayTiming.toString()};const fitCanvasPreview=${fitCanvasPreview.toString()};const uniqueAlertCopyName=${uniqueAlertCopyName.toString()};const compositionLayerIndexFromErrorPath=${compositionLayerIndexFromErrorPath.toString()};${resolveSceneClientSource()}const presets=${JSON.stringify(COMPOSITION_PRESETS)};const starters=${JSON.stringify(STARTER_COMPOSITIONS)};const voiceOptions=${JSON.stringify(GOOGLE_TTS_VOICES)};(${initCompositionEditor.toString()})(document.getElementById('composition-editor'),JSON.parse(document.getElementById('settings-data').textContent),render,snap,resize,History,animationStyle,timing,resolveScene,presets,starters,voiceOptions);})();`;
 }

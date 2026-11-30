@@ -1247,9 +1247,12 @@ describe("multichannel Worker routes", () => {
     const csp = page.headers.get("content-security-policy") ?? "";
     const nonce = /script-src 'self' 'nonce-([^']+)'/u.exec(csp)?.[1];
     expect(csp).not.toContain("unsafe-inline");
+    expect(csp).toContain("font-src 'self'");
     expect(nonce).toBeTruthy();
     expect([...markup.matchAll(/<(?:script|style)\b[^>]*>/gu)].every(([tag]) => tag.includes(`nonce="${nonce}"`))).toBe(true);
     expect(markup).toContain("Häufig");
+    expect(markup).toContain("src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')");
+    expect(markup).toContain("src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')");
     expect(markup).toContain("aria-live=\"polite\"");
     expect(csp).toContain("media-src 'self' blob:");
     expect(markup).toContain("Verfügbar, sobald Topfi verbunden ist");
@@ -1821,7 +1824,7 @@ describe("multichannel Worker routes", () => {
         user_id: null, user_login: null, user_name: null }
     }), env);
     expect(neutralPreview.status).toBe(200);
-    expect(await neutralPreview.json()).toMatchObject({ matched: true, text: "Visible neutral copy" });
+    expect(await neutralPreview.json()).toMatchObject({ matched: true, text: "RAID!" });
     const created = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
       event_type: "channel.follow", name: "Forced choice", enabled: true, priority: 0,
       conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "never-this-fixture-user" }] },

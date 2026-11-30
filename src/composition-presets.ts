@@ -102,26 +102,28 @@ function starterDocument(layers: CompositionLayer[]): AlertDocument {
     duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, layers };
 }
 
-const raidLayers: CompositionLayer[] = [
-  shapeLayer("panel", "Panel", "rounded", 12, 64, 76, 28, 0, { color: "#17181bf0" },
-    { color: "#e9a23b", width_pct: 0.3 }, { color: "#e9a23b33", blur_pct: 2, spread_pct: 0.5 }, 8),
-  shapeLayer("fade", "Unterkante", "rect", 0, 64, 100, 36, 1,
-    { gradient: { from: "#17181b00", to: "#17181be8", angle: 90 } }, null, null, undefined, ["normal", "neutral"]),
-  avatarLayer("avatar", "Profilbild", "circle", { color: "#e9a23b", width_pct: 0.4 }, 15, 69, 2),
-  textLayer("title", "Titel", "RAID!", 27, 67, 52, 6, 3, { role: null, font: "Schibsted Grotesk", weight: 800,
+const raidLayers: CompositionLayer[] = ([
+  shapeLayer("fade", "Unterkante Verlauf", "rect", 0, 64, 100, 36, 0,
+    { gradient: { from: "#17181bf2", to: "#17181b00", angle: 0 } }, null, null, undefined, ["normal", "neutral"]),
+  shapeLayer("panel", "Panel", "rounded", 12, 66, 76, 26, 1, { color: "#17181bf0" },
+    { color: "#e9a23b", width_pct: 0.28 }, null, 1.4),
+  { ...avatarLayer("avatar", "Profilbild", "circle", { color: "#e9a23b", width_pct: 0.55 }, 15, 69.5, 2), w: 10.4, h: 10.4 },
+  textLayer("title", "Titel", "RAID!", 27.5, 68.5, 40, 4.5, 3, { role: null, font: "Schibsted Grotesk", weight: 800,
     size_pct: 3.7, color: "#ece9e2", stroke: noStroke, shadow, align: "left", valign: "middle", max_lines: 1, bg: null }),
-  textLayer("name", "Name", "{name}", 27, 73, 48, 10, 4, { role: null, font: "Schibsted Grotesk", weight: 700,
-    size_pct: 5.8, color: "#e9a23b", stroke: { color: "#17181b", width_pct: 0.14 }, shadow: null,
+  textLayer("name", "Name", "{name}", 27.5, 73.5, 40, 7.5, 4, { role: null, font: "Schibsted Grotesk", weight: 700,
+    size_pct: 5.9, color: "#e9a23b", stroke: { color: "#17181b", width_pct: 0.14 }, shadow: null,
     align: "left", valign: "middle", max_lines: 1, bg: null }, ["normal"]),
-  textLayer("event", "Ereignis", "{event}", 27, 82, 48, 7, 5, { role: "main", font: "Schibsted Grotesk", weight: 500,
-    size_pct: 2.6, color: "#c7c4bc", stroke: noStroke, shadow: null, align: "left", valign: "middle", max_lines: 2, bg: null }),
-  textLayer("viewers", "Zuschauer", "×{viewers}", 70, 71, 20, 11, 5, { role: null, font: "Commit Mono", weight: 500,
-    size_pct: 5.6, color: "#ece9e2", stroke: noStroke, shadow: null, align: "center", valign: "middle", max_lines: 1, bg: null }, ["normal"]),
-  textLayer("message", "Nachricht", "„{message}“", 27, 89, 60, 7, 6, { role: null, font: "Schibsted Grotesk", weight: 500,
-    size_pct: 2.1, color: "#c7c4bc", stroke: noStroke, shadow: null, align: "left", valign: "middle", max_lines: 2,
-    bg: { color: "#17181bdc", radius_pct: 1, pad_pct: 0.6 } }, ["normal"]),
-  speakingLayer("speech", "Sprechanzeige", "bars", 84, 83, 7)
-];
+  textLayer("viewers", "Zuschauerzahl", "×{viewers}", 70, 71, 24, 8, 5, { role: null, font: "Commit Mono", weight: 500,
+    size_pct: 6.7, color: "#ece9e2", stroke: noStroke, shadow: null, align: "left", valign: "middle", max_lines: 1, bg: null }, ["normal"]),
+  textLayer("message", "Nachricht", "{message}", 27.5, 81.5, 52, 10, 6, { role: "main", font: "Schibsted Grotesk", weight: 500,
+    size_pct: 2.4, color: "#c7c4bc", stroke: noStroke, shadow: null, align: "left", valign: "middle", max_lines: 2,
+    bg: { color: "#17181bdc", radius_pct: 1.2, pad_pct: 1 } }, ["normal", "neutral"]),
+  speakingLayer("speech", "Sprechanzeige", "bars", 82.5, 83, 7)
+] satisfies CompositionLayer[]).map((layer, index) => ({
+  ...layer,
+  enter: { type: "slide", from: "bottom", delay_ms: index * 80, duration_ms: 400 },
+  exit: exitFade
+}));
 
 const subLayers: CompositionLayer[] = [
   shapeLayer("frame", "Akzentrahmen", "rounded", 30, 28, 40, 48, 0, null,
@@ -145,3 +147,22 @@ export const STARTER_COMPOSITIONS: StarterComposition[] = [
   { id: "raid", label: "Beispiel · Raid", previewType: "channel.raid", doc: starterDocument(raidLayers) },
   { id: "sub", label: "Beispiel · Sub", previewType: "channel.subscribe", doc: starterDocument(subLayers) }
 ];
+
+export function createStandardAlertDocument(): AlertDocument {
+  const doc = structuredClone(STARTER_COMPOSITIONS[0]!.doc);
+  doc.layers = doc.layers.filter((layer) => layer.id !== "viewers");
+  const message = doc.layers.find((layer) => layer.id === "message");
+  if (message?.type === "text") message.text = "{event}";
+  const title = doc.layers.find((layer) => layer.id === "title");
+  if (title?.type === "text") { title.text = "ALERT"; title.size_pct = 3.7; }
+  return doc;
+}
+
+export function createRaidAlertDocument(): AlertDocument {
+  const doc = structuredClone(STARTER_COMPOSITIONS[0]!.doc);
+  const message = doc.layers.find((layer) => layer.id === "message");
+  if (message?.type === "text") message.text = "{event}";
+  doc.ai = { enabled: true, prompt: "Begrüße den Raider freundlich." };
+  doc.tts = { enabled: true, provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE, read_user_text: false };
+  return doc;
+}

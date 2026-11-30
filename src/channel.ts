@@ -5,8 +5,6 @@ import {
   type CtxSnapshot,
   type EventStatus,
   type EventType,
-  type LayerAnimation,
-  type RenderState,
   type ResolvedScene,
   type Rule,
   type RuleAction,
@@ -31,6 +29,7 @@ import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from ".
 import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
   persistMediaMetadata, storeMediaUpload } from "./media";
 import { matchesBlockTerms } from "./text-policy";
+import { STARTER_COMPOSITIONS, createRaidAlertDocument, createStandardAlertDocument } from "./composition-presets";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
   createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
@@ -2760,7 +2759,9 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
-    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null }> {
+    last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
+    live_since: number | null; overlay_socket: { connected: boolean; count: number }; queue_size: number;
+    last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
     const chatScopes = user?.scopes ?? [];
@@ -2778,11 +2779,41 @@ export class ChannelObject extends DurableObject<Env> {
       (storedGreet.reason === null || typeof storedGreet.reason === "string")
       ? { at: storedGreet.at as number, kind: storedGreet.kind, reason: storedGreet.reason as string | null }
       : null;
+    const channelState = parseJson(this.readKv("channel_state"));
+    const liveSince = isRecord(channelState) && channelState.live === true
+      ? this.ctx.storage.sql.exec<{ started_at: number }>(
+        "SELECT started_at FROM session WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+      ).toArray()[0]?.started_at ?? null
+      : null;
+    const overlaySocketCount = this.getWebSockets("overlay").length;
+    const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
+    ).one().n;
+    const recentEvents = this.ctx.storage.sql.exec<{ event_type: string; received_at: number; plan: string | null; render: string | null }>(
+      `SELECT event_type, received_at, plan, render FROM event
+       WHERE is_test = 0 AND event_type NOT IN ('stream.online', 'stream.offline')
+         AND status IN ('queued', 'playing', 'done', 'failed', 'delegating', 'delegated')
+       ORDER BY received_at DESC, seq DESC`
+    ).toArray();
+    const latestAlert = recentEvents.find((candidate) => {
+      const plan = parseJson(candidate.plan);
+      const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+      const hasAlertAction = actions.some((action) =>
+        action.type === "alert" && Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0 ||
+        action.type === "topfi" && Number.isSafeInteger(action.fallback_alert_id) &&
+          (action.fallback_alert_id as number) > 0);
+      const render = parseJson(candidate.render);
+      return hasAlertAction || isRecord(render) && isRecord(render.scene);
+    }) ?? null;
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
       last_greet: lastGreet,
-      greet_failure_reason: lastGreet?.reason ?? null
+      greet_failure_reason: lastGreet?.reason ?? null,
+      live_since: liveSince,
+      overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount },
+      queue_size: queueSize,
+      last_alert: latestAlert ? { at: latestAlert.received_at, type: latestAlert.event_type } : null
     };
   }
 
@@ -6429,75 +6460,30 @@ export class ChannelObject extends DurableObject<Env> {
 }
 
 function standardDocument(): AlertDocument {
-  return {
-    v: 2,
-    volume: 0.8,
-    sound_media_id: 2,
-    ai: { enabled: false, prompt: "" },
-    tts: { enabled: false, provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE, read_user_text: false },
-    duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 },
-    layers: [
-      imageLayer(),
-      avatarLayer(),
-      textLayer("name", "Name", "{name}", null, ["normal"], 2),
-      textLayer("event", "Ereignis", "{event}", "main", ["normal", "neutral"], 3)
-    ]
-  };
+  return createStandardAlertDocument();
 }
 
 function raidDocument(): AlertDocument {
-  const doc = standardDocument();
-  doc.ai = { enabled: true, prompt: "Begrüße den Raider freundlich." };
-  doc.tts = { enabled: true, provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE, read_user_text: false };
-  const viewers = textLayer("viewers", "Zuschauer", "{viewers} Zuschauer", null, ["normal"], 4);
-  viewers.y = 68;
-  doc.layers.push(viewers);
-  doc.layers.push({
-    id: "speaking", type: "speaking", name: "Sprechanzeige", style: "bars", color: "#e9a23b",
-    x: 88, y: 40, w: 6, h: 16, z: 5, opacity: 1, enter: noAnimation(), exit: noAnimation(), states: ["normal"]
-  });
-  return doc;
+  return createRaidAlertDocument();
 }
 
 function followWaveDocument(): AlertDocument {
-  const doc = standardDocument();
-  doc.layers = [imageLayer(), textLayer("count", "Anzahl", "{count} neue Follower", "main", ["normal", "neutral"], 2)];
+  const doc = structuredClone(STARTER_COMPOSITIONS[1]!.doc);
+  for (const layer of doc.layers) {
+    if (layer.type !== "text") continue;
+    if (layer.id === "title") layer.text = "FOLLOW-WELLE";
+    if (layer.id === "name") { layer.name = "Neue Follower"; layer.text = "{count} neue Follower"; }
+    if (layer.id === "event") layer.text = "heißen wir willkommen";
+  }
+  const avatar = doc.layers.find((layer) => layer.id === "avatar");
+  if (avatar?.type === "avatar") {
+    avatar.shape = "circle";
+    avatar.x = 42; avatar.y = 22; avatar.w = 16; avatar.h = 16 * 1920 / 1080;
+  }
+  const title = doc.layers.find((layer) => layer.id === "title");
+  if (title?.type === "text" && avatar?.type === "avatar") title.y = avatar.y + avatar.h + 4;
+  doc.layers = doc.layers.filter((layer) => layer.id !== "months");
   return doc;
-}
-
-function imageLayer(): AlertDocument["layers"][number] {
-  return {
-    id: "bg", type: "image", name: "Standardbild", media_id: 1, fit: "contain",
-    x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1, enter: noAnimation(), exit: noAnimation(),
-    states: ["normal", "neutral"]
-  };
-}
-
-function avatarLayer(): AlertDocument["layers"][number] {
-  return {
-    id: "avatar", type: "avatar", name: "Profilbild", shape: "circle", fit: "cover",
-    x: 6, y: 30, w: 14, h: 25, z: 1, opacity: 1, enter: noAnimation(), exit: noAnimation(), states: ["normal"]
-  };
-}
-
-function textLayer(
-  id: string,
-  name: string,
-  text: string,
-  role: "main" | null,
-  states: RenderState[],
-  z: number
-): AlertDocument["layers"][number] {
-  return {
-    id, type: "text", name, text, role, font: "Schibsted Grotesk", weight: role === "main" ? 500 : 700,
-    size_pct: role === "main" ? 6 : 9, color: "#ffffff", stroke: null, shadow: null, align: "left",
-    valign: "middle", max_lines: 2, bg: null, x: id === "bg" ? 0 : 24, y: id === "event" ? 48 : 28,
-    w: 60, h: 18, z, opacity: 1, enter: noAnimation(), exit: noAnimation(), states
-  };
-}
-
-function noAnimation(): LayerAnimation {
-  return { type: "none", delay_ms: 0, duration_ms: 0 };
 }
 
 function readAttachment(socket: WebSocket): SocketAttachment {

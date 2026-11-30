@@ -152,7 +152,8 @@ interface ChannelTestStub {
   tokenRequestsForTest(): Promise<number>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
-    greet_failure_reason: string | null }>;
+    greet_failure_reason: string | null; live_since: number | null; overlay_socket: { connected: boolean; count: number };
+    queue_size: number; last_alert: { at: number; type: string } | null }>;
   setThrowNextFxActionForTest(): Promise<void>;
   setThrowCounterActionAfterValueForTest(): Promise<void>;
   setCounterValueForTest(name: string, value: number): Promise<void>;
@@ -1851,6 +1852,7 @@ describe("ChannelObject schema and seed", () => {
       broadcaster_user_id: "6011", id: "stream-session", type: "live", started_at: new Date(onlineAt).toISOString()
     })).resolves.toBe("accepted");
     const live = await instance.streamSnapshotForTest();
+    await expect(instance.actionStatus()).resolves.toMatchObject({ live_since: onlineAt });
     await instance.ingest("stream.offline", "1", "stale-stream-offline", onlineAt - 1, {
       broadcaster_user_id: "6011", broadcaster_user_login: "channel", broadcaster_user_name: "Channel"
     });
@@ -1873,6 +1875,7 @@ describe("ChannelObject schema and seed", () => {
     });
     const offline = await instance.eventByMessageIdForTest("stream-offline");
     const snapshot = await instance.streamSnapshotForTest();
+    await expect(instance.actionStatus()).resolves.toMatchObject({ live_since: null });
     const schema = await instance.inspectSchema();
 
     expect(online).toMatchObject({ status: "done", occurred_at: onlineAt, rule_id: null, plan: null });
@@ -2233,6 +2236,16 @@ describe("ChannelObject schema and seed", () => {
         }
       }
     }
+    const standard = seeded.seededAlerts.find((alert) => alert.name === "Standard");
+    expect(standard).toBeDefined();
+    const standardLayers = (JSON.parse(standard!.doc) as { layers: Array<{
+      id: string; type: string; text?: string; x: number; y: number; w: number; h: number
+    }> }).layers;
+    expect(standardLayers.find((layer) => layer.id === "panel")).toMatchObject({ x: 12, y: 66, w: 76, h: 26 });
+    expect(standardLayers.map((layer) => layer.id)).toEqual(expect.arrayContaining(["avatar", "title", "name", "message", "speech"]));
+    expect(standardLayers.find((layer) => layer.id === "viewers")).toBeUndefined();
+    expect(standardLayers.find((layer) => layer.id === "message")).toMatchObject({ type: "text", text: "{event}" });
+    expect(standardLayers.some((layer) => layer.type === "image" && layer.w === 100 && layer.h === 100)).toBe(false);
     expect(seeded.soundMetadata).toEqual({ mime: "audio/mpeg", duration_ms: 600 });
   });
 
@@ -3682,13 +3695,13 @@ describe("ChannelObject schema and seed", () => {
     await createRule(instance, { eventType: "channel.subscribe", name: "Expiring remote subscription",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "ignore", count_as: null }] });
-    const receivedAt = Date.now();
-    await instance.ingest("channel.subscribe", "1", "pending-sub-expiry", receivedAt,
+    await instance.ingest("channel.subscribe", "1", "pending-sub-expiry", Date.now(),
       fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId }));
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
-
     const pending = await instance.eventByMessageIdForTest("pending-sub-expiry");
-    await instance.trim(Number(pending?.received_at) + 5 * 60_000 + 1);
+    expect(pending).toMatchObject({ status: "pending_eval" });
+    const receivedAt = Number(pending?.received_at);
+    await instance.trim(receivedAt + 5 * 60_000 + 1);
 
     await expect(instance.eventByMessageIdForTest("pending-sub-expiry")).resolves.toMatchObject({ status: "expired" });
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
@@ -5263,6 +5276,52 @@ describe("ChannelObject action execution", () => {
 });
 
 describe("ChannelObject WebSocket roles", () => {
+  it("excludes chat-only and malformed failed events from the latest alert status", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await setFallbackActions(instance, "channel.chat.message", [
+      { type: "chat_reply", mode: "fixed", text: "Thanks {name}" }
+    ]);
+    const chatAt = Date.now();
+    expect(await instance.ingest("channel.chat.message", "1", "status-chat-only", chatAt,
+      fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: "status-chat-viewer" })))
+      .toBe("accepted");
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("status-chat-only"))
+      .toMatchObject({ status: "done" }));
+    expect((await instance.actionStatus()).last_alert).toBeNull();
+
+    expect(await instance.ingest("channel.raid", "1", "status-malformed-failed", chatAt + 1_000, {
+      from_broadcaster_user_id: "status-raider", from_broadcaster_user_login: "status_raider",
+      from_broadcaster_user_name: "Status Raider", to_broadcaster_user_id: channelId
+    })).toBe("invalid_input");
+    await expect(instance.eventByMessageIdForTest("status-malformed-failed")).resolves.toMatchObject({ status: "failed" });
+    expect((await instance.actionStatus()).last_alert).toBeNull();
+  });
+
+  it("reports overlay socket count, queued alerts, and the latest real alert time and type", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    await setFallbackActions(instance, "channel.follow", [{ type: "alert", alert_id: alerts.alerts[0]!.id }]);
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const at = Date.now();
+    await instance.ingest("channel.follow", "2", "status-last-alert", at, {
+      broadcaster_user_id: channelId, user_id: "status-viewer", user_login: "status_viewer",
+      user_name: "Status Viewer", followed_at: new Date(at).toISOString()
+    });
+
+    const status = await instance.actionStatus();
+    expect(status).toMatchObject({ overlay_socket: { connected: true, count: 1 }, queue_size: 1,
+      last_alert: { type: "channel.follow" } });
+    expect(status.last_alert?.at).toBeGreaterThanOrEqual(at);
+    expect(status.last_alert?.at).toBeLessThan(at + 1_000);
+    socket.close();
+  });
+
   it("replays a stored scene through the normal stage queue without running side effects", async () => {
     const channelId = syntheticTwitchId();
     const stub = env.CHANNEL.getByName(channelId);
@@ -5659,8 +5718,16 @@ describe("ChannelObject WebSocket roles", () => {
     expect(replayResponse.status).toBe(202);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertId = alerts.alerts[0]!.id;
+    const alertResponse = await instance.fetch(new Request(`https://channel.internal/alerts/${String(alertId)}`));
+    const alert = await alertResponse.json() as { doc: { layers: unknown[] } };
+    alert.doc.layers = [{ id: "prefetch-image", type: "image", name: "Prefetch-Bild", media_id: 1, fit: "contain",
+      x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1,
+      enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+      states: ["normal", "neutral"] }];
+    await instance.setAlertDocRawForTest(alertId, JSON.stringify(alert.doc));
     const ruleId = await createFollowRule(instance, { name: "Queued prefetch fixture", conditions: [],
-      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+      actions: [{ type: "alert", alert_id: alertId }] });
     await instance.ingest("channel.follow", "2", "replay-prefetch-waiter", Date.now(),
       fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-prefetch-waiter" }),
       { isTest: true, forceRuleId: ruleId });

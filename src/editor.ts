@@ -104,11 +104,13 @@ export function snapResizeGeometry(
   proposed: Geometry,
   keepAspect: boolean,
   disabled = false,
-  threshold = 1
+  threshold = 1,
+  aspectRatio?: number
 ): SnapResult {
   const snapped = snapGeometry(layers, selectedId, proposed, disabled, threshold, handle);
   if (!keepAspect) return snapped;
-  const ratio = original.w / original.h;
+  const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
+    ? aspectRatio : original.w / original.h;
   const horizontal = handle.includes("w") || handle.includes("e");
   const vertical = handle.includes("n") || handle.includes("s");
   let axis: "x" | "y" | null = horizontal && !vertical ? "x" : vertical && !horizontal ? "y" : null;
@@ -157,7 +159,8 @@ export function resizeGeometry(
   handle: string,
   deltaX: number,
   deltaY: number,
-  keepAspect = false
+  keepAspect = false,
+  aspectRatio?: number
 ): Geometry {
   const left = handle.includes("w");
   const right = handle.includes("e");
@@ -169,7 +172,8 @@ export function resizeGeometry(
   if (top) { next.h = Math.min(150, Math.max(0.1, next.h - deltaY)); next.y = original.y + original.h - next.h; }
   if (bottom) next.h = Math.min(150, Math.max(0.1, next.h + deltaY));
   if (keepAspect && (left || right) && (top || bottom)) {
-    const ratio = original.w / original.h;
+    const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
+      ? aspectRatio : original.w / original.h;
     const widthChange = Math.abs(next.w - original.w);
     const heightChange = Math.abs(next.h - original.h) * ratio;
     if (widthChange >= heightChange) next.h = next.w / ratio;
@@ -177,11 +181,28 @@ export function resizeGeometry(
     if (left) next.x = original.x + original.w - next.w;
     if (top) next.y = original.y + original.h - next.h;
   } else if (keepAspect && (left || right)) {
-    next.h = next.w / (original.w / original.h);
+    const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
+      ? aspectRatio : original.w / original.h;
+    next.h = next.w / ratio;
     next.y = original.y + (original.h - next.h) / 2;
   } else if (keepAspect && (top || bottom)) {
-    next.w = next.h * (original.w / original.h);
+    const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
+      ? aspectRatio : original.w / original.h;
+    next.w = next.h * ratio;
     next.x = original.x + (original.w - next.w) / 2;
+  }
+  if (keepAspect) {
+    const minScale = Math.max(0.1 / next.w, 0.1 / next.h);
+    const maxScale = Math.min(150 / next.w, 150 / next.h);
+    const scale = Math.min(maxScale, Math.max(minScale, 1));
+    if (scale !== 1) {
+      next.w *= scale;
+      next.h *= scale;
+      if (left) next.x = original.x + original.w - next.w;
+      else if (!right) next.x = original.x + (original.w - next.w) / 2;
+      if (top) next.y = original.y + original.h - next.h;
+      else if (!bottom) next.y = original.y + (original.h - next.h) / 2;
+    }
   }
   return clampGeometry(next);
 }
