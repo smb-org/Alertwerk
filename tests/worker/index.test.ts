@@ -240,7 +240,7 @@ describe("multichannel Worker routes", () => {
     }), env);
 
     expect(callback.status).toBe(303);
-    expect(callback.headers.get("location")).toContain("eventsub=partial");
+    expect(callback.headers.get("location")).toBe(`https://alertwerk.test/settings/${channelId}?eventsub=partial`);
     expect(helix.mock.calls.some(([input]) => String(input).includes("/eventsub/subscriptions"))).toBe(true);
     expect(attemptedTypes).toContain("channel.follow");
     expect(attemptedTypes).toContain("channel.raid");

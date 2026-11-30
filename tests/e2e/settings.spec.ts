@@ -119,6 +119,82 @@ test("settings sections and composition editor do not cause horizontal page over
   }
 });
 
+test("channel picker fits 360 px without horizontal overflow or post-load jumps", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/channels");
+  await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Einstellungen öffnen" })).toBeVisible();
+  const geometry = async () => page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    viewport: window.innerWidth,
+    cardHeight: document.querySelector(".channel-card")?.getBoundingClientRect().height,
+    cardCount: document.querySelectorAll(".channel-card").length
+  }));
+  const beforeFonts = await geometry();
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const after = await geometry();
+
+  expect(beforeFonts.width).toBeLessThanOrEqual(beforeFonts.viewport);
+  expect(after.width).toBeLessThanOrEqual(after.viewport);
+  expect(after.cardCount).toBe(beforeFonts.cardCount);
+  expect(after.cardHeight).toBe(beforeFonts.cardHeight);
+});
+
+test("failed logout toasts do not block retry clicks on settings or the channel picker", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let logoutPosts = 0;
+  await page.route("**/auth/logout", async (route) => {
+    logoutPosts += 1;
+    await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"temporary_failure"}' });
+  });
+
+  for (const [path, toastSelector] of [["/settings/4567", "[data-toast]"], ["/channels", "[data-channel-toast]"]] as const) {
+    await page.goto(path);
+    const button = page.getByRole("button", { name: "Abmelden" });
+    const startingPosts = logoutPosts;
+    await button.click();
+    await expect(page.locator(toastSelector)).toContainText("Abmelden fehlgeschlagen");
+    await button.click();
+    await expect.poll(() => logoutPosts).toBe(startingPosts + 2);
+  }
+});
+
+test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const header = page.locator(".global-header");
+  const channels = page.getByRole("link", { name: "Kanäle" });
+  await expect(channels).toBeVisible();
+  await expect(channels).toHaveAttribute("href", "/channels");
+  const geometry = () => page.evaluate(() => {
+    const headerBox = document.querySelector(".global-header")!.getBoundingClientRect();
+    const channelsBox = document.querySelector('.global-header a[href="/channels"]')!.getBoundingClientRect();
+    const logoutBox = document.querySelector(".global-header [data-logout]")!.getBoundingClientRect();
+    return {
+      pageWidth: document.documentElement.scrollWidth,
+      viewport: window.innerWidth,
+      headerHeight: headerBox.height,
+      headerTop: headerBox.top,
+      channelsLeft: channelsBox.left,
+      channelsRight: channelsBox.right,
+      logoutLeft: logoutBox.left,
+      logoutRight: logoutBox.right
+    };
+  });
+  const beforeFonts = await geometry();
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const afterFonts = await geometry();
+
+  expect(beforeFonts.pageWidth).toBeLessThanOrEqual(beforeFonts.viewport);
+  expect(afterFonts.pageWidth).toBeLessThanOrEqual(afterFonts.viewport);
+  expect(afterFonts.headerHeight).toBe(beforeFonts.headerHeight);
+  expect(afterFonts.headerTop).toBe(beforeFonts.headerTop);
+  expect(afterFonts.channelsLeft).toBe(beforeFonts.channelsLeft);
+  expect(afterFonts.channelsRight).toBeLessThanOrEqual(afterFonts.viewport);
+  expect(afterFonts.logoutLeft).toBe(beforeFonts.logoutLeft);
+  expect(afterFonts.logoutRight).toBeLessThanOrEqual(afterFonts.viewport);
+  expect(await header.isVisible()).toBe(true);
+});
+
 test("the saved default voice is used for newly created alerts", async ({ page }) => {
   await page.getByRole("tab", { name: "Stimme" }).click();
   await page.locator("[data-default-voice]").selectOption("de-DE-Neural2-C");

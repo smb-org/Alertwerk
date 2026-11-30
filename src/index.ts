@@ -13,7 +13,7 @@ import {
   type SessionClaims
 } from "./crypto";
 import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
-import { createSettingsNonce, renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
+import { createSettingsNonce, renderChannelsPage, renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
@@ -220,8 +220,7 @@ export async function handleRequest(
     const channelId = settingsMatch[1]!;
     const session = await currentSession(request, env);
     const nonce = createSettingsNonce();
-    const policy = `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; font-src 'self'; ` +
-      "media-src 'self' blob:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'";
+    const policy = settingsContentSecurityPolicy(nonce);
     if (!session) return htmlResponse(renderRulesLoginPage(), policy);
     if (!await directory(env).authorize(session.uid, session.epoch, channelId)) {
       return new Response(null, { status: 404, headers: noStoreHeaders() });
@@ -229,6 +228,14 @@ export async function handleRequest(
     const channel = (await directory(env).channelsFor(session.uid, session.epoch))
       .find((entry) => entry.channelId === channelId);
     return htmlResponse(renderRulesPage(channelId, channel?.displayName ?? channel?.login ?? "Kanal", nonce), policy);
+  }
+  if (url.pathname === "/channels" && request.method === "GET") {
+    const session = await currentSession(request, env);
+    const nonce = createSettingsNonce();
+    const policy = settingsContentSecurityPolicy(nonce);
+    if (!session) return htmlResponse(renderRulesLoginPage(), policy);
+    const channels = await directory(env).channelsFor(session.uid, session.epoch);
+    return htmlResponse(renderChannelsPage(channels, session.uid, nonce), policy);
   }
   if (url.pathname === "/health" && request.method === "GET") {
     return Response.json({ ok: true, version: "0.1.0" }, { headers: noStoreHeaders() });
@@ -491,7 +498,13 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       const sessionCookie = await createSessionCookie(env.SESSION_KEY, {
         uid: identity.userId, login: identity.login, epoch: user.epoch, exp: issuedAt + 86_400
       }, issuedAt);
-      return oauthRedirect(`${base}/api/channels`, [clearCookie, sessionCookie]);
+      const channels = await directory(env).channelsFor(identity.userId, user.epoch);
+      const active = channels.filter((channel) => channel.status === "active");
+      const invited = channels.filter((channel) => channel.status === "invited");
+      const destination = active.length === 1 && invited.length === 0
+        ? `${base}/settings/${encodeURIComponent(active[0]!.channelId)}`
+        : `${base}/channels`;
+      return oauthRedirect(destination, [clearCookie, sessionCookie]);
     }
     const channelId = stateCookie.channelId;
     if (!channelId || stateCookie.userId !== channelId || identity.userId !== channelId) {
@@ -517,7 +530,7 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
     const liveWebhook = eventSubWebhookSupported(base);
     if (!liveWebhook) {
       await channel.setEventSubSyncStatus({ status: "skipped_local", updatedAt: Date.now() });
-      return oauthRedirect(`${base}/api/channels?eventsub=skipped_local`, [clearCookie]);
+      return oauthRedirect(`${base}/settings/${encodeURIComponent(channelId)}?eventsub=skipped_local`, [clearCookie]);
     }
     try {
       const result = await reconcileChannelSubscriptions({
@@ -530,13 +543,13 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       const partial = failedTypes.length > 0;
       await channel.setEventSubSyncStatus({ status: partial ? "partial" : "ok", updatedAt: Date.now(),
         ...publicResult, failedTypes });
-      return oauthRedirect(`${base}/api/channels?eventsub=${partial ? "partial" : "ok"}`, [clearCookie]);
+      return oauthRedirect(`${base}/settings/${encodeURIComponent(channelId)}?eventsub=${partial ? "partial" : "ok"}`, [clearCookie]);
     } catch (error) {
       if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
         return oauthFailure(error.message, 409, clearCookie);
       }
       await channel.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
-      return oauthRedirect(`${base}/api/channels?eventsub=reconcile_failed`, [clearCookie]);
+      return oauthRedirect(`${base}/settings/${encodeURIComponent(channelId)}?eventsub=reconcile_failed`, [clearCookie]);
     }
   } catch (error) {
     if (error instanceof Error && error.message === "eventsub_reconcile_superseded") {
@@ -1476,6 +1489,11 @@ function htmlResponse(body: string, contentSecurityPolicy: string): Response {
       "X-Content-Type-Options": "nosniff"
     }
   });
+}
+
+function settingsContentSecurityPolicy(nonce: string): string {
+  return `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; font-src 'self'; ` +
+    "media-src 'self' blob:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'";
 }
 
 function errorResponse(error: string, status: number): Response {

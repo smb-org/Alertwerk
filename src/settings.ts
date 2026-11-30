@@ -3,6 +3,7 @@ import { fieldsForEvent } from "./shared/catalog";
 import { compositionEditorClientScript } from "./composition-editor";
 import { settingsPageClientScript } from "./settings-client";
 import { GOOGLE_TTS_VOICES } from "./shared/voice";
+import type { DirectoryChannelRow } from "./directory";
 
 export function createSettingsNonce(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(18));
@@ -89,7 +90,8 @@ a{color:var(--ui-accent);text-decoration:none}
 .event-log-detail dt{color:var(--ui-muted)}
 .event-log-detail dd{margin:0;overflow-wrap:anywhere}
 .event-log-empty{margin:0;color:var(--ui-muted);font-size:13px}
-.toast-region{position:fixed;right:20px;top:16px;z-index:30;width:min(380px,calc(100vw - 32px));min-height:52px;padding:12px 16px;background:var(--ui-surface-2);border:1px solid var(--ui-line);border-radius:8px;box-shadow:0 8px 30px #0008}
+.toast-region{position:fixed;right:20px;top:16px;z-index:30;width:min(380px,calc(100vw - 32px));min-height:52px;padding:12px 16px;background:var(--ui-surface-2);border:1px solid var(--ui-line);border-radius:8px;box-shadow:0 8px 30px #0008;pointer-events:none}
+.toast-region button{pointer-events:auto}
 .toast-region[hidden]{display:block;visibility:hidden;opacity:0;pointer-events:none}
 .toast-region:not([hidden]){opacity:1}
 .savebar{position:fixed;bottom:0;left:200px;right:0;z-index:20;min-height:68px;padding:12px 28px;background:var(--ui-surface);border-top:1px solid var(--ui-line);display:flex;align-items:center;justify-content:flex-end;gap:8px}
@@ -1032,6 +1034,70 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 }
 }`;
 
+const CHANNELS_CSS = `
+.channel-picker-shell{min-height:100dvh;max-width:1120px;margin:0 auto}
+.channel-picker-main{width:100%;max-width:920px;margin:0 auto;padding:32px 28px 72px}
+.channel-picker-main>header{margin-bottom:24px}
+.channel-picker-main .panel-intro{margin-top:8px;max-width:620px}
+.channel-list{display:grid;gap:12px}
+.channel-card{min-width:0;padding:16px}
+.channel-card-row{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}
+.channel-info{min-width:0}
+.channel-name{margin:0;overflow-wrap:anywhere}
+.channel-login{margin:3px 0 12px;color:var(--ui-muted);font:12px "Commit Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+.channel-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.channel-action{display:inline-flex;min-height:44px;align-items:center;justify-content:center;padding:0 16px;border:1px solid var(--ui-accent);border-radius:4px;background:var(--ui-accent);color:var(--ui-accent-ink);font-size:13px;font-weight:700;white-space:nowrap}
+.channel-action:hover{filter:brightness(1.08)}
+.channel-note{margin:12px 0 0;color:var(--ui-muted);font-size:13px}
+.channel-empty{min-height:152px;display:grid;align-content:center;gap:8px;padding:20px}
+.channel-empty h2{font-size:16px}
+.channel-empty p{margin:0;color:var(--ui-muted);font-size:13px}
+@media(max-width:520px){
+  .channel-picker-main{padding:24px 16px 56px}
+  .channel-card-row{grid-template-columns:minmax(0,1fr);gap:14px}
+  .channel-actions{display:grid}
+  .channel-action{width:100%}
+}
+`;
+
+export function renderChannelsPage(channels: DirectoryChannelRow[], currentUserId: string,
+  nonce = createSettingsNonce()): string {
+  const roles: Record<DirectoryChannelRow["role"], string> = {
+    owner: "Besitzer", manager: "Manager", admin: "Super-Admin"
+  };
+  const channelCards = channels.map((channel) => {
+    const channelId = encodeURIComponent(channel.channelId);
+    const displayName = escapeHtml(channel.displayName || channel.login);
+    const login = escapeHtml(channel.login);
+    const role = roles[channel.role];
+    const statusLabel = channel.status === "active" ? "Aktiv" :
+      channel.status === "invited" ? "Noch nicht autorisiert" : "Gesperrt";
+    const state = channel.status === "active" ? "ok" : channel.status === "invited" ? "warning" : "error";
+    const action = channel.status === "active"
+      ? `<a class="channel-action" href="/settings/${channelId}">Einstellungen öffnen</a>`
+      : channel.status === "invited" && currentUserId === channel.channelId
+        ? `<a class="channel-action" href="/auth/authorize?c=${channelId}">Autorisieren</a>`
+        : "";
+    const note = channel.status === "invited" && currentUserId !== channel.channelId
+      ? `<p class="channel-note">Der Besitzer muss diesen Kanal bei Twitch autorisieren.</p>`
+      : channel.status === "suspended" ? `<p class="channel-note">Dieser Kanal ist gesperrt.</p>` : "";
+    return `<article class="card channel-card"><div class="channel-card-row"><div class="channel-info"><h2 class="channel-name">${displayName}</h2><p class="channel-login">@${login}</p><div class="channel-meta"><span class="chip">${role}</span><span class="status-chip" data-state="${state}">${statusLabel}</span></div>${note}</div>${action ? `<div class="channel-actions">${action}</div>` : ""}</div></article>`;
+  }).join("");
+  const list = channels.length > 0
+    ? `<div class="channel-list" aria-label="Deine Kanäle">${channelCards}</div>`
+    : `<section class="card channel-empty"><h2>Noch keine Kanäle</h2><p>Für dein Twitch-Konto sind noch keine Kanäle eingerichtet.</p></section>`;
+  const styles = SETTINGS_CSS.replace(/font-display:swap/gu, "font-display:optional");
+  const markup = `<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kanäle · Alertwerk</title><style>${styles}${CHANNELS_CSS}</style></head><body>
+<div class="channel-picker-shell"><header class="global-header"><div class="global-brand"><strong>Alertwerk</strong><span>Kanalauswahl</span></div><div class="global-status"><button type="button" class="btn-small logout-link" data-logout>Abmelden</button></div></header>
+<main class="channel-picker-main"><header><h1>Deine Kanäle</h1><p class="panel-intro">Wähle einen Kanal, um die Alertwerk-Einstellungen zu öffnen.</p></header>${list}</main></div>
+<div class="toast-region" data-channel-toast role="status" aria-live="polite" hidden></div>
+<script>(()=>{const button=document.querySelector('[data-logout]');const toast=document.querySelector('[data-channel-toast]');button?.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({})});if(!response.ok)throw new Error('logout_failed');location.assign('/channels')}catch{button.disabled=false;if(toast){toast.textContent='Abmelden fehlgeschlagen. Bitte erneut versuchen.';toast.dataset.kind='error';toast.setAttribute('role','alert');toast.setAttribute('aria-live','assertive');toast.hidden=false}}})})();</script>
+</body></html>`;
+  return markup.replace(/<(script|style)(?=[\s>])/gu, `<$1 nonce="${nonce}"`);
+}
+
 export function renderRulesPage(channelId: string, login: string, nonce = createSettingsNonce()): string {
   const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
   const eventLabels: Record<string, string> = {
@@ -1066,7 +1132,7 @@ export function renderRulesPage(channelId: string, login: string, nonce = create
 <button id="tab-topfi" role="tab" aria-selected="false" aria-controls="panel-topfi" data-section="topfi">Topfi</button>
 <button id="tab-connection" role="tab" aria-selected="false" aria-controls="panel-connection" data-section="connection">Verbindung und Status</button>
 <button id="tab-event-log" role="tab" aria-selected="false" aria-controls="panel-event-log" data-section="event-log">Event-Log</button></div></nav>
-<div class="workspace"><header class="global-header"><div class="global-brand"><strong>Alertwerk</strong><span>Einstellungen für ${escapeHtml(login)}</span><span class="sr-only" data-current-section>Regeln</span></div><div class="global-status"><span class="status-chip" data-state="muted" data-shell-status>Verbindung wird geprüft</span><span class="status-chip" data-state="ok" data-live-status hidden></span><button type="button" class="btn-small logout-link" data-logout>Abmelden</button></div></header>
+<div class="workspace"><header class="global-header"><div class="global-brand"><strong>Alertwerk</strong><span>Einstellungen für ${escapeHtml(login)}</span><span class="sr-only" data-current-section>Regeln</span></div><div class="global-status"><span class="status-chip" data-state="muted" data-shell-status>Verbindung wird geprüft</span><span class="status-chip" data-state="ok" data-live-status hidden></span><a class="btn-small" href="/channels">Kanäle</a><button type="button" class="btn-small logout-link" data-logout>Abmelden</button></div></header>
 <main class="workspace-main"><div class="section-layout"><div class="sections">
 <section class="panel" id="panel-rules" role="tabpanel" data-panel="rules" aria-labelledby="tab-rules"><div><h1 class="panel-title" data-panel-heading="rules">Regeln</h1><p class="panel-intro">Jede Regel prüft ihre Bedingungen von oben nach unten. Die erste passende spielt, sonst greift „Sonst“.</p></div>
 <div class="rule-layout"><div class="event-tabs" role="tablist" aria-label="Ereignistypen" data-rule-tabs></div><select id="event-type" hidden aria-hidden="true"></select>

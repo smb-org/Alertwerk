@@ -11,7 +11,9 @@ function query<T>(document: { querySelector(selector: string): unknown }, select
 
 function settingsFetch(calls: Call[], respond: (call: Call) => Promise<Response> | Response = () => Response.json({}),
   listMembers: (call: Call) => Promise<Response> | Response = () => Response.json({ members: [], total: 0, next_cursor: null }),
-  managerMembers: Array<{ userId: string; login: string; role: string }> = [], mediaItems: unknown[] = []) {
+  managerMembers: Array<{ userId: string; login: string; role: string }> = [], mediaItems: unknown[] = [],
+  subscriptions: Record<string, unknown> = { subscriptions: { ids: [] } },
+  authMe: Record<string, unknown> = { channels: [] }) {
   return vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     const call: Call = { path: url.pathname, search: url.search, method: init.method ?? "GET",
@@ -33,8 +35,8 @@ function settingsFetch(calls: Call[], respond: (call: Call) => Promise<Response>
     }
     if (url.pathname.endsWith("/media")) return Response.json({ media: mediaItems });
     if (url.pathname.endsWith("/status") || url.pathname.endsWith("/links")) return respond(call);
-    if (url.pathname.endsWith("/subscriptions")) return Response.json({ subscriptions: { ids: [] } });
-    if (url.pathname === "/auth/me") return Response.json({ channels: [] });
+    if (url.pathname.endsWith("/subscriptions")) return Response.json(subscriptions);
+    if (url.pathname === "/auth/me") return Response.json(authMe);
     if (url.pathname.endsWith("/members") && !url.pathname.includes("/lists/")) {
       return Response.json({ members: call.method === "GET" ? managerMembers : [] });
     }
@@ -42,8 +44,9 @@ function settingsFetch(calls: Call[], respond: (call: Call) => Promise<Response>
   });
 }
 
-async function initializeSettings(fetcher: typeof fetch): Promise<Window> {
-  const window = new Window({ url: "https://alertwerk.test/settings" });
+async function initializeSettings(fetcher: typeof fetch, url = "https://alertwerk.test/settings",
+  beforeInitialize?: (window: Window) => void): Promise<Window> {
+  const window = new Window({ url });
   Object.defineProperty(window, "fetch", { value: fetcher, configurable: true });
   window.document.body.innerHTML = `<nav>${["rules", "alerts", "lists", "media", "voice", "topfi", "connection", "event-log"]
     .map((panel) => `<button data-section="${panel}">${panel}</button>`).join("")}</nav>
@@ -70,9 +73,10 @@ async function initializeSettings(fetcher: typeof fetch): Promise<Window> {
     <div data-event-log-list role="region" aria-labelledby="list-heading"></div><button data-log-more hidden>Older</button></section>
     <aside data-open="false"><h3 data-event-log-detail-heading tabindex="-1">Details</h3><button data-log-close>Close</button>
     <button data-log-replay disabled>Replay</button><div data-event-log-detail role="region" aria-live="polite" aria-busy="false">
-    <p>Choose an event</p></div></aside></div></section><span data-toast></span><button data-page-save disabled></button>
+    <p>Choose an event</p></div></aside></div></section><span data-toast hidden></span><button data-page-save disabled></button>
     <button data-page-discard disabled></button><span data-page-save-state></span>`;
   const init = initSettingsPage.toString();
+  beforeInitialize?.(window);
   window.eval(`(${init})(document.body,{channelId:"fixture",eventLabels:{"channel.follow":"Neuer Follower"},actionLabels:{alert:"Alert abspielen"},catalog:{"channel.follow":[]}},${validateUpload.toString()},[])`);
   await vi.waitFor(() => expect(window.document.querySelector("[data-current-section]")?.textContent).toBe("rules"));
   await vi.waitFor(() => expect(window.document.querySelector("[data-block-terms]")?.textContent).toBeDefined());
@@ -81,6 +85,68 @@ async function initializeSettings(fetcher: typeof fetch): Promise<Window> {
 }
 
 describe("settings client race regressions", () => {
+  it("shows the EventSub result toast once and removes its query parameter", async () => {
+    const calls: Call[] = [];
+    let replaceState: ReturnType<typeof vi.spyOn> | undefined;
+    const window = await initializeSettings(settingsFetch(calls, undefined, undefined, undefined, [],
+      { subscriptions: { ids: [] }, sync: { status: "partial", updatedAt: Date.now() } },
+      { channels: [{ channel_id: "fixture", oauth: { status: "authorized" } }] }),
+      "https://alertwerk.test/settings/123?eventsub=partial&keep=1",
+      (browserWindow) => { replaceState = vi.spyOn(browserWindow.history, "replaceState"); });
+    const toast = window.document.querySelector("[data-toast]")!;
+
+    expect(toast.textContent).toContain("einige EventSub-Abos");
+    expect(toast.getAttribute("data-kind")).toBe("error");
+    expect(toast.getAttribute("aria-live")).toBe("assertive");
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/123?keep=1");
+    expect(window.location.search).toBe("?keep=1");
+    await window.happyDOM.abort();
+  });
+
+  it.each([
+    { name: "stored status does not match", status: "partial", updatedAt: Date.now(), oauth: "authorized" },
+    { name: "stored status is older than ten minutes", status: "ok", updatedAt: Date.now() - 10 * 60 * 1_000 - 1, oauth: "authorized" },
+    { name: "channel is not authorized", status: "ok", updatedAt: Date.now(), oauth: "not_authorized" }
+  ])("silently drops an EventSub result when $name", async ({ status, updatedAt, oauth }) => {
+    const calls: Call[] = [];
+    let replaceState: ReturnType<typeof vi.spyOn> | undefined;
+    const window = await initializeSettings(settingsFetch(calls, undefined, undefined, undefined, [],
+      { subscriptions: { ids: [] }, sync: { status, updatedAt } },
+      { channels: [{ channel_id: "fixture", oauth: { status: oauth } }] }),
+      "https://alertwerk.test/settings/123?eventsub=ok&keep=1",
+      (browserWindow) => { replaceState = vi.spyOn(browserWindow.history, "replaceState"); });
+
+    expect(window.document.querySelector("[data-toast]")?.hasAttribute("hidden")).toBe(true);
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/123?keep=1");
+    expect(window.location.search).toBe("?keep=1");
+    await window.happyDOM.abort();
+  });
+
+  it("maps the reconcile failure result to the stored failed sync status", async () => {
+    const calls: Call[] = [];
+    const window = await initializeSettings(settingsFetch(calls, undefined, undefined, undefined, [],
+      { subscriptions: { ids: [] }, sync: { status: "failed", updatedAt: Date.now() } },
+      { channels: [{ channel_id: "fixture", oauth: { status: "authorized" } }] }),
+      "https://alertwerk.test/settings/123?eventsub=reconcile_failed");
+
+    expect(window.document.querySelector("[data-toast]")?.textContent)
+      .toContain("Abos konnten nicht abgeglichen werden");
+    await window.happyDOM.abort();
+  });
+
+  it("ignores unknown EventSub result values", async () => {
+    const calls: Call[] = [];
+    let replaceState: ReturnType<typeof vi.spyOn> | undefined;
+    const window = await initializeSettings(settingsFetch(calls),
+      "https://alertwerk.test/settings?eventsub=constructor",
+      (browserWindow) => { replaceState = vi.spyOn(browserWindow.history, "replaceState"); });
+
+    expect(window.document.querySelector("[data-toast]")?.hasAttribute("hidden")).toBe(true);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("?eventsub=constructor");
+    await window.happyDOM.abort();
+  });
+
   it("renders each manager role as a localized chip", async () => {
     const calls: Call[] = [];
     const window = await initializeSettings(settingsFetch(calls, undefined, undefined, [

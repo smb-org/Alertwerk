@@ -99,6 +99,40 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
     toastTimer = win.setTimeout(() => { toast.hidden = true; toastTimer = undefined; }, 4_000);
   }
 
+  const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
+    ok: { text: "Twitch wurde autorisiert und EventSub ist eingerichtet." },
+    partial: { text: "Twitch wurde autorisiert, aber einige EventSub-Abos konnten nicht eingerichtet werden.", error: true },
+    skipped_local: { text: "Twitch wurde autorisiert. Die EventSub-Einrichtung folgt beim Bereitstellen." },
+    reconcile_failed: { text: "Twitch wurde autorisiert, aber die EventSub-Abos konnten nicht abgeglichen werden.", error: true }
+  };
+
+  function takeEventSubResult(): string | null {
+    const params = new URLSearchParams(win.location.search);
+    const status = params.get("eventsub");
+    if (!status || !Object.hasOwn(eventSubMessages, status)) return null;
+    params.delete("eventsub");
+    const query = params.toString();
+    win.history.replaceState(null, "", `${win.location.pathname}${query ? `?${query}` : ""}${win.location.hash}`);
+    return status;
+  }
+
+  let pendingEventSubResult = takeEventSubResult();
+
+  function showEventSubResult(sync: any, channel: any): void {
+    const status = pendingEventSubResult;
+    if (!status) return;
+    pendingEventSubResult = null;
+    const expectedSyncStatus: Record<string, string> = {
+      ok: "ok", partial: "partial", skipped_local: "skipped_local", reconcile_failed: "failed"
+    };
+    const updatedAt = sync?.updatedAt;
+    const age = Date.now() - updatedAt;
+    if (sync?.status !== expectedSyncStatus[status] || !Number.isSafeInteger(updatedAt) || age < 0 ||
+        age > 10 * 60 * 1_000 || channel?.oauth?.status !== "authorized") return;
+    const result = eventSubMessages[status]!;
+    say(result.text, result.error ? "error" : "status");
+  }
+
   function showConfigConflict(): void {
     if (!toast) return;
     if (toastTimer !== undefined) win.clearTimeout(toastTimer);
@@ -991,7 +1025,8 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
       };
       const authLabels: Record<string, string> = { authorized: "Verbunden", active: "Verbunden", not_authorized: "Nicht autorisiert", missing_scopes: "Berechtigung fehlt" };
       const login = me.channels?.find((entry: any) => entry.channel_id === cfg.channelId || entry.channelId === cfg.channelId)?.login;
-      const oauth = me.channels?.find((entry: any) => entry.channel_id === cfg.channelId || entry.channelId === cfg.channelId)?.oauth;
+      const channel = me.channels?.find((entry: any) => entry.channel_id === cfg.channelId || entry.channelId === cfg.channelId);
+      const oauth = channel?.oauth;
       add("Kanalinhaber", typeof login === "string" ? login : "Kanal verbunden");
       const auth = oauth?.status ?? (state.unconfigured?.length ? "missing_scopes" : "authorized");
       add("Autorisierung", authLabels[auth] ?? "Prüfen erforderlich", auth === "not_authorized" || auth === "missing_scopes" ? "error" : "ok");
@@ -1006,7 +1041,7 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
       add("EventSub-Synchronisierung", syncLabels[sync] ?? "Status nicht verfügbar",
         sync === "ok" ? "ok" : sync === "failed" ? "error" : "warning");
     }
-      const channel = me.channels?.find((entry: any) => entry.channel_id === cfg.channelId || entry.channelId === cfg.channelId);
+      showEventSubResult(subs.sync, channel);
       if (channel?.oauth?.scopes?.length) add("Berechtigungen", `${String(channel.oauth.scopes.length)} aktiv`);
       renderManagers(managerData.members);
       if (status) { status.textContent = state.unconfigured?.length ? "Verbindung benötigt Aufmerksamkeit" : "Verbunden"; status.dataset.state = state.unconfigured?.length ? "warning" : "ok"; }

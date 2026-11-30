@@ -1,8 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
-import { renderRulesPage } from "../../src/settings";
+import { renderChannelsPage, renderRulesPage } from "../../src/settings";
 
 describe("settings page shell", () => {
+  it("links the settings header to channel selection", () => {
+    const markup = renderRulesPage("1234", "fixture_channel");
+    const window = new Window({ url: "https://alertwerk.test/settings/1234" });
+    window.document.write(markup);
+
+    expect(window.document.querySelector('.global-header a[href="/channels"]')?.textContent).toBe("Kanäle");
+  });
+
+  it("keeps fixed feedback from intercepting controls and lets logout retry after failure", async () => {
+    const settingsMarkup = renderRulesPage("1234", "fixture_channel");
+    const settingsWindow = new Window({ url: "https://alertwerk.test/settings/1234" });
+    settingsWindow.document.write(settingsMarkup);
+    const settingsToast = settingsWindow.document.querySelector("[data-toast]") as unknown as HTMLElement;
+    settingsToast.hidden = false;
+    expect(settingsWindow.getComputedStyle(settingsToast as never).pointerEvents).toBe("none");
+    const retry = settingsWindow.document.createElement("button");
+    settingsToast.appendChild(retry as never);
+    expect(settingsWindow.getComputedStyle(retry as never).pointerEvents).toBe("auto");
+    await settingsWindow.happyDOM.abort();
+
+    const calls: Array<{ path: string; method: string }> = [];
+    const channelsWindow = new Window({ url: "https://alertwerk.test/channels" });
+    Object.defineProperty(channelsWindow, "fetch", { value: vi.fn(async (input: RequestInfo | URL,
+      init: RequestInit = {}) => {
+      calls.push({ path: String(input), method: init.method ?? "GET" });
+      return new Response(null, { status: 503 });
+    }), configurable: true });
+    channelsWindow.document.write(renderChannelsPage([], "1234"));
+    const script = channelsWindow.document.querySelector("script")!;
+    channelsWindow.eval(script.textContent ?? "");
+    const logout = channelsWindow.document.querySelector("[data-logout]") as unknown as HTMLButtonElement;
+    logout.click();
+    await vi.waitFor(() => expect(channelsWindow.document.querySelector("[data-channel-toast]")?.hasAttribute("hidden")).toBe(false));
+    const channelToast = channelsWindow.document.querySelector("[data-channel-toast]")!;
+    expect(channelsWindow.getComputedStyle(channelToast as never).pointerEvents).toBe("none");
+    logout.click();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "/auth/logout")).toHaveLength(2));
+    expect(calls.every((call) => call.method === "POST")).toBe(true);
+    await channelsWindow.happyDOM.abort();
+  });
+
   it("keeps all settings areas, fixed feedback regions, and the editor controls in the rendered page", () => {
     const markup = renderRulesPage("1234", "fixture_channel");
     const window = new Window({ url: "https://alertwerk.test/settings" });
