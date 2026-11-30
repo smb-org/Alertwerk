@@ -111,13 +111,13 @@ describe("derived rule conditions", () => {
     })).toMatchObject({ kind: "match", plan: { ctx: { first_sub: true } } });
     expect(evaluate(sub, environment([firstSub], { blocked: false, first_sub: false }), {
       allowRemote: false, isTest: false
-    })).toEqual({ kind: "silent" });
+    })).toMatchObject({ kind: "silent" });
 
     const raid = parsed("channel.raid");
     const raidCount = rule("channel.raid", [{ field: "ctx.raid_count", op: "gte", value: 1 }]);
     expect(evaluate(raid, environment([raidCount], { blocked: false, raid_count: 0 }), {
       allowRemote: false, isTest: false
-    })).toEqual({ kind: "silent" });
+    })).toMatchObject({ kind: "silent" });
     expect(evaluate(raid, environment([raidCount], { blocked: false, raid_count: 1 }), {
       allowRemote: false, isTest: false
     })).toMatchObject({ kind: "match", plan: { ctx: { raid_count: 1 } } });
@@ -131,7 +131,7 @@ describe("derived rule conditions", () => {
     })).toMatchObject({ kind: "match", plan: { ctx: { session_count: 4, session_amount: 42 } } });
     expect(evaluate(raid, environment([sessionRule], { blocked: false, session_count: 1, session_amount: 5 }), {
       allowRemote: false, isTest: false
-    })).toEqual({ kind: "silent" });
+    })).toMatchObject({ kind: "silent" });
   });
 
   it("matches event_rate and combo scopes at an inclusive minute edge", () => {
@@ -174,7 +174,7 @@ describe("derived rule conditions", () => {
     expect(evaluate(event, environment([liveOnly], live), { allowRemote: false, isTest: false }))
       .toMatchObject({ kind: "match", plan: { ctx: { is_live: true } } });
     expect(evaluate(event, environment([liveOnly], offline), { allowRemote: false, isTest: false }))
-      .toEqual({ kind: "silent" });
+      .toMatchObject({ kind: "silent" });
   });
 
   it("extracts the documented message source for chat, cheer, resub, bits, and redemption", () => {

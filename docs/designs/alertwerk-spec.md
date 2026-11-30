@@ -250,7 +250,7 @@ CREATE TABLE seen_id (
   seen_at    INTEGER NOT NULL                     -- erster dauerhafter Empfang (ms)
 ) WITHOUT ROWID;
 
--- Event = Queue + Log (letzte 500 Zeilen, ohne aktive Zeilen, s. Trimmen)
+-- Event = Queue + Log (500 Originale + 50 Replays, ohne aktive Zeilen, s. Trimmen)
 CREATE TABLE event (
   seq           INTEGER PRIMARY KEY,              -- stabile Ingest-Reihenfolge (kein AUTOINCREMENT: Trimmen löscht nur die ältesten)
   message_id    TEXT    NOT NULL UNIQUE,
@@ -341,7 +341,7 @@ CREATE TABLE user_cache (
 ```
 ```
 
-Trimmen (im Tick): `DELETE FROM event WHERE seq NOT IN (SELECT seq FROM event ORDER BY seq DESC LIMIT 500) AND status NOT IN ('queued','playing','pending_eval','delegating') AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0`. **Aktive Zeilen werden nie gelöscht**: weder `queued`/`playing`/`pending_eval`/`delegating`, noch der Halter (`deadline_at`), noch Zeilen mit offenem Topfi-Versuch (`next_try_at`) oder offener Aktion (`fx_pending`). Das Log ist damit **nicht** das Dedupe-Ledger: `seen_id` wird unabhängig davon nur nach 1 h gelöscht (Twitch verwirft Zustellungen älter als 10 min; 1 h deckt Wiederholungen und Uhrabweichung). `sub_merge` älter als 5 min, `recent` älter als 24 h (höchstens 5000 Zeilen), `user_cache` älter als 7 Tage und abgelaufene `cooldown`-Zeilen werden im Tick gelöscht.
+Trimmen (im Tick): Abgeschlossene Originale werden getrennt auf die letzten 500 Zeilen begrenzt; abgeschlossene Replays werden separat auf die letzten 50 begrenzt. Die Quoten zählen nur abgeschlossene Zeilen ohne Halter (`deadline_at IS NULL`), offenen Topfi-Versuch (`next_try_at IS NULL`) oder offene Aktion (`fx_pending = 0`). **Aktive Zeilen bleiben zusätzlich erhalten**: `queued`/`playing`/`pending_eval`/`delegating` sowie Zeilen mit einem dieser offenen Marker werden weder in die Quoten eingerechnet noch gelöscht. Das Log ist damit **nicht** das Dedupe-Ledger: `seen_id` wird unabhängig davon nur nach 1 h gelöscht (Twitch verwirft Zustellungen älter als 10 min; 1 h deckt Wiederholungen und Uhrabweichung). `sub_merge` älter als 5 min, `recent` älter als 24 h (höchstens 5000 Zeilen), `user_cache` älter als 7 Tage und abgelaufene `cooldown`-Zeilen werden im Tick gelöscht.
 
 Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
 
@@ -472,6 +472,42 @@ Seed läuft einmal, geschützt durch `kv.seeded`, und legt `config.install_at = 
 | `user` | `user_id` PK, `login`, `epoch`, `last_login_at` | Sitzungsepoch und letzter Login |
 
 `authorize(user_id, epoch, channel_id)` prüft aktuelle Epoche, Kanalstatus und Mitgliedsrolle; Super-Admins erhalten `admin` für alle Kanäle. Eingeladene Kanäle sind für den Besitzer sichtbar und autorisierbar. D15: `active`-Übergänge werden transaktional auf höchstens drei Kanäle begrenzt; die Funktion für Chat-Regeln erlaubt höchstens zwei Kanäle und zählt eine bereits aktivierte Kanal-ID idempotent.
+
+### 3.7 Event-Log, Entscheidungsspur und Replay
+
+Die `event`-Tabelle ist zugleich Queue und Log. Migration 9 ergänzt `trace TEXT` und `history TEXT`. `trace` enthält den beim Ingest entstandenen Routing-Snapshot; `history` enthält geordnete Statuswechsel `{status, phase, at, reason?}` in Millisekunden. Neue Events beginnen mit ihrem initialen Status in `history`; Queue-, Stage-, Ablauf-, Verdrängungs- und Fehlerübergänge ergänzen den Eintrag in derselben Transaktion wie den Statuswechsel. `reason` beschreibt nur den aktuellen Übergang und wird nicht von einem früheren Status übernommen. Bestehende Zeilen erhalten beim Upgrade einen `legacy_snapshot` mit unbekanntem Zeitpunkt (`at: null`), keine erfundene Empfangszeit. `delivery_id` bleibt die ID der konkreten Overlay-Zustellung.
+
+Form des Trace (Version 1):
+
+```json
+{
+  "v": 1,
+  "checked_at": 0,
+  "blocked": false,
+  "rules": [{
+    "id": 0, "name": "Regelname", "position": 0,
+    "conditions": [{"field": "twitch.viewers", "op": "gte", "result": "true", "actual": 42}],
+    "outcome": "miss|matched|cooldown|pending|not_checked",
+    "cooldown": {"state": "clear|active|skipped", "until": null},
+    "choice": {"index": 0, "weight_pct": 100, "draw": 0}
+  }],
+  "reason": null
+}
+```
+
+`rules` folgen der gespeicherten Prüf-Reihenfolge und enthalten nur tatsächlich erreichte Regeln. Bedingungsergebnisse bleiben positionsgetreu, auch bei identischem Feld und Operator mit unterschiedlichem Vergleichswert. `result` ist `true`, `false`, `pending`, `failed` oder `not_checked`; der Ist-Wert kommt aus dem bei dieser Entscheidung verwendeten Snapshot bzw. der Remote-Antwort. Ein fehlender Remote-Wert ist fail-closed und erfüllt auch negative Operatoren wie `neq`/`nin` nicht. Für ein noch nicht aufgelöstes `pending_eval` werden die fehlenden Bedingungen als `pending` gespeichert; der Tick ergänzt sie samt finaler Regel-, Cooldown- und Variantenentscheidung, bevor der Status aus `pending_eval` wechselt. `reason` hält `no_rule`/`no_fallback`, einen Systemfilter-Grund, `blocked` oder einen Cooldown-Grund fest. Test-Pipeline und Replay schreiben keine Cooldowns. Die gewählte Variante speichert Index, Gewicht und Ziehung.
+
+Der serialisierte Trace wird nur für gespeicherte Events begrenzt und ist einschließlich `truncated`/`omitted`-Metadaten auf **8 KiB UTF-8 pro Event** beschränkt. Die Größenrechnung ist inkrementell, nicht durch wiederholte Serialisierung der gesamten Spur. Zeichenketten in Ist-Werten werden auf 160 Zeichen und Collections auf 8 Elemente gekürzt; Werte werden auf eine geringe Verschachtelungstiefe reduziert. Passt die Spur danach nicht, kürzt der Serializer zuerst Ist-Werte und Bedingungen älterer Fehlversuche und dann deren Regelzusammenfassungen. Die ausgewählte Regel samt Ergebnis bleibt erhalten; bei weiterem Platzbedarf werden nur ihre Bedingungsdetails gekürzt. Die Spur markiert `truncated` samt Anzahl ausgelassener Einträge. Die Statushistorie und `render` zählen nicht zum Trace-Budget.
+
+`render` hält die unveränderliche, aufgelöste Szene für Replay sowie `ai_origin` (`claude`, `template` oder `neutral`), fertigen TTS-Text, Stimme und `cache_hit`. Die Aktionsliste in `plan` und `render.fx` hält je Aktion Zustand (`done`, `failed`, `unknown`, `skipped`), Zeit und sicheren Fehlergrund (`drop_reason`, HTTP-Status); sie enthält keine Zugangsdaten oder Webhook-URLs. TTS-Diagnosen ohne Aktionsindex (z. B. `policy`, `unavailable`, `unconfigured`) erscheinen neben den indizierten Aktionen in den Eventdetails. Playback-Aktionen zeigen den terminalen Zustand des Events; ihre Abschlusszeit stammt aus dem terminalen Statuseintrag der Historie und bleibt von späteren Side-Effect-Updates getrennt. Ausgehende Action-Ergebnisse behalten ihre HTTP-Antwortcodes. Der Event-Endpunkt maskiert Viewer-Text im Payload und in Trace-Ist-Werten, wenn `blocked = 1`; auch gespeicherter TTS-Text wird dann maskiert. Bei fehlerhaften blockierten Events werden fehlerhafte Nachrichtenfelder als Viewer-Text behandelt und ebenfalls maskiert. Das gilt ebenso für fehlerhafte Events, deren Actor trotzdem als gesperrt erkannt wurde. Tokens, API-Schlüssel und Webhook-URLs gehören weder in Trace, Log-Antworten noch Statusgründe.
+
+Log-API unter dem bestehenden kanal- und rollenautorisierten `/api/c/<id>`-Präfix:
+
+- `GET /events?type=&status=&test=all|test|real&from=&to=&user=&before=&limit=` liefert neueste Events zuerst. `before` ist die exklusive Event-Seq für den Cursor; `limit` ist standardmäßig 50 und höchstens 100. Die Liste umfasst höchstens die letzten 500 nicht aktiven Originalereignisse und separat die letzten 50 abgeschlossenen Replay-Einträge gemäß Trimmregel in 3.1, zusätzlich zu aktiven Zeilen. Pagination und automatische Aktualisierungen (Tab erneut öffnen oder Replay) verwenden denselben angewendeten Filtersatz; ein geänderter Entwurf gilt erst nach „Filtern“ oder „Zurücksetzen“.
+- `GET /events/:seq` liefert Eingang, Payload, Trace, Regel-/Variantenentscheidung, Szene, Statushistorie und sichere Aktionszustände.
+- `POST /events/:seq/replay` stellt eine neue Queue-Zeile mit `replay_of = :seq` ein. Sie nutzt ausschließlich die im Original gespeicherte Szene und läuft über Queue und Stage mit neuer `delivery_id`; fehlende Szene ergibt `409 replay_scene_unavailable`. Die aktuelle Sperrliste und aktuelle Sperrbegriffe werden vor dem Einreihen erneut geprüft: sowohl Actor als auch gespeicherter Sprechtext müssen die aktuelle Richtlinie erfüllen; ein Treffer ergibt `409 replay_blocked`. Die Medienreferenzen bleiben erhalten. Nur URLs in `layers[].media.url`, `sound.url` und `tts.url` bekommen beim Versand das aktuelle Overlay-Medientoken; sichtbare Textfelder bleiben unverändert. Der Einreicher wird als `replayed_by` protokolliert. Der Replay-Eintrag zeigt im Log auf das Original.
+
+Replay ist ein Overlay-Durchlauf: keine erneute EventSub-Auswertung, kein Chat, Webhook, OBS, Zähler, Cooldown oder Statistik. Fehlende oder getrimmte Ursprungsereignisse können nicht wiederhergestellt werden. Replay-Einträge haben Priorität 0, können keine wartenden Originalereignisse verdrängen und erben keine Priorität der Quelle. Ist die Queue voll, wird das Replay mit `409 replay_queue_full` abgelehnt, ohne die Queue zu verändern. Es nutzt dieselbe Queue-TTL wie ein Original. Replay-Zeilen zählen nicht gegen den Aufbewahrungssatz der 500 abgeschlossenen Originalereignisse; bis zu 50 abgeschlossene Replay-Zeilen werden getrennt gehalten, aktive Zeilen bleiben zusätzlich erhalten. Replay-Aufrufe sind kanalweit auf höchstens fünf innerhalb eines gleitenden Minutenfensters begrenzt; bei Überschreitung folgt `429 replay_rate_limited`.
 
 ---
 

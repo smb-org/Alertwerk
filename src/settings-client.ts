@@ -4,7 +4,7 @@ import { GOOGLE_TTS_VOICES } from "./shared/voice";
 // API responses are JSON documents with route-specific shapes that are not generated from a schema.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-type SettingsClientConfig = { channelId: string };
+type SettingsClientConfig = { channelId: string; eventTypes?: string[]; logTypes?: string[] };
 
 export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
   checkUpload: typeof validateUpload, voiceOptions: readonly string[]): void {
@@ -37,6 +37,12 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
   let toastTimer: number | undefined;
   let uploadQueue: Promise<void> = Promise.resolve();
   let uploadsPending = 0;
+  let eventLogEntries: any[] = [];
+  let eventLogBefore: number | null = null;
+  let eventLogSelected: number | null = null;
+  let eventLogRequest = 0;
+  let eventLogDetailRequest = 0;
+  let eventLogAppliedFilters = "";
 
   async function requestAt(url: string, method = "GET", body?: unknown, headers?: Record<string, string>): Promise<any> {
     const response = await fetch(url, {
@@ -116,6 +122,199 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
     updateSaveBar();
     doc.dispatchEvent(new win.CustomEvent("alertwerk:section", { detail: { panel: name } }));
     if (name === "media") void loadMedia();
+    if (name === "event-log") void loadEventLog(false);
+  }
+
+  function eventLogFilters(): string {
+    const params = new URLSearchParams();
+    const type = $<HTMLSelectElement>("[data-log-type]")?.value ?? "";
+    const status = $<HTMLSelectElement>("[data-log-status]")?.value ?? "";
+    const origin = $<HTMLSelectElement>("[data-log-origin]")?.value ?? "all";
+    const from = $<HTMLInputElement>("[data-log-from]")?.value ?? "";
+    const to = $<HTMLInputElement>("[data-log-to]")?.value ?? "";
+    const user = $<HTMLInputElement>("[data-log-user]")?.value.trim() ?? "";
+    if (type) params.set("type", type);
+    if (status) params.set("status", status);
+    if (origin !== "all") params.set("test", origin);
+    if (from) params.set("from", String(Date.parse(from)));
+    if (to) params.set("to", String(Date.parse(to) + 59_999));
+    if (user) params.set("user", user);
+    return params.toString();
+  }
+
+  function eventTime(value: unknown): string {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "–";
+    return new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "medium" }).format(new Date(value));
+  }
+
+  function eventLogState(text: string, error = false): void {
+    const target = $<HTMLElement>("[data-event-log-state]");
+    if (target) { target.textContent = text; target.dataset.kind = error ? "error" : "ok"; }
+  }
+
+  function renderEventLogRows(): void {
+    const list = $<HTMLElement>("[data-event-log-list]");
+    if (!list) return;
+    list.replaceChildren();
+    if (eventLogEntries.length === 0) {
+      const empty = doc.createElement("p"); empty.className = "muted"; empty.textContent = "Keine passenden Ereignisse.";
+      list.appendChild(empty);
+    } else {
+      const table = doc.createElement("table"); table.className = "event-log-table";
+      const head = doc.createElement("thead"); const heading = doc.createElement("tr");
+      for (const label of ["Zeit", "Typ / Nutzer", "Inhalt", "Regel", "Status"]) {
+        const cell = doc.createElement("th"); cell.scope = "col"; cell.textContent = label; heading.appendChild(cell);
+      }
+      head.appendChild(heading); table.appendChild(head);
+      const body = doc.createElement("tbody");
+      for (const entry of eventLogEntries) {
+        const row = doc.createElement("tr");
+        const button = doc.createElement("button"); button.type = "button"; button.className = "event-log-row";
+        button.dataset.eventSeq = String(entry.seq);
+        button.setAttribute("aria-pressed", String(entry.seq === eventLogSelected));
+        const values = [eventTime(entry.received_at), `${entry.type ?? "–"}${entry.user_name ? ` · ${entry.user_name}` : ""}`,
+          entry.summary ?? "–", entry.rule_name ?? (entry.rule_id ? `Regel ${entry.rule_id}` : "–"),
+          `${entry.status ?? "–"}${entry.is_test ? " · Test" : ""}${entry.replay_of ? " · Replay" : ""}`];
+        const first = doc.createElement("td"); button.textContent = String(values[0]);
+        button.setAttribute("aria-label", `Details zu ${values.slice(1).join(", ")}`);
+        button.addEventListener("click", () => { void openEventLogDetail(entry.seq); });
+        first.appendChild(button); row.appendChild(first);
+        for (const value of values.slice(1)) { const cell = doc.createElement("td"); cell.textContent = String(value); row.appendChild(cell); }
+        body.appendChild(row);
+      }
+      table.appendChild(body); list.appendChild(table);
+    }
+    const more = $<HTMLButtonElement>("[data-log-more]"); if (more) more.hidden = eventLogBefore === null;
+    const count = $<HTMLElement>("[data-log-count]"); if (count) count.textContent = `${eventLogEntries.length} Ereignisse`;
+  }
+
+  async function loadEventLog(older: boolean, applyDraftFilters = false): Promise<void> {
+    const token = ++eventLogRequest;
+    if (!older) {
+      if (applyDraftFilters) eventLogAppliedFilters = eventLogFilters();
+      eventLogEntries = []; eventLogBefore = null;
+      clearEventLogDetail(false);
+      renderEventLogRows();
+    }
+    eventLogState("Ereignisse werden geladen …");
+    try {
+      const params = new URLSearchParams(eventLogAppliedFilters);
+      if (older && eventLogBefore !== null) params.set("before", String(eventLogBefore));
+      const result = await request(`/events?${params.toString()}`);
+      if (token !== eventLogRequest) return;
+      const entries = Array.isArray(result.events) ? result.events : [];
+      eventLogEntries = older ? [...eventLogEntries, ...entries] : entries;
+      eventLogBefore = Number.isSafeInteger(result.next_before) ? result.next_before : null;
+      renderEventLogRows();
+      eventLogState(eventLogEntries.length ? "Ereignisse geladen." : "Keine passenden Ereignisse.");
+    } catch (error) {
+      if (token === eventLogRequest) eventLogState(`Event-Log konnte nicht geladen werden: ${(error as Error).message}`, true);
+    }
+  }
+
+  function appendEventSection(parent: HTMLElement, title: string): HTMLElement {
+    const heading = doc.createElement("h3"); heading.textContent = title; parent.appendChild(heading);
+    const section = doc.createElement("section"); parent.appendChild(section); return section;
+  }
+
+  function appendEventPairs(parent: HTMLElement, pairs: Array<[string, unknown]>): void {
+    const dl = doc.createElement("dl");
+    for (const [label, value] of pairs) {
+      const dt = doc.createElement("dt"); dt.textContent = label;
+      const dd = doc.createElement("dd"); dd.textContent = value === null || value === undefined || value === "" ? "–" : String(value);
+      dl.appendChild(dt); dl.appendChild(dd);
+    }
+    parent.appendChild(dl);
+  }
+
+  function appendEventJson(parent: HTMLElement, value: unknown): void {
+    const pre = doc.createElement("pre"); pre.textContent = JSON.stringify(value ?? null, null, 2); parent.appendChild(pre);
+  }
+
+  function clearEventLogDetail(returnFocus: boolean): void {
+    eventLogDetailRequest += 1;
+    const detail = $<HTMLElement>("[data-event-log-detail]");
+    const aside = detail?.closest<HTMLElement>("aside");
+    const layout = detail?.closest<HTMLElement>(".event-log-layout");
+    const replay = $<HTMLButtonElement>("[data-log-replay]");
+    const previousSelection = eventLogSelected;
+    eventLogSelected = null;
+    if (detail) {
+      detail.replaceChildren(Object.assign(doc.createElement("p"), { className: "muted", textContent: "Wähle ein Ereignis aus der Liste." }));
+      detail.setAttribute("aria-busy", "false");
+    }
+    if (aside) aside.dataset.open = "false";
+    if (layout) delete layout.dataset.detailOpen;
+    if (replay) replay.disabled = true;
+    renderEventLogRows();
+    if (returnFocus && previousSelection !== null) {
+      $<HTMLButtonElement>(`button[data-event-seq="${String(previousSelection)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  async function openEventLogDetail(seq: number): Promise<void> {
+    const detailToken = ++eventLogDetailRequest;
+    eventLogSelected = seq; renderEventLogRows();
+    const detail = $<HTMLElement>("[data-event-log-detail]");
+    const aside = detail?.closest<HTMLElement>("aside");
+    const layout = detail?.closest<HTMLElement>(".event-log-layout");
+    const replay = $<HTMLButtonElement>("[data-log-replay]");
+    if (!detail) return;
+    if (aside) aside.dataset.open = "true";
+    if (layout) layout.dataset.detailOpen = "true";
+    detail.textContent = "Ereignisdetails werden geladen …";
+    detail.setAttribute("aria-busy", "true");
+    if (replay) replay.disabled = true;
+    $<HTMLElement>("[data-event-log-detail-heading]")?.focus({ preventScroll: true });
+    try {
+      const result = await request(`/events/${String(seq)}`);
+      if (detailToken !== eventLogDetailRequest || eventLogSelected !== seq) return;
+      const event = result.event ?? {};
+      const playback = result.playback ?? {};
+      detail.replaceChildren();
+      const input = appendEventSection(detail, "Eingang");
+      appendEventPairs(input, [["Typ / Version", `${event.type ?? "–"} · ${event.version ?? "–"}`],
+        ["message_id", event.message_id], ["Empfangen", eventTime(event.received_at)], ["Ereigniszeit", eventTime(event.occurred_at)],
+        ["Nutzer", event.user_name ?? event.user_login], ["Quelle", event.is_test ? "Test" : "Echt"],
+        ["Gesperrt", event.blocked ? "Ja" : "Nein"], ["Replay von", event.replay_of ?? null],
+        ["Replay ausgelöst von", event.replayed_by ?? null]]);
+      appendEventJson(input, event.payload);
+
+      const routing = appendEventSection(detail, "Routing");
+      appendEventPairs(routing, [["Grund", result.trace?.reason ?? "–"], ["Regel", event.rule_id ?? null],
+        ["Choice", event.choice_index ?? null]]);
+      const rules = Array.isArray(result.trace?.rules) ? result.trace.rules : [];
+      if (rules.length === 0) { const empty = doc.createElement("p"); empty.className = "muted"; empty.textContent = "Keine Regel geprüft."; routing.appendChild(empty); }
+      for (const rule of rules) {
+        const article = doc.createElement("article");
+        appendEventPairs(article, [["Regel", `${rule.position ?? "–"}. ${rule.name ?? "Unbenannt"}`], ["Ergebnis", rule.outcome],
+          ["Cooldown", rule.cooldown ? `${rule.cooldown.state}${rule.cooldown.until ? ` · ${eventTime(rule.cooldown.until)}` : ""}` : null],
+          ["Choice / Gewicht", rule.choice ? `${rule.choice.index} · ${rule.choice.weight_pct}%` : null]]);
+        const conditions = Array.isArray(rule.conditions) ? rule.conditions : [];
+        for (const condition of conditions) appendEventPairs(article, [[`${condition.field} ${condition.op}`, `${condition.result} · ${JSON.stringify(condition.actual)}`]]);
+        routing.appendChild(article);
+      }
+
+      const play = appendEventSection(detail, "Abspielen");
+      appendEventPairs(play, [["Status", `${event.status ?? "–"}${event.phase ? ` · ${event.phase}` : ""}`],
+        ["delivery_id", playback.delivery_id ?? null], ["KI-Ursprung", playback.ai_origin], ["TTS-Text", playback.tts_text],
+        ["Stimme", playback.tts_voice], ["Cache-Treffer", playback.cache_hit === null ? null : playback.cache_hit ? "Ja" : "Nein"]]);
+      appendEventJson(play, playback.scene);
+      for (const entry of Array.isArray(result.history) ? result.history : []) {
+        const item = doc.createElement("p"); item.textContent = `${eventTime(entry.at)} · ${entry.state ?? entry.status}${entry.reason ? ` · ${entry.reason}` : ""}`; play.appendChild(item);
+      }
+
+      const actions = appendEventSection(detail, "Aktionen");
+      if (!Array.isArray(result.actions) || result.actions.length === 0) { const empty = doc.createElement("p"); empty.className = "muted"; empty.textContent = "Keine Aktionen gespeichert."; actions.appendChild(empty); }
+      else for (const action of result.actions) appendEventPairs(actions, [["Aktion", action.type], ["Zustand", action.state],
+        ["Grund", action.reason], ["HTTP", action.http_status], ["Zeit", eventTime(action.at)]]);
+      if (replay) replay.disabled = !playback.scene;
+      detail.setAttribute("aria-busy", "false");
+    } catch (error) {
+      if (detailToken !== eventLogDetailRequest || eventLogSelected !== seq) return;
+      detail.textContent = `Ereignisdetails konnten nicht geladen werden: ${(error as Error).message}`;
+      detail.setAttribute("aria-busy", "false");
+    }
   }
 
   function dirty(): boolean { return configDirty || voiceDirty || topfiDirty; }
@@ -552,6 +751,52 @@ export function initSettingsPage(root: HTMLElement, cfg: SettingsClientConfig,
   }
 
   for (const button of sectionButtons) button.addEventListener("click", () => setPanel(button.dataset.section ?? "rules"));
+  const logType = $<HTMLSelectElement>("[data-log-type]");
+  if (logType) for (const eventType of cfg.logTypes ?? cfg.eventTypes ?? []) {
+    const option = doc.createElement("option"); option.value = eventType; option.textContent = eventType; logType.appendChild(option);
+  }
+  $<HTMLFormElement>("[data-event-log-filters]")?.addEventListener("submit", (event) => {
+    event.preventDefault(); void loadEventLog(false, true);
+  });
+  $<HTMLButtonElement>("[data-log-reset]")?.addEventListener("click", () => {
+    for (const selector of ["[data-log-type]", "[data-log-status]", "[data-log-origin]"]) {
+      const input = $<HTMLSelectElement>(selector); if (input) input.selectedIndex = 0;
+    }
+    for (const selector of ["[data-log-from]", "[data-log-to]", "[data-log-user]"]) {
+      const input = $<HTMLInputElement>(selector); if (input) input.value = "";
+    }
+    void loadEventLog(false, true);
+  });
+  $<HTMLButtonElement>("[data-log-more]")?.addEventListener("click", () => { void loadEventLog(true); });
+  $<HTMLButtonElement>("[data-log-close]")?.addEventListener("click", () => {
+    clearEventLogDetail(true);
+  });
+  doc.addEventListener("keydown", (event) => {
+    if ((event as KeyboardEvent).key !== "Escape" || eventLogSelected === null) return;
+    clearEventLogDetail(true);
+  });
+  $<HTMLButtonElement>("[data-log-replay]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    if (eventLogSelected === null || button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await request(`/events/${String(eventLogSelected)}/replay`, "POST", {});
+      say("Erneute Wiedergabe wurde eingereiht.");
+      await loadEventLog(false);
+      if (Number.isSafeInteger(result.seq)) await openEventLogDetail(result.seq);
+    } catch (error) {
+      const message = (error as Error).message;
+      const replayMessages: Record<string, string> = {
+        replay_scene_unavailable: "Für dieses Ereignis ist keine gespeicherte Szene vorhanden.",
+        replay_blocked: "Dieses Ereignis ist inzwischen durch Sperrliste oder Sperrbegriffe blockiert.",
+        replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
+        replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.",
+        replay_event_not_found: "Dieses Ereignis ist nicht mehr verfügbar."
+      };
+      say(replayMessages[message] ?? "Wiedergabe fehlgeschlagen.", "error");
+      button.disabled = false;
+    }
+  });
   doc.addEventListener("alertwerk:config-revision", (event) => {
     const detail = (event as CustomEvent<{ revision?: number; config?: Record<string, unknown>; block_terms?: unknown }>).detail;
     if (!Number.isSafeInteger(detail?.revision) || !detail.config) return;

@@ -9,6 +9,7 @@ import {
   removeEventSubIds, retryEpochInvalidation, runSuspensionUnderEventSubLease, runVersionedMigrations,
   socketAutoResponseIsFresh, type AlarmWork
 } from "../../src/channel";
+import { boundDecisionTrace } from "../../src/rules";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
@@ -33,6 +34,21 @@ interface ChannelTestStub {
   fetch(request: Request): Promise<Response>;
   checkLink(channelId: string, role: "o" | "g" | "s", generation: number): Promise<boolean>;
   overlayMediaTokenWritesForTest(): number;
+  overlayMediaTokenForTest(): Promise<string | null>;
+  getLinkGenerations(): Promise<{ overlay: number; stage: number; goal: number }>;
+  rotateLink(role: "overlay" | "stage" | "goal"): Promise<number | null>;
+  setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
+  setStoredTraceForTest(messageId: string, trace: unknown): Promise<void>;
+  setStoredTtsTextForTest(messageId: string, text: string): Promise<void>;
+  setEventPayloadForTest(messageId: string, payload: unknown): Promise<void>;
+  setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void>;
+  setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
+  setReplayOfForTest(messageId: string, replayOf: number): Promise<void>;
+  setBlocklistedUserForTest(userId: string, blocked: boolean): Promise<void>;
+  advanceDueTransitionsForTest(now: number): Promise<void>;
+  prepareSchema8ForTest(): Promise<void>;
+  processQueuedAlertForTest(now?: number): Promise<void>;
+  deleteAlertForTest(alertId: number): Promise<void>;
   storeUserToken(channelId: string, token: {
     accessToken: string; refreshToken: string; expiresAt: number; scopes: string[]
   }): Promise<{ ok: boolean; error?: string }>;
@@ -174,11 +190,11 @@ async function setFallbackActions(instance: ChannelTestStub, type: string, actio
 async function createRule(instance: ChannelTestStub, input: {
   eventType: string;
   name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
-  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"
+  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"; priority?: 0 | 1
 }): Promise<number> {
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ event_type: input.eventType, name: input.name, enabled: true, priority: 0,
+    body: JSON.stringify({ event_type: input.eventType, name: input.name, enabled: true, priority: input.priority ?? 0,
       conditions: { v: 1, all: input.conditions }, text_override: null, cooldown_s: input.cooldownS ?? 0,
       cooldown_scope: input.cooldownScope ?? "rule", always_actions: input.actions, choices: [], expected_revision: 0 })
   }));
@@ -189,7 +205,7 @@ async function createRule(instance: ChannelTestStub, input: {
 
 function createFollowRule(instance: ChannelTestStub, input: {
   name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
-  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"
+  actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"; priority?: 0 | 1
 }): Promise<number> {
   return createRule(instance, { ...input, eventType: "channel.follow" });
 }
@@ -204,6 +220,20 @@ async function runTestFx(stub: Parameters<typeof openSocket>[0], instance: Chann
   await instance.runFxForTest();
   await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(messageId))
     .toMatchObject({ fx_pending: 0 }));
+}
+
+async function replaySource(instance: ChannelTestStub, channelId: string, messageId: string, userId: string,
+  userName = "Replay Viewer", scene: Record<string, unknown> = { canvas: { w: 1920, h: 1080 }, layers: [], visible_ms: 5_000 }) {
+  const event = fixtureFor("channel.follow", { broadcasterId: channelId, actorId: userId });
+  event.user_id = userId;
+  event.user_name = userName;
+  event.user_login = userName.toLowerCase().replace(/\s+/gu, "_");
+  await instance.ingest("channel.follow", "2", messageId, Date.now(), event, { isTest: true });
+  await instance.setStoredSceneForTest(messageId, scene);
+  await instance.setEventStatusForTest(messageId, "done");
+  const row = await instance.eventByMessageIdForTest(messageId);
+  if (!row) throw new Error("replay_source_missing");
+  return row;
 }
 
 describe("ChannelObject schema and seed", () => {
@@ -229,6 +259,207 @@ describe("ChannelObject schema and seed", () => {
     expect(duplicate).toBe("duplicate");
     expect(row).toMatchObject({ event_type: "channel.raid", occurred_at: 123_456, status: "queued", is_test: 1 });
     expect(JSON.parse(String(row?.plan))).toMatchObject({ actions: [{ type: "alert" }] });
+    expect(JSON.parse(String(row?.trace))).toMatchObject({ v: 1, rules: [{ outcome: "matched" }] });
+    expect(JSON.parse(String(row?.history))).toEqual([{ status: "queued", phase: null, at: expect.any(Number) }]);
+  });
+
+  it("filters and paginates newest events by type, status, origin, time, and user", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const makeFollow = (id: string, name: string) => ({ broadcaster_user_id: channelId, user_id: id,
+      user_login: name.toLowerCase().replace(/\s+/gu, "_"), user_name: name, followed_at: new Date().toISOString() });
+    await instance.ingest("channel.follow", "2", "log-follow-first", Date.now(), makeFollow("viewer-a", "Alice"), { isTest: true });
+    await instance.ingest("channel.follow", "2", "log-follow-second", Date.now(), makeFollow("viewer-b", "Bob"), { isTest: true });
+
+    const filtered = await instance.fetch(new Request("https://channel.internal/events?type=channel.follow&status=queued&test=test&user=bob&limit=1"));
+    const filteredBody = await filtered.json() as { events: Array<{ seq: number; user_name: string }>; next_before: number | null };
+    expect(filtered.status).toBe(200);
+    expect(filteredBody.events.map((entry) => entry.user_name)).toEqual(["Bob"]);
+    expect(filteredBody.next_before).toBeNull();
+
+    const paged = await instance.fetch(new Request("https://channel.internal/events?type=channel.follow&test=test&limit=1"));
+    const page = await paged.json() as { events: Array<{ seq: number }>; next_before: number | null };
+    expect(page.next_before).toBe(page.events[0]?.seq);
+    const older = await instance.fetch(new Request(`https://channel.internal/events?type=channel.follow&test=test&limit=1&before=${page.next_before}`));
+    expect(await older.json()).toMatchObject({ events: [{ user_name: "Alice" }], next_before: null });
+    const realOnly = await instance.fetch(new Request("https://channel.internal/events?test=real"));
+    expect(await realOnly.json()).toMatchObject({ events: [] });
+
+    await instance.ingest("channel.follow", "2", "log-underscore-literal", Date.now(),
+      makeFollow("viewer-literal", "Wildcard User"), { isTest: true });
+    await instance.ingest("channel.follow", "2", "log-underscore-wildcard", Date.now(),
+      makeFollow("viewer-wildcard", "WildcardXuser"), { isTest: true });
+    const literal = await instance.fetch(new Request("https://channel.internal/events?user=wildcard_"));
+    expect(await literal.json()).toMatchObject({ events: [{ user_login: "wildcard_user" }] });
+
+    await instance.ingest("alertwerk.follow_wave", "1", "log-follow-wave-summary", Date.now(), {
+      count: 11, started_at: new Date().toISOString(), ended_at: new Date().toISOString()
+    }, { isTest: true });
+    await instance.setEventPayloadForTest("log-follow-wave-summary", {
+      count: 11, started_at: Date.now() - 60_000, ended_at: Date.now()
+    });
+    const wave = await instance.fetch(new Request("https://channel.internal/events?type=alertwerk.follow_wave&test=test"));
+    expect(await wave.json()).toMatchObject({ events: [expect.objectContaining({ summary: "11 neue Follower" })] });
+  });
+
+  it("rejects malformed event-log filters with a client error", async () => {
+    const instance = channel(syntheticTwitchId());
+    for (const query of ["limit=0", "status=unknown", "from=not-a-time", "to=1&from=2"]) {
+      const response = await instance.fetch(new Request(`https://channel.internal/events?${query}`));
+      expect(response.status, query).toBe(400);
+      expect(await response.json(), query).toEqual({ error: "invalid_event_filter" });
+    }
+  });
+
+  it("masks blocked viewer text in the payload and decision trace", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setBlockTermsForTest(["masked viewer"]);
+    await createRule(instance, { eventType: "channel.subscription.message", name: "Viewer text check",
+      conditions: [{ field: "ctx.message", op: "contains", value: "secret viewer line" }],
+      actions: [{ type: "ignore", count_as: null }] });
+    const event = fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "viewer-masked" });
+    event.user_name = "Masked Viewer";
+    event.user_login = "masked_viewer";
+    event.message = { text: "Secret viewer line", emotes: [] };
+    const ingested = await instance.ingest("channel.subscription.message", "1", "log-blocked-message", Date.now(), event, { isTest: true });
+    expect(ingested).toBe("accepted");
+    const source = await instance.eventByMessageIdForTest("log-blocked-message");
+    expect(source).not.toBeNull();
+    const details = await instance.fetch(new Request(`https://channel.internal/events/${String(source?.seq)}`));
+    expect(details.status).toBe(200);
+    const detail = await details.json() as { event: { blocked: boolean; payload: { message: { text: string } } };
+      trace: { rules: Array<{ conditions: Array<{ actual: unknown }> }> } };
+    expect(detail.event.blocked).toBe(true);
+    expect(detail.event.payload.message.text).toBe("[maskiert]");
+    expect(detail.trace.rules[0]?.conditions[0]?.actual).toBe("[maskiert]");
+    expect(JSON.stringify(detail)).not.toContain("Secret viewer line");
+  });
+
+  it("redacts malformed rows when their identifiable actor is blocked", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setBlockTermsForTest(["masked viewer"]);
+    const event = fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "viewer-malformed" });
+    event.user_name = "Masked Viewer";
+    event.user_login = "masked_viewer";
+    event.message = { text: "Secret malformed line" };
+
+    await expect(instance.ingest("channel.subscription.message", "1", "malformed-blocked-row", Date.now(), event,
+      { isTest: true })).resolves.toBe("invalid_input");
+    const row = await instance.eventByMessageIdForTest("malformed-blocked-row");
+    await instance.setStoredTtsTextForTest("malformed-blocked-row", "Secret malformed TTS line");
+    const detailResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(row?.seq)}`));
+    const detail = await detailResponse.json() as { event: { blocked: boolean; payload: { message: { text: string } } };
+      playback: { tts_text: string } };
+    expect(detail.event.blocked).toBe(true);
+    expect(detail.event.payload.message.text).toBe("[maskiert]");
+    expect(detail.playback.tts_text).toBe("[maskiert]");
+    expect(JSON.stringify(detail)).not.toContain("Secret malformed line");
+    expect(JSON.stringify(detail)).not.toContain("Secret malformed TTS line");
+  });
+
+  it("redacts malformed string message fields for blocked actors", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setBlockTermsForTest(["masked viewer"]);
+    const event = fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "viewer-malformed-string" });
+    event.user_name = "Masked Viewer";
+    event.user_login = "masked_viewer";
+    event.message = "Secret malformed string";
+
+    await expect(instance.ingest("channel.subscription.message", "1", "malformed-blocked-string", Date.now(), event,
+      { isTest: true })).resolves.toBe("invalid_input");
+    const row = await instance.eventByMessageIdForTest("malformed-blocked-string");
+    const detailResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(row?.seq)}`));
+    const detail = await detailResponse.json() as { event: { blocked: boolean; payload: { message: string } } };
+    expect(detail.event.blocked).toBe(true);
+    expect(detail.event.payload.message).toBe("[maskiert]");
+    expect(JSON.stringify(detail)).not.toContain("Secret malformed string");
+  });
+
+  it("returns unindexed TTS diagnostics in event details", async () => {
+    const instance = channel(syntheticTwitchId());
+    const fixture = await instance.insertFixtureEvents({ count: 1, status: "done" });
+    const messageId = `fixture-${fixture.seqs[0]}`;
+    await instance.setStoredRenderFxForTest(messageId, [{ type: "tts", reason: "policy" }]);
+
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(fixture.seqs[0])}`));
+    const detail = await response.json() as { actions: Array<Record<string, unknown>> };
+
+    expect(detail.actions).toContainEqual(expect.objectContaining({ type: "tts", state: "failed", reason: "policy" }));
+  });
+
+  it("reports playback completion time from terminal history after later FX updates", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "alert", alert_id: alerts.alerts[0]!.id }, { type: "counter", counter: "playback_time", delta: 1 }
+    ]);
+    await instance.ingest("channel.follow", "2", "playback-time-after-fx", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-playback-time" }),
+      { isTest: true, forceRuleId: ruleId });
+    await instance.setEventStatusForTest("playback-time-after-fx", "done");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await instance.markFxActionRunningForTest("playback-time-after-fx", 1);
+
+    const row = await instance.eventByMessageIdForTest("playback-time-after-fx");
+    const storedRender = JSON.parse(String(row?.render)) as { at: number };
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(row?.seq)}`));
+    const detail = await response.json() as {
+      actions: Array<{ type: string; at: number | null }>;
+      history: Array<{ status: string; phase: string | null; at: number | null }>;
+    };
+    const terminalAt = [...detail.history].reverse().find((entry) => entry.status === "done" && entry.phase === null)?.at;
+
+    expect(terminalAt).toEqual(expect.any(Number));
+    expect(storedRender.at).not.toBe(terminalAt);
+    expect(detail.actions[0]).toMatchObject({ type: "alert", at: terminalAt });
+  });
+
+  it("keeps stored decision traces within the byte budget when expiry changes the reason", async () => {
+    const instance = channel(syntheticTwitchId());
+    const fixture = await instance.insertFixtureEvents({ count: 1, status: "pending_eval", receivedAt: 0 });
+    const messageId = `fixture-${fixture.seqs[0]}`;
+    const encoder = new TextEncoder();
+    const trace = boundDecisionTrace({ v: 1, checked_at: Date.now(), blocked: false, reason: "pending_eval",
+      rules: Array.from({ length: 80 }, (_value, index) => ({
+        id: index + 1, name: `Rule ${String(index)}`, position: index,
+        conditions: Array.from({ length: 12 }, () => ({ field: "twitch.user_name", op: "eq" as const,
+          result: "false" as const, actual: "x".repeat(160) })),
+        outcome: index === 79 ? "matched" as const : "miss" as const
+      })) });
+    const traceBytes = (): number => encoder.encode(JSON.stringify(trace)).byteLength;
+    while (traceBytes() < 8_189) {
+      let adjusted = false;
+      for (const rule of trace.rules) {
+        const originalName = rule.name;
+        for (let length = originalName.length + 1; length <= 80; length += 1) {
+          rule.name = "x".repeat(length);
+          if (traceBytes() <= 8_189) adjusted = true;
+          else { rule.name = originalName; break; }
+          if (traceBytes() === 8_189) break;
+        }
+        if (traceBytes() === 8_189) break;
+      }
+      if (traceBytes() === 8_189) break;
+      if (!adjusted) break;
+    }
+    expect(traceBytes()).toBe(8_189);
+    await instance.setStoredTraceForTest(messageId, trace);
+
+    await instance.trim(Date.now() + 1);
+
+    const expired = await instance.eventByMessageIdForTest(messageId);
+    expect(expired).toMatchObject({ status: "expired" });
+    expect(encoder.encode(String(expired?.trace)).byteLength).toBeLessThanOrEqual(8_192);
   });
 
   it("applies the seeded follow cooldown per user but skips it for test events", async () => {
@@ -1406,8 +1637,8 @@ describe("ChannelObject schema and seed", () => {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
-    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
-      void input;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void input; void init;
       return new Response(null, { status: 401 });
     });
     vi.stubGlobal("fetch", fetcher);
@@ -1921,7 +2152,7 @@ describe("ChannelObject schema and seed", () => {
       "seq", "message_id", "event_type", "event_version", "topfi_id", "user_id", "user_login", "user_name",
       "received_at", "occurred_at", "status", "phase", "rule_id", "choice_index", "blocked", "is_test", "opts",
       "priority", "delivery_id", "owner_gen", "started_seen", "deadline_at", "attempts", "next_try_at", "fx_pending",
-      "fx_due_at", "payload", "plan", "render"
+      "fx_due_at", "payload", "plan", "render", "trace", "history"
     ]);
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
@@ -1934,7 +2165,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("8");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("9");
 
     let version = 7;
     let columnAdds = 0;
@@ -1956,13 +2187,30 @@ describe("ChannelObject schema and seed", () => {
     expect([...columns]).toEqual(["seq", "retry_metadata"]);
   });
 
+  it("migrates version eight rows while leaving their transition time unknown", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.ingest("channel.follow", "2", "legacy-event-row", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "legacy-viewer" }), { isTest: true });
+    await instance.setEventStatusForTest("legacy-event-row", "done");
+    await instance.prepareSchema8ForTest();
+    await instance.runMigrationsForTest();
+
+    const row = await instance.eventByMessageIdForTest("legacy-event-row");
+    const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
+    expect((await instance.inspectSchema()).schemaVersion).toBe("9");
+    expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
+  });
+
   it("seeds once with one Sonst rule per event type and starter alerts", async () => {
     const instance = channel("seed");
     await instance.ensureSeeded();
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("8");
+    expect(snapshot.schemaVersion).toBe("9");
+    expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
       .filter((type) => type !== "stream.online" && type !== "stream.offline")
@@ -2021,6 +2269,27 @@ describe("ChannelObject schema and seed", () => {
     ]);
     expect((await instance.insertFixtureEvents({ count: 0, status: "done" })).seqs).toEqual([]);
     expect(queuedSeq).toBeGreaterThan(0);
+  });
+
+  it("keeps delegated events terminal and records delegation deadlines accurately", async () => {
+    const instance = channel("transition-deadlines");
+    const delegatingSeq = (await instance.insertFixtureEvents({ count: 1, status: "delegating", deadlineAt: 50 })).seqs[0]!;
+
+    await instance.advanceDueTransitionsForTest(100);
+
+    const delegatedSeq = (await instance.insertFixtureEvents({ count: 1, status: "delegated", deadlineAt: 140 })).seqs[0]!;
+    await instance.advanceDueTransitionsForTest(150);
+
+    expect(await instance.eventStatuses([delegatedSeq, delegatingSeq])).toEqual([
+      `${delegatingSeq}:failed`, `${delegatedSeq}:delegated`
+    ]);
+    const delegated = await instance.eventByMessageIdForTest(`fixture-${delegatedSeq}`);
+    const timedOut = await instance.eventByMessageIdForTest(`fixture-${delegatingSeq}`);
+    expect(String(delegated?.render ?? "")).not.toContain("stage_ack_timeout");
+    expect(JSON.parse(String(timedOut?.render))).toMatchObject({ reason: "delegation_deadline" });
+    expect(JSON.parse(String(timedOut?.history))).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "failed", reason: "delegation_deadline" })
+    ]));
   });
 
   it("prunes completed event rows to the latest five hundred and keeps replay dedupe", async () => {
@@ -2188,6 +2457,9 @@ describe("ChannelObject schema and seed", () => {
 
     expect(row).toMatchObject({ status: "pending_eval", rule_id: null });
     expect(JSON.parse(String(row?.plan))).toMatchObject({ ctx: { blocked: false } });
+    expect(JSON.parse(String(row?.trace))).toMatchObject({ reason: "pending_eval", rules: [expect.objectContaining({
+      conditions: [expect.objectContaining({ field: "ctx.account_age_days", result: "pending" })], outcome: "pending"
+    })] });
   });
 
   it("resolves account age from Helix once and uses the fresh cache on the next ingest", async () => {
@@ -2215,7 +2487,13 @@ describe("ChannelObject schema and seed", () => {
     await instance.ingest("channel.follow", "2", "age-first", Date.now(), follow);
     expect(await instance.eventByMessageIdForTest("age-first")).toMatchObject({ status: "pending_eval" });
     await instance.processPendingEvaluationsForTest();
-    await expect(instance.eventByMessageIdForTest("age-first")).resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    const resolved = await instance.eventByMessageIdForTest("age-first");
+    expect(resolved).toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect(JSON.parse(String(resolved?.trace))).toMatchObject({ rules: [expect.objectContaining({
+      id: ruleId, outcome: "matched", conditions: [expect.objectContaining({
+        field: "ctx.account_age_days", result: "true", actual: expect.any(Number)
+      })]
+    })] });
     const callsBeforeCacheHit = await instance.fetchCallsForTest();
     expect(callsBeforeCacheHit.some((call) => new URL(call.url).pathname === "/helix/users")).toBe(true);
 
@@ -2439,6 +2717,11 @@ describe("ChannelObject schema and seed", () => {
     expect(second).toMatchObject({ status: "cooldown", rule_id: ruleId });
     expect(await instance.eventStatuses([Number(first?.seq), Number(second?.seq)]))
       .toEqual([`${first?.seq}:queued`, `${second?.seq}:cooldown`]);
+    expect(JSON.parse(String(first?.trace))).toMatchObject({ rules: [{ outcome: "matched",
+      conditions: [{ field: "ctx.account_age_days", result: "true", actual: 1 }],
+      cooldown: { state: "clear" } }] });
+    expect(JSON.parse(String(second?.trace))).toMatchObject({ rules: [{ outcome: "cooldown",
+      cooldown: { state: "active" } }] });
   });
 
   it("preserves cooldown order when a later event has a warm remote cache", async () => {
@@ -3404,7 +3687,8 @@ describe("ChannelObject schema and seed", () => {
       fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: userId }));
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 1 });
 
-    await instance.trim(receivedAt + 5 * 60_000 + 1);
+    const pending = await instance.eventByMessageIdForTest("pending-sub-expiry");
+    await instance.trim(Number(pending?.received_at) + 5 * 60_000 + 1);
 
     await expect(instance.eventByMessageIdForTest("pending-sub-expiry")).resolves.toMatchObject({ status: "expired" });
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_merge: 0 });
@@ -3834,6 +4118,10 @@ describe("ChannelObject action execution", () => {
       reply_parent_message_id: "chat-message-fixture" });
     await expect(instance.eventByMessageIdForTest("injected-chat-send"))
       .resolves.toMatchObject({ render: expect.stringContaining('"state":"done"') });
+    const saved = await instance.eventByMessageIdForTest("injected-chat-send");
+    const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(saved?.seq)}`));
+    expect((await detail.json() as { actions: Array<{ state: string; http_status: number | null }> }).actions[0])
+      .toMatchObject({ state: "done", http_status: 200 });
   });
 
   it("runs Claude replies, renders the fallback on model failure, and records the failure reason", async () => {
@@ -4077,6 +4365,10 @@ describe("ChannelObject action execution", () => {
       expect(render.fx[0]?.state).toBe(expectedState);
       if (expectedError === "http_429") expect(render.fx[0]).toMatchObject({ drop_reason: "http_429" });
       else if (expectedError) expect(render.fx[0]).toMatchObject({ error: expectedError });
+      if (expectedError === "http_429") {
+        const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(row?.seq)}`));
+        expect((await detail.json() as { actions: Array<{ http_status: number | null }> }).actions[0]?.http_status).toBe(429);
+      }
       expect(row?.fx_pending).toBe(0);
       if (messageId === "chat-rate-limited") expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("Short reply");
       if (messageId === "chat-max-chars") expect(JSON.parse((await instance.fetchCallsForTest())[0]!.body).message).toBe("A sufficient");
@@ -4304,8 +4596,11 @@ describe("ChannelObject action execution", () => {
       allowed_mentions: { parse: [] } });
     const row = await instance.eventByMessageIdForTest("webhook-action-running");
     const render = JSON.parse(String(row?.render)) as { fx: Array<Record<string, unknown>> };
-    expect(render.fx[0]).toEqual({ i: 0, type: "webhook", state: "done", host: "discord.com" });
+    expect(render.fx[0]).toMatchObject({ i: 0, type: "webhook", state: "done", host: "discord.com" });
+    expect(render.fx[0]?.at).toEqual(expect.any(Number));
     expect(String(row?.render)).not.toContain("fake-token");
+    const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(row?.seq)}`));
+    expect((await detail.json() as { actions: Array<{ http_status: number | null }> }).actions[0]?.http_status).toBe(200);
     expect(await instance.listWebhookTargets()).toEqual([{ target_id: target.targetId, name: "Fixture", host: "discord.com" }]);
   });
 
@@ -4968,6 +5263,480 @@ describe("ChannelObject action execution", () => {
 });
 
 describe("ChannelObject WebSocket roles", () => {
+  it("replays a stored scene through the normal stage queue without running side effects", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setUserAccessTokenForTest("fixture-user-token");
+    const webhookTarget = await instance.addWebhookTarget("Replay fixture", "https://discord.com/api/webhooks/1/fake-token");
+    expect(webhookTarget.ok).toBe(true);
+    await instance.setFetchFixturesForTest([
+      { path: "/helix/chat/messages", body: { data: [{ is_sent: true, drop_reason: null }] } },
+      { status: 204, body: {} }
+    ]);
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertId = alerts.alerts[0]!.id;
+    await instance.setCounterValueForTest("replay_count", 0);
+    await createFollowRule(instance, { name: "Replay with effects",
+      conditions: [], cooldownS: 60,
+      actions: [{ type: "alert", alert_id: alertId }, { type: "counter", counter: "replay_count", delta: 1 },
+        { type: "chat_reply", mode: "fixed", text: "Thanks {name}" },
+        { type: "webhook", target_id: webhookTarget.targetId, template: "{event} {name}" },
+        { type: "obs_scene", scene: "Starting" }] });
+
+    await instance.ingest("channel.follow", "2", "replay-source", Date.now(), {
+      broadcaster_user_id: channelId, user_id: "viewer-replay", user_login: "replay_viewer",
+      user_name: "Replay Viewer", followed_at: new Date().toISOString()
+    });
+    await vi.waitFor(async () => expect(messages.some((message) => message.t === "alert")).toBe(true), { timeout: 10_000 });
+    await vi.waitFor(async () => expect((await instance.listCounters()).find((item) => item.name === "replay_count")?.value).toBe(1));
+    const originalAlert = messages.find((message) => message.t === "alert")!;
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "obs")).toBe(true));
+    await vi.waitFor(async () => expect(await instance.fetchCallsForTest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ url: "https://api.twitch.tv/helix/chat/messages" }),
+      expect.objectContaining({ url: "https://discord.com/api/webhooks/1/fake-token" })
+    ])));
+    const originalObs = messages.find((message) => message.t === "obs")!;
+    socket.send(JSON.stringify({ t: "fx_result", id: originalObs.id, ok: true }));
+    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest("replay-source"))?.fx_pending).toBe(0));
+    const source = await instance.eventByMessageIdForTest("replay-source");
+    expect(JSON.parse(String(source?.render))).toHaveProperty("scene");
+    socket.send(JSON.stringify({ t: "done", id: originalAlert.id, delivery_id: originalAlert.delivery_id, reason: "ok" }));
+    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest("replay-source"))?.status).toBe("done"));
+    const sourceDetailResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(source?.seq)}`));
+    const sourceDetail = await sourceDetailResponse.json() as {
+      actions: Array<{ type: string; state: string; http_status: number | null }>
+    };
+    expect(sourceDetail.actions[0]).toMatchObject({ type: "alert", state: "done" });
+    expect(sourceDetail.actions[2]).toMatchObject({ type: "chat_reply", state: "done", http_status: 200 });
+    expect(sourceDetail.actions[3]).toMatchObject({ type: "webhook" });
+
+    const beforeCounts = await instance.rowCountsForTest();
+    const beforeStats = await instance.statsForTest();
+    const beforeCounter = await instance.listCounters();
+    const beforeFetches = await instance.fetchCallsForTest();
+    const replayResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(source?.seq)}/replay`, {
+      method: "POST"
+    }));
+    const replayBody = await replayResponse.json() as { seq: number; message_id: string; replay_of: number };
+    expect(replayResponse.status).toBe(202);
+    expect(replayBody.replay_of).toBe(source?.seq);
+    await vi.waitFor(async () => expect(messages.filter((message) => message.t === "alert")).toHaveLength(2), { timeout: 10_000 });
+
+    const replay = await instance.eventByMessageIdForTest(replayBody.message_id);
+    expect(replay).toMatchObject({ seq: replayBody.seq, status: "playing", phase: "sent" });
+    expect(JSON.parse(String(replay?.plan))).toMatchObject({ replay_of: source?.seq, actions: [] });
+    expect(JSON.parse(String(replay?.render))).toHaveProperty("scene");
+    expect((await instance.rowCountsForTest()).cooldown).toBe(beforeCounts.cooldown);
+    expect((await instance.rowCountsForTest()).seen_id).toBe(beforeCounts.seen_id);
+    expect((await instance.rowCountsForTest()).stat).toBe(beforeCounts.stat);
+    expect(await instance.statsForTest()).toEqual(beforeStats);
+    expect(await instance.listCounters()).toEqual(beforeCounter);
+    expect(await instance.fetchCallsForTest()).toEqual(beforeFetches);
+    expect(beforeFetches.some((call) => call.url === "https://api.twitch.tv/helix/chat/messages")).toBe(true);
+    expect(beforeFetches.some((call) => call.url === "https://discord.com/api/webhooks/1/fake-token")).toBe(true);
+    expect(messages.filter((message) => message.t === "obs")).toHaveLength(1);
+
+    const replayAlert = messages.filter((message) => message.t === "alert")[1]!;
+    socket.send(JSON.stringify({ t: "done", id: replayAlert.id, delivery_id: replayAlert.delivery_id, reason: "ok" }));
+    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest(replayBody.message_id))?.status).toBe("done"));
+    const replayDetails = await instance.fetch(new Request(`https://channel.internal/events/${String(replayBody.seq)}`));
+    const replayDetail = await replayDetails.json() as {
+      history: Array<{ state: string; at: number; reason?: string }>; actions: unknown[]
+    };
+    expect(replayDetail.history.map((entry) => entry.state)).toEqual(expect.arrayContaining(["queued", "sent", "done"]));
+    expect(replayDetail.history.every((entry) => Number.isSafeInteger(entry.at))).toBe(true);
+    expect(replayDetail.history.find((entry) => entry.state === "done")?.reason).toBe("ok");
+    expect(replayDetail.history.filter((entry) => entry.state !== "done").some((entry) => entry.reason === "ok")).toBe(false);
+    expect(replayDetail.actions).toEqual([]);
+    socket.close();
+  });
+
+  it("refuses replay when an event has no stored scene", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.ingest("channel.follow", "2", "replay-no-scene", Date.now(), {
+      broadcaster_user_id: channelId, user_id: "viewer-no-scene", user_login: "viewer_no_scene",
+      user_name: "No Scene", followed_at: new Date().toISOString()
+    }, { isTest: true });
+    const source = await instance.eventByMessageIdForTest("replay-no-scene");
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(source?.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "replay_scene_unavailable" });
+  });
+
+  it("rechecks the current block list and block terms before replay", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const blockedId = syntheticTwitchId();
+    const listSource = await replaySource(instance, channelId, "replay-new-blocklist", blockedId);
+    await instance.setBlocklistedUserForTest(blockedId, true);
+    const listReplay = await instance.fetch(new Request(`https://channel.internal/events/${String(listSource.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(listReplay.status).toBe(409);
+    expect(await listReplay.json()).toEqual({ error: "replay_blocked" });
+
+    const termSource = await replaySource(instance, channelId, "replay-new-block-term", "viewer-term-blocked",
+      "Newly Blocked Name");
+    await instance.setBlockTermsForTest(["blocked name"]);
+    const termReplay = await instance.fetch(new Request(`https://channel.internal/events/${String(termSource.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(termReplay.status).toBe(409);
+    expect(await termReplay.json()).toEqual({ error: "replay_blocked" });
+  });
+
+  it("blocks replay when current terms match the saved spoken text", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const source = await replaySource(instance, channelId, "replay-spoken-term", "viewer-spoken-term", "Replay Viewer", {
+      canvas: { w: 1920, h: 1080 }, layers: [], sound: null,
+      tts: { url: "/media/saved-voice", start_ms: 0, ms: 1_000 }, visible_ms: 5_000
+    });
+    await instance.setStoredTtsTextForTest("replay-spoken-term", "saved spoken secret");
+    await instance.setBlockTermsForTest(["spoken secret"]);
+
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "replay_blocked" });
+  });
+
+  it("returns 429 for replay attempts beyond five in a sliding minute", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const source = await replaySource(instance, channelId, "replay-rate-source", "viewer-rate");
+    let firstReplay: { seq: number; replay_of: number } | null = null;
+    let secondReplay: { seq: number; replay_of: number } | null = null;
+    for (let index = 0; index < 5; index += 1) {
+      vi.setSystemTime(100_000 + index * 10_000);
+      const replaySeq = index === 1 ? firstReplay!.seq : Number(source.seq);
+      const response = await instance.fetch(new Request(`https://channel.internal/events/${String(replaySeq)}/replay`, {
+        method: "POST"
+      }));
+      expect(response.status).toBe(202);
+      const body = await response.json() as { seq: number; replay_of: number };
+      if (index === 0) firstReplay = body;
+      if (index === 1) secondReplay = body;
+    }
+    expect(secondReplay).toMatchObject({ replay_of: firstReplay?.seq });
+    vi.setSystemTime(160_001);
+    const sixth = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(sixth.status).toBe(202);
+    vi.setSystemTime(160_002);
+    const seventh = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(seventh.status).toBe(429);
+    expect(await seventh.json()).toEqual({ error: "replay_rate_limited" });
+    expect((await sixth.json() as { replay_of: number }).replay_of).toBe(source.seq);
+  });
+
+  it("rejects a full-queue replay without evicting a real alert and never inherits priority", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const source = await replaySource(instance, channelId, "replay-priority-source", "viewer-priority");
+    await instance.setConfigForTest({ queue_max: 1 });
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const highPriorityRule = await createFollowRule(instance, { name: "Priority queue alert", conditions: [],
+      priority: 1, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+    await instance.ingest("channel.follow", "2", "real-queued-alert", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-real-alert" }),
+      { isTest: true, forceRuleId: highPriorityRule });
+    const realAlert = await instance.eventByMessageIdForTest("real-queued-alert");
+    expect(realAlert).toMatchObject({ status: "queued", priority: 1 });
+    const rejected = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toEqual({ error: "replay_queue_full" });
+    await expect(instance.eventByMessageIdForTest("real-queued-alert")).resolves.toMatchObject({ status: "queued" });
+
+    await instance.setConfigForTest({ queue_max: 5 });
+    await instance.setEventStatusForTest("real-queued-alert", "done");
+    const accepted = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(accepted.status).toBe(202);
+    const acceptedBody = await accepted.json() as { message_id: string };
+    await expect(instance.eventByMessageIdForTest(acceptedBody.message_id)).resolves.toMatchObject({
+      status: "queued", priority: 0
+    });
+  });
+
+  it("evicts a queued replay before a queued original when admitting a new original", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setConfigForTest({ queue_max: 2 });
+    const source = await replaySource(instance, channelId, "replay-eviction-source", "viewer-eviction");
+    const olderOriginal = await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 0, receivedAt: Date.now() });
+    const replayResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    const replay = await replayResponse.json() as { message_id: string };
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await setFallbackActions(instance, "channel.follow", [
+      { type: "alert", alert_id: alerts.alerts[0]!.id }
+    ]);
+    await instance.ingest("channel.follow", "2", "original-after-replay", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-after-replay" }),
+      { isTest: true, forceRuleId: ruleId });
+
+    await expect(instance.eventByMessageIdForTest(`fixture-${olderOriginal.seqs[0]}`))
+      .resolves.toMatchObject({ status: "queued" });
+    await expect(instance.eventByMessageIdForTest(replay.message_id)).resolves.toMatchObject({ status: "expired" });
+    await expect(instance.eventByMessageIdForTest("original-after-replay")).resolves.toMatchObject({ status: "queued" });
+  });
+
+  it("expires replay rows through the normal queue TTL", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const source = await replaySource(instance, channelId, "replay-ttl-source", "viewer-ttl");
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    const replay = await response.json() as { message_id: string };
+    const queued = await instance.eventByMessageIdForTest(replay.message_id);
+    await instance.setStoredRenderFxForTest(replay.message_id, [
+      { i: 0, type: "counter", state: "done", at: 123, status: 200 }
+    ]);
+    await instance.advanceDueTransitionsForTest(Number(queued?.received_at) + 120_000);
+
+    const expired = await instance.eventByMessageIdForTest(replay.message_id);
+    expect(expired).toMatchObject({ status: "expired", render: expect.stringContaining("queue_ttl") });
+    expect(JSON.parse(String(expired?.render))).toMatchObject({
+      fx: [expect.objectContaining({ type: "counter", state: "done", status: 200 }),
+        expect.objectContaining({ type: "system", reason: "queue_ttl" })]
+    });
+  });
+
+  it("preserves action results when scene preparation fails", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertId = alerts.alerts[0]!.id;
+    const ruleId = await createFollowRule(instance, { name: "Failure result fixture", conditions: [], actions: [
+      { type: "counter", counter: "scene_failure", delta: 1 }, { type: "alert", alert_id: alertId }
+    ] });
+    await instance.ingest("channel.follow", "2", "scene-build-failure", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await instance.runFxForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("scene-build-failure"))
+      .toMatchObject({ fx_pending: 0 }));
+    await instance.setAlertDocRawForTest(alertId, "{");
+
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("scene-build-failure"))
+      .toMatchObject({ status: "failed", render: expect.stringContaining("scene_build_failed") }));
+    const row = await instance.eventByMessageIdForTest("scene-build-failure");
+    expect(JSON.parse(String(row?.render))).toMatchObject({
+      fx: [expect.objectContaining({ i: 0, type: "counter", state: "done" }),
+        expect.objectContaining({ type: "system", reason: "scene_build_failed" })]
+    });
+    socket.close();
+  });
+
+  it("preserves completed side effects when an overlay owner changes during scene preparation", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await createFollowRule(instance, { name: "Owner change result fixture", conditions: [], actions: [
+      { type: "counter", counter: "owner_change", delta: 1 }, { type: "alert", alert_id: alerts.alerts[0]!.id }
+    ] });
+    await instance.ingest("channel.follow", "2", "owner-change-result", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      { isTest: true, runFx: true, forceRuleId: ruleId });
+    await instance.runFxForTest();
+    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    const firstOwnerAt = await vi.waitFor(async () => {
+      const ownerAt = await instance.ownerHelloAtForTest("overlay");
+      if (!ownerAt) throw new Error("overlay_owner_not_ready");
+      return ownerAt;
+    });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 1_000, body: { data: [] } }]);
+    const processing = instance.processQueuedAlertForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users"))
+      .toBe(true));
+    const replacement = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    replacement.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(firstOwnerAt));
+    await processing;
+
+    const row = await instance.eventByMessageIdForTest("owner-change-result");
+    expect(row).toMatchObject({ status: "queued", render: expect.stringContaining("owner_changed") });
+    expect(JSON.parse(String(row?.render))).toMatchObject({
+      fx: [expect.objectContaining({ i: 0, type: "counter", state: "done" })]
+    });
+    first.close(); replacement.close();
+  });
+
+  it("refreshes replay media tokens after overlay-link rotation and sanitizes only media URLs", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const oldToken = await instance.overlayMediaTokenForTest();
+    const source = await replaySource(instance, channelId, "replay-media-source", "viewer-media", "Media Viewer", {
+      canvas: { w: 1920, h: 1080 },
+      layers: [
+        { id: "media", type: "image", media: { url: `/media/file?t=${oldToken}`, kind: "image" } },
+        { id: "caption", type: "text", text: "/media/viewer-caption" }
+      ],
+      sound: { url: `/media/sound?t=${oldToken}` },
+      tts: { url: `/media/voice?t=${oldToken}`, start_ms: 0, ms: 250 },
+      caption: "watch?t=12", visible_ms: 5_000
+    });
+    await instance.rotateLink("overlay");
+    const currentToken = await instance.overlayMediaTokenForTest();
+    expect(currentToken).not.toBe(oldToken);
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const response = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    const body = await response.json() as { seq: number };
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const alert = messages.find((message) => message.t === "alert")!;
+    expect(alert.scene).toMatchObject({ layers: [
+      { media: { url: `/media/file?t=${currentToken}` } }, { text: "/media/viewer-caption" }
+    ], sound: { url: `/media/sound?t=${currentToken}` }, tts: { url: `/media/voice?t=${currentToken}` },
+    caption: "watch?t=12" });
+    const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(body.seq)}`));
+    expect(await detail.json()).toMatchObject({ playback: { scene: { layers: [
+      { media: { url: "/media/file" } }, { text: "/media/viewer-caption" }
+    ], sound: { url: "/media/sound" }, tts: { url: "/media/voice" }, caption: "watch?t=12" } } });
+    socket.close();
+  });
+
+  it("prefetches the next queued alert after a replay is dispatched", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const source = await replaySource(instance, channelId, "replay-prefetch-source", "viewer-prefetch");
+    expect(await instance.overlayMediaTokenForTest()).not.toBeNull();
+    const replayResponse = await instance.fetch(new Request(`https://channel.internal/events/${String(source.seq)}/replay`, {
+      method: "POST"
+    }));
+    expect(replayResponse.status).toBe(202);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleId = await createFollowRule(instance, { name: "Queued prefetch fixture", conditions: [],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+    await instance.ingest("channel.follow", "2", "replay-prefetch-waiter", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-prefetch-waiter" }),
+      { isTest: true, forceRuleId: ruleId });
+    const waiter = await instance.eventByMessageIdForTest("replay-prefetch-waiter");
+    expect(waiter).toMatchObject({ status: "queued" });
+
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await vi.waitFor(() => {
+      const alertIndex = messages.findIndex((message) => message.t === "alert");
+      expect(alertIndex >= 0 && messages.slice(alertIndex + 1).some((message) => message.t === "prefetch" &&
+        Array.isArray(message.media) && message.media.length > 0)).toBe(true);
+    });
+
+    expect(messages.some((message) => message.t === "alert")).toBe(true);
+    socket.close();
+  });
+
+  it("retains original events and replay rows in separate bounded windows", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const ruleId = await createFollowRule(instance, { name: "Retention fixture", conditions: [],
+      actions: [{ type: "ignore", count_as: null }] });
+    const ingest = async (messageId: string): Promise<void> => {
+      expect(await instance.ingest("channel.follow", "2", messageId, Date.now(),
+        fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-retention" }),
+        { isTest: true, forceRuleId: ruleId })).toBe("accepted");
+    };
+    for (let index = 0; index < 501; index += 1) await ingest(`retention-original-${String(index)}`);
+    const original = await instance.eventByMessageIdForTest("retention-original-0");
+    if (!original) throw new Error("retention_source_missing");
+    for (let index = 0; index < 51; index += 1) {
+      const messageId = `retention-replay-${String(index)}`;
+      await ingest(messageId);
+      await instance.setReplayOfForTest(messageId, Number(original.seq));
+    }
+
+    await instance.trim(Date.now() + 1);
+
+    expect((await instance.rowCountsForTest()).event).toBe(550);
+    await expect(instance.eventByMessageIdForTest("retention-original-0")).resolves.toBeNull();
+    await expect(instance.eventByMessageIdForTest("retention-original-1")).resolves.not.toBeNull();
+    await expect(instance.eventByMessageIdForTest("retention-replay-0")).resolves.toBeNull();
+    await expect(instance.eventByMessageIdForTest("retention-replay-1")).resolves.not.toBeNull();
+  });
+
+  it("keeps active rows outside completed-event retention quotas in list and trim", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const completed = await instance.insertFixtureEvents({ count: 500, status: "done" });
+    const active = await instance.insertFixtureEvents({ count: 1, status: "queued" });
+
+    const listed: Array<{ seq: number }> = [];
+    let before: number | null = null;
+    do {
+      const params = new URLSearchParams({ status: "done", limit: "100" });
+      if (before !== null) params.set("before", String(before));
+      const response = await instance.fetch(new Request(`https://channel.internal/events?${params.toString()}`));
+      const page = await response.json() as { events: Array<{ seq: number }>; next_before: number | null };
+      listed.push(...page.events);
+      before = page.next_before;
+    } while (before !== null);
+
+    expect(listed).toHaveLength(500);
+    expect(listed.some((event) => event.seq === completed.seqs[0])).toBe(true);
+    await instance.trim(Date.now() + 1);
+    expect((await instance.rowCountsForTest()).event).toBe(501);
+    await expect(instance.eventByMessageIdForTest(`fixture-${completed.seqs[0]}`)).resolves.not.toBeNull();
+    await expect(instance.eventByMessageIdForTest(`fixture-${active.seqs[0]}`)).resolves.toMatchObject({ status: "queued" });
+  });
+
   it("persists owner and delivery before playback, then accepts matching started and done acknowledgements", async () => {
     const channelId = "6005";
     const stub = env.CHANNEL.getByName(channelId);
@@ -5135,14 +5904,16 @@ describe("ChannelObject WebSocket roles", () => {
 });
 
 async function openSocket(
-  stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown> },
+  stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown>;
+    getLinkGenerations?(): Promise<{ overlay: number; stage: number; goal: number }> },
   channelId: string,
   role: "overlay" | "stage" | "goal",
   counter?: string,
 ): Promise<WebSocket> {
   await stub.activate(channelId);
   const code = role === "overlay" ? "o" : role === "goal" ? "g" : "s";
-  const token = await signLink(workerEnv.LINK_KEY!, channelId, code, 0);
+  const generations = await stub.getLinkGenerations?.();
+  const token = await signLink(workerEnv.LINK_KEY!, channelId, code, generations?.[role] ?? 0);
   const counterQuery = role === "goal" && counter ? `&c=${encodeURIComponent(counter)}` : "";
   const response = await stub.fetch(new Request(`https://alertwerk.test/ws?r=${role}${counterQuery}`, {
     headers: {

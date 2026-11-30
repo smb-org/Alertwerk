@@ -41,7 +41,7 @@ export function renderDiscordWebhookTemplate(template: string, placeholders: Rec
 
 export async function sendDiscordWebhook(url: string, content: string, fetcher: typeof fetch = fetch,
   timeoutMs = 3_000):
-Promise<{ state: "done" | "failed" | "unknown" }> {
+Promise<{ state: "done" | "failed" | "unknown"; status?: number }> {
   if (!validateDiscordWebhookUrl(url)) return { state: "failed" };
   try {
     const response = await fetcher(url, {
@@ -49,6 +49,7 @@ Promise<{ state: "done" | "failed" | "unknown" }> {
       body: JSON.stringify(buildDiscordPayload(content)),
       signal: AbortSignal.timeout(Math.min(3_000, Math.max(1, timeoutMs)))
     });
-    return response.status >= 200 && response.status < 300 ? { state: "done" } : { state: "failed" };
+    return response.status >= 200 && response.status < 300
+      ? { state: "done", status: response.status } : { state: "failed", status: response.status };
   } catch { return { state: "unknown" }; }
 }

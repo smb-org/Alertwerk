@@ -17,7 +17,8 @@ import { resolveScene, validateComposition } from "./shared/compose";
 import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from "./shared/catalog";
 import { parseEvent, parsePersistedEvent, getChatBadgeRoles, getEventActor as parseEventActor, type ParsedEvent } from "./events";
 import {
-  evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision, type EvalEnv
+  boundDecisionTrace, evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision,
+  type DecisionTrace, type EvalEnv
 } from "./rules";
 import { fixtureFor } from "./fixtures";
 import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
@@ -39,7 +40,7 @@ import {
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
@@ -290,6 +291,24 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       bytes INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     )`
+  ] },
+  { version: 9, statements: [
+    "ALTER TABLE event ADD COLUMN trace TEXT",
+    "ALTER TABLE event ADD COLUMN history TEXT",
+    `UPDATE event SET history = json_array(json_object('status', status, 'phase', phase, 'at', NULL,
+      'reason', 'legacy_snapshot'))
+      WHERE history IS NULL`,
+    `CREATE TRIGGER event_log_history AFTER UPDATE OF status, phase ON event
+      WHEN NEW.status <> OLD.status OR NEW.phase IS NOT OLD.phase
+      BEGIN
+        UPDATE event SET history = json_insert(COALESCE(NEW.history, '[]'), '$[#]', json_patch(
+          json_object('status', NEW.status, 'phase', NEW.phase,
+            'at', CAST((julianday('now') - (2440 * 1000 + 587.5)) * 864 * 1000 * 100 AS INTEGER)),
+          CASE WHEN json_type(NEW.render, '$.reason') = 'text'
+            AND json_extract(NEW.render, '$.reason') IS NOT json_extract(OLD.render, '$.reason')
+            THEN json_object('reason', json_extract(NEW.render, '$.reason')) ELSE '{}' END
+        )) WHERE seq = NEW.seq;
+      END`
   ] }
 ];
 
@@ -390,6 +409,8 @@ interface EventSqlRow extends Record<string, string | number | null> {
   payload: string;
   plan: string | null;
   render: string | null;
+  trace: string | null;
+  history: string | null;
 }
 
 interface PendingEvalWork {
@@ -632,6 +653,18 @@ export class ChannelObject extends DurableObject<Env> {
   private async handleRulesCrud(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/events" && request.method === "GET") return this.listEventLog(url);
+    const eventDetailMatch = path.match(/^\/events\/([1-9][0-9]*)$/u);
+    if (eventDetailMatch && request.method === "GET") return this.readEventDetail(Number(eventDetailMatch[1]));
+    const replayMatch = path.match(/^\/events\/([1-9][0-9]*)\/replay$/u);
+    if (replayMatch && request.method === "POST") {
+      if (request.body) {
+        const parsed = await readApiJson(request, 1_024);
+        if (!parsed.ok) return apiError(parsed.error, parsed.status);
+        if (Object.keys(parsed.value).length > 0) return apiError("invalid_replay_request", 400);
+      }
+      return this.replayEvent(Number(replayMatch[1]), request.headers.get("x-alertwerk-actor-id"));
+    }
     if (path === "/catalog" && request.method === "GET") {
       const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
       return apiJson({ event_types: EVENT_TYPES, fields: EVENT_FIELDS, context_fields: CONTEXT_FIELDS, fields_by_event,
@@ -829,6 +862,190 @@ export class ChannelObject extends DurableObject<Env> {
       return this.deleteList(Number(listMatch[1]), parsed.value);
     }
     return apiError("not_found", 404);
+  }
+
+  private listEventLog(url: URL): Response {
+    const allowed = new Set(["type", "status", "test", "from", "to", "user", "before", "limit"]);
+    if ([...url.searchParams.keys()].some((key) => !allowed.has(key))) return apiError("invalid_event_filter", 400);
+    const type = url.searchParams.get("type");
+    const status = url.searchParams.get("status");
+    const origin = url.searchParams.get("test") ?? "all";
+    const from = parseEventFilterNumber(url.searchParams.get("from"));
+    const to = parseEventFilterNumber(url.searchParams.get("to"));
+    const before = parseEventFilterNumber(url.searchParams.get("before"));
+    const limitValue = parseEventFilterNumber(url.searchParams.get("limit"));
+    const limit = limitValue ?? 50;
+    const user = url.searchParams.get("user")?.trim() ?? "";
+    if ((type !== null && !isEventType(type)) || (status !== null && !isEventStatus(status)) ||
+        !["all", "test", "real"].includes(origin) || from === null && url.searchParams.has("from") ||
+        to === null && url.searchParams.has("to") || before === null && url.searchParams.has("before") ||
+        limitValue === null && url.searchParams.has("limit") || limit < 1 || limit > 100 ||
+        from !== null && to !== null && from > to || user.length > 80) return apiError("invalid_event_filter", 400);
+    const completed = "status NOT IN ('queued','playing','pending_eval','delegating') " +
+      "AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0";
+    const where = [`(seq IN (SELECT seq FROM event WHERE ${completed} AND json_extract(plan, '$.replay_of') IS NULL
+      ORDER BY seq DESC LIMIT 500) OR seq IN (SELECT seq FROM event WHERE ${completed} AND
+      json_extract(plan, '$.replay_of') IS NOT NULL ORDER BY seq DESC LIMIT 50) OR
+      status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL OR next_try_at IS NOT NULL OR fx_pending = 1)`];
+    const values: Array<string | number> = [];
+    if (type) { where.push("event_type = ?"); values.push(type); }
+    if (status) { where.push("status = ?"); values.push(status); }
+    if (origin === "test") where.push("is_test = 1");
+    if (origin === "real") where.push("is_test = 0");
+    if (from !== null) { where.push("received_at >= ?"); values.push(from); }
+    if (to !== null) { where.push("received_at <= ?"); values.push(to); }
+    if (before !== null) { where.push("seq < ?"); values.push(before); }
+    if (user) {
+      const like = `%${user.replace(/[\\%_]/gu, "\\$&")}%`;
+      where.push(`(user_id = ? OR lower(COALESCE(user_login, '')) LIKE lower(?) ESCAPE '\\' ` +
+        `OR lower(COALESCE(user_name, '')) LIKE lower(?) ESCAPE '\\')`);
+      values.push(user, like, like);
+    }
+    const rows = this.ctx.storage.sql.exec<EventSqlRow>(
+      `SELECT * FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
+    ).toArray();
+    const hasMore = rows.length > limit;
+    const visible = rows.slice(0, limit);
+    return apiJson({ events: visible.map((row) => this.eventListItem(row)),
+      next_before: hasMore ? visible.at(-1)?.seq ?? null : null, limit });
+  }
+
+  private eventListItem(row: EventSqlRow): Record<string, unknown> {
+    const plan = parseJson(row.plan);
+    const trace = parseJson(row.trace);
+    const matched = isRecord(trace) && Array.isArray(trace.rules)
+      ? trace.rules.filter(isRecord).find((rule) => rule.id === row.rule_id) : null;
+    return {
+      seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
+      user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
+      summary: eventLogSummary(row.event_type, row.event_version, row.payload), received_at: row.received_at, occurred_at: row.occurred_at,
+      status: row.status, phase: row.phase, rule_id: row.rule_id,
+      rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
+      choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
+      delivery_id: row.delivery_id, replay_of: isRecord(plan) && Number.isSafeInteger(plan.replay_of) ? plan.replay_of : null
+    };
+  }
+
+  private readEventDetail(seq: number): Response {
+    if (!Number.isSafeInteger(seq)) return apiError("event_not_found", 404);
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", seq).toArray()[0];
+    if (!row) return apiError("event_not_found", 404);
+    const blocked = row.blocked === 1;
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const renderValue = parseJson(row.render);
+    const render = isRecord(renderValue) ? renderValue : {};
+    const traceValue = parseJson(row.trace);
+    const trace = isRecord(traceValue) ? structuredClone(traceValue) : null;
+    if (trace && blocked) maskDecisionTrace(trace);
+    const payload = parseJson(row.payload);
+    const historyValue = parseJson(row.history);
+    const storedHistory = Array.isArray(historyValue) ? historyValue.filter(isRecord) : [];
+    const terminalPlayback = ["done", "delegated", "failed", "expired"].includes(row.status)
+      ? [...storedHistory].reverse().find((entry) => entry.status === row.status && entry.phase === null)
+      : undefined;
+    const playbackAt = typeof terminalPlayback?.at === "number" ? terminalPlayback.at : null;
+    const actions: Array<Record<string, unknown>> = Array.isArray(plan.actions) ? plan.actions.filter(isRecord).map((action, index) => {
+      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord).find((item) => item.i === index) : null;
+      const isPlaybackAction = action.type === "alert" || action.type === "topfi";
+      const playbackState = row.status === "done" || row.status === "delegated" ? "done" :
+        row.status === "failed" || row.status === "expired" ? "failed" :
+          row.status === "playing" || row.status === "delegating" ? "running" : "pending";
+      const actionState = fx?.state ?? (isPlaybackAction ? playbackState : action.state ?? "unknown");
+      return {
+        index, type: action.type, state: actionState === "pending" || actionState === "running" ? "unknown" : actionState,
+        source: action.source ?? null, reason: fx?.drop_reason ?? fx?.error ?? fx?.reason ?? action.drop_reason ?? action.error ?? null,
+        http_status: fx?.http_status ?? fx?.status ?? action.http_status ?? action.status ?? null,
+        at: isPlaybackAction ? playbackAt : fx?.at ?? action.updated_at ?? null
+      };
+    }) : [];
+    const ttsDiagnostics = Array.isArray(render.fx) ? render.fx.filter(isRecord)
+      .filter((entry) => entry.type === "tts" && !Number.isSafeInteger(entry.i))
+      .map((entry) => ({ index: null, type: "tts", state: "failed",
+        reason: typeof entry.reason === "string" ? entry.reason : null,
+        http_status: null, at: typeof entry.at === "number" ? entry.at : null })) : [];
+    actions.push(...ttsDiagnostics);
+    const history = storedHistory.map((entry) => ({
+      status: entry.status, phase: entry.phase, state: eventHistoryState(entry.status, entry.phase), at: entry.at,
+      ...(typeof entry.reason === "string" ? { reason: entry.reason } : {})
+    }));
+    const playback = {
+      scene: sanitizeSceneUrls(render.scene), ai_origin: render.ai_origin ?? "template",
+      tts_text: blocked && typeof render.tts_text === "string" ? "[maskiert]" : render.tts_text ?? null,
+      tts_voice: render.tts_voice ?? null, cache_hit: render.cache_hit ?? null,
+      deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id
+    };
+    return apiJson({ event: {
+      seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
+      received_at: row.received_at, occurred_at: row.occurred_at,
+      user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
+      status: row.status, phase: row.phase, blocked, is_test: row.is_test === 1,
+      rule_id: row.rule_id, choice_index: row.choice_index, delivery_id: row.delivery_id,
+      replay_of: Number.isSafeInteger(plan.replay_of) ? plan.replay_of : null,
+      replayed_by: isTwitchId(plan.replayed_by) ? plan.replayed_by : null,
+      payload: maskEventPayload(payload, row.event_type, blocked)
+    }, trace, history, playback, actions });
+  }
+
+  private async replayEvent(sourceSeq: number, replayedBy: string | null): Promise<Response> {
+    if (!Number.isSafeInteger(sourceSeq)) return apiError("event_not_found", 404);
+    const source = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", sourceSeq).toArray()[0];
+    if (!source) return apiError("event_not_found", 404);
+    const sourceRenderValue = parseJson(source.render);
+    const savedSpeech = isRecord(sourceRenderValue) && typeof sourceRenderValue.tts_text === "string"
+      ? sourceRenderValue.tts_text : null;
+    if (this.isBlockedActor({ id: source.user_id, login: source.user_login, name: source.user_name }) ||
+        savedSpeech !== null && matchesBlockTerms(savedSpeech, this.blockTerms())) {
+      return apiError("replay_blocked", 409);
+    }
+    if (!isRecord(sourceRenderValue) || !isRecord(sourceRenderValue.scene)) {
+      return apiError("replay_scene_unavailable", 409);
+    }
+    const now = Date.now();
+    const rate = parseJson(this.readKv("event_replay_rate"));
+    const rateTimestamps = Array.isArray(rate) ? rate.filter((at): at is number => Number.isSafeInteger(at) &&
+      at > now - 60_000 && at <= now) : [];
+    const messageId = `replay-${crypto.randomUUID()}`;
+    const render: Record<string, unknown> = { ...sourceRenderValue, replay_of: source.seq, fx: [] };
+    delete render.reason;
+    delete render.at;
+    const plan = { replay_of: source.seq, rule_id: source.rule_id, choice_index: source.choice_index,
+      replayed_by: replayedBy && isTwitchId(replayedBy) ? replayedBy : null,
+      ctx: {}, actions: [], text_override: null };
+    const trace: DecisionTrace = { v: 1, checked_at: now, blocked: source.blocked === 1, rules: [], reason: "replay" };
+    const result = this.ctx.storage.transactionSync(() => {
+      const currentRate = rateTimestamps.filter((at) => at > now - 60_000);
+      if (currentRate.length >= 5) return { error: "replay_rate_limited" as const };
+      const config = parseJson(this.readKv("config"));
+      const queueMax = isRecord(config) && numberInRange(config.queue_max, 1, 100)
+        ? Math.floor(config.queue_max) : 20;
+      const queued = this.ctx.storage.sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'").one().n;
+      if (queued >= queueMax) return { error: "replay_queue_full" as const };
+      currentRate.push(now);
+      this.writeKv("event_replay_rate", JSON.stringify(currentRate));
+      const next = this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
+      ).one().seq;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
+          received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
+          delivery_id, owner_gen, started_seen, deadline_at, attempts, next_try_at, fx_pending, fx_due_at,
+          payload, plan, render, trace, history)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?, ?, ?, NULL, ?, NULL, NULL, 0, NULL, 0, NULL,
+          0, NULL, ?, ?, ?, ?, ?)` ,
+        next, messageId, source.event_type, source.event_version, source.user_id, source.user_login, source.user_name,
+        now, now, source.rule_id, source.choice_index, source.blocked, source.is_test, 0,
+        source.payload, JSON.stringify(plan), JSON.stringify(render), JSON.stringify(trace),
+        JSON.stringify([{ status: "queued", phase: null, at: now }])
+      );
+      return { seq: next };
+    });
+    if ("error" in result && result.error !== undefined) {
+      return apiError(result.error, result.error === "replay_rate_limited" ? 429 : 409);
+    }
+    await this.nextWake(now);
+    return apiJson({ seq: result.seq, message_id: messageId, replay_of: source.seq }, 202);
   }
 
   private readRules(type: EventType | null): Rule[] {
@@ -1820,6 +2037,122 @@ export class ChannelObject extends DurableObject<Env> {
     return this.overlayMediaTokenWrites;
   }
 
+  overlayMediaTokenForTest(): string | null {
+    this.requireTestMode();
+    return this.readKv("overlay_media_token");
+  }
+
+  async setStoredSceneForTest(messageId: string, scene: unknown): Promise<void> {
+    this.requireTestMode();
+    if (!isRecord(scene)) throw new TypeError("invalid_scene_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; render: string | null }>(
+      "SELECT seq, render FROM event WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) throw new TypeError("event_fixture_missing");
+    const current = parseJson(row.render);
+    const render = isRecord(current) ? { ...current } : {};
+    render.scene = structuredClone(scene);
+    render.deadline_ms = 5_000;
+    this.ctx.storage.sql.exec("UPDATE event SET render = ? WHERE seq = ?", JSON.stringify(render), row.seq);
+  }
+
+  async setStoredTtsTextForTest(messageId: string, text: string): Promise<void> {
+    this.requireTestMode();
+    if (typeof text !== "string" || text.length > 500) throw new TypeError("invalid_tts_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; render: string | null }>(
+      "SELECT seq, render FROM event WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) throw new TypeError("event_fixture_missing");
+    const current = parseJson(row.render);
+    const render = isRecord(current) ? { ...current } : {};
+    render.tts_text = text;
+    this.ctx.storage.sql.exec("UPDATE event SET render = ? WHERE seq = ?", JSON.stringify(render), row.seq);
+  }
+
+  async setEventPayloadForTest(messageId: string, payload: unknown): Promise<void> {
+    this.requireTestMode();
+    if (!isRecord(payload) || JSON.stringify(payload).length > 64 * 1024) throw new TypeError("invalid_payload_fixture");
+    const result = this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE message_id = ?",
+      JSON.stringify(payload), messageId);
+    if (result.rowsWritten === 0) throw new TypeError("event_fixture_missing");
+  }
+
+  async setStoredTraceForTest(messageId: string, trace: unknown): Promise<void> {
+    this.requireTestMode();
+    if (JSON.stringify(trace).length > 16 * 1024) throw new TypeError("invalid_trace_fixture");
+    const result = this.ctx.storage.sql.exec("UPDATE event SET trace = ? WHERE message_id = ?",
+      JSON.stringify(trace), messageId);
+    if (result.rowsWritten === 0) throw new TypeError("event_fixture_missing");
+  }
+
+  async setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void> {
+    this.requireTestMode();
+    if (!Array.isArray(fx) || !fx.every(isRecord)) throw new TypeError("invalid_render_fx_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; render: string | null }>(
+      "SELECT seq, render FROM event WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) throw new TypeError("event_fixture_missing");
+    const stored = parseJson(row.render);
+    const render = isRecord(stored) ? { ...stored } : {};
+    render.fx = structuredClone(fx);
+    this.ctx.storage.sql.exec("UPDATE event SET render = ? WHERE seq = ?", JSON.stringify(render), row.seq);
+  }
+
+  async setAlertDocRawForTest(alertId: number, doc: string): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(alertId) || alertId < 1 || typeof doc !== "string" || doc.length > 64 * 1024) {
+      throw new TypeError("invalid_alert_fixture");
+    }
+    this.ctx.storage.sql.exec("UPDATE alert SET doc = ? WHERE id = ?", doc, alertId);
+  }
+
+  async setReplayOfForTest(messageId: string, replayOf: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(replayOf) || replayOf < 1) throw new TypeError("invalid_replay_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) throw new TypeError("event_fixture_missing");
+    const plan = parseJson(row.plan);
+    this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ?",
+      JSON.stringify({ ...(isRecord(plan) ? plan : {}), replay_of: replayOf }), row.seq);
+  }
+
+  async setBlocklistedUserForTest(userId: string, blocked: boolean): Promise<void> {
+    this.requireTestMode();
+    if (!isTwitchId(userId) || typeof blocked !== "boolean") throw new TypeError("invalid_blocklist_fixture");
+    const listId = this.ctx.storage.sql.exec<{ id: number }>(
+      "SELECT id FROM user_list WHERE name = 'blocklist'").toArray()[0]?.id;
+    if (!listId) throw new TypeError("blocklist_fixture_missing");
+    if (blocked) this.ctx.storage.sql.exec(
+      `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, 'blocked', 'Blocked', ?)
+       ON CONFLICT(list_id, user_id) DO NOTHING`, userId, listId, Date.now());
+    else this.ctx.storage.sql.exec("DELETE FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId);
+  }
+
+  async advanceDueTransitionsForTest(now: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(now)) throw new TypeError("invalid_transition_time_fixture");
+    this.advanceDueTransitions(now);
+  }
+
+  async processQueuedAlertForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    await this.processQueuedAlert(now, now + 8_000);
+  }
+
+  async deleteAlertForTest(alertId: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(alertId) || alertId < 1) throw new TypeError("invalid_alert_fixture");
+    this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ?", alertId);
+  }
+
+  async prepareSchema8ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
+      this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
+      this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
+      this.writeKv("schema_version", "8");
+    });
+  }
+
   async activate(channelId: string): Promise<boolean> {
     if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
     if (this.isSuspended()) return false;
@@ -2609,16 +2942,24 @@ export class ChannelObject extends DurableObject<Env> {
         this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)", type, actor.id, now);
       }
       let decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      let trace = decision?.trace ?? { v: 1 as const, checked_at: now, blocked, rules: [],
+        reason: systemReason ?? (isStreamStatus ? type : blocked ? "blocked" : "no_rule") };
+      if (systemReason) trace.reason = systemReason;
       const cooldownScope = decision?.kind === "match" ? decision.cooldownWrite?.key
         : decision?.kind === "cooldown" ? decision.scopeKey : undefined;
       if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownScope &&
           this.hasEarlierPendingCooldownEvent(type, cooldownScope)) {
         const selectedRule = decision.rule;
+        const pendingTrace = structuredClone(decision.trace);
+        const selectedTrace = pendingTrace.rules.find((rule) => rule.id === selectedRule.id);
+        if (selectedTrace) selectedTrace.outcome = "pending";
+        pendingTrace.reason = "pending_eval";
+        trace = pendingTrace;
         decision = { kind: "needs", fields: selectedRule.conditions.all
           .filter((condition) => fieldsForEvent(type).some((field) => field.field === condition.field &&
             field.source === "remote"))
           .map((condition) => condition.field), snapshot: decision.kind === "match"
-            ? decision.plan.ctx : decision.snapshot };
+            ? decision.plan.ctx : decision.snapshot, trace: pendingTrace };
       }
       if (decision?.kind === "silent" && type === "channel.chat.message") {
         shouldTrackChat = true;
@@ -2664,16 +3005,19 @@ export class ChannelObject extends DurableObject<Env> {
       } else if (!decision || decision.kind === "silent") {
         render = { fx: [{ type: "system", reason: "no_fallback" }] };
       } else if (decision.kind === "needs") {
+        trace = decision.trace;
         status = "pending_eval";
         plan = { ctx: decision.snapshot, pending_fields: decision.fields };
         if (!isTest && (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
           mergeSubscription = { actorId: actor.id, messageId };
         }
       } else if (decision.kind === "cooldown") {
+        trace = decision.trace;
         status = "cooldown";
         ruleId = decision.rule.id;
         render = { fx: [{ type: "system", reason: "cooldown" }] };
       } else {
+        trace = decision.trace;
         ruleId = decision.rule.id;
         choiceIndex = decision.plan.choice_index;
         priority = decision.priority;
@@ -2704,15 +3048,17 @@ export class ChannelObject extends DurableObject<Env> {
         this.bumpBasicHistory(type, actor, event, now);
       }
       const payload = JSON.stringify(event);
+      const savedTrace = boundDecisionTrace(trace);
       this.ctx.storage.sql.exec(
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
           received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
-          fx_pending, payload, plan, render)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          fx_pending, payload, plan, render, trace, history)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         seq, messageId, type, version, actor.id, actor.login, actor.name, nowRow, firstDeliveryTs as number,
         status, null, ruleId, choiceIndex, blocked ? 1 : 0, isTest ? 1 : 0,
         isTest ? JSON.stringify(inputOptions) : null, priority, fxPending, payload,
-        plan ? JSON.stringify(plan) : null, render ? JSON.stringify(render) : null
+        plan ? JSON.stringify(plan) : null, render ? JSON.stringify(render) : null, JSON.stringify(savedTrace),
+        JSON.stringify([{ status, phase: null, at: now, ...(systemReason ? { reason: systemReason } : {}) }])
       );
       if (this.shouldFailNextIngestAfterEventForTest) {
         this.shouldFailNextIngestAfterEventForTest = false;
@@ -2755,13 +3101,17 @@ export class ChannelObject extends DurableObject<Env> {
       const seq = this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
       ).one().seq;
+      const now = Date.now();
+      const blocked = this.isBlockedActor(actor);
+      const trace: DecisionTrace = { v: 1, checked_at: now, blocked, rules: [], reason: "malformed_event" };
       this.ctx.storage.sql.exec(
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
-          received_at, occurred_at, status, blocked, is_test, opts, payload, render)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'failed', 0, ?, ?, ?, ?)`,
-        seq, messageId, type, version, actor.id, actor.login, actor.name, Date.now(), occurredAt, isTest ? 1 : 0,
-        isTest ? JSON.stringify(options) : null, JSON.stringify(event),
-        JSON.stringify({ fx: [{ type: "system", reason: "malformed_event", field }] })
+          received_at, occurred_at, status, blocked, is_test, opts, payload, render, trace, history)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?)`,
+        seq, messageId, type, version, actor.id, actor.login, actor.name, now, occurredAt, blocked ? 1 : 0,
+        isTest ? 1 : 0, isTest ? JSON.stringify(options) : null, JSON.stringify(event),
+        JSON.stringify({ fx: [{ type: "system", reason: "malformed_event", field }] }), JSON.stringify(trace),
+        JSON.stringify([{ status: "failed", phase: null, at: now, reason: "malformed_event" }])
       );
       this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, Date.now());
     });
@@ -3636,24 +3986,27 @@ export class ChannelObject extends DurableObject<Env> {
 
   private advanceDueTransitions(now: number): void {
     this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        "UPDATE event SET status = 'expired' WHERE status = 'queued' AND received_at <= ?",
-        now - QUEUE_TTL_MS
-      );
-      this.ctx.storage.sql.exec(
-        `UPDATE event
-         SET status = CASE
-           WHEN status = 'playing' AND started_seen = 1 THEN 'failed'
-           WHEN status = 'playing' THEN 'expired'
-           WHEN status = 'delegating' THEN 'failed'
-           ELSE status
-         END,
-         phase = NULL,
-         deadline_at = NULL,
-         next_try_at = NULL
-         WHERE deadline_at IS NOT NULL AND deadline_at <= ?`,
-        now
-      );
+      const queueExpired = this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE status = 'queued' AND received_at <= ?", now - QUEUE_TTL_MS
+      ).toArray();
+      for (const row of queueExpired) this.expireQueueEvent(row.seq, now, "queue_ttl");
+      const overdue = this.ctx.storage.sql.exec<EventSqlRow>(
+        "SELECT * FROM event WHERE deadline_at IS NOT NULL AND deadline_at <= ?", now
+      ).toArray();
+      for (const row of overdue) {
+        const status = row.status === "delegating" || row.status === "playing" && row.started_seen === 1 ? "failed" :
+          row.status === "playing" ? "expired" : row.status;
+        const reason = row.status === "delegating" ? "delegation_deadline" : row.status !== "playing" ? null :
+          row.started_seen === 1 ? "playback_deadline" : "stage_ack_timeout";
+        const storedRender = parseJson(row.render);
+        const render = isRecord(storedRender) ? storedRender : {};
+        if (reason) { render.reason = reason; render.at = now; }
+        this.ctx.storage.sql.exec(
+          `UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, next_try_at = NULL, render = ?
+           WHERE seq = ? AND deadline_at IS NOT NULL AND deadline_at <= ?`,
+          status, JSON.stringify(render), row.seq, now
+        );
+      }
     });
   }
 
@@ -3664,16 +4017,33 @@ export class ChannelObject extends DurableObject<Env> {
         `SELECT message_id FROM event WHERE status = 'pending_eval' AND received_at <= ? AND event_type IN
          ('channel.subscribe', 'channel.subscription.message')`, now - PENDING_EVAL_TTL_MS
       ).toArray();
-      this.ctx.storage.sql.exec(
-        "UPDATE event SET status = 'expired', plan = NULL, render = ? WHERE status = 'pending_eval' AND received_at <= ?",
-        JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], at: now }), now - PENDING_EVAL_TTL_MS
-      );
+      const pendingExpired = this.ctx.storage.sql.exec<EventSqlRow>(
+        "SELECT * FROM event WHERE status = 'pending_eval' AND received_at <= ?", now - PENDING_EVAL_TTL_MS
+      ).toArray();
+      for (const row of pendingExpired) {
+        const trace = parseJson(row.trace);
+        if (isRecord(trace)) trace.reason = "pending_eval_expired";
+        this.ctx.storage.sql.exec(
+          "UPDATE event SET status = 'expired', plan = NULL, render = ?, trace = ? WHERE seq = ? AND status = 'pending_eval'",
+          JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }],
+            reason: "remote_eval_expired", at: now }), JSON.stringify(reboundStoredDecisionTrace(trace)), row.seq
+        );
+      }
       for (const { message_id } of expiringSubscriptions) {
         this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", message_id);
       }
       removed = this.ctx.storage.sql.exec(
         `DELETE FROM event
-         WHERE seq NOT IN (SELECT seq FROM event ORDER BY seq DESC LIMIT 500)
+         WHERE seq NOT IN (SELECT seq FROM event
+                           WHERE status NOT IN ('queued','playing','pending_eval','delegating')
+                             AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0
+                             AND json_extract(plan, '$.replay_of') IS NULL
+                           ORDER BY seq DESC LIMIT 500)
+           AND seq NOT IN (SELECT seq FROM event
+                           WHERE status NOT IN ('queued','playing','pending_eval','delegating')
+                             AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0
+                             AND json_extract(plan, '$.replay_of') IS NOT NULL
+                           ORDER BY seq DESC LIMIT 50)
            AND status NOT IN ('queued','playing','delegating','pending_eval')
            AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0`
       ).rowsWritten;
@@ -3969,10 +4339,15 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private failPendingEvaluation(seq: number, plan: string | null, reason: string, now: number): void {
+    const currentTrace = parseJson(this.ctx.storage.sql.exec<{ trace: string | null }>(
+      "SELECT trace FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.trace ?? null);
+    if (isRecord(currentTrace)) currentTrace.reason = reason;
     this.ctx.storage.sql.exec(
-      `UPDATE event SET status = 'failed', plan = NULL, fx_pending = 0, render = ?
+      `UPDATE event SET status = 'failed', plan = NULL, fx_pending = 0, render = ?, trace = ?
        WHERE seq = ? AND status = 'pending_eval' AND plan IS ?`,
-      JSON.stringify({ fx: [{ type: "system", reason }], at: now }), seq, plan
+      JSON.stringify({ fx: [{ type: "system", reason }], reason, at: now }),
+      JSON.stringify(reboundStoredDecisionTrace(currentTrace)), seq, plan
     );
   }
 
@@ -4036,9 +4411,12 @@ export class ChannelObject extends DurableObject<Env> {
     if (!row || row.status !== "pending_eval" || row.plan !== work.planJson) return;
     if (row.received_at + PENDING_EVAL_TTL_MS <= now) {
       this.ctx.storage.transactionSync(() => {
+        const trace = parseJson(row.trace);
+        if (isRecord(trace)) trace.reason = "pending_eval_expired";
         this.ctx.storage.sql.exec(
-          "UPDATE event SET status = 'expired', plan = NULL, render = ? WHERE seq = ? AND status = 'pending_eval'",
-          JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], at: now }), row.seq);
+          "UPDATE event SET status = 'expired', plan = NULL, render = ?, trace = ? WHERE seq = ? AND status = 'pending_eval'",
+          JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], reason: "remote_eval_expired", at: now }),
+          JSON.stringify(reboundStoredDecisionTrace(trace)), row.seq);
         if (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") {
           this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", row.message_id);
         }
@@ -4081,10 +4459,12 @@ export class ChannelObject extends DurableObject<Env> {
       let fxPending = 0;
       let plan: Record<string, unknown> | null = null;
       const render: Record<string, unknown> = { fx: [], at: now };
+      const trace = decision.trace;
       if (decision.kind === "cooldown") {
         status = "cooldown";
         ruleId = decision.rule.id;
         render.fx = [{ type: "system", reason: "cooldown" }];
+        render.reason = "cooldown";
       } else if (decision.kind === "match") {
         ruleId = decision.rule.id;
         choiceIndex = decision.plan.choice_index;
@@ -4100,6 +4480,7 @@ export class ChannelObject extends DurableObject<Env> {
           scopeKey: decision.cooldownWrite.key, untilMs: decision.cooldownWrite.untilMs });
       } else {
         render.fx = [{ type: "system", reason: "no_fallback" }];
+        render.reason = "no_fallback";
       }
       if (encounteredFailures.size > 0) {
         const fx = Array.isArray(render.fx) ? render.fx : [];
@@ -4107,10 +4488,11 @@ export class ChannelObject extends DurableObject<Env> {
         render.fx = fx;
       }
       this.ctx.storage.sql.exec(
-        `UPDATE event SET status = ?, rule_id = ?, choice_index = ?, priority = ?, fx_pending = ?, plan = ?, render = ?
+        `UPDATE event SET status = ?, rule_id = ?, choice_index = ?, priority = ?, fx_pending = ?, plan = ?, render = ?, trace = ?
          WHERE seq = ? AND status = 'pending_eval'`,
         status, ruleId, choiceIndex, priority, fxPending, plan ? JSON.stringify(plan) : null,
-        Array.isArray(render.fx) && render.fx.length === 0 ? null : JSON.stringify(render), row.seq
+        Array.isArray(render.fx) && render.fx.length === 0 ? null : JSON.stringify(render),
+        JSON.stringify(boundDecisionTrace(trace)), row.seq
       );
       if (status === "queued") this.enforceQueueLimit(row.seq, priority, now);
       const finalStatus = this.ctx.storage.sql.exec<{ status: string }>(
@@ -4662,9 +5044,14 @@ export class ChannelObject extends DurableObject<Env> {
       return true;
     }
     const status = value.reason === "ok" ? "done" : "failed";
+    const reason = value.reason === "ok" ? "ok" : "stage_error";
+    const storedRender = parseJson(row.render);
+    const render = isRecord(storedRender) ? storedRender : {};
+    render.reason = reason;
+    render.at = Date.now();
     this.ctx.storage.sql.exec(
-      "UPDATE event SET status = ?, phase = NULL, deadline_at = NULL WHERE seq = ? AND delivery_id = ?",
-      status, row.seq, value.delivery_id
+      "UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, render = ? WHERE seq = ? AND delivery_id = ?",
+      status, JSON.stringify(render), row.seq, value.delivery_id
     );
     return true;
   }
@@ -4694,14 +5081,22 @@ export class ChannelObject extends DurableObject<Env> {
 
   private requeuePlayback(row: EventSqlRow): void {
     if (row.attempts < 1) {
+      const renderValue = parseJson(row.render);
+      const render = isRecord(renderValue) ? renderValue : {};
+      render.reason = "owner_changed";
+      render.at = Date.now();
       this.ctx.storage.sql.exec(
         `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-           owner_gen = NULL, attempts = attempts + 1 WHERE seq = ?`, row.seq
+           owner_gen = NULL, attempts = attempts + 1, render = ? WHERE seq = ?`, JSON.stringify(render), row.seq
       );
     } else {
+      const renderValue = parseJson(row.render);
+      const render = isRecord(renderValue) ? renderValue : {};
+      render.reason = "delivery_attempts_exhausted";
+      render.at = Date.now();
       this.ctx.storage.sql.exec(
         `UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-           owner_gen = NULL WHERE seq = ?`, row.seq
+           owner_gen = NULL, render = ? WHERE seq = ?`, JSON.stringify(render), row.seq
       );
     }
   }
@@ -4850,7 +5245,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.saveFxAction(row.seq, index, { state: "done", status: result.status });
     } else {
       this.saveFxAction(row.seq, index, { state: result.unknown ? "unknown" : "failed",
-        ...(result.dropReason ? { drop_reason: result.dropReason } : {}) });
+        status: result.status, ...(result.dropReason ? { drop_reason: result.dropReason } : {}) });
     }
   }
 
@@ -4883,7 +5278,8 @@ export class ChannelObject extends DurableObject<Env> {
     this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
     const result = await sendDiscordWebhook(target.url, content, fetcher,
       Math.min(3_000, Math.max(1, deadlineAt - Date.now())));
-    this.saveFxAction(row.seq, index, { state: result.state, host: target.host });
+    this.saveFxAction(row.seq, index, { state: result.state, host: target.host,
+      ...(result.status !== undefined ? { status: result.status } : {}) });
   }
 
   private applyCounterAction(row: EventSqlRow, index: number, action: Record<string, unknown>): void {
@@ -4953,13 +5349,15 @@ export class ChannelObject extends DurableObject<Env> {
     const renderValue = parseJson(row?.render ?? null);
     const render = isRecord(renderValue) ? renderValue : {};
     const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+    const at = Date.now();
     const result = { i: index, type: action.type, state: action.state,
-      ...pickFxFields(patch) };
+      ...pickFxFields(patch), at };
     const existingIndex = fx.findIndex((entry) => entry.i === index);
     if (existingIndex >= 0) fx[existingIndex] = result;
     else fx.push(result);
     fx.sort((left, right) => Number(left.i) - Number(right.i));
     render.fx = fx;
+    render.at = at;
     const pending = actions.some((candidate) => requiresFx(candidate) &&
       (candidate.state === "pending" || candidate.state === "running"));
     this.ctx.storage.sql.exec(
@@ -4998,15 +5396,20 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray()[0];
     if (!row) return;
     if (row.received_at <= now - QUEUE_TTL_MS) {
-      this.ctx.storage.sql.exec("UPDATE event SET status = 'expired' WHERE seq = ? AND status = 'queued'", row.seq);
+      this.expireQueueEvent(row.seq, now, "queue_ttl");
       return;
     }
     const attachment = readAttachment(owner);
+    const queuedRenderValue = parseJson(row.render);
+    const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
+    delete queuedRender.reason;
+    delete queuedRender.at;
     const reserved = this.ctx.storage.transactionSync(() => {
       if (this.readStageHolder() || this.getOwner("overlay") !== owner) return false;
       const updated = this.ctx.storage.sql.exec(
-        `UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ?
-         WHERE seq = ? AND status = 'queued'`, now + 10_000, attachment.ownerGen, row.seq
+        `UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ?, render = ?
+         WHERE seq = ? AND status = 'queued'`, now + 10_000, attachment.ownerGen,
+        JSON.stringify(queuedRender), row.seq
       );
       return updated.rowsWritten === 1 || this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT seq FROM event WHERE seq = ? AND status = 'playing' AND phase = 'prep' AND owner_gen = ?",
@@ -5014,12 +5417,30 @@ export class ChannelObject extends DurableObject<Env> {
       ).toArray().length === 1;
     });
     if (!reserved) return;
-    let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null };
-    try { built = await this.buildAlertScene(row, deadlineAt, fetcher); } catch {
-      this.ctx.storage.sql.exec(
-        "UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL WHERE seq = ? AND phase = 'prep'",
-        row.seq
-      );
+    let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin?: string;
+      ttsText?: string | null; ttsVoice?: string | null; cacheHit?: boolean | null };
+    const plan = parseJson(row.plan);
+    const replay = isRecord(plan) && Number.isSafeInteger(plan.replay_of);
+    try {
+      if (replay) {
+        const storedRender = parseJson(row.render);
+        const scene = isRecord(storedRender) ? storedRender.scene : null;
+        if (!isRecord(scene)) throw new Error("replay_scene_unavailable");
+        const deadlineMs = isRecord(storedRender) && numberInRange(storedRender.deadline_ms, 1, 60_000)
+          ? storedRender.deadline_ms : numberInRange(scene.visible_ms, 1, 60_000) ? scene.visible_ms : 5_000;
+        built = { scene: refreshSceneMediaCredentials(scene, this.readKv("overlay_media_token")) as ResolvedScene,
+          deadlineMs, ttsIssue: null };
+      } else built = await this.buildAlertScene(row, deadlineAt, fetcher);
+    } catch {
+      const reason = replay ? "replay_scene_unavailable" : "scene_build_failed";
+      const latestRender = parseJson(this.ctx.storage.sql.exec<{ render: string | null }>(
+        "SELECT render FROM event WHERE seq = ?", row.seq).toArray()[0]?.render ?? null);
+      const render: Record<string, unknown> = isRecord(latestRender) ? { ...latestRender } : {};
+      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+      fx.push({ type: "system", reason });
+      render.fx = fx; render.reason = reason; render.at = Date.now();
+      this.ctx.storage.sql.exec(`UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL,
+        render = ? WHERE seq = ? AND phase = 'prep'`, JSON.stringify(render), row.seq);
       return;
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
@@ -5028,9 +5449,14 @@ export class ChannelObject extends DurableObject<Env> {
         current.owner_gen !== attachment.ownerGen || liveAttachment.ownerGen !== attachment.ownerGen ||
         !this.isOwner(owner, "overlay")) {
       if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
+        const currentRender = parseJson(current.render);
+        const render: Record<string, unknown> = isRecord(currentRender) ? { ...currentRender } : {};
+        render.reason = "owner_changed";
+        render.at = Date.now();
         this.ctx.storage.sql.exec(
           `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-             owner_gen = NULL WHERE seq = ? AND phase = 'prep' AND owner_gen = ?`, row.seq, current.owner_gen
+             owner_gen = NULL, render = ? WHERE seq = ? AND phase = 'prep' AND owner_gen = ?`,
+          JSON.stringify(render), row.seq, current.owner_gen
         );
       }
       return;
@@ -5041,6 +5467,12 @@ export class ChannelObject extends DurableObject<Env> {
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
     render.scene = built.scene;
     render.deadline_ms = built.deadlineMs;
+    if (!replay) {
+      render.ai_origin = built.aiOrigin ?? "template";
+      render.tts_text = built.ttsText ?? null;
+      render.tts_voice = built.ttsVoice ?? null;
+      render.cache_hit = built.cacheHit ?? null;
+    }
     if (built.ttsIssue) {
       const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
       fx.push({ type: "tts", reason: built.ttsIssue });
@@ -5056,7 +5488,8 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
-    scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null
+    scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin: "claude" | "template" | "neutral";
+    ttsText: string | null; ttsVoice: string | null; cacheHit: boolean | null
   }> {
     const planValue = parseJson(row.plan);
     const actions = isRecord(planValue) && Array.isArray(planValue.actions) ? planValue.actions.filter(isRecord) : [];
@@ -5136,6 +5569,9 @@ export class ChannelObject extends DurableObject<Env> {
     let ttsUrl: string | null = null;
     let ttsMs = 0;
     let ttsIssue: string | null = null;
+    let ttsText: string | null = null;
+    let ttsVoice: string | null = null;
+    let cacheHit: boolean | null = null;
     if (doc.tts.enabled && mainTemplate && !neutral && linkToken && Date.now() < deadlineAt) {
       const speech = speakPolicy({
         template: aiText ?? fallbackText,
@@ -5147,13 +5583,17 @@ export class ChannelObject extends DurableObject<Env> {
         blockTerms: this.blockTerms()
       });
       if (!speech.ok) ttsIssue = "policy";
-      else if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
-        const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
-          voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
-          timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher });
-        if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; }
-        else ttsIssue = "unavailable";
-      } else ttsIssue = "unconfigured";
+      else {
+        ttsText = speech.text;
+        ttsVoice = doc.tts.voice;
+        if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
+          const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
+            voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
+            timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher });
+          if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; cacheHit = voice.cache_hit; }
+          else ttsIssue = "unavailable";
+        } else ttsIssue = "unconfigured";
+      }
     }
     const scene = resolveScene(doc, "normal", {
       type: row.event_type,
@@ -5175,7 +5615,8 @@ export class ChannelObject extends DurableObject<Env> {
       aiText
     });
     const mediaMs = Math.max(scene.visual_ms, ...mediaDurations.values(), 0);
-    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue };
+    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue,
+      aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit };
   }
 
   private async resolveAvatar(userId: string | null, fetcher: typeof fetch = this.fetcher): Promise<string | null> {
@@ -5663,11 +6104,12 @@ export class ChannelObject extends DurableObject<Env> {
       snapshot,
       ...(typeof options.forceChoice === "number" ? { forceChoice: options.forceChoice } : {}),
       ...(typeof options.forceRuleId === "number" ? { forceRuleId: options.forceRuleId } : {}),
-      isTest: options.isTest === true
+      isTest: options.isTest === true,
+      boundTrace: false
     });
     if (event.type === "channel.chat.message" && snapshot.chat_echo_guarded === true &&
         decision.kind === "match" &&
-        decision.plan.actions.some((action) => action.type === "chat_reply")) return { kind: "silent" };
+        decision.plan.actions.some((action) => action.type === "chat_reply")) return { kind: "silent", trace: decision.trace };
     return decision;
   }
 
@@ -5922,9 +6364,10 @@ export class ChannelObject extends DurableObject<Env> {
     ).one().n;
     if (count <= queueMax) return;
     const candidate = this.ctx.storage.sql.exec<{ seq: number }>(
-      `SELECT seq FROM event WHERE status = 'queued' AND priority = 0 ORDER BY seq ASC LIMIT 1`
+      `SELECT seq FROM event WHERE status = 'queued' AND priority = 0
+       ORDER BY CASE WHEN json_extract(plan, '$.replay_of') IS NOT NULL THEN 0 ELSE 1 END, seq ASC LIMIT 1`
     ).toArray()[0];
-    const victim = priority === 1 && candidate?.seq !== incomingSeq ? candidate?.seq : candidate?.seq;
+    const victim = candidate?.seq === incomingSeq ? undefined : candidate?.seq;
     if (victim === undefined) {
       this.expireQueueEvent(incomingSeq, now);
       return;
@@ -5936,14 +6379,15 @@ export class ChannelObject extends DurableObject<Env> {
     if (victimMessage) this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", victimMessage);
   }
 
-  private expireQueueEvent(seq: number, now: number): void {
+  private expireQueueEvent(seq: number, now: number, reason = "queue_full"): void {
     const storedRender = this.ctx.storage.sql.exec<{ render: string | null }>(
       "SELECT render FROM event WHERE seq = ?", seq
     ).toArray()[0]?.render;
     const current = parseJson(storedRender ?? null);
     const render = isRecord(current) ? { ...current } : {};
     const fx = Array.isArray(render.fx) ? render.fx : [];
-    render.fx = [...fx, { type: "system", reason: "queue_full" }];
+    render.fx = [...fx, { type: "system", reason }];
+    render.reason = reason;
     render.at = now;
     this.ctx.storage.sql.exec("UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
       JSON.stringify(render), seq);
@@ -6194,6 +6638,112 @@ function addCandidate(values: number[], value: number | null | undefined): void 
 function parseJson(value: string | null): unknown | null {
   if (value === null) return null;
   try { return JSON.parse(value) as unknown; } catch { return null; }
+}
+
+function reboundStoredDecisionTrace(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.rules)) return value;
+  return boundDecisionTrace(value as unknown as DecisionTrace);
+}
+
+function parseEventFilterNumber(value: string | null): number | null {
+  if (value === null || !/^(?:0|[1-9][0-9]*)$/u.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isEventStatus(value: string): value is EventStatus {
+  return ["pending_eval", "queued", "playing", "done", "failed", "expired", "ignored", "cooldown",
+    "delegating", "delegated"].includes(value);
+}
+
+function eventLogSummary(type: EventType, version: string, payload: string): string {
+  const raw = parseJson(payload);
+  const parsed = parsePersistedEvent(type, version, raw);
+  if (!parsed.ok) return "Ungültiges Ereignis";
+  const placeholders = parsed.event.placeholders;
+  const amount = typeof placeholders.amount === "number" || typeof placeholders.amount === "string"
+    ? String(placeholders.amount) : "";
+  if (type === "channel.raid") return `${String(placeholders.viewers ?? 0)} Zuschauer`;
+  if (type === "channel.cheer" || type === "channel.bits.use") return amount ? `${amount} Bits` : "Bits";
+  if (type === "channel.subscription.gift") return amount ? `${amount} Abos` : "Verschenkte Abos";
+  if (type === "channel.subscription.message") return `${String(placeholders.months ?? "")} Monate`;
+  if (type === "channel.channel_points_custom_reward_redemption.add") return `${String(placeholders.cost ?? "")} Punkte`;
+  if (type.startsWith("channel.hype_train.")) return `Level ${String(placeholders.level ?? "")}`;
+  if (type === "channel.chat.message") return "Chatnachricht";
+  return placeholders.event?.toString() || type;
+}
+
+function maskEventPayload(value: unknown, type: EventType, blocked: boolean): unknown {
+  if (!blocked || !isRecord(value)) return value;
+  const masked = structuredClone(value);
+  if (type === "channel.cheer" && typeof masked.message === "string") masked.message = "[maskiert]";
+  if (type === "channel.channel_points_custom_reward_redemption.add" && typeof masked.user_input === "string") {
+    masked.user_input = "[maskiert]";
+  }
+  if (["channel.chat.message", "channel.subscription.message", "channel.bits.use"].includes(type)) {
+    if (typeof masked.message === "string") masked.message = "[maskiert]";
+    else if (isRecord(masked.message)) {
+      if (typeof masked.message.text === "string") masked.message.text = "[maskiert]";
+      if (Array.isArray(masked.message.fragments)) {
+        masked.message.fragments = masked.message.fragments.map((fragment) => isRecord(fragment) &&
+          typeof fragment.text === "string" ? { ...fragment, text: "[maskiert]" } : fragment);
+      }
+    }
+  }
+  return masked;
+}
+
+function maskDecisionTrace(value: Record<string, unknown>): void {
+  if (!Array.isArray(value.rules)) return;
+  for (const rule of value.rules.filter(isRecord)) {
+    if (!Array.isArray(rule.conditions)) continue;
+    for (const condition of rule.conditions.filter(isRecord)) {
+      const field = typeof condition.field === "string" ? condition.field : "";
+      if (field === "ctx.message" || field === "ctx.command" || field === "ctx.command_args" ||
+          field === "twitch.message" || field.startsWith("twitch.message.") || field === "twitch.user_input") {
+        condition.actual = "[maskiert]";
+      }
+    }
+  }
+}
+
+function sanitizeSceneUrls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeSceneUrls);
+  if (!isRecord(value)) {
+    if (typeof value !== "string" || !value.startsWith("/media/")) return value;
+    const url = new URL(value, "https://alertwerk.invalid");
+    url.searchParams.delete("t");
+    return `${url.pathname}${url.search}${url.hash}`;
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitizeSceneUrls(item)]));
+}
+
+function refreshMediaUrl(value: unknown, token: string | null): unknown {
+  if (typeof value !== "string" || !value.startsWith("/media/")) return value;
+  if (!token) throw new Error("replay_media_token_unavailable");
+  const url = new URL(value, "https://alertwerk.invalid");
+  url.searchParams.set("t", token);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function refreshSceneMediaCredentials(value: unknown, token: string | null): unknown {
+  if (!isRecord(value)) return value;
+  const scene = structuredClone(value);
+  if (isRecord(scene.sound)) scene.sound.url = refreshMediaUrl(scene.sound.url, token);
+  if (isRecord(scene.tts)) scene.tts.url = refreshMediaUrl(scene.tts.url, token);
+  if (Array.isArray(scene.layers)) {
+    scene.layers = scene.layers.map((layer) => {
+      if (!isRecord(layer) || !isRecord(layer.media)) return layer;
+      return { ...layer, media: { ...layer.media, url: refreshMediaUrl(layer.media.url, token) } };
+    });
+  }
+  return scene;
+}
+
+function eventHistoryState(status: unknown, phase: unknown): string {
+  if (typeof status !== "string") return "unknown";
+  if (phase === "sent") return "sent";
+  return typeof phase === "string" ? `${status}/${phase}` : status;
 }
 
 function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string, unknown>): Record<string, unknown> {

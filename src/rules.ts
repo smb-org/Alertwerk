@@ -5,11 +5,30 @@ import type {
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
 
 export interface CooldownWrite { ruleId: number; key: string; untilMs: number }
+export type TraceConditionResult = "true" | "false" | "pending" | "failed" | "not_checked";
+export interface DecisionTrace {
+  v: 1;
+  checked_at: number;
+  blocked: boolean;
+  rules: Array<{
+    id: number;
+    name: string;
+    position: number;
+    conditions: Array<{ field: string; op: string; result: TraceConditionResult; actual: unknown }>;
+    outcome: "miss" | "matched" | "cooldown" | "pending" | "not_checked";
+    cooldown?: { state: "clear" | "active" | "skipped"; until: number | null };
+    choice?: { index: number; weight_pct: number; draw: number };
+  }>;
+  reason?: string;
+  truncated?: boolean;
+  omitted?: number;
+}
 export type Decision =
-  | { kind: "needs"; fields: string[]; snapshot: CtxSnapshot }
-  | { kind: "silent" }
-  | { kind: "cooldown"; rule: Rule; scopeKey: string; snapshot: CtxSnapshot }
-  | { kind: "match"; rule: Rule; plan: EventPlan; priority: 0 | 1; blocked: boolean; cooldownWrite?: CooldownWrite };
+  | { kind: "needs"; fields: string[]; snapshot: CtxSnapshot; trace: DecisionTrace }
+  | { kind: "silent"; trace: DecisionTrace }
+  | { kind: "cooldown"; rule: Rule; scopeKey: string; snapshot: CtxSnapshot; trace: DecisionTrace }
+  | { kind: "match"; rule: Rule; plan: EventPlan; priority: 0 | 1; blocked: boolean;
+      cooldownWrite?: CooldownWrite; trace: DecisionTrace };
 
 export interface EventPlan {
   rule_id: number;
@@ -47,6 +66,7 @@ export interface EvaluateOptions {
   forceRuleId?: number;
   skipConditions?: boolean;
   isTest: boolean;
+  boundTrace?: boolean;
 }
 
 export interface ValidationIssue { field: string; code: string }
@@ -71,7 +91,12 @@ export function weightedPick(weights: number[], draw: number): number {
 export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions): Decision {
   const actor = event.actor;
   const blocked = actor !== null && (env.inBlocklist(actor.id) || env.nameHitsTerms(actor));
-  if (event.type === "channel.chat.message" && blocked) return { kind: "silent" };
+  const trace: DecisionTrace = { v: 1, checked_at: env.now, blocked, rules: [] };
+  const finishTrace = (): DecisionTrace => opts.boundTrace === false ? trace : boundDecisionTrace(trace);
+  if (event.type === "channel.chat.message" && blocked) {
+    trace.reason = "blocked";
+    return { kind: "silent", trace: finishTrace() };
+  }
   const snapshot = opts.snapshot ?? env.snapshot(event);
   const rules = [...env.rulesFor(event.type)].filter((rule) => rule.enabled || rule.id === opts.forceRuleId)
     .sort((left, right) => left.position - right.position || left.id - right.id);
@@ -79,33 +104,98 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
   for (const rule of rules) {
     if (opts.forceRuleId != null && rule.id !== opts.forceRuleId) continue;
     const conditions = rule.conditions.all;
+    const ruleTrace: DecisionTrace["rules"][number] = { id: rule.id, name: rule.name, position: rule.position,
+      conditions: [], outcome: "miss" };
+    trace.rules.push(ruleTrace);
     if (opts.forceRuleId == null || opts.skipConditions === false) {
       const remoteConditions = conditions.filter((condition) =>
         fieldForCondition(event.type, condition.field)?.source === "remote");
-      if (!matchesLocal(conditions, event, snapshot, env)) continue;
+      let localFailed = false;
+      const local = conditions.map((condition) => {
+        if (fieldForCondition(event.type, condition.field)?.source === "remote" || localFailed) {
+          return { condition, evaluation: null };
+        }
+        const evaluation = conditionEvaluation(condition, event, snapshot, env);
+        if (!evaluation.matches) localFailed = true;
+        return { condition, evaluation };
+      });
+      ruleTrace.conditions = local.map(({ condition, evaluation }) => ({ field: condition.field, op: condition.op,
+        result: evaluation ? evaluation.matches ? "true" : "false" : "not_checked", actual: evaluation?.actual ?? null }));
+      if (local.some(({ evaluation }) => evaluation !== null && !evaluation.matches)) {
+        ruleTrace.outcome = "miss";
+        continue;
+      }
       // Ignore stale needs_remote metadata from older schemas. Only actual fields
       // can require enrichment; unsupported remote fields fail closed below.
       if (remoteConditions.length > 0) {
         const remote = env.remote(rule, event);
         if (remote.state === "missing" && !opts.allowRemote) {
+          const missing = new Set(remote.fields.length > 0 ? remote.fields : remoteConditions.map((condition) => condition.field));
+          ruleTrace.conditions = conditions.map((condition, index) => {
+            const current = ruleTrace.conditions[index];
+            if (fieldForCondition(event.type, condition.field)?.source !== "remote") return current ?? {
+              field: condition.field, op: condition.op, result: "not_checked" as const, actual: null
+            };
+            if (remote.values && Object.hasOwn(remote.values, condition.field)) {
+              const evaluated = conditionEvaluation(condition, event, snapshot, env, remote.values);
+              return { field: condition.field, op: condition.op, result: evaluated.matches ? "true" as const : "false" as const,
+                actual: evaluated.actual };
+            }
+            return { field: condition.field, op: condition.op,
+              result: missing.has(condition.field) ? "pending" as const : "not_checked" as const, actual: null };
+          });
+          ruleTrace.outcome = "pending";
+          trace.reason = "pending_eval";
           return {
             kind: "needs",
             fields: remote.fields.length > 0 ? remote.fields : remoteConditions.map((condition) => condition.field),
-            snapshot
+            snapshot, trace: finishTrace()
           };
         }
         if (remote.state === "missing" && opts.allowRemote) env.onRemoteFailure?.(remote.fields.length > 0
           ? remote.fields : remoteConditions.map((condition) => condition.field));
-        if (remote.state === "failed" || remoteConditions.some((condition) =>
-          !matchesCondition(condition, event, snapshot, env, remote.state === "ok" ? remote.values : {}))) continue;
+        const remoteValues = remote.state === "ok" ? remote.values : remote.state === "missing" ? remote.values ?? {} : {};
+        const missing = new Set(remote.state === "missing" ? remote.fields : []);
+        const remoteResults = conditions.map((condition) => {
+          if (fieldForCondition(event.type, condition.field)?.source !== "remote") return null;
+          const hasValue = Object.hasOwn(remoteValues, condition.field);
+          const evaluated = hasValue ? conditionEvaluation(condition, event, snapshot, env, remoteValues) : null;
+          const result: TraceConditionResult = remote.state === "failed" ? "failed" : evaluated
+            ? evaluated.matches ? "true" : "false"
+            : missing.has(condition.field) ? opts.allowRemote ? "failed" : "pending" : "failed";
+          return { field: condition.field, op: condition.op, result, actual: evaluated?.actual ?? null,
+            matches: result === "true" };
+        });
+        const localResults = ruleTrace.conditions;
+        ruleTrace.conditions = conditions.map((condition, index) => {
+          const result = remoteResults[index] ?? localResults[index];
+          return result ? { field: result.field, op: result.op, result: result.result, actual: result.actual } : {
+            field: condition.field, op: condition.op, result: "not_checked" as const, actual: null
+          };
+        });
+        if (remoteResults.some((item) => item !== null && !item.matches)) {
+          ruleTrace.outcome = "miss";
+          continue;
+        }
       }
+    } else {
+      ruleTrace.conditions = conditions.map((condition) => ({ field: condition.field, op: condition.op,
+        result: "not_checked", actual: null }));
     }
 
     let cooldownWrite: CooldownWrite | undefined;
     if (rule.cooldown_s > 0 && !opts.isTest && opts.forceRuleId == null) {
       const key = rule.cooldown_scope === "user" ? actor?.id ?? "anon" : "rule";
-      if (env.cooldownUntil(rule.id, key) > env.now) return { kind: "cooldown", rule, scopeKey: key, snapshot };
+      const until = env.cooldownUntil(rule.id, key);
+      ruleTrace.cooldown = { state: until > env.now ? "active" : "clear", until: until > env.now ? until : null };
+      if (until > env.now) {
+        ruleTrace.outcome = "cooldown";
+        trace.reason = "cooldown";
+        return { kind: "cooldown", rule, scopeKey: key, snapshot, trace: finishTrace() };
+      }
       cooldownWrite = { ruleId: rule.id, key, untilMs: env.now + rule.cooldown_s * 1000 };
+    } else if (rule.cooldown_s > 0) {
+      ruleTrace.cooldown = { state: "skipped", until: null };
     }
 
     let choiceIndex: number | null = null;
@@ -116,6 +206,7 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
           opts.forceChoice >= rule.choices.length)) throw new RangeError("force_choice_range");
       if (opts.forceChoice == null) choiceIndex = weightedPick(rule.choices.map((choice) => choice.weight_pct), draw);
       else choiceIndex = opts.forceChoice;
+      ruleTrace.choice = { index: choiceIndex, weight_pct: rule.choices[choiceIndex]!.weight_pct, draw };
     } else if (opts.forceChoice != null) {
       throw new RangeError("force_choice_range");
     }
@@ -125,15 +216,19 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
       ...selected.map((action) => ({ ...action, source: "choice" as const }))
     ].map((action, index) => ({ ...action, i: index, state: "pending" as const }));
     const onlyIgnore = actions.every((action) => action.type === "ignore");
-    if (event.type === "channel.chat.message" && rule.is_fallback && onlyIgnore) return { kind: "silent" };
+    ruleTrace.outcome = "matched";
+    if (event.type === "channel.chat.message" && rule.is_fallback && onlyIgnore) {
+      return { kind: "silent", trace: finishTrace() };
+    }
     return {
       kind: "match", rule, plan: {
         rule_id: rule.id, choice_index: choiceIndex, draw, ctx: snapshot, actions, text_override: rule.text_override
       }, priority: rule.priority, blocked,
-      ...(cooldownWrite ? { cooldownWrite } : {})
+      ...(cooldownWrite ? { cooldownWrite } : {}), trace: finishTrace()
     };
   }
-  return { kind: "silent" };
+  trace.reason = "no_rule";
+  return { kind: "silent", trace: finishTrace() };
 }
 
 export function matchesLocal(conditions: RuleCondition[], event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv): boolean {
@@ -164,8 +259,13 @@ export function remoteFieldsForEvaluation(event: ParsedEvent, rules: Rule[], sna
 
 export function matchesCondition(condition: RuleCondition, event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv,
   remoteValues: Record<string, unknown> = {}): boolean {
+  return conditionEvaluation(condition, event, snapshot, env, remoteValues).matches;
+}
+
+function conditionEvaluation(condition: RuleCondition, event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv,
+  remoteValues: Record<string, unknown> = {}): { actual: unknown; matches: boolean } {
   const descriptor = fieldForCondition(event.type, condition.field);
-  if (!descriptor || !descriptor.operators.includes(condition.op)) return false;
+  if (!descriptor || !descriptor.operators.includes(condition.op)) return { actual: null, matches: false };
   let actual: unknown;
   if (descriptor.source === "remote") {
     actual = Object.prototype.hasOwnProperty.call(remoteValues, condition.field)
@@ -179,21 +279,22 @@ export function matchesCondition(condition: RuleCondition, event: ParsedEvent, s
   }
   if (condition.op === "in_list" || condition.op === "not_in_list") {
     const listId = isRecord(condition.value) ? condition.value.list_id : null;
-    if (!Number.isSafeInteger(listId) || (listId as number) <= 0) return false;
+    if (!Number.isSafeInteger(listId) || (listId as number) <= 0) return { actual, matches: false };
     const values = flatten(actual).filter((value): value is string => typeof value === "string");
-    if (values.length === 0) return false;
+    if (values.length === 0) return { actual, matches: false };
     const any = values.some((userId) => env.listContains(listId as number, userId));
-    return condition.op === "in_list" ? any : !any;
+    return { actual, matches: condition.op === "in_list" ? any : !any };
   }
   if (condition.field === "ctx.role" && condition.op === "nin" && Array.isArray(actual) && actual.length === 0 &&
-      event.actor?.id) return Array.isArray(condition.value) && condition.value.every((role) => typeof role === "string");
+      event.actor?.id) return { actual, matches: Array.isArray(condition.value) &&
+        condition.value.every((role) => typeof role === "string") };
   if (condition.field === "ctx.local_time" && condition.op === "between") {
-    return matchesLocalTime(snapshot.local_time, condition.value);
+    return { actual, matches: matchesLocalTime(snapshot.local_time, condition.value) };
   }
   if (condition.field === "ctx.combo" && condition.op === "gte") {
     if (!isRecord(condition.value) || !Number.isSafeInteger(condition.value.n) ||
         !Number.isSafeInteger(condition.value.minutes) || !["any", "same_user"].includes(String(condition.value.scope))) {
-      return false;
+      return { actual, matches: false };
     }
     const requestedWindow = env.comboWindow?.(condition.value.minutes as number);
     if (requestedWindow) {
@@ -203,9 +304,102 @@ export function matchesCondition(condition: RuleCondition, event: ParsedEvent, s
     }
     const window = requestedWindow ?? snapshot.combo?.by_minutes?.[String(condition.value.minutes)] ?? snapshot.combo;
     const count = condition.value.scope === "same_user" ? window?.same_user : window?.any;
-    return typeof count === "number" && count >= (condition.value.n as number);
+    return { actual: count ?? null, matches: typeof count === "number" && count >= (condition.value.n as number) };
   }
-  return compare(actual, condition.op, condition.value, descriptor.type);
+  return { actual, matches: compare(actual, condition.op, condition.value, descriptor.type) };
+}
+
+export function boundDecisionTrace(trace: DecisionTrace): DecisionTrace {
+  const encoder = new TextEncoder();
+  const bytes = (value: string): number => encoder.encode(value).byteLength;
+  for (const rule of trace.rules) {
+    rule.name = rule.name.slice(0, 80);
+    rule.conditions = rule.conditions.map((condition) => ({ ...condition, actual: boundTraceValue(condition.actual) }));
+  }
+  let encodedBytes = bytes(JSON.stringify(trace));
+  if (encodedBytes <= 8_192) return trace;
+
+  let selectedIndex = -1;
+  for (let index = 0; index < trace.rules.length; index += 1) {
+    const outcome = trace.rules[index]!.outcome;
+    if (outcome === "matched" || outcome === "cooldown" || outcome === "pending") selectedIndex = index;
+  }
+  const maximumOmitted = trace.rules.length + trace.rules.reduce((total, rule) =>
+    total + rule.conditions.length * 2, 0);
+  trace.truncated = true;
+  trace.omitted = maximumOmitted;
+  encodedBytes = bytes(JSON.stringify(trace));
+  let omitted = 0;
+
+  // Replace detail values from the oldest misses before dropping routing data.
+  for (const [ruleIndex, rule] of trace.rules.entries()) {
+    if (ruleIndex === selectedIndex || encodedBytes <= 8_192) continue;
+    for (const condition of rule.conditions) {
+      if (encodedBytes <= 8_192) break;
+      if (condition.actual === null) continue;
+      encodedBytes -= bytes(JSON.stringify(condition.actual)) - bytes("null");
+      condition.actual = null;
+      omitted += 1;
+    }
+  }
+
+  // Track exact JSON byte savings while removing oldest condition entries.
+  const droppedConditions = new Map<number, number>();
+  for (const [ruleIndex, rule] of trace.rules.entries()) {
+    if (ruleIndex === selectedIndex || encodedBytes <= 8_192) continue;
+    let remaining = rule.conditions.length;
+    let dropCount = 0;
+    for (const condition of rule.conditions) {
+      if (encodedBytes <= 8_192) break;
+      encodedBytes -= bytes(JSON.stringify(condition)) + (remaining > 1 ? 1 : 0);
+      remaining -= 1;
+      dropCount += 1;
+      omitted += 1;
+    }
+    if (dropCount > 0) droppedConditions.set(ruleIndex, dropCount);
+  }
+  for (const [ruleIndex, dropCount] of droppedConditions) {
+    trace.rules[ruleIndex]!.conditions = trace.rules[ruleIndex]!.conditions.slice(dropCount);
+  }
+
+  // Remove old miss summaries only after their condition details are gone.
+  const droppedRules = new Set<number>();
+  let remainingRules = trace.rules.length;
+  for (const [ruleIndex, rule] of trace.rules.entries()) {
+    if (ruleIndex === selectedIndex || encodedBytes <= 8_192) continue;
+    encodedBytes -= bytes(JSON.stringify(rule)) + (remainingRules > 1 ? 1 : 0);
+    remainingRules -= 1;
+    droppedRules.add(ruleIndex);
+    omitted += 1;
+  }
+
+  // A selected rule's identity and outcome are mandatory; its oldest detail
+  // conditions can still be elided if that summary alone approaches the cap.
+  if (encodedBytes > 8_192 && selectedIndex >= 0) {
+    const selected = trace.rules[selectedIndex]!;
+    let remaining = selected.conditions.length;
+    let dropCount = 0;
+    for (const condition of selected.conditions) {
+      if (encodedBytes <= 8_192) break;
+      encodedBytes -= bytes(JSON.stringify(condition)) + (remaining > 1 ? 1 : 0);
+      remaining -= 1;
+      dropCount += 1;
+      omitted += 1;
+    }
+    selected.conditions = selected.conditions.slice(dropCount);
+  }
+  if (droppedRules.size > 0) trace.rules = trace.rules.filter((_rule, index) => !droppedRules.has(index));
+  trace.omitted = omitted;
+  return trace;
+}
+
+function boundTraceValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return value.length > 160 ? `${value.slice(0, 157)}…` : value;
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return depth >= 2 ? `[${value.length} Werte]` : value.slice(0, 8).map((item) => boundTraceValue(item, depth + 1));
+  if (!isRecord(value)) return null;
+  if (depth >= 2) return "[Objekt]";
+  return Object.fromEntries(Object.entries(value).slice(0, 8).map(([key, item]) => [key.slice(0, 40), boundTraceValue(item, depth + 1)]));
 }
 
 export function validateRule(value: unknown, eventType?: EventType): ValidationIssue[] {
