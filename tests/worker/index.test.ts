@@ -40,6 +40,7 @@ interface DirectoryFixtureRpc {
 }
 
 interface ChannelFixtureRpc {
+  fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   setSuspended(suspended: boolean): Promise<void>;
   eventSubTypes(): Promise<string[]>;
@@ -49,6 +50,8 @@ interface ChannelFixtureRpc {
   ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
     options?: unknown): Promise<string>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
+  setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
+  setEventStatusForTest(messageId: string, status: "done"): Promise<void>;
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
     Promise<{ ok: boolean; error?: string }>;
   eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
@@ -154,6 +157,43 @@ describe("multichannel Worker routes", () => {
     });
     expect(outsider.status).toBe(403);
     expect(wrongAccount.status).toBe(403);
+  });
+
+  it("records the authenticated session actor on a replay, ignoring a forged actor header", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const channel = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const messageId = "replay-actor-source";
+    const event = fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-replay-actor" });
+    expect(await channel.ingest("channel.follow", "2", messageId, Date.now(), event, { isTest: true })).toBe("accepted");
+    await channel.setStoredSceneForTest(messageId, { canvas: { w: 1920, h: 1080 }, layers: [], visible_ms: 5_000 });
+    await channel.setEventStatusForTest(messageId, "done");
+    const source = await channel.eventByMessageIdForTest(messageId);
+    const replayPath = `/api/c/${channelId}/events/${String(source?.seq)}/replay`;
+    const wrongOrigin = await handleRequest(sessionRequest(replayPath, cookie, {
+      method: "POST", headers: { origin: "https://elsewhere.example", "content-type": "application/json" }, body: "{}"
+    }), env);
+    const missingOrigin = await handleRequest(sessionRequest(replayPath, cookie, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    }), env);
+    const wrongContentType = await handleRequest(sessionRequest(replayPath, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "text/plain" }, body: "{}"
+    }), env);
+    const invalidJson = await handleRequest(sessionRequest(replayPath, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{"
+    }), env);
+    expect(wrongOrigin.status).toBe(403);
+    expect(missingOrigin.status).toBe(403);
+    expect(wrongContentType.status).toBe(403);
+    expect(invalidJson.status).toBe(400);
+    const replay = await handleRequest(sessionRequest(`/api/c/${channelId}/events/${String(source?.seq)}/replay`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json",
+        "x-alertwerk-actor-id": "forged-session-actor" }, body: "{}"
+    }), env);
+    expect(replay.status).toBe(202);
+    const body = await replay.json() as { seq: number };
+    const detail = await channel.fetch(new Request(`https://channel.internal/events/${String(body.seq)}`));
+    expect((await detail.json() as { event: { replayed_by: string | null } }).event.replayed_by).toBe(channelId);
   });
 
   it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
@@ -617,6 +657,8 @@ describe("multichannel Worker routes", () => {
 
     const channels = await handleRequest(sessionRequest("/api/channels", managerCookie), env);
     const api = await handleRequest(sessionRequest(`/api/c/${channelId}/rules`, managerCookie), env);
+    const eventsApi = await handleRequest(sessionRequest(`/api/c/${channelId}/events`, managerCookie), env);
+    const anonymousEvents = await handleRequest(request(`/api/c/${channelId}/events`), env);
     const csrfRejected = await handleRequest(sessionRequest(`/api/c/${channelId}/rules`, managerCookie, {
       method: "POST",
       headers: { origin: "https://evil.example", "content-type": "application/json" },
@@ -639,6 +681,9 @@ describe("multichannel Worker routes", () => {
     expect(await channels.json()).toMatchObject({ channels: [{ channelId, role: "manager" }] });
     expect(api.status).toBe(200);
     expect(await api.json()).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ is_fallback: true })]) });
+    expect(eventsApi.status).toBe(200);
+    expect(await eventsApi.json()).toMatchObject({ events: [] });
+    expect(anonymousEvents.status).toBe(401);
     expect(csrfRejected.status).toBe(403);
     expect(managerRotate.status).toBe(403);
     expect(ownerRotate.status).toBe(200);

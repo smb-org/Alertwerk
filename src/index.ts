@@ -1139,7 +1139,12 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     return response;
   }
   const forwarded = new Request(`https://channel.internal${channelPath}${url.search}`, request);
-  return channel.fetch(forwarded);
+  const forwardedHeaders = new Headers(forwarded.headers);
+  forwardedHeaders.delete("x-alertwerk-actor-id");
+  if (request.method === "POST" && /^\/events\/[1-9][0-9]*\/replay$/u.test(channelPath)) {
+    forwardedHeaders.set("x-alertwerk-actor-id", session.uid);
+  }
+  return channel.fetch(new Request(forwarded, { headers: forwardedHeaders }));
 }
 
 function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {

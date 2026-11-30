@@ -52,6 +52,8 @@ Entfernte Bedingungen wie Kontoalter, Rollen, aktuelle Kategorie und Spielvergle
 
 Medien werden über den Bereich Medien hochgeladen, umbenannt und gelöscht. Unterstützt werden PNG, JPEG, WebP, GIF, WebM, MP4, MP3, Ogg und WAV bis 50 MB je Datei. Pro Kanal sind bis zu 100 eigene Medien mit zusammen 500 MB erlaubt; gemeinsame Standardmedien zählen nicht zum Kontingent. Verwendete Medien zeigen ihre Referenzen und lassen sich erst nach dem Entfernen dieser Referenzen löschen. Nutzerlisten verwalten Mitglieder anhand der von Helix aufgelösten Twitch-User-ID.
 
+Der Bereich **Event-Log** zeigt bis zu 500 abgeschlossene Originalereignisse und separat bis zu 50 abgeschlossene Replay-Einträge; aktive Zeilen bleiben zusätzlich erhalten. Er bietet Filter, Entscheidungsspur, Statusverlauf und Aktionsstatus. Details sind über `GET /api/c/<channel_id>/events/<seq>` abrufbar; `GET /api/c/<channel_id>/events` unterstützt Typ, Status, Test/echt, Zeit, Nutzer und Cursorfilter. `POST /api/c/<channel_id>/events/<seq>/replay` stellt nur die gespeicherte Szene erneut in die Overlay-Warteschlange. Chat, Webhook, OBS-Aktionen, Zähler, Cooldowns und Statistik werden dabei nicht erneut ausgelöst. Das Replay prüft Sperrliste und Sperrbegriffe erneut, erhält frische Medien-Zugangsdaten und wird mit Priorität 0 eingereiht; eine volle Queue bleibt unverändert. Höchstens fünf Replays je Kanal sind pro gleitender Minute erlaubt.
+
 ## Browser-E2E
 
 `pnpm e2e` startet Wrangler lokal auf `127.0.0.1:22175` im `TEST_MODE` und führt die Playwright-Flows für Einstellungen und Kompositions-Editor aus. Der Start bricht ab, wenn der Port bereits belegt ist. Chromium einmalig installieren mit `pnpm exec playwright install chromium`.

@@ -180,7 +180,85 @@ describe("evaluate", () => {
       expect(decision.plan.choice_index).toBe(2);
       expect(decision.plan.draw).toBe(70);
       expect(decision.plan.actions.map((action) => action.type)).toEqual(["ignore", "alert"]);
+      expect(decision.trace.rules[0]).toMatchObject({
+        outcome: "matched", choice: { index: 2, weight_pct: 30, draw: 70 }
+      });
     }
+  });
+
+  it("records ordered condition results and the value that each rule saw", () => {
+    const first = rule({ id: 1, position: 0, name: "Name mismatch", conditions: { v: 1, all: [
+      { field: "twitch.user_name", op: "eq", value: "Other" }
+    ] } });
+    const second = rule({ id: 2, position: 1, name: "Has viewer", conditions: { v: 1, all: [
+      { field: "twitch.user_name", op: "eq", value: "fixture viewer" }
+    ] } });
+    const decision = evaluate(parsed("channel.follow"), env([first, second]), { allowRemote: false, isTest: true });
+
+    expect(decision.kind).toBe("match");
+    expect(decision.trace.rules).toEqual([
+      { id: 1, name: "Name mismatch", position: 0, conditions: [
+        { field: "twitch.user_name", op: "eq", result: "false", actual: "Fixture Viewer" }
+      ], outcome: "miss" },
+      { id: 2, name: "Has viewer", position: 1, conditions: [
+        { field: "twitch.user_name", op: "eq", result: "true", actual: "Fixture Viewer" }
+      ], outcome: "matched" }
+    ]);
+  });
+
+  it("keeps duplicate field and operator results aligned with their condition positions", () => {
+    const sameField = rule({ id: 10, conditions: { v: 1, all: [
+      { field: "twitch.user_name", op: "eq", value: "Fixture Viewer" },
+      { field: "twitch.user_name", op: "eq", value: "Someone Else" }
+    ] } });
+    const decision = evaluate(parsed("channel.follow"), env([sameField]), { allowRemote: false, isTest: true });
+
+    expect(decision.kind).toBe("silent");
+    expect(decision.trace.rules[0]?.conditions.map((item) => item.result)).toEqual(["true", "false"]);
+  });
+
+  it("keeps the matched rule when a long trace is reduced to its byte budget", () => {
+    const rules = Array.from({ length: 100 }, (_, index) => rule({ id: index + 1, position: index,
+      name: `Rule ${index}`, conditions: { v: 1, all: Array.from({ length: 12 }, () => ({
+        field: "twitch.user_name", op: "eq", value: index === 99 ? "Fixture Viewer" : "No match"
+      })) }, always_actions: index === 99 ? [{ type: "alert", alert_id: 1 }] : [{ type: "ignore", count_as: null }] }));
+    const decision = evaluate(parsed("channel.follow"), env(rules), { allowRemote: false, isTest: true });
+
+    expect(decision.kind).toBe("match");
+    expect(new TextEncoder().encode(JSON.stringify(decision.trace)).byteLength).toBeLessThanOrEqual(8_192);
+    expect(decision.trace.rules.at(-1)).toMatchObject({ id: 100, outcome: "matched" });
+  });
+
+  it("fails closed when a remote value is unavailable, including negative operators", () => {
+    const remoteRule = rule({ conditions: { v: 1, all: [
+      { field: "ctx.account_age_days", op: "neq", value: 5 }
+    ] } });
+    const decision = evaluate(parsed("channel.follow"), env([remoteRule], {
+      remote: () => ({ state: "missing", fields: ["ctx.account_age_days"] })
+    }), { allowRemote: true, isTest: true });
+
+    expect(decision.kind).toBe("silent");
+    expect(decision.trace.rules[0]?.conditions[0]).toMatchObject({ result: "failed", actual: null });
+  });
+
+  it("keeps blocked classification separate from a no-rule routing reason", () => {
+    const decision = evaluate(parsed("channel.follow"), env([], { inBlocklist: () => true }), {
+      allowRemote: false, isTest: true
+    });
+
+    expect(decision).toMatchObject({ kind: "silent", trace: { blocked: true, reason: "no_rule" } });
+  });
+
+  it("keeps the serialized decision trace below its per-event byte budget", () => {
+    const rules = Array.from({ length: 100 }, (_, index) => rule({ id: index + 1, position: index,
+      name: `Rule ${index}`, conditions: { v: 1, all: Array.from({ length: 20 }, () => ({
+        field: "twitch.user_name", op: "eq", value: "never matches"
+      })) } }));
+    const decision = evaluate(parsed("channel.follow"), env(rules), { allowRemote: false, isTest: true });
+
+    expect(new TextEncoder().encode(JSON.stringify(decision.trace)).byteLength).toBeLessThanOrEqual(8_192);
+    expect(decision.trace.truncated).toBe(true);
+    expect(decision.trace.omitted).toBeGreaterThan(0);
   });
 
   it("uses half-open weighted intervals and skips zero-weight choices at their boundaries", () => {
@@ -316,7 +394,7 @@ describe("evaluate", () => {
     const chat = evaluate(parsed("channel.chat.message"), env([rule({ event_type: "channel.chat.message" })], {
       inBlocklist: () => true
     }), { allowRemote: false, isTest: false });
-    expect(chat).toEqual({ kind: "silent" });
+    expect(chat).toMatchObject({ kind: "silent", trace: { reason: "blocked", blocked: true } });
   });
 
   it("rejects invalid weighted distributions and validates forced choices", () => {
@@ -490,7 +568,7 @@ describe("evaluate", () => {
   it("keeps ignore-only fallback silent for chat and ignored for non-chat", () => {
     const chatFallback = rule({ event_type: "channel.chat.message", is_fallback: true, position: 1 });
     expect(evaluate(parsed("channel.chat.message"), env([chatFallback]), { allowRemote: false, isTest: false }))
-      .toEqual({ kind: "silent" });
+      .toMatchObject({ kind: "silent", trace: { rules: [{ outcome: "matched" }] } });
     const followFallback = rule({ is_fallback: true, position: 1 });
     expect(evaluate(parsed("channel.follow"), env([followFallback]), { allowRemote: false, isTest: false }))
       .toMatchObject({ kind: "match", rule: { is_fallback: true } });

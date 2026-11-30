@@ -46,13 +46,13 @@ describe("Discord webhook action", () => {
       return new Response(null, { status: 204 });
     });
     const result = await sendDiscordWebhook("https://discord.com/api/webhooks/123/token_value", "hello", fetcher);
-    expect(result).toEqual({ state: "done" });
+    expect(result).toEqual({ state: "done", status: 204 });
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it("treats redirects as failures and a timed out send as unknown", async () => {
     await expect(sendDiscordWebhook("https://discord.com/api/webhooks/123/token_value", "hello",
-      async () => new Response(null, { status: 302 }))).resolves.toEqual({ state: "failed" });
+      async () => new Response(null, { status: 302 }))).resolves.toEqual({ state: "failed", status: 302 });
     await expect(sendDiscordWebhook("https://discord.com/api/webhooks/123/token_value", "hello",
       async () => { throw new Error("timeout"); })).resolves.toEqual({ state: "unknown" });
   });

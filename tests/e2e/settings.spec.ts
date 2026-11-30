@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
-  await expect(page.locator("[role=tab]")).toHaveCount(7);
+  await expect(page.locator("[role=tab]")).toHaveCount(8);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 
@@ -109,4 +109,88 @@ test("the saved default voice is used for newly created alerts", async ({ page }
   await page.locator('[data-add-layer="text"]').click();
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
   await expect(page.locator('[data-properties] [data-property="tts.voice"]')).toHaveValue("de-DE-Neural2-C");
+});
+
+test("event log filters a test event, opens its trace, and replays its stored scene", async ({ page }) => {
+  const setup = await page.evaluate(async () => {
+    const alertsResponse = await fetch("/api/c/4567/alerts");
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const ruleResponse = await fetch("/api/c/4567/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.test", name: `Event Log Replay ${Date.now()}`,
+        enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }],
+        choices: [], expected_revision: 0 })
+    });
+    const rule = await ruleResponse.json() as { id?: number; error?: string };
+    const linksResponse = await fetch("/api/c/4567/links");
+    const links = await linksResponse.json() as { links?: { overlay?: string } };
+    return { ruleStatus: ruleResponse.status, ruleId: rule.id, overlay: links.links?.overlay };
+  });
+  expect(setup.ruleStatus).toBe(201);
+  expect(setup.ruleId).toBeTruthy();
+  expect(setup.overlay).toBeTruthy();
+  const overlay = await page.context().newPage();
+  await overlay.goto(setup.overlay!);
+  await page.waitForTimeout(200);
+  const sent = await page.evaluate(async (ruleId) => {
+    const response = await fetch("/api/c/4567/test", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "alertwerk.test", force_rule_id: ruleId, run_fx: false })
+    });
+    return { status: response.status, body: await response.json() as { error?: string; message_id?: string } };
+  }, setup.ruleId!);
+  expect(sent.status, sent.body.error).toBe(202);
+  await expect.poll(async () => page.evaluate(async (messageId) => {
+    const list = await fetch("/api/c/4567/events?type=alertwerk.test&test=test&limit=100").then((response) => response.json()) as {
+      events: Array<{ seq: number; message_id: string }>;
+    };
+    const event = list.events.find((entry) => entry.message_id === messageId);
+    if (!event) return false;
+    const detail = await fetch(`/api/c/4567/events/${String(event.seq)}`).then((response) => response.json()) as {
+      playback?: { scene?: unknown };
+    };
+    return Boolean(detail.playback?.scene);
+  }, sent.body.message_id), { timeout: 15_000 }).toBe(true);
+  const source = await page.evaluate(async (messageId) => {
+    const list = await fetch("/api/c/4567/events?type=alertwerk.test&test=test&limit=100").then((response) => response.json()) as {
+      events: Array<{ seq: number; message_id: string; received_at: number }>;
+    };
+    const event = list.events.find((entry) => entry.message_id === messageId);
+    return event ? { seq: event.seq, received_at: event.received_at } : null;
+  }, sent.body.message_id);
+  expect(source).not.toBeNull();
+  await expect.poll(() => page.evaluate(async (seq) => {
+    const list = await fetch("/api/c/4567/events?type=alertwerk.test&test=test&limit=100").then((response) => response.json()) as {
+      events: Array<{ seq: number; status: string }>;
+    };
+    return list.events.find((entry) => entry.seq === seq)?.status;
+  }, source!.seq), { timeout: 15_000 }).toBe("done");
+
+  await page.getByRole("tab", { name: "Event-Log" }).click();
+  await page.locator("[data-log-type]").selectOption("alertwerk.test");
+  await page.locator("[data-log-status]").selectOption("done");
+  await page.locator("[data-log-origin]").selectOption("test");
+  const eventMinute = new Date(source!.received_at);
+  const localMinute = new Date(eventMinute.getTime() - eventMinute.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await page.locator("[data-log-from]").fill(localMinute);
+  await page.locator("[data-log-to]").fill(localMinute);
+  const filterBoxBefore = await page.locator("[data-event-log-filters]").boundingBox();
+  const scrollBeforeFilter = await page.evaluate(() => window.scrollY);
+  await page.getByRole("button", { name: "Filtern" }).click();
+  const filterBoxAfter = await page.locator("[data-event-log-filters]").boundingBox();
+  expect(filterBoxAfter?.x).toBe(filterBoxBefore?.x);
+  expect(filterBoxAfter?.y).toBe(filterBoxBefore?.y);
+  expect(filterBoxAfter?.width).toBe(filterBoxBefore?.width);
+  expect(filterBoxAfter?.height).toBe(filterBoxBefore?.height);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeFilter);
+  const row = page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(source!.seq)}"]`);
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.locator("[data-event-log-detail]")).toContainText("Routing");
+  await expect(page.locator("[data-log-replay]")).toBeEnabled();
+  await page.locator("[data-log-replay]").click();
+  await expect(page.locator("[data-toast]")).toContainText("Wiedergabe wurde eingereiht.");
+  await expect(page.locator("[data-event-log-detail]")).toContainText("Replay von");
+  await overlay.close();
 });

@@ -126,7 +126,8 @@ describe("voice policy and synthesis", () => {
     const otherVoice = await speak({ ...options, voice: "de-DE-Neural2-B" });
 
     expect(first?.ms).toBe(2);
-    expect(second).toEqual({ url: first?.url, ms: 2 });
+    expect(first?.cache_hit).toBe(false);
+    expect(second).toEqual({ url: first?.url, ms: 2, cache_hit: true });
     expect(otherVoice?.url).not.toBe(first?.url);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(keys[0]).toMatch(/^tts\/fixture-channel\//u);

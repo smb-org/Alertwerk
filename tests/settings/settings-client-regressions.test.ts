@@ -3,7 +3,7 @@ import { Window } from "happy-dom";
 import { validateUpload } from "../../src/editor";
 import { initSettingsPage } from "../../src/settings-client";
 
-type Call = { path: string; method: string; body?: Record<string, unknown> };
+type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
 
 function query<T>(document: { querySelector(selector: string): unknown }, selector: string): T {
   return document.querySelector(selector) as T;
@@ -13,7 +13,7 @@ function settingsFetch(calls: Call[], respond: (call: Call) => Promise<Response>
   listMembers: (call: Call) => Promise<Response> | Response = () => Response.json({ members: [], total: 0, next_cursor: null })) {
   return vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
-    const call: Call = { path: url.pathname, method: init.method ?? "GET",
+    const call: Call = { path: url.pathname, search: url.search, method: init.method ?? "GET",
       ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) };
     calls.push(call);
     if (url.pathname.endsWith("/config") && call.method === "GET") return Response.json({
@@ -43,7 +43,7 @@ function settingsFetch(calls: Call[], respond: (call: Call) => Promise<Response>
 async function initializeSettings(fetcher: typeof fetch): Promise<Window> {
   const window = new Window({ url: "https://alertwerk.test/settings" });
   Object.defineProperty(window, "fetch", { value: fetcher, configurable: true });
-  window.document.body.innerHTML = `<nav>${["rules", "alerts", "lists", "media", "voice", "topfi", "connection"]
+  window.document.body.innerHTML = `<nav>${["rules", "alerts", "lists", "media", "voice", "topfi", "connection", "event-log"]
     .map((panel) => `<button data-section="${panel}">${panel}</button>`).join("")}</nav>
     <h1 data-current-section></h1><section data-panel="rules"><h2 data-panel-heading="rules">rules</h2></section>
     <section data-panel="alerts"><h2 data-panel-heading="alerts">alerts</h2></section>
@@ -56,7 +56,16 @@ async function initializeSettings(fetcher: typeof fetch): Promise<Window> {
     <input type="checkbox" data-topfi-enabled><input data-topfi-x><input data-topfi-foot><input data-topfi-size>
     <input type="checkbox" data-topfi-subtitles><div data-topfi-status></div></section>
     <section data-panel="connection"><div data-connection-status></div><div data-connection-details></div>
-    <div data-manager-list></div></section><span data-toast></span><button data-page-save disabled></button>
+    <div data-manager-list></div></section><section data-panel="event-log"><h2 data-panel-heading="event-log">Log</h2>
+    <form data-event-log-filters><select data-log-type><option value="">All</option><option value="channel.follow">Follow</option>
+    <option value="channel.raid">Raid</option></select><select data-log-status><option value="">All</option></select>
+    <select data-log-origin><option value="all">All</option><option value="test">Test</option><option value="real">Real</option></select>
+    <input data-log-from><input data-log-to><input data-log-user><button type="submit">Filter</button></form>
+    <div data-event-log-state role="status"></div><div class="event-log-layout"><section><h3 id="list-heading">Events</h3>
+    <div data-event-log-list role="region" aria-labelledby="list-heading"></div><button data-log-more hidden>Older</button></section>
+    <aside data-open="false"><h3 data-event-log-detail-heading tabindex="-1">Details</h3><button data-log-close>Close</button>
+    <button data-log-replay disabled>Replay</button><div data-event-log-detail role="region" aria-live="polite" aria-busy="false">
+    <p>Choose an event</p></div></aside></div></section><span data-toast></span><button data-page-save disabled></button>
     <button data-page-discard disabled></button><span data-page-save-state></span>`;
   const init = initSettingsPage.toString();
   window.eval(`(${init})(document.body,{channelId:"fixture"},${validateUpload.toString()},[])`);
@@ -178,6 +187,175 @@ describe("settings client race regressions", () => {
     query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
     expect(save.disabled).toBe(false);
     expect(discard.disabled).toBe(false);
+    await window.happyDOM.abort();
+  });
+
+  it("keeps older-page requests on the applied filters and includes the whole end minute", async () => {
+    const calls: Call[] = [];
+    let eventListNumber = 0;
+    const window = await initializeSettings(settingsFetch(calls, (call) => {
+      if (call.path.endsWith("/events")) {
+        eventListNumber += 1;
+        return Response.json({ events: [], next_before: 50 });
+      }
+      return Response.json({});
+    }));
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(eventListNumber).toBe(1));
+
+    const type = query<HTMLSelectElement>(window.document, "[data-log-type]")!;
+    const origin = query<HTMLSelectElement>(window.document, "[data-log-origin]")!;
+    const to = query<HTMLInputElement>(window.document, "[data-log-to]")!;
+    const user = query<HTMLInputElement>(window.document, "[data-log-user]")!;
+    type.value = "channel.follow"; origin.value = "test"; to.value = "2025-01-02T12:30";
+    query<HTMLFormElement>(window.document, "[data-event-log-filters]")!
+      .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    await vi.waitFor(() => expect(eventListNumber).toBe(2));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-log-more]")!.hidden).toBe(false));
+    const appliedCalls = calls.filter((call) => call.path.endsWith("/events"));
+    const applied = new URL(appliedCalls[1]!.path + appliedCalls[1]!.search, "https://alertwerk.test");
+    expect(applied.searchParams.get("type")).toBe("channel.follow");
+    expect(applied.searchParams.get("test")).toBe("test");
+    expect(applied.searchParams.get("to")).toBe(String(Date.parse(to.value) + 59_999));
+
+    type.value = "channel.raid"; origin.value = "real"; user.value = "changed_filter";
+    query<HTMLButtonElement>(window.document, "[data-log-more]")!.click();
+    await vi.waitFor(() => expect(eventListNumber).toBe(3));
+    const olderCall = calls.filter((call) => call.path.endsWith("/events"))[2]!;
+    const older = new URL(olderCall.path + olderCall.search, "https://alertwerk.test");
+    expect(older.searchParams.get("type")).toBe("channel.follow");
+    expect(older.searchParams.get("test")).toBe("test");
+    expect(older.searchParams.get("to")).toBe(applied.searchParams.get("to"));
+    expect(older.searchParams.get("user")).toBeNull();
+    expect(older.searchParams.get("before")).toBe("50");
+    await window.happyDOM.abort();
+  });
+
+  it("keeps draft filters unapplied after replay refresh and when reopening the log", async () => {
+    const calls: Call[] = [];
+    let eventListNumber = 0;
+    const event = { seq: 41, received_at: 1_735_812_000_000, type: "channel.follow", user_name: "Viewer",
+      summary: "followed", status: "done", is_test: true };
+    const window = await initializeSettings(settingsFetch(calls, (call) => {
+      if (call.path.endsWith("/events")) {
+        eventListNumber += 1;
+        return Response.json({ events: [event], next_before: null });
+      }
+      if (call.path.endsWith("/events/41/replay")) return Response.json({ seq: 91 }, { status: 202 });
+      if (call.path.endsWith("/events/41") || call.path.endsWith("/events/91")) {
+        return Response.json({ event: { ...event, version: "2", payload: {}, blocked: false },
+          trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      }
+      return Response.json({});
+    }));
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(eventListNumber).toBe(1));
+
+    const type = query<HTMLSelectElement>(window.document, "[data-log-type]")!;
+    const user = query<HTMLInputElement>(window.document, "[data-log-user]")!;
+    type.value = "channel.follow"; user.value = "applied_viewer";
+    query<HTMLFormElement>(window.document, "[data-event-log-filters]")!
+      .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    await vi.waitFor(() => expect(eventListNumber).toBe(2));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, '[data-event-seq="41"]')).not.toBeNull());
+    query<HTMLButtonElement>(window.document, '[data-event-seq="41"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-log-replay]")!.disabled).toBe(false));
+
+    type.value = "channel.raid"; user.value = "draft_viewer";
+    query<HTMLButtonElement>(window.document, "[data-log-replay]")!.click();
+    await vi.waitFor(() => expect(eventListNumber).toBe(3));
+    const replayRefresh = calls.filter((call) => call.path.endsWith("/events"))[2]!;
+    const replayRefreshParams = new URLSearchParams(replayRefresh.search);
+    expect(replayRefreshParams.get("type")).toBe("channel.follow");
+    expect(replayRefreshParams.get("user")).toBe("applied_viewer");
+
+    query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(eventListNumber).toBe(4));
+    const reopen = calls.filter((call) => call.path.endsWith("/events"))[3]!;
+    const reopenParams = new URLSearchParams(reopen.search);
+    expect(reopenParams.get("type")).toBe("channel.follow");
+    expect(reopenParams.get("user")).toBe("applied_viewer");
+    await window.happyDOM.abort();
+  });
+
+  it("uses semantic event-log cells and returns focus when closing announced details", async () => {
+    const calls: Call[] = [];
+    const event = { seq: 41, received_at: 1_735_812_000_000, type: "channel.follow", user_name: "Viewer",
+      summary: "followed", status: "done", is_test: true };
+    const window = await initializeSettings(settingsFetch(calls, (call) => {
+      if (call.path.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.path.endsWith("/events/41")) return Response.json({ event: { ...event, version: "2", payload: {},
+        blocked: false }, trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      return Response.json({});
+    }));
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event-seq="41"]')).not.toBeNull());
+    const list = query<HTMLElement>(window.document, "[data-event-log-list]")!;
+    expect(list.getAttribute("role")).toBe("region");
+    expect(list.querySelectorAll("thead th")).toHaveLength(5);
+    expect(list.querySelector("tbody tr")?.children).toHaveLength(5);
+    expect(window.document.querySelector("[data-event-log-detail]")?.getAttribute("aria-live")).toBe("polite");
+
+    query<HTMLButtonElement>(window.document, '[data-event-seq="41"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-log-replay]")!.disabled).toBe(false));
+    const detailsHeading = query<HTMLElement>(window.document, "[data-event-log-detail-heading]")!;
+    expect(window.document.activeElement).toBe(detailsHeading);
+    const aside = window.document.querySelector("aside")!;
+    expect(aside.getAttribute("data-open")).toBe("true");
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as never);
+    expect(aside.getAttribute("data-open")).toBe("false");
+    expect(query<HTMLButtonElement>(window.document, "[data-log-replay]")!.disabled).toBe(true);
+    expect(window.document.activeElement).toBe(query<HTMLButtonElement>(window.document, '[data-event-seq="41"]'));
+    await window.happyDOM.abort();
+  });
+
+  it("clears selected details on refresh and ignores a stale detail response", async () => {
+    const calls: Call[] = [];
+    let finishDetail!: (response: Response) => void;
+    const detailResponse = new Promise<Response>((resolve) => { finishDetail = resolve; });
+    const event = { seq: 52, received_at: 1_735_812_000_000, type: "channel.follow", user_name: "Viewer",
+      summary: "followed", status: "done", is_test: true };
+    const window = await initializeSettings(settingsFetch(calls, (call) => {
+      if (call.path.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.path.endsWith("/events/52")) return detailResponse;
+      return Response.json({});
+    }));
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event-seq="52"]')).not.toBeNull());
+    query<HTMLButtonElement>(window.document, '[data-event-seq="52"]')!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-event-log-detail]")?.textContent)
+      .toContain("werden geladen"));
+    query<HTMLFormElement>(window.document, "[data-event-log-filters]")!
+      .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    await vi.waitFor(() => expect(calls.filter((call) => call.path.endsWith("/events")).length).toBe(2));
+    expect(window.document.querySelector("aside")?.getAttribute("data-open")).toBe("false");
+    expect(query<HTMLButtonElement>(window.document, "[data-log-replay]")!.disabled).toBe(true);
+    finishDetail(Response.json({ event: { ...event, version: "2", payload: {} }, trace: { rules: [] },
+      playback: { scene: {} }, history: [], actions: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(window.document.querySelector("[data-event-log-detail]")?.textContent).toContain("Wähle ein Ereignis");
+    await window.happyDOM.abort();
+  });
+
+  it("localizes replay rate-limit errors", async () => {
+    const calls: Call[] = [];
+    const event = { seq: 63, received_at: 1_735_812_000_000, type: "channel.follow", user_name: "Viewer",
+      summary: "followed", status: "done", is_test: true };
+    const window = await initializeSettings(settingsFetch(calls, (call) => {
+      if (call.path.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.path.endsWith("/events/63")) return Response.json({ event: { ...event, version: "2", payload: {} },
+        trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      if (call.path.endsWith("/events/63/replay")) return Response.json({ error: "replay_rate_limited" }, { status: 429 });
+      return Response.json({});
+    }));
+    query<HTMLButtonElement>(window.document, '[data-section="event-log"]')!.click();
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event-seq="63"]')).not.toBeNull());
+    query<HTMLButtonElement>(window.document, '[data-event-seq="63"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-log-replay]")!.disabled).toBe(false));
+    query<HTMLButtonElement>(window.document, "[data-log-replay]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Minute"));
+    expect(window.document.querySelector("[data-toast]")?.textContent).not.toContain("replay_rate_limited");
     await window.happyDOM.abort();
   });
 });

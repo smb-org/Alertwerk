@@ -48,7 +48,7 @@ export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
   return { ok: false, reason: "policy" };
 }
 
-export async function speak(options: VoiceOptions): Promise<{ url: string; ms: number } | null> {
+export async function speak(options: VoiceOptions): Promise<{ url: string; ms: number; cache_hit: boolean } | null> {
   const fetcher = options.fetcher ?? fetch;
   const startedAt = Date.now();
   const timeoutMs = Number.isSafeInteger(options.timeoutMs)
@@ -59,7 +59,7 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
   const key = `tts/${options.channelId}/${digest}.mp3`;
   try {
     const cached = await options.bucket.head(key);
-    if (cached && cached.size > 0) return makeVoiceUrl(options, key, cached.size);
+    if (cached && cached.size > 0) return { ...makeVoiceUrl(options, key, cached.size), cache_hit: true };
     const headers = new Headers({ "Content-Type": "application/json" });
     const url = new URL(GOOGLE_TTS_URL);
     if (options.env.GOOGLE_TTS_API_KEY) headers.set("X-Goog-Api-Key", options.env.GOOGLE_TTS_API_KEY);
@@ -82,7 +82,7 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
     const bytes = decodeBase64(body.audioContent);
     if (bytes.byteLength === 0 || bytes.byteLength > 1_500_000) return null;
     await options.bucket.put(key, bytes, { httpMetadata: { contentType: "audio/mpeg" } });
-    return makeVoiceUrl(options, key, bytes.byteLength);
+    return { ...makeVoiceUrl(options, key, bytes.byteLength), cache_hit: false };
   } catch { return null; }
 }
 

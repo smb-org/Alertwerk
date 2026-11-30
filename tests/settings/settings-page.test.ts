@@ -9,10 +9,12 @@ describe("settings page shell", () => {
     window.document.write(markup);
     expect(markup).toContain(".canvas-stage .aw-layer.is-invalid");
 
-    expect(window.document.querySelectorAll('[role="tab"]')).toHaveLength(7);
-    for (const panel of ["rules", "alerts", "lists", "media", "voice", "topfi", "connection"]) {
+    expect(window.document.querySelectorAll('[role="tab"]')).toHaveLength(8);
+    for (const panel of ["rules", "alerts", "lists", "media", "voice", "topfi", "connection", "event-log"]) {
       expect(window.document.querySelector(`[data-panel="${panel}"]`)).not.toBeNull();
     }
+    const statusOptions = [...window.document.querySelectorAll("[data-log-status] option")] as unknown as Array<{ value: string }>;
+    expect(statusOptions.map((option) => option.value)).toContain("delegated");
     for (const selector of ["[data-page-save]", "[data-page-discard]", "[data-toast]", "[data-canvas-stage]",
       "[data-layer-list]", "[data-properties]", "[data-timeline]", "[data-media-upload]", "[data-member-logins]"]) {
       expect(window.document.querySelector(selector)).not.toBeNull();
