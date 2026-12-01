@@ -1,0 +1,315 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient, keepPreviousData } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { renderDashboard } from "./test-utils";
+
+type Call = { url: URL; method: string; body: unknown };
+type Responder = (call: Call) => Response | Promise<Response>;
+
+function eventLog(respond: Responder, client?: QueryClient) {
+  const calls: Call[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), "https://alertwerk.test");
+    let body: unknown;
+    if (typeof init.body === "string") body = JSON.parse(init.body) as unknown;
+    const call = { url, method: init.method ?? "GET", body };
+    calls.push(call);
+    return respond(call);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view = renderDashboard(<><Toasts /><EventLogSection channelId="1234" active /></>, client);
+  return { calls, view };
+}
+
+function eventCalls(calls: Call[]): Call[] {
+  return calls.filter((call) => call.url.pathname.endsWith("/events"));
+}
+
+const event = { seq: 41, received_at: 1_735_812_000_000, type: "channel.follow", user_name: "Viewer",
+  summary: "followed", status: "done", is_test: true };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("Event-Log", () => {
+  it("disables replay while the selected event details are still loading", async () => {
+    let finishSecondDetail!: (response: Response) => void;
+    const secondDetail = new Promise<Response>((resolve) => { finishSecondDetail = resolve; });
+    const client = new QueryClient({ defaultOptions: { queries: {
+      retry: false, gcTime: 0, placeholderData: keepPreviousData
+    } } });
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [
+        { ...event, seq: 41 }, { ...event, seq: 42, user_name: "Second Viewer" }
+      ], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event: { ...event, seq: 41 },
+        playback: { scene: {} }, trace: { rules: [] }, history: [], actions: [] });
+      if (call.url.pathname.endsWith("/events/42")) return secondDetail;
+      return Response.json({});
+    }, client);
+    await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(2));
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    const replay = await screen.findByRole("button", { name: "Erneut abspielen" });
+    await waitFor(() => expect(replay).toBeEnabled());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="42"]')!);
+    expect(replay).toBeDisabled();
+    finishSecondDetail(Response.json({ event: { ...event, seq: 42 }, playback: { scene: {} },
+      trace: { rules: [] }, history: [], actions: [] }));
+    await waitFor(() => expect(replay).toBeEnabled());
+  });
+
+  it("keeps older-page requests on the applied filters and includes the whole end minute", async () => {
+    const { calls } = eventLog((call) => call.url.pathname.endsWith("/events")
+      ? Response.json({ events: [], next_before: 50 }) : Response.json({}));
+    await waitFor(() => expect(eventCalls(calls).length).toBeGreaterThan(0));
+
+    fireEvent.change(screen.getByLabelText("Ereignistyp"), { target: { value: "channel.follow" } });
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText("Quelle"), { target: { value: "test" } });
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(3));
+    const to = screen.getByLabelText("Bis") as HTMLInputElement;
+    to.value = "2025-01-02T12:30";
+    fireEvent.change(screen.getByLabelText("Zeitraum"), { target: { value: "custom" } });
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(4));
+    const appliedCall = eventCalls(calls)[3]!;
+    const applied = appliedCall.url.searchParams;
+    expect(applied.get("type")).toBe("channel.follow");
+    expect(applied.get("test")).toBe("test");
+    expect(applied.get("to")).toBe(String(Date.parse(to.value) + 59_999));
+    expect(screen.getByRole("button", { name: "Ältere laden" })).toBeVisible();
+
+    (screen.getByLabelText("Ereignistyp") as unknown as HTMLSelectElement).value = "channel.raid";
+    (screen.getByLabelText("Quelle") as unknown as HTMLSelectElement).value = "real";
+    (screen.getByLabelText("Nutzer") as HTMLInputElement).value = "changed_filter";
+    fireEvent.click(screen.getByRole("button", { name: "Ältere laden" }));
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(5));
+    const older = eventCalls(calls)[4]!.url.searchParams;
+    expect(older.get("type")).toBe("channel.follow");
+    expect(older.get("test")).toBe("test");
+    expect(older.get("to")).toBe(applied.get("to"));
+    expect(older.get("user")).toBeNull();
+    expect(older.get("before")).toBe("50");
+  });
+
+  it("keeps draft filters unapplied after replay refresh and when reopening the log", async () => {
+    let listNumber = 0;
+    const { calls, view } = eventLog((call) => {
+      if (call.url.pathname.endsWith("/events") && call.method === "GET") {
+        listNumber += 1;
+        return Response.json({ events: [event], next_before: null });
+      }
+      if (call.url.pathname.endsWith("/events/41/replay")) return Response.json({ seq: 91 }, { status: 202 });
+      if (["/events/41", "/events/91"].some((suffix) => call.url.pathname.endsWith(suffix))) {
+        return Response.json({ event: { ...event, version: "2", payload: {}, blocked: false },
+          trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      }
+      return Response.json({});
+    });
+    await waitFor(() => expect(listNumber).toBe(1));
+
+    (screen.getByLabelText("Nutzer") as HTMLInputElement).value = "applied_viewer";
+    fireEvent.change(screen.getByLabelText("Ereignistyp"), { target: { value: "channel.follow" } });
+    await waitFor(() => expect(listNumber).toBe(2));
+    fireEvent.click(screen.getByRole("button", { name: /Details zu/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Erneut abspielen" })).toBeEnabled());
+
+    (screen.getByLabelText("Ereignistyp") as unknown as HTMLSelectElement).value = "channel.raid";
+    (screen.getByLabelText("Nutzer") as HTMLInputElement).value = "draft_viewer";
+    fireEvent.click(screen.getByRole("button", { name: "Erneut abspielen" }));
+    await waitFor(() => expect(listNumber).toBe(3));
+    const replayRefresh = eventCalls(calls)[2]!.url.searchParams;
+    expect(replayRefresh.get("type")).toBe("channel.follow");
+    expect(replayRefresh.get("user")).toBe("applied_viewer");
+
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active={false} /></>);
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active /></>);
+    await waitFor(() => expect(listNumber).toBe(4));
+    const reopen = eventCalls(calls)[3]!.url.searchParams;
+    expect(reopen.get("type")).toBe("channel.follow");
+    expect(reopen.get("user")).toBe("applied_viewer");
+  });
+
+  it("uses semantic event-log cells and returns focus when closing announced details", async () => {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event: { ...event, version: "2", payload: {},
+        blocked: false }, trace: { reason: "no_rule", rules: [] }, playback: { scene: {} },
+        history: [{ at: event.received_at, status: "done", state: "done" }],
+        actions: [{ type: "alert", state: "done", reason: null, at: event.received_at }] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Details zu/ })).toBeInTheDocument());
+    const list = screen.getByRole("region", { name: "Neueste Ereignisse" });
+    expect(list.querySelectorAll("thead th")).toHaveLength(5);
+    expect(list.querySelector("tbody tr")?.children).toHaveLength(5);
+    expect(list.textContent).toContain("Neuer Follower");
+    expect(list.textContent).toContain("Abgeschlossen");
+    expect(list.textContent).not.toContain("channel.follow");
+    expect(list.textContent).not.toContain("done");
+    expect(screen.getByText("Ereignisse geladen.")).toBeInTheDocument();
+    expect(document.querySelector("[data-event-log-detail]")).toHaveAttribute("aria-live", "polite");
+
+    const rowButton = screen.getByRole("button", { name: /Details zu/ });
+    fireEvent.click(rowButton);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Erneut abspielen" })).toBeEnabled());
+    const detail = document.querySelector<HTMLElement>("[data-event-log-detail]")!;
+    expect(detail.textContent).toContain("Keine passende Regel");
+    expect(detail.textContent).toContain("Alert abspielen");
+    expect(detail.textContent).toContain("Erledigt");
+    expect(detail.textContent).not.toContain("no_rule");
+    expect(detail.textContent).not.toContain("channel.follow");
+    expect(detail.textContent).not.toContain("not_authorized");
+    const detailsHeading = screen.getByRole("heading", { name: "Ereignisdetails" });
+    expect(document.activeElement).toBe(detailsHeading);
+    const aside = document.querySelector(".event-log-layout aside")!;
+    expect(aside).toHaveAttribute("data-open", "true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(aside).toHaveAttribute("data-open", "false");
+    expect(document.querySelector("[data-log-replay]")).toBeDisabled();
+    await waitFor(() => expect(document.activeElement).toBe(rowButton));
+  });
+
+  it("keeps event detail payloads collapsed and shows readable routing, IDs, and playback metadata", async () => {
+    const detailEvent = { seq: 52, message_id: "abcdefghijklmnop", received_at: Date.UTC(2025, 10, 30, 9, 46, 0),
+      type: "channel.raid", version: "1", user_name: "Mara", summary: "raid", status: "done", is_test: true };
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [detailEvent], next_before: null });
+      if (call.url.pathname.endsWith("/events/52")) return Response.json({ event: { ...detailEvent,
+        payload: { viewers: 24 }, blocked: false, rule_id: 7 }, trace: { reason: "matched", rules: [
+        { id: 7, position: 0, name: "Mara willkommen heißen", outcome: "matched", conditions: [] }
+      ] }, playback: { scene: { layers: [] }, delivery_id: "delivery-52" },
+      history: [{ at: detailEvent.received_at, status: "done", state: "done" }],
+      actions: [{ type: "alert", state: "done", reason: null, at: detailEvent.received_at }] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="52"]')).toBeInTheDocument());
+    expect(screen.getByText("1 Ereignis")).toBeInTheDocument();
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="52"]')!);
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent)
+      .toContain("Schritt 1 · Mara willkommen heißen"));
+
+    const detail = document.querySelector<HTMLElement>("[data-event-log-detail]")!;
+    expect(detail.textContent).toContain("Test · 1");
+    expect(detail.textContent).toContain("abcd…mnop");
+    expect(detail.querySelector("[data-message-id-copy]")).toHaveAttribute("aria-label", "Nachrichten-ID kopieren");
+    expect(detail.querySelector<HTMLDetailsElement>(".event-json")?.open).toBe(false);
+    expect(detail.querySelector(".event-json summary")).toHaveTextContent("Payload anzeigen");
+    expect(detail.textContent).toContain("Abgespielt um");
+    expect(detail.textContent).toContain("Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.");
+    expect([...detail.querySelectorAll("dt")].map((label) => label.textContent)).not.toContain("Regel");
+    expect(detail.textContent).not.toContain("0. Mara willkommen heißen");
+  });
+
+  it("clears selected details on refresh and ignores a stale detail response", async () => {
+    let finishDetail!: (response: Response) => void;
+    const detailResponse = new Promise<Response>((resolve) => { finishDetail = resolve; });
+    const { calls } = eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return detailResponse;
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")).toHaveTextContent("werden geladen"));
+    fireEvent.submit(document.querySelector<HTMLFormElement>("[data-event-log-filters]")!);
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(2));
+    expect(document.querySelector(".event-log-layout aside")).toHaveAttribute("data-open", "false");
+    expect(document.querySelector("[data-log-replay]")).toBeDisabled();
+    finishDetail(Response.json({ event: { ...event, version: "2", payload: {} }, trace: { rules: [] },
+      playback: { scene: {} }, history: [], actions: [] }));
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")).toHaveTextContent("Wähle ein Ereignis"));
+  });
+
+  it("localizes replay rate-limit errors", async () => {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [{ ...event, seq: 63 }], next_before: null });
+      if (call.url.pathname.endsWith("/events/63")) return Response.json({ event: { ...event, seq: 63, version: "2", payload: {} },
+        trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      if (call.url.pathname.endsWith("/events/63/replay")) return Response.json({ error: "replay_rate_limited" }, { status: 429 });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="63"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="63"]')!);
+    const replay = await screen.findByRole("button", { name: "Erneut abspielen" });
+    await waitFor(() => expect(replay).toBeEnabled());
+    fireEvent.click(replay);
+    await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent("Minute"));
+    expect(document.querySelector("[data-toast]")).not.toHaveTextContent("replay_rate_limited");
+  });
+
+  it("recomputes relative Event-Log ranges on refresh but keeps pagination fixed", async () => {
+    let now = 2_000_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { calls, view } = eventLog((call) => call.url.pathname.endsWith("/events")
+      ? Response.json({ events: [], next_before: 80 }) : Response.json({}));
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("Zeitraum"), { target: { value: "24h" } });
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(2));
+    const initialCutoff = eventCalls(calls)[1]!.url.searchParams.get("from");
+    expect(initialCutoff).toBe(String(now - 24 * 60 * 60 * 1_000));
+
+    now += 24 * 60 * 60 * 1_000;
+    await waitFor(() => expect(screen.getByRole("button", { name: "Ältere laden" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Ältere laden" }));
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(3));
+    expect(eventCalls(calls)[2]!.url.searchParams.get("from")).toBe(initialCutoff);
+    expect(eventCalls(calls)[2]!.url.searchParams.get("before")).toBe("80");
+
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active={false} /></>);
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active /></>);
+    await waitFor(() => expect(eventCalls(calls)).toHaveLength(4));
+    expect(eventCalls(calls)[3]!.url.searchParams.get("from")).toBe(String(now - 24 * 60 * 60 * 1_000));
+  });
+
+  it("leaves payload strings and observed condition values verbatim", async () => {
+    const verbatimEvent = { ...event, seq: 71, summary: "done" };
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [verbatimEvent], next_before: null });
+      if (call.url.pathname.endsWith("/events/71")) return Response.json({ event: { ...verbatimEvent,
+        payload: { type: "live", event_type: "channel.follow", status: "done", message: "done" }, blocked: false },
+        trace: { reason: "matched", rules: [{ id: 1, name: "Verbatim", outcome: "pending", conditions: [
+          { field: "twitch.message", op: "eq", actual: "done", result: "pending" }
+        ] }] }, playback: { scene: {} }, history: [], actions: [] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="71"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="71"]')!);
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("done"));
+    const detail = document.querySelector<HTMLElement>("[data-event-log-detail]")!;
+    expect(detail.querySelector("pre")?.textContent).toContain('"type": "live"');
+    expect(detail.querySelector("pre")?.textContent).toContain('"message": "done"');
+    expect(detail.querySelector("pre")?.textContent).toContain('"status": "done"');
+    expect(detail.textContent).toContain("Ausstehend · done");
+    expect(detail.textContent).not.toContain("Abgeschlossen · Abgeschlossen");
+  });
+
+  it("keeps diagnostic reason codes when a reason is not localized", async () => {
+    const diagnosticEvent = { ...event, seq: 91 };
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [diagnosticEvent], next_before: null });
+      if (call.url.pathname.endsWith("/events/91")) return Response.json({ event: { ...diagnosticEvent,
+        version: "2", payload: {} }, trace: { reason: "safe_unmapped_reason", rules: [] },
+        playback: { scene: {} }, history: [], actions: [
+          { type: "tts", state: "failed", reason: "unconfigured", at: event.received_at },
+          { type: "tts", state: "failed", reason: "policy", at: event.received_at },
+          { type: "tts", state: "failed", reason: "unavailable", at: event.received_at }
+        ] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="91"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="91"]')!);
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent)
+      .toContain("safe_unmapped_reason"));
+    const detail = document.querySelector("[data-event-log-detail]")!.textContent ?? "";
+    expect(detail).toContain("Nicht konfiguriert");
+    expect(detail).toContain("Durch Richtlinie blockiert");
+    expect(detail).toContain("Nicht verfügbar");
+    expect(detail).toContain("Weitere Information (safe_unmapped_reason)");
+  });
+});

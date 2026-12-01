@@ -1,0 +1,758 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../composition-editor-utils";
+import type { AlertDocument, AlertFrame, ScenePlace } from "../../shared/types";
+import { GOOGLE_TTS_VOICES } from "../../shared/voice";
+import { ApiError, displayError, request } from "../data/api";
+import { keys } from "../data/keys";
+import { useWrite } from "../data/writes";
+import { registerDraft } from "../shell/drafts";
+import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
+import type { ToastSnapshot } from "../shell/toast";
+import { AlertEditor } from "./AlertEditor";
+import { AlertOverview } from "./AlertOverview";
+import type { SceneBackground } from "./SceneBackground";
+import { useEditor } from "./hooks";
+import type { EditorAlert, EditorMedia } from "./preview";
+import { createEditorStore, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+
+interface ConfigResponse {
+  config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
+  block_terms?: string[];
+  revision?: number;
+}
+
+interface AlertsResponse { alerts: EditorAlert[] }
+interface MediaResponse { media: EditorMedia[] }
+interface VoiceResponse { voice?: string }
+interface LinksResponse { links?: { overlay?: string } }
+interface RuleAction { type?: string; alert_id?: number; fallback_alert_id?: number }
+interface RuleRow { name?: string; always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }> }
+interface RulesResponse { rules?: RuleRow[] }
+interface TopfiResponse {
+  enabled: boolean;
+  preview_media_id: number | null;
+  embed: { x: number; foot: number; size: number; subtitles: boolean };
+  scene_place: ScenePlace;
+}
+interface AlertSaveVariables {
+  id: number | null;
+  recordId: string;
+  revision: number;
+  name: string;
+  editorName: string;
+  doc: AlertDocument;
+  editorDoc: AlertDocument;
+  generation: number;
+}
+
+type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; revision: number } |
+  { kind: "background"; value: SceneBackground };
+
+const emptyAlerts: EditorAlert[] = [];
+const emptyMedia: EditorMedia[] = [];
+const noRules: RuleRow[] = [];
+
+export function AlertsSection({ channelId, active = true }: { channelId: string; active?: boolean }) {
+  const queryClient = useQueryClient();
+  const [store] = useState<EditorStore>(() => createEditorStore());
+  const snapshot = useEditor(store, (state) => state);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [scenePlacementBusyIds, setScenePlacementBusyIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [pendingSceneFrames, setPendingSceneFrames] = useState<Readonly<Record<number, AlertFrame>>>({});
+  const [deletePending, setDeletePending] = useState(false);
+  const [topfiPlacementBusy, setTopfiPlacementBusy] = useState(false);
+  const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
+  const [backgroundPending, setBackgroundPending] = useState(false);
+  const [manualSavePending, setManualSavePending] = useState(false);
+  const [placementRetrying, setPlacementRetrying] = useState(false);
+  const [configReloading, setConfigReloading] = useState(false);
+  const [alertReloading, setAlertReloading] = useState(false);
+  const pendingIdsRef = useRef(new Set<number>());
+  const deleteInFlight = useRef(false);
+  const generation = useRef(0);
+  const discardGeneration = useRef(0);
+  const saveInFlight = useRef(false);
+  const scenePlacementBusyIdsRef = useRef(new Set<number>());
+  const topfiPlacementBusyRef = useRef(false);
+  const backgroundInFlight = useRef(false);
+  const placementRetryInFlight = useRef(false);
+  const configReloadInFlight = useRef(false);
+  const alertReloadInFlight = useRef(false);
+  const reloadAlertRef = useRef<(() => Promise<void>) | null>(null);
+  const editorConflictToastRef = useRef<ToastSnapshot | null>(null);
+  const initialAlertsLoaded = useRef(false);
+  const editorOpenedByUser = useRef(false);
+  const savingToastRef = useRef<ToastSnapshot | null>(null);
+  const clearEditorConflictToast = useCallback(() => {
+    clearToastIf(editorConflictToastRef.current);
+    editorConflictToastRef.current = null;
+  }, []);
+  const updateScenePlacementBusy = useCallback((id: number, busy: boolean): void => {
+    if (busy) scenePlacementBusyIdsRef.current.add(id); else scenePlacementBusyIdsRef.current.delete(id);
+    setScenePlacementBusyIds((current) => {
+      const next = new Set(current);
+      if (busy) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
+  const api = `/api/c/${encodeURIComponent(channelId)}`;
+
+  const alertsQuery = useQuery<AlertsResponse>({
+    queryKey: keys.alerts(channelId),
+    queryFn: ({ signal }) => request<AlertsResponse>(`${api}/alerts`, { signal })
+  });
+  const mediaQuery = useQuery<MediaResponse>({
+    queryKey: keys.media(channelId),
+    queryFn: ({ signal }) => request<MediaResponse>(`${api}/media`, { signal }), enabled: active
+  });
+  const configQuery = useQuery<ConfigResponse>({
+    queryKey: keys.config(channelId),
+    queryFn: ({ signal }) => request<ConfigResponse>(`${api}/config`, { signal })
+  });
+  const voicesQuery = useQuery<VoiceResponse>({
+    queryKey: keys.voices(channelId),
+    queryFn: ({ signal }) => request<VoiceResponse>(`${api}/voices`, { signal }), enabled: active
+  });
+  const linksQuery = useQuery<LinksResponse>({
+    queryKey: keys.links(channelId),
+    queryFn: ({ signal }) => request<LinksResponse>(`${api}/links`, { signal }), enabled: active
+  });
+  const rulesQuery = useQuery<RulesResponse>({
+    queryKey: keys.rules(channelId),
+    queryFn: ({ signal }) => request<RulesResponse>(`${api}/rules`, { signal }), enabled: active
+  });
+  const topfiQuery = useQuery<TopfiResponse>({
+    queryKey: keys.topfi(channelId),
+    queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })
+  });
+
+  const configSize = configQuery.data?.config?.alert_box;
+  const hasConfigSize = Boolean(configSize && Number.isSafeInteger(configSize.w) && Number.isSafeInteger(configSize.h));
+  const loadedAlerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : undefined;
+  const hasLoadedAlerts = loadedAlerts !== undefined;
+  const loadedAlertsHaveFrames = loadedAlerts?.every((alert) => alert.doc.frame &&
+    Number.isSafeInteger(alert.doc.frame.w) && Number.isSafeInteger(alert.doc.frame.h)) ?? false;
+  const hasLoadedConfig = Boolean(configQuery.data && (hasConfigSize || loadedAlertsHaveFrames));
+  const topfiPlace = topfiQuery.data?.scene_place;
+  const hasLoadedTopfi = Boolean(topfiQuery.data && topfiPlace && Number.isFinite(topfiPlace.x) &&
+    Number.isFinite(topfiPlace.y) && Number.isFinite(topfiPlace.sw));
+  const scenePlacementError = Boolean(alertsQuery.error || configQuery.error || topfiQuery.error ||
+    (alertsQuery.data && !hasLoadedAlerts) || (configQuery.data && !hasLoadedConfig) || (topfiQuery.data && !hasLoadedTopfi));
+  const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
+  const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
+    ? "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
+  const sceneBox = { w: hasConfigSize ? configSize!.w! : 1920, h: hasConfigSize ? configSize!.h! : 1080 };
+
+  const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
+  const media = mediaQuery.data?.media ?? emptyMedia;
+  const topfiPreviewUrl = media.find((item) => item.id === topfiQuery.data?.preview_media_id && item.kind === "image")?.url;
+  const voices = useMemo(() => {
+    const selected = voicesQuery.data?.voice;
+    return selected && !(GOOGLE_TTS_VOICES as readonly string[]).includes(selected) ? [selected, ...GOOGLE_TTS_VOICES] : [...GOOGLE_TTS_VOICES];
+  }, [voicesQuery.data?.voice]);
+
+  const shouldRetryAlerts = Boolean(alertsQuery.error || !hasLoadedAlerts);
+  const shouldRetryConfig = Boolean(configQuery.error || !hasLoadedConfig);
+  const shouldRetryTopfi = Boolean(topfiQuery.error || !hasLoadedTopfi);
+  const refetchAlerts = alertsQuery.refetch;
+  const refetchConfig = configQuery.refetch;
+  const refetchTopfi = topfiQuery.refetch;
+  const retryScenePlacements = useCallback(async (): Promise<void> => {
+    if (placementRetryInFlight.current) return;
+    placementRetryInFlight.current = true;
+    setPlacementRetrying(true);
+    const retries: Array<Promise<unknown>> = [];
+    if (shouldRetryAlerts) retries.push(refetchAlerts());
+    if (shouldRetryConfig) retries.push(refetchConfig());
+    if (shouldRetryTopfi) retries.push(refetchTopfi());
+    try { await Promise.all(retries); }
+    finally { placementRetryInFlight.current = false; setPlacementRetrying(false); }
+  }, [refetchAlerts, refetchConfig, refetchTopfi, shouldRetryAlerts, shouldRetryConfig, shouldRetryTopfi]);
+
+  const alertSaveWrite = useWrite<AlertSaveVariables, EditorAlert>({
+    channelId, resource: "alerts",
+    fn: ({ id, recordId, revision, name, doc }) => request<EditorAlert>(`${api}/alerts${id === null ? "" : `/${String(id)}`}`, {
+      method: id === null ? "POST" : "PUT",
+      body: { name, doc, expected_revision: id === null ? 0 : revision, ...(id === null ? {} : { expected_record_id: recordId }) }
+    }),
+    onSaved: (saved, variables) => {
+      const current = store.getSnapshot();
+      if (generation.current === variables.generation && current.alert.id === variables.id && current.doc) {
+        clearEditorConflictToast();
+        store.actions.acknowledgeSaved(variables.doc, variables.editorName, saved.name ?? variables.name, {
+          id: saved.id, recordId: saved.record_id, revision: saved.revision
+        }, variables.editorDoc);
+      }
+    },
+    onError: () => undefined
+  });
+  const alertTestWrite = useWrite<{ type: string }, unknown>({
+    channelId,
+    resource: "alert-test",
+    fn: ({ type }) => request<unknown>(`${api}/test`, { method: "POST", body: { type } }),
+    onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
+  });
+  const duplicateWrite = useWrite<{ alert: EditorAlert; name: string }, EditorAlert>({
+    channelId, resource: "alerts",
+    fn: ({ alert, name }) => request<EditorAlert>(`${api}/alerts`, {
+      method: "POST", body: { name, doc: alert.doc, expected_revision: 0 }
+    })
+  });
+  const deleteWrite = useWrite<EditorAlert, true>({
+    channelId, resource: "alerts",
+    fn: async (alert) => {
+      await request<void>(`${api}/alerts/${String(alert.id)}`, {
+        method: "DELETE", body: { expected_revision: alert.revision, expected_record_id: alert.record_id }
+      });
+      return true;
+    }
+  });
+  const configWrite = useWrite<ConfigSaveVariables, ConfigResponse>({
+    channelId, resource: "config", queue: true,
+    fn: (variables) => {
+      const current = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
+      const expectedRevision = variables.kind === "box" ? variables.revision : current?.revision ?? 0;
+      const update = variables.kind === "box"
+        ? { alert_box: { preset: variables.preset, w: variables.w, h: variables.h } }
+        : { scene_bg: variables.value };
+      return request<ConfigResponse>(`${api}/config`, {
+        method: "PUT", body: { expected_revision: expectedRevision, ...update }
+      });
+    },
+    onSaved: (saved, variables) => {
+      if (variables.kind === "box") store.actions.acknowledgeBoxSaved(variables,
+        { revision: saved.revision ?? (queryClient.getQueryData<ConfigResponse>(keys.config(channelId))?.revision ?? 0),
+          blockTerms: saved.block_terms ?? store.getSnapshot().box.blockTerms });
+    },
+    onError: () => undefined
+  });
+  useEffect(() => {
+    const box = configQuery.data?.config?.alert_box;
+    if (!configQuery.data || !box || !Number.isSafeInteger(box.w) || !Number.isSafeInteger(box.h)) return;
+    const current = store.getSnapshot().box;
+    const preset = box.preset ?? "custom";
+    if (current.w !== current.savedW || current.h !== current.savedH || current.preset !== current.savedPreset) return;
+    store.actions.setBoxSaved({ w: box.w!, h: box.h!, preset, revision: configQuery.data.revision ?? current.revision,
+      blockTerms: configQuery.data.block_terms ?? current.blockTerms });
+  }, [configQuery.data, store]);
+
+  useEffect(() => {
+    if (initialAlertsLoaded.current || !alertsQuery.data) return;
+    initialAlertsLoaded.current = true;
+    if (editorOpenedByUser.current) return;
+    const first = alerts[0];
+    if (first) store.actions.setDocument(first.doc, first.name, { id: first.id, recordId: first.record_id, revision: first.revision }, true);
+    else store.actions.setDocument(newAlertDocument(voicesQuery.data?.voice), "Neuer Alert", {}, true);
+  }, [alerts, alertsQuery.data, store, voicesQuery.data?.voice]);
+
+  useEffect(() => {
+    const overlay = linksQuery.data?.links?.overlay;
+    if (typeof overlay === "string") store.actions.setOverlayUrl(overlay);
+  }, [linksQuery.data?.links?.overlay, store]);
+
+  useLayoutEffect(() => {
+    const body = rootRef.current?.ownerDocument.body;
+    if (body) body.dataset.editorOpen = String(active && snapshot.editorOpen);
+    if (active && snapshot.editorOpen) {
+      const properties = rootRef.current?.querySelector<HTMLElement>("[data-properties]");
+      const bounds = properties?.getBoundingClientRect();
+      const partialControl = properties && bounds ? [...properties.querySelectorAll<HTMLElement>("input,select,textarea")]
+        .find((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.height > 0 && rect.top < bounds.bottom && rect.bottom > bounds.bottom;
+        }) : undefined;
+      if (partialControl && properties && bounds) {
+        properties.scrollTop += partialControl.getBoundingClientRect().bottom - bounds.bottom;
+      }
+    }
+  }, [active, snapshot.editorOpen]);
+
+  useEffect(() => {
+    if (!active) {
+      if (snapshot.preview.playing) store.actions.setPreview({ playing: false });
+      if (snapshot.editorOpen) store.actions.setEditorOpen(false);
+    }
+  }, [active, snapshot.editorOpen, snapshot.preview.playing, store]);
+
+  function confirm(message: string): boolean {
+    return rootRef.current?.ownerDocument.defaultView?.confirm(message) ?? true;
+  }
+
+  const showEditorConflict = useCallback((conflictGeneration: number, conflictAlert: EditorSnapshot["alert"]): void => {
+    clearEditorConflictToast();
+    store.actions.setConflict("editor", true);
+    if (!store.getSnapshot().editorOpen) {
+      toast.sticky(<span>
+        Dieser Alert wurde zwischenzeitlich geändert. {" "}
+        <button type="button" className="toast-action" onClick={() => {
+          const current = store.getSnapshot();
+          if (generation.current !== conflictGeneration || current.alert.id !== conflictAlert.id ||
+              current.alert.recordId !== conflictAlert.recordId) {
+            clearEditorConflictToast();
+            return;
+          }
+          void reloadAlertRef.current?.();
+        }}>Neu laden</button>
+      </span>);
+      editorConflictToastRef.current = getToastSnapshot();
+    }
+  }, [clearEditorConflictToast, store]);
+
+  const save = useCallback(async (): Promise<void> => {
+    if (saveInFlight.current) return;
+    const submitted = store.getSnapshot();
+    if (!submitted.dirty || !submitted.doc) return;
+    const submittedGeneration = generation.current;
+    const submittedDiscardGeneration = discardGeneration.current;
+    const abandonIfStale = () => {
+      if (generation.current === submittedGeneration) return false;
+      clearToastIf(savingToastRef.current);
+      savingToastRef.current = null;
+      return true;
+    };
+    const submittedDoc = structuredClone(submitted.doc);
+    const submittedName = submitted.name.trim();
+    const alertDirty = JSON.stringify({ doc: submittedDoc, name: submittedName }) !== submitted.savedSnapshot;
+    if (submittedName.length === 0) { toast("Bitte einen Namen eingeben.", "error"); return; }
+    if (submittedName.length > 80) { toast("Der Alert-Name darf höchstens 80 Zeichen lang sein.", "error"); return; }
+    if (submitted.box.w < 200 || submitted.box.w > 4096 || submitted.box.h < 200 || submitted.box.h > 4096) {
+      toast("Breite und Höhe der Alert-Box müssen zwischen 200 und 4096 Pixeln liegen.", "error"); return;
+    }
+    const invalidGeometry = submittedDoc.layers.flatMap((layer) => (["x", "y", "w", "h"] as const)
+      .filter((field) => !Number.isFinite(layer[field]) || layer[field] < (field === "x" || field === "y" ? -50 : 0.1) || layer[field] > 150)
+      .map((field) => ({ layer, field })));
+    if (invalidGeometry.length) {
+      const { layer, field } = invalidGeometry[0]!;
+      store.actions.setInvalidLayer(layer.id, true);
+      toast(`Ebene „${layer.name}“: ${field.toUpperCase()} muss zwischen ${field === "x" || field === "y" ? "−50" : "0,1"} und 150 Prozent liegen.`, "error");
+      return;
+    }
+    const ids = new Set<string>();
+    for (const layer of submittedDoc.layers) {
+      const missingMedia = (layer.type === "image" || layer.type === "video") && !media.some((item) => item.id === layer.media_id && item.kind === layer.type);
+      if (missingMedia || ids.has(layer.id)) {
+        store.actions.setInvalidLayer(layer.id, true);
+        toast(missingMedia ? `Ebene „${layer.name}“: Bitte ein verfügbares ${layer.type === "image" ? "Bild" : "Video"} auswählen.` : "Ebenenkennungen müssen eindeutig sein.", "error");
+        return;
+      }
+      ids.add(layer.id);
+    }
+    if (submittedDoc.sound_media_id !== null && !media.some((item) => item.id === submittedDoc.sound_media_id && item.kind === "audio")) {
+      toast("Bitte einen verfügbaren Sound auswählen oder „Kein Sound“ wählen.", "error"); return;
+    }
+    if (submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main").length > 1) {
+      toast("Nur eine Textebene darf als Haupttext markiert sein.", "error"); return;
+    }
+    saveInFlight.current = true;
+    setManualSavePending(true);
+    toast("Speichere …");
+    savingToastRef.current = getToastSnapshot();
+    let configSaveAttempted = false;
+    let savedBox = false;
+    let savedAlert = false;
+    try {
+      if (submitted.boxDirty) {
+        configSaveAttempted = true;
+        await configWrite.run({ kind: "box", w: submitted.box.w, h: submitted.box.h, preset: submitted.box.preset,
+          revision: submitted.box.revision });
+        if (abandonIfStale()) return;
+        savedBox = true;
+        configSaveAttempted = false;
+      }
+      if (alertDirty) {
+        const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
+          revision: submitted.alert.revision, name: submittedName, editorName: submitted.name,
+          doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
+        if (abandonIfStale()) return;
+        if (!saved) throw new Error("Der Alert wird gerade gespeichert.");
+        savedAlert = true;
+        queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => {
+          const list = current?.alerts ?? [];
+          const index = list.findIndex((item) => item.id === saved.id);
+          if (submitted.alert.id === null) return { alerts: [saved, ...list.filter((item) => item.id !== saved.id)] };
+          const next = [...list];
+          if (index < 0) next.unshift(saved); else next[index] = saved;
+          return { alerts: next };
+        });
+      }
+      if (abandonIfStale()) return;
+      const changedWhileSaving = generation.current === submittedGeneration && store.getSnapshot().dirty;
+      const message = savedBox && savedAlert ? "Alert und Alert-Box gespeichert." : savedBox ? "Szenengröße gespeichert." :
+        savedAlert ? "Alert gespeichert." : "";
+      savingToastRef.current = null;
+      toast([message || "Alert gespeichert.", changedWhileSaving ? "Weitere Änderungen sind noch ungespeichert." : ""]
+        .filter(Boolean).join(" "));
+    } catch (error) {
+      if (discardGeneration.current !== submittedDiscardGeneration) {
+        abandonIfStale();
+        return;
+      }
+      if (generation.current !== submittedGeneration && !configSaveAttempted) {
+        abandonIfStale();
+        return;
+      }
+      clearToastIf(savingToastRef.current);
+      savingToastRef.current = null;
+      const current = error instanceof ApiError ? error : null;
+      if (current?.status === 409 && current.code === "revision_conflict") {
+        if (configSaveAttempted) store.actions.setConflict("box", true); else showEditorConflict(submittedGeneration, submitted.alert);
+      } else if (current?.status === 409 && current.code === "record_identity_conflict") {
+        showEditorConflict(submittedGeneration, submitted.alert);
+      } else if (current?.code === "validation_failed") {
+        const field = current.data?.fields?.[0];
+        if (typeof field?.field === "string") {
+          const index = compositionLayerIndexFromErrorPath(field.field);
+          const layer = index === null ? undefined : submittedDoc.layers[index];
+          if (layer) store.actions.setInvalidLayer(layer.id, true);
+          toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${field.field}${field.code ? ` (${field.code})` : ""}.` :
+            `Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
+        } else toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
+      } else toast(current?.message ?? displayError(error), "error");
+      throw error;
+    } finally { saveInFlight.current = false; setManualSavePending(false); }
+  }, [alertSaveWrite, channelId, configWrite, media, queryClient, showEditorConflict, store]);
+
+  const discard = useCallback((): void => {
+    const current = store.getSnapshot();
+    clearEditorConflictToast();
+    discardGeneration.current += 1;
+    store.actions.setBox({ w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset });
+    const selected = alerts.find((item) => item.id === current.alert.id && item.record_id === current.alert.recordId);
+    generation.current += 1;
+    if (selected) store.actions.setDocument(selected.doc, selected.name,
+      { id: selected.id, recordId: selected.record_id, revision: selected.revision }, true);
+    else store.actions.setDocument(newAlertDocument(voicesQuery.data?.voice), "Neuer Alert", {}, true);
+    store.actions.setPreview({ playing: false });
+  }, [alerts, clearEditorConflictToast, store, voicesQuery.data?.voice]);
+
+  useEffect(() => registerDraft("alerts", {
+    dirty: snapshot.dirty,
+    pending: scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending,
+    valid: !alertSaveWrite.isPending && !manualSavePending,
+    save,
+    discard
+  }), [alertSaveWrite.isPending, backgroundPending, discard, manualSavePending, save, scenePlacementBusyIds.size,
+    snapshot.dirty, topfiPlacementBusy]);
+
+  function setPending(id: number, value: boolean): void {
+    if (value) pendingIdsRef.current.add(id); else pendingIdsRef.current.delete(id);
+    setPendingIds(new Set(pendingIdsRef.current));
+  }
+
+  function create(): void {
+    const state = store.getSnapshot();
+    const alertDirty = Boolean(state.doc && JSON.stringify({ doc: state.doc, name: state.name }) !== state.savedSnapshot) || state.boxDirty;
+    if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
+    clearEditorConflictToast();
+    generation.current += 1;
+    editorOpenedByUser.current = true;
+    store.actions.setDocument(newAlertDocument(voicesQuery.data?.voice), "Neuer Alert", {}, true);
+    store.actions.setPreview({ playing: false });
+    store.actions.setPreviewTime(0);
+    store.actions.setEditorOpen(true);
+    toast("Neuer Alert. Füge eine Ebene hinzu und speichere über die feste Leiste.");
+  }
+
+  function open(alert: EditorAlert): void {
+    if (scenePlacementBusyIdsRef.current.has(alert.id)) return;
+    const current = store.getSnapshot();
+    const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot) || current.boxDirty;
+    if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Alert trotzdem wechseln?")) return;
+    clearEditorConflictToast();
+    generation.current += 1;
+    editorOpenedByUser.current = true;
+    store.actions.setDocument(alert.doc, alert.name, { id: alert.id, recordId: alert.record_id, revision: alert.revision }, true);
+    store.actions.setPreview({ playing: false });
+    store.actions.setPreviewTime(0);
+    store.actions.setEditorOpen(true);
+  }
+
+  function close(): void {
+    const current = store.getSnapshot();
+    if (current.dirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return;
+    if (current.dirty) discard();
+    store.actions.setPreview({ playing: false });
+    store.actions.setEditorOpen(false);
+  }
+
+  async function duplicate(alert: EditorAlert): Promise<void> {
+    if (pendingIdsRef.current.has(alert.id)) return;
+    setPending(alert.id, true);
+    const name = uniqueAlertCopyName(alert.name, alerts.map((item) => item.name));
+    try {
+      const copy = await duplicateWrite.run({ alert, name });
+      if (!copy) return;
+      queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: [
+        ...(current?.alerts ?? alerts).filter((item) => item.id !== copy.id), copy
+      ] }));
+      toast("Alert dupliziert.");
+    } catch (error) {
+      toast(error instanceof ApiError && error.code === "alert_name_exists" ? "Ein Alert mit diesem Namen existiert bereits." : "Alert konnte nicht dupliziert werden.", "error");
+    } finally { setPending(alert.id, false); }
+  }
+
+  async function remove(alert: EditorAlert): Promise<void> {
+    if (deleteInFlight.current || pendingIdsRef.current.has(alert.id) || !confirm(`Alert „${alert.name}“ löschen?`)) return;
+    deleteInFlight.current = true;
+    setDeletePending(true);
+    setPending(alert.id, true);
+    try {
+      const deleted = await deleteWrite.run(alert);
+      if (!deleted) return;
+      queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: (current?.alerts ?? alerts).filter((item) => item.id !== alert.id) }));
+      toast("Alert gelöscht.");
+    } catch (error) {
+      const usedBy = error instanceof ApiError && Array.isArray(error.data?.used_by) ?
+        (error.data.used_by as Array<{ name?: string }>).map((entry) => entry.name).filter(Boolean).join(", ") : "";
+      toast(error instanceof ApiError && error.code === "in_use" ? (usedBy ? `Dieser Alert wird noch verwendet: ${usedBy}` : "Dieser Alert wird noch verwendet.") :
+        "Alert konnte nicht gelöscht werden.", "error");
+    } finally { deleteInFlight.current = false; setDeletePending(false); setPending(alert.id, false); }
+  }
+
+  async function reloadConfig(): Promise<void> {
+    if (configReloadInFlight.current) return;
+    configReloadInFlight.current = true;
+    setConfigReloading(true);
+    const before = boxSignature(store.getSnapshot().box);
+    try {
+      const latest = await queryClient.fetchQuery({ queryKey: keys.config(channelId),
+        queryFn: ({ signal }) => request<ConfigResponse>(`${api}/config`, { signal }), staleTime: 0 });
+      if (boxSignature(store.getSnapshot().box) !== before) return;
+      const box = latest.config?.alert_box;
+      if (!box || !Number.isSafeInteger(box.w) || !Number.isSafeInteger(box.h)) throw new Error("Ungültige Alert-Box-Einstellungen.");
+      store.actions.setBoxSaved({ w: box.w!, h: box.h!, preset: box.preset ?? "custom", revision: latest.revision ?? 1,
+        blockTerms: latest.block_terms ?? [] });
+      toast("Aktuelle Alert-Box-Einstellungen geladen.");
+    } catch (error) { toast(error instanceof Error ? error.message : "Die aktuellen Daten konnten nicht geladen werden.", "error"); }
+    finally { configReloadInFlight.current = false; setConfigReloading(false); }
+  }
+
+  const reloadAlert = useCallback(async (): Promise<void> => {
+    if (alertReloadInFlight.current) return;
+    const before = store.getSnapshot();
+    if (before.alert.id === null) { discard(); return; }
+    alertReloadInFlight.current = true;
+    setAlertReloading(true);
+    const token = generation.current;
+    const state = JSON.stringify({ doc: before.doc, name: before.name });
+    try {
+      const latest = await queryClient.fetchQuery({ queryKey: keys.alerts(channelId, before.alert.id),
+        queryFn: ({ signal }) => request<EditorAlert>(`${api}/alerts/${String(before.alert.id)}`, { signal }), staleTime: 0 });
+      const current = store.getSnapshot();
+      if (generation.current !== token || current.alert.id !== before.alert.id ||
+          JSON.stringify({ doc: current.doc, name: current.name }) !== state) return;
+      store.actions.setDocument(latest.doc, latest.name, { id: latest.id, recordId: latest.record_id, revision: latest.revision }, true);
+      clearEditorConflictToast();
+      queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (data) => ({
+        alerts: (data?.alerts ?? alerts).map((item) => item.id === latest.id ? latest : item)
+      }));
+      store.actions.setConflict("editor", false);
+      toast("Aktuelle Version geladen.");
+    } catch (error) { toast(error instanceof Error ? error.message : "Der Alert konnte nicht geladen werden.", "error"); }
+    finally { alertReloadInFlight.current = false; setAlertReloading(false); }
+  }, [alerts, api, channelId, clearEditorConflictToast, discard, queryClient, store]);
+
+  useEffect(() => { reloadAlertRef.current = reloadAlert; }, [reloadAlert]);
+
+  const ruleRows = rulesQuery.data?.rules ?? noRules;
+  const alertsWithUsage = useMemo(() => applyUsage(alerts, ruleRows), [alerts, ruleRows]);
+  const overlayUrl = linksQuery.data?.links?.overlay ?? snapshot.overlayUrl;
+  const sceneBackground = configQuery.data?.config?.scene_bg;
+  const serverTopfiFrame = {
+    x: topfiQuery.data?.scene_place?.x ?? 64.84,
+    y: topfiQuery.data?.scene_place?.y ?? 28.52,
+    sw: topfiQuery.data?.scene_place?.sw ?? 26.56
+  };
+  const topfiFrame = pendingTopfiFrame ?? serverTopfiFrame;
+
+  function setPendingSceneFrame(id: number, frame: AlertFrame | null): void {
+    setPendingSceneFrames((current) => {
+      const next = { ...current };
+      if (frame) next[id] = frame; else delete next[id];
+      return next;
+    });
+  }
+
+  function updateAlertCaches(alert: EditorAlert): void {
+    queryClient.setQueryData(keys.alerts(channelId, alert.id), alert);
+    queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => {
+      const list = current?.alerts ?? alerts;
+      const index = list.findIndex((item) => item.id === alert.id);
+      if (index < 0) return { alerts: [alert, ...list] };
+      const next = [...list];
+      next[index] = alert;
+      return { alerts: next };
+    });
+  }
+
+  async function reloadAlertPlacement(id: number): Promise<void> {
+    const latest = await queryClient.fetchQuery<EditorAlert>({ queryKey: keys.alerts(channelId, id),
+      queryFn: ({ signal }) => request<EditorAlert>(`${api}/alerts/${String(id)}`, { signal }), staleTime: 0 });
+    updateAlertCaches(latest);
+  }
+
+  async function commitAlertPlacement(source: EditorAlert, frame: AlertFrame): Promise<void> {
+    if (!scenePlacementReady || scenePlacementBusyIdsRef.current.has(source.id)) return;
+    const next = clampAlertFrame(frame);
+    const baseline = source.doc.frame ?? { w: sceneBox.w, h: sceneBox.h, x: 0, y: 0, sw: 100 };
+    if (JSON.stringify(next) === JSON.stringify(baseline)) return;
+    updateScenePlacementBusy(source.id, true);
+    setPendingSceneFrame(source.id, next);
+    try {
+      const doc = structuredClone(source.doc);
+      doc.frame = next;
+      const saved = await request<EditorAlert>(`${api}/alerts/${String(source.id)}`, {
+        method: "PUT", body: { name: source.name, doc, expected_revision: source.revision,
+          expected_record_id: source.record_id }
+      });
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: keys.alerts(channelId), exact: true }),
+        queryClient.cancelQueries({ queryKey: keys.alerts(channelId, saved.id), exact: true })
+      ]);
+      updateAlertCaches(saved);
+    } catch (error) {
+      if (isPlacementConflict(error)) {
+        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
+        try { await reloadAlertPlacement(source.id); }
+        catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
+      } else toast(displayError(error), "error");
+    } finally {
+      setPendingSceneFrame(source.id, null);
+      updateScenePlacementBusy(source.id, false);
+    }
+  }
+
+  async function commitTopfiPlacement(start: { x: number; y: number; sw: number },
+    frame: { x: number; y: number; sw: number }): Promise<void> {
+    if (!scenePlacementReady || topfiPlacementBusyRef.current) return;
+    const next = clampTopfiPlacement(frame);
+    if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
+    topfiPlacementBusyRef.current = true;
+    setTopfiPlacementBusy(true);
+    setPendingTopfiFrame(next);
+    try {
+      const scenePlace = Object.fromEntries((Object.keys(next) as Array<keyof typeof next>)
+        .filter((field) => next[field] !== start[field]).map((field) => [field, next[field]]));
+      const saved = await request<TopfiResponse>(`${api}/topfi`, {
+        method: "PUT", body: { scene_place: scenePlace, expected_scene_place: start }
+      });
+      queryClient.setQueryData(keys.topfi(channelId), saved);
+    } catch (error) {
+      if (isPlacementConflict(error)) {
+        toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
+        try {
+          const latest = await queryClient.fetchQuery<TopfiResponse>({ queryKey: keys.topfi(channelId),
+            queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal }), staleTime: 0 });
+          queryClient.setQueryData(keys.topfi(channelId), latest);
+        } catch { toast("Die aktuelle Platzierung konnte nicht geladen werden. Bitte erneut versuchen.", "error"); }
+      } else toast(displayError(error), "error");
+    } finally {
+      setPendingTopfiFrame(null);
+      topfiPlacementBusyRef.current = false;
+      setTopfiPlacementBusy(false);
+    }
+  }
+
+  async function changeBackground(value: SceneBackground): Promise<void> {
+    if (backgroundInFlight.current) return;
+    backgroundInFlight.current = true;
+    setBackgroundPending(true);
+    try {
+      await configWrite.run({ kind: "background", value });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
+        try {
+          const latest = await queryClient.fetchQuery<ConfigResponse>({ queryKey: keys.config(channelId),
+            queryFn: ({ signal }) => request<ConfigResponse>(`${api}/config`, { signal }), staleTime: 0 });
+          queryClient.setQueryData(keys.config(channelId), latest);
+          toast("Der Szenenhintergrund wurde inzwischen geändert – neu geladen.", "error");
+        } catch { toast("Die aktuellen Einstellungen konnten nicht geladen werden. Bitte erneut versuchen.", "error"); }
+      } else toast(displayError(error), "error");
+    } finally {
+      backgroundInFlight.current = false;
+      setBackgroundPending(false);
+    }
+  }
+
+  async function sendEditorTest(type: string): Promise<void> {
+    try {
+      const sent = await alertTestWrite.run({ type });
+      if (sent !== undefined) toast("Test gesendet.");
+    } catch { /* useWrite reports request errors in the shared toast. */ }
+  }
+
+  return <div id="composition-editor" ref={rootRef}>
+    <AlertOverview store={store} alerts={alertsWithUsage} media={media} sceneBox={sceneBox} overlayUrl={overlayUrl} pendingIds={pendingIds}
+      deletePending={deleteWrite.isPending || deletePending}
+      alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
+      scenePlacementReady={scenePlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
+      scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
+      topfiPlacementPending={topfiPlacementBusy}
+      onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { void remove(alert); }}
+      onReloadConfig={() => { void reloadConfig(); }} configReloading={configReloading} pendingSceneFrames={pendingSceneFrames}
+      onRetryPlacements={() => { void retryScenePlacements(); }} topfiFrame={topfiFrame}
+      sceneBackground={sceneBackground} backgroundPending={backgroundPending}
+      topfiSubtitles={topfiQuery.data?.embed?.subtitles ?? true}
+      topfiPreviewUrl={topfiPreviewUrl}
+      onBackgroundChange={(value) => { void changeBackground(value); }}
+      onAlertPlacementCommit={(alert, frame) => { void commitAlertPlacement(alert, frame); }}
+      onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }} />
+    <AlertEditor store={store} media={media} voices={voices} onClose={close} onReloadAlert={() => { void reloadAlert(); }}
+      onReloadConfig={() => { void reloadConfig(); }} alertReloading={alertReloading} configReloading={configReloading}
+      testSending={alertTestWrite.isPending} onSendTest={(type) => { void sendEditorTest(type); }} overlayUrl={overlayUrl}
+      sceneBackground={sceneBackground} backgroundPending={backgroundPending}
+      onBackgroundChange={(value) => { void changeBackground(value); }} />
+  </div>;
+}
+
+function newAlertDocument(voice?: string): AlertDocument {
+  return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+    tts: { enabled: false, provider: "google", voice: voice ?? GOOGLE_TTS_VOICES[0] ?? "de-DE-Neural2-B", read_user_text: false },
+    duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 }, layers: [] };
+}
+
+function boxSignature(box: EditorBoxState): string {
+  return JSON.stringify({ w: box.w, h: box.h, preset: box.preset });
+}
+
+function clampAlertFrame(frame: AlertFrame): AlertFrame {
+  return { w: Math.max(50, Math.min(4096, Math.round(frame.w))), h: Math.max(50, Math.min(4096, Math.round(frame.h))),
+    x: Math.max(-50, Math.min(150, frame.x)), y: Math.max(-50, Math.min(150, frame.y)),
+    sw: Math.max(1, Math.min(150, frame.sw)) };
+}
+
+function clampTopfiPlacement(frame: { x: number; y: number; sw: number }): { x: number; y: number; sw: number } {
+  const sw = Math.max(100 / 1920 * 100, Math.min(100, frame.sw));
+  const heightPct = sw * 1920 / 1080;
+  return { x: Math.max(0, Math.min(100, frame.x)), y: Math.max(-heightPct, Math.min(100 - heightPct, frame.y)), sw };
+}
+
+function isPlacementConflict(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 &&
+    (error.code === "revision_conflict" || error.code === "record_identity_conflict");
+}
+
+function applyUsage(alerts: readonly EditorAlert[], rules: readonly RuleRow[]): EditorAlert[] {
+  const names = new Map<number, Set<string>>();
+  const visit = (actions: RuleAction[] | undefined, name: string): void => {
+    for (const action of actions ?? []) {
+      const id = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : undefined;
+      if (!Number.isSafeInteger(id)) continue;
+      const forAlert = names.get(id!) ?? new Set<string>();
+      forAlert.add(name);
+      names.set(id!, forAlert);
+    }
+  };
+  for (const rule of rules) {
+    if (!rule.name) continue;
+    visit(rule.always_actions, rule.name);
+    for (const choice of rule.choices ?? []) visit(choice.actions, rule.name);
+  }
+  return alerts.map((alert) => {
+    const usedBy = [...(names.get(alert.id) ?? [])].map((name) => ({ name }));
+    if (JSON.stringify(alert.used_by ?? []) === JSON.stringify(usedBy)) return alert;
+    return { ...alert, used_by: usedBy };
+  });
+}

@@ -1,4 +1,4 @@
-import type { LayerAnimation, ResolvedLayer, ResolvedScene } from "./shared/types";
+import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -7,6 +7,37 @@ export interface StageEmbed {
   foot: number;
   size: number;
   subtitles: boolean;
+}
+
+export function topfiScenePlacement(embed: StageEmbed, scene: CanvasSize): ScenePlace {
+  return {
+    scene: { ...scene },
+    x: embed.x / 1920 * 100,
+    y: (embed.foot - embed.size) / 1080 * 100,
+    sw: embed.size / 1920 * 100
+  };
+}
+
+export function overlaySceneFit(viewport: { width: number; height: number },
+  scene: { w: number; h: number }): { left: number; top: number; scale: number } {
+  const scale = Math.min(viewport.width / scene.w, viewport.height / scene.h);
+  return {
+    left: (viewport.width - scene.w * scale) / 2,
+    top: (viewport.height - scene.h * scale) / 2,
+    scale
+  };
+}
+
+export function overlayPlacement(viewport: { width: number; height: number }, canvas: { w: number; h: number },
+  place?: ScenePlace | null): { left: number; top: number; scale: number } {
+  const scene = place ? place.scene : canvas;
+  const fit = overlaySceneFit(viewport, scene);
+  if (!place) return fit;
+  return {
+    left: fit.left + place.x / 100 * scene.w * fit.scale,
+    top: fit.top + place.y / 100 * scene.h * fit.scale,
+    scale: place.sw / 100 * scene.w * fit.scale / canvas.w
+  };
 }
 
 export function overlayCanvasFit(viewport: { width: number; height: number },
@@ -24,22 +55,24 @@ export function renderStageHtml(
   stageToken: string,
   debug: boolean,
   workerOrigin: string,
-  embed: StageEmbed = { x: 1_245, foot: 818, size: 510, subtitles: true }
+  embed: StageEmbed = { x: 1_245, foot: 818, size: 510, subtitles: true },
+  scene: CanvasSize = { w: 1920, h: 1080 }
 ): {
   body: string;
   contentSecurityPolicy: string;
 } {
   const nonce = makeNonce();
   const configured = origin !== null && typeof widgetKey === "string" && widgetKey.length > 0;
-  const frameSrc = configured ? makeWidgetSrc(origin, widgetKey, embed) : null;
+  const frameSrc = configured ? makeWidgetSrc(origin, widgetKey, embed, scene) : null;
   const frame = frameSrc
     ? `<iframe id="topfi" title="Topfi" src="${escapeAttribute(frameSrc)}" allow="autoplay" referrerpolicy="no-referrer"></iframe>`
     : "";
   const originScriptValue = safeScriptJson(origin ?? "");
   const debugScriptValue = debug ? "true" : "false";
-  const script = configured ? stageScript(stageToken, originScriptValue, debugScriptValue) : "";
-  const style = `<style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent}#debug{position:fixed;z-index:2;left:8px;top:8px;max-width:40vw;max-height:30vh;overflow:auto;padding:8px;background:#111d;color:#fff;font:12px monospace;white-space:pre-wrap}#debug[hidden]{display:none}</style>`;
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Stage</title>${style}</head><body>${frame}<pre id="debug" hidden></pre>${script ? `<script nonce="${nonce}">${socketClientRuntime()}${script}</script>` : ""}</body></html>`;
+  const layout = `const stageCanvas=document.getElementById('stage-canvas');const resizeStage=()=>{const fit=Math.min(innerWidth/${scene.w},innerHeight/${scene.h});stageCanvas.style.transform='translate(-50%,-50%) scale('+fit+')';};addEventListener('resize',resizeStage);resizeStage();`;
+  const script = `${layout}${configured ? `${socketClientRuntime()}${stageScript(stageToken, originScriptValue, debugScriptValue, scene)}` : ""}`;
+  const style = `<style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}#stage-canvas{position:absolute;left:50%;top:50%;width:${scene.w}px;height:${scene.h}px;overflow:hidden;transform-origin:center center}iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}#debug{position:fixed;z-index:2;left:8px;top:8px;max-width:40vw;max-height:30vh;overflow:auto;padding:8px;background:#111d;color:#fff;font:12px monospace;white-space:pre-wrap}#debug[hidden]{display:none}</style>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Stage</title>${style}</head><body><div id="stage-canvas">${frame}</div><pre id="debug" hidden></pre><script nonce="${nonce}">${script}</script></body></html>`;
   const frameDirective = origin ? `frame-src ${origin}` : "frame-src 'none'";
   return {
     body,
@@ -49,7 +82,7 @@ export function renderStageHtml(
 
 export function renderOverlayHtml(token: string, workerOrigin: string): { body: string; contentSecurityPolicy: string } {
   const nonce = makeNonce();
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:fixed;inset:0;display:block;overflow:hidden}#canvas{position:absolute;left:50%;top:50%;overflow:hidden;transform-origin:center center}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
+  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
   return {
     body,
     contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
@@ -309,11 +342,13 @@ function overlayScript(token: string): string {
     const overlayTiming=${overlayTiming.toString()};
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
-    const overlayCanvasFit=${overlayCanvasFit.toString()};
+    const overlayPlacement=${overlayPlacement.toString()};
+    const overlaySceneFit=${overlaySceneFit.toString()};
     const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
+    const root=document.getElementById('root');
     const canvas=document.getElementById('canvas');
-    let client=null,pendingDone=null,canvasSize={w:1920,h:1080},active=null;
+    let client=null,pendingDone=null,canvasSize={w:1920,h:1080},canvasPlace=null,active=null;
     const obsSettings=(()=>{try{const fragment=new URLSearchParams(location.hash.slice(1));const raw=fragment.get('obs');if(!raw)return null;const endpoint=new URL('ws://'+raw);if(endpoint.username||endpoint.password||endpoint.pathname!=='/'||endpoint.search||endpoint.hash)return null;return{url:endpoint.href,password:fragment.get('pw')||''};}catch{return null;}})();
     const send=(value)=>{
       if(client&&client.send(value))return true;
@@ -348,12 +383,20 @@ function overlayScript(token: string): string {
         }
       };
     };
-    const sizeCanvas=(size)=>{
+    const sizeCanvas=(size,nextPlace)=>{
       if(Number.isFinite(size.w)&&Number.isFinite(size.h)&&size.w>0&&size.h>0)canvasSize={w:size.w,h:size.h};
-      const fit=overlayCanvasFit({width:innerWidth,height:innerHeight},canvasSize);
-      canvas.style.width=canvasSize.w+'px';canvas.style.height=canvasSize.h+'px';canvas.style.transformOrigin='center center';canvas.style.transform='translate(-50%,-50%) scale('+fit.scale+')';
+      const scene=nextPlace&&nextPlace.scene;
+      canvasPlace=scene&&Number.isFinite(scene.w)&&scene.w>0&&Number.isFinite(scene.h)&&scene.h>0&&
+        Number.isFinite(nextPlace.x)&&Number.isFinite(nextPlace.y)&&Number.isFinite(nextPlace.sw)&&nextPlace.sw>0?nextPlace:null;
+      const fittedScene=canvasPlace?canvasPlace.scene:canvasSize;
+      const clip=overlaySceneFit({width:innerWidth,height:innerHeight},fittedScene);
+      root.style.width=fittedScene.w+'px';root.style.height=fittedScene.h+'px';
+      root.style.transform='translate('+clip.left+'px,'+clip.top+'px) scale('+clip.scale+')';
+      const placement=overlayPlacement({width:fittedScene.w,height:fittedScene.h},canvasSize,canvasPlace);
+      canvas.style.width=canvasSize.w+'px';canvas.style.height=canvasSize.h+'px';canvas.style.transformOrigin='0 0';
+      canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')';
     };
-    addEventListener('resize',()=>sizeCanvas(canvasSize));sizeCanvas(canvasSize);
+    addEventListener('resize',()=>sizeCanvas(canvasSize,canvasPlace));sizeCanvas(canvasSize,null);
     const animate=(element,animation,entering,opacity,geometry)=>{
       if(!animation||animation.type==='none')return;
       const initial=overlayAnimationStyle(animation,entering,opacity,geometry);
@@ -379,7 +422,7 @@ function overlayScript(token: string): string {
     };
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
-      sizeCanvas(scene.canvas);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
       const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h});playing.media=rendered.media;playing.layers=rendered.layers;
       for(const layer of playing.layers)animate(layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry);
       for(const video of playing.media)if(!video.muted)video.play().catch(()=>{});
@@ -440,19 +483,23 @@ export function goalValueText(value: number, goal: number | null): string {
   return goal !== null && Number.isFinite(goal) && goal > 0 ? `${current} / ${goal}` : current;
 }
 
-function makeWidgetSrc(origin: string, widgetKey: string, embed: StageEmbed): string {
+function makeWidgetSrc(origin: string, widgetKey: string, embed: StageEmbed, scene: CanvasSize): string {
+  const place = topfiScenePlacement(embed, scene);
+  const size = Math.round(place.sw / 100 * scene.w);
+  const x = Math.round(place.x / 100 * scene.w);
+  const foot = Math.round(place.y / 100 * scene.h) + size;
   const params = new URLSearchParams({
     key: widgetKey,
-    topfiX: String(embed.x),
-    topfiFuss: String(embed.foot),
-    topfiGroesse: String(embed.size),
+    topfiX: String(x),
+    topfiFuss: String(foot),
+    topfiGroesse: String(size),
     untertitel: embed.subtitles ? "1" : "0"
   });
   const fragment = params.toString().replace(/\+/gu, "%20");
   return `${origin}/widget#${fragment}`;
 }
 
-function stageScript(stageToken: string, expectedOriginJson: string, debugEnabled: string): string {
+function stageScript(stageToken: string, expectedOriginJson: string, debugEnabled: string, scene: CanvasSize): string {
   return `(()=>{
     const expectedOrigin=${expectedOriginJson};
     const debug=document.getElementById('debug');
@@ -482,7 +529,7 @@ function stageScript(stageToken: string, expectedOriginJson: string, debugEnable
     };
     window.addEventListener('message',handle);
     client=createSocketClient(token,'stage',{
-      onOpen:(_socket,send)=>{send({t:'hello',v:1,w:1920,h:1080});log('stage connected');},
+      onOpen:(_socket,send)=>{send({t:'hello',v:1,w:${scene.w},h:${scene.h}});log('stage connected');},
       onMessage:(event)=>{let message;try{message=JSON.parse(event.data)}catch{return}if(message&&message.t==='stage_expect'){expected={event_id:message.event_id,job_id:message.job_id??null};log('expect '+String(message.event_id||''));}else if(message&&message.t==='stage_clear'){expected=null;log('stage clear');}},
       onClose:()=>{log('stage disconnected');expected=null;}
     });

@@ -97,7 +97,7 @@ Scope-Challenge-Findings:
 1. [INFORMATIONAL] (confidence: 9/10) First week, Schritt 1 „Twitch-App anlegen und die eigenen Scopes einmal per OAuth autorisieren“ — `channel.raid` braucht keine Nutzer-Autorisierung (EventSub-Referenz: „no auth“), der Webhook läuft mit App-Token. Get Users geht ebenfalls mit App-Token. Für den Wedge ist kein User-OAuth nötig. → R1
 2. [INFORMATIONAL] (confidence: 5/10) First week, Schritt 3 „`twitch event trigger channel.raid` (Twitch CLI)“ — die Twitch CLI ist lokal nicht installiert (`command -v twitch` leer, `brew info twitch-cli` zeigt 1.1.25), die Syntax ist unbestätigt. Faktenprüfung ohne Verhaltensänderung: nach `brew install twitch-cli` gegen `twitch event trigger --help` prüfen.
 3. [INFORMATIONAL] (confidence: 8/10) Wedge spec „Dedupe über die Message-Id“ — Chatwerk `hype-train.ts` dedupliziert serverseitig nicht. Das ist neuer Code, nicht portiert. Keine Wahl nötig, der Plan fordert es bereits.
-4. [INFORMATIONAL] (confidence: 8/10) Distribution — Webhook-Callbacks brauchen öffentliches HTTPS auf Port 443, ein Deploy-Ziel fehlt im Plan. Technisch entschieden: eigene Domain nach Chatwerk-Muster (`chatwerk.esembe.app`, `wrangler.jsonc`), also `alertwerk.esembe.app`, Deploy per `wrangler deploy`. Lokale Tests laufen über die Twitch CLI, ohne Tunnel.
+4. [INFORMATIONAL] (confidence: 8/10) Distribution — Webhook-Callbacks brauchen öffentliches HTTPS auf Port 443, ein Deploy-Ziel fehlt im Plan. Technisch entschieden: eigene Domain nach Chatwerk-Muster (`chatwerk.esembe.app`, `wrangler.jsonc`), also `alertwerk.esembe.app`, Deploy per `pnpm run deploy`. Lokale Tests laufen über die Twitch CLI, ohne Tunnel.
 
 ## Decision ledger
 

@@ -221,6 +221,35 @@ describe("media upload API", () => {
     });
   });
 
+  it("protects uploaded images referenced only by the scene background", async () => {
+    const { channelId, cookie } = await setup();
+    const uploaded = await handleRequest(uploadRequest(channelId, cookie), env);
+    expect(uploaded.status).toBe(201);
+    const media = await uploaded.json() as { id: number };
+    const configResponse = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/config`, {
+      headers: { cookie }
+    }), env);
+    const config = await configResponse.json() as { revision: number };
+    const savedConfig = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/config`, {
+      method: "PUT", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: config.revision, scene_bg: { kind: "image", media_id: media.id } })
+    }), env);
+    expect(savedConfig.status).toBe(200);
+
+    const listed = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media`, { headers: { cookie } }), env);
+    const listedMedia = await listed.json() as { media: Array<{ id: number; used_by: unknown[] }> };
+    expect(listedMedia.media.find((item) => item.id === media.id)).toMatchObject({
+      used_by: [expect.objectContaining({ kind: "scene", name: "Szene", layer: "Hintergrund" })]
+    });
+    const deletion = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media/${media.id}`, {
+      method: "DELETE", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+
+    expect(deletion.status).toBe(409);
+    expect(await deletion.json()).toMatchObject({ error: "in_use",
+      used_by: [expect.objectContaining({ kind: "scene", name: "Szene", layer: "Hintergrund" })] });
+  });
+
   it("enforces the documented per-channel media count and byte quotas before writing to R2", async () => {
     const { channelId, cookie } = await setup();
     const channel = env.CHANNEL.getByName(channelId) as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };

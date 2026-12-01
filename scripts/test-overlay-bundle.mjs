@@ -60,6 +60,7 @@ class BrowserSocket {
 }
 
 const canvas = { style: {} };
+const root = { style: {} };
 const timers = [];
 const browserContext = {
   WebSocket: BrowserSocket,
@@ -70,7 +71,7 @@ const browserContext = {
   btoa,
   location: { hash: "#obs=127.0.0.1:4455&pw=bundle-test-password" },
   document: { visibilityState: "visible", addEventListener() {},
-    getElementById: (id) => id === "canvas" ? canvas : null,
+    getElementById: (id) => id === "root" ? root : id === "canvas" ? canvas : null,
     createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {} }) },
   innerWidth: 1920,
   innerHeight: 1080,
@@ -91,6 +92,8 @@ const browserContext = {
   Promise
 };
 runInNewContext(script, browserContext);
+assert.equal(root.style.width, "1920px", "overlay initializes the scene root before opening its socket");
+assert.equal(root.style.height, "1080px", "overlay sizes its configured scene root");
 const [linkSocket] = BrowserSocket.sockets;
 assert.ok(linkSocket, "overlay opens its channel socket");
 linkSocket.dispatch("open");

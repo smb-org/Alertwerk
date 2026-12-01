@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { createEditorStore } from "../../src/dashboard/editor/store";
+import type { AlertDocument } from "../../src/shared/types";
+
+const doc: AlertDocument = {
+  v: 2,
+  volume: 0.8,
+  sound_media_id: null,
+  ai: { enabled: false, prompt: "" },
+  tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+  duration: { mode: "fixed", min_ms: 2_000, max_ms: 2_000 },
+  layers: [{
+    id: "layer_1", name: "Text", type: "text", x: 10, y: 20, w: 30, h: 15, z: 0, opacity: 1,
+    enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+    states: ["normal"], text: "Hallo", role: null, font: "Schibsted Grotesk", weight: 700, size_pct: 8,
+    color: "#ffffff", stroke: null, shadow: null, align: "left", valign: "middle", max_lines: 2, bg: null
+  }]
+};
+
+describe("editor store history", () => {
+  it("records transient geometry as one history entry per drag", () => {
+    const store = createEditorStore({ doc });
+
+    store.actions.setGeometry("layer_1", { x: 12, y: 22, w: 30, h: 15 }, { transient: true });
+    store.actions.setGeometry("layer_1", { x: 15, y: 25, w: 30, h: 15 }, { transient: true });
+    store.actions.setGeometry("layer_1", { x: 17, y: 27, w: 30, h: 15 }, { transient: true });
+    store.actions.commitGeometryDrag();
+
+    expect(store.getSnapshot().doc?.layers[0]).toMatchObject({ x: 17, y: 27, w: 30, h: 15 });
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().doc?.layers[0]).toMatchObject({ x: 10, y: 20, w: 30, h: 15 });
+    expect(store.actions.undo()).toBe(false);
+  });
+
+  it("resets layer visibility and locks when a different alert document opens", () => {
+    const store = createEditorStore({ doc });
+    store.actions.toggleHiddenLayer("layer_1");
+    store.actions.toggleLockedLayer("layer_1");
+
+    store.actions.setDocument(doc, "Second alert", { id: 2, recordId: "second", revision: 1 });
+
+    expect(store.getSnapshot().hiddenLayers.has("layer_1")).toBe(false);
+    expect(store.getSnapshot().lockedLayers.has("layer_1")).toBe(false);
+  });
+});

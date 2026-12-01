@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
-import { compositionLayerIndexFromErrorPath, fitCanvasPreview, initCompositionEditor, uniqueAlertCopyName } from "../../src/composition-editor";
-import { BoundedHistory, resizeGeometry, snapGeometry } from "../../src/editor";
-import { COMPOSITION_PRESETS, STARTER_COMPOSITIONS } from "../../src/composition-presets";
-import { renderRulesPage } from "../../src/settings";
-import { resolveScene } from "../../src/shared/compose";
-import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
-import { overlayAnimationStyle, overlayTiming, renderScene } from "../../src/stage";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render } from "@testing-library/react";
+import { compositionLayerIndexFromErrorPath, fitCanvasPreview, uniqueAlertCopyName } from "../../src/composition-editor-utils";
+import { STARTER_COMPOSITIONS } from "../../src/composition-presets";
+import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
+import legacyStyles from "../../src/dashboard/styles/legacy.css?inline";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { clearToast } from "../../src/dashboard/shell/toast";
+import { keys } from "../../src/dashboard/data/keys";
 import type { AlertDocument } from "../../src/shared/types";
 
 type AlertRow = { id: number; record_id: string; name: string; revision: number; doc: AlertDocument };
@@ -31,7 +34,7 @@ function keepTilePreviewsOffscreen(window: Window): void {
   } });
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); clearToast(); });
 
 function fixtureAlert(): AlertRow {
   return {
@@ -51,26 +54,23 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
   configResponse?: (method: string) => Promise<Response> | Response, alerts: AlertRow[] = [fixtureAlert()],
   mediaResponse?: (request: number) => Promise<Response> | Response) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
-  window.document.write(renderRulesPage("1234", "fixture_channel"));
+  const style = window.document.createElement("style");
+  style.textContent = legacyStyles;
+  window.document.head.append(style);
+  window.document.body.dataset.activeSection = "alerts";
   Object.defineProperty(window, "structuredClone", { value: structuredClone, configurable: true });
-  const rectangle = (width: number, height: number): DOMRect => ({
-    x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height,
-    toJSON: () => ({})
-  }) as DOMRect;
-  Object.defineProperty(window.document.querySelector(".canvas-frame"), "getBoundingClientRect", {
-    value: () => rectangle(800, 450), configurable: true
-  });
-  Object.defineProperty(window.document.querySelector("[data-canvas-stage]"), "getBoundingClientRect", {
-    value: () => rectangle(800, 450), configurable: true
-  });
-  Object.defineProperty(window.document.querySelector("[data-canvas]"), "getBoundingClientRect", {
-    value: () => rectangle(800, 450), configurable: true
-  });
-  const stageArea = window.document.querySelector(".canvas-stage-area") as unknown as HTMLElement;
-  Object.defineProperty(stageArea, "clientWidth", { value: 800, configurable: true });
-  Object.defineProperty(stageArea, "clientHeight", { value: 498, configurable: true });
-  const stage = window.document.querySelector("[data-canvas-stage]") as unknown as HTMLElement;
-  Object.defineProperty(stage, "offsetHeight", { get: () => Number.parseFloat(stage.style.height) || 450, configurable: true });
+  Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+  Object.defineProperty(window.HTMLElement.prototype, "click", { configurable: true, value(this: HTMLElement) {
+    act(() => { fireEvent.click(this); });
+  } });
+  const originalDispatch = window.EventTarget.prototype.dispatchEvent;
+  Object.defineProperty(window.EventTarget.prototype, "dispatchEvent", { configurable: true, value(this: EventTarget, event: Event) {
+    let result = false;
+    act(() => { result = originalDispatch.call(this, event as unknown as Parameters<typeof originalDispatch>[0]); });
+    return result;
+  } });
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
   let mediaRequest = 0;
   const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
@@ -90,14 +90,43 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
     return respond(url.pathname, method, init.body ? String(init.body) : undefined);
   });
   vi.stubGlobal("fetch", fetcher);
-  initCompositionEditor(window.document.querySelector("#composition-editor") as unknown as HTMLElement,
-    { channelId: "1234", eventTypes: [], alertBox: { preset: "16:9", w: 1920, h: 1080 } }, renderScene,
-    snapGeometry, resizeGeometry, BoundedHistory, overlayAnimationStyle, overlayTiming, resolveScene,
-    COMPOSITION_PRESETS, STARTER_COMPOSITIONS, GOOGLE_TTS_VOICES);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
+  const tree = (active = true) => <QueryClientProvider client={client}>
+    <Toasts />
+    <AlertsSection channelId="1234" active={active} />
+    <SaveBar activeSection="alerts" />
+  </QueryClientProvider>;
+  const rendered = render(tree(), { container: container as unknown as HTMLElement });
+  const rectangle = (width: number, height: number): DOMRect => ({
+    x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height,
+    toJSON: () => ({})
+  }) as DOMRect;
+  for (const selector of [".canvas-frame", "[data-canvas-stage]", "[data-canvas]"]) {
+    Object.defineProperty(window.document.querySelector(selector), "getBoundingClientRect", {
+      value: () => rectangle(800, 450), configurable: true
+    });
+  }
+  const stageArea = window.document.querySelector(".canvas-stage-area") as unknown as HTMLElement;
+  Object.defineProperty(stageArea, "clientWidth", { value: 800, configurable: true });
+  Object.defineProperty(stageArea, "clientHeight", { value: 498, configurable: true });
+  stageArea.style.padding = "24px";
+  const stage = window.document.querySelector("[data-canvas-stage]") as unknown as HTMLElement;
+  Object.defineProperty(stage, "offsetHeight", { get: () => Number.parseFloat(stage.style.height) || 450, configurable: true });
   await vi.waitFor(() => expect(window.document.querySelector("[data-alert-open]")).not.toBeNull());
   query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
   await vi.waitFor(() => expect(window.document.querySelector('[data-layer-list] [data-layer-id="clip"]')).not.toBeNull());
-  return { window };
+  return { window, client, leaveEditor: () => rendered.rerender(tree(false)), returnToAlerts: () => rendered.rerender(tree()) };
+}
+
+function save(window: Window): void {
+  const button = query<HTMLButtonElement>(window.document, "[data-page-save]");
+  act(() => button?.click());
+}
+
+function changeValue<T extends HTMLInputElement | HTMLSelectElement>(window: Window, selector: string, value: string): T {
+  const element = query<T>(window.document, selector)!;
+  act(() => { fireEvent.input(element, { target: { value } }); fireEvent.change(element, { target: { value } }); });
+  return element;
 }
 
 describe("composition editor regression behavior", () => {
@@ -127,23 +156,223 @@ describe("composition editor regression behavior", () => {
 
   it("mounts Alert-Box controls in the open editor without moving the workspace", async () => {
     const { window } = await initializeEditor();
+    const controls = window.document.querySelectorAll("[data-box-settings]");
+    expect(controls).toHaveLength(1);
     const slot = query<HTMLElement>(window.document, ".canvas-column [data-box-settings-slot]")!;
-    expect(slot).not.toBeNull();
-    expect(query<HTMLElement>(window.document, "[data-box-settings]")?.parentElement).toBe(slot);
-    const details = query<HTMLDetailsElement>(window.document, ".box-settings-editor")!;
+    expect(controls[0]?.parentElement).toBe(slot);
+    const details = query<HTMLDetailsElement>(window.document, ".canvas-tools .box-settings-editor")!;
     expect(details.open).toBe(false);
     const width = query<HTMLElement>(window.document, ".editor-layout")!.getBoundingClientRect().width;
     details.open = true;
     expect(query<HTMLElement>(window.document, ".editor-layout")!.getBoundingClientRect().width).toBe(width);
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    expect(window.document.querySelectorAll("[data-box-settings]")).toHaveLength(1);
+    expect(query<HTMLElement>(window.document, "[data-box-settings-home] [data-box-settings]")).not.toBeNull();
+    await window.happyDOM.abort();
+  });
+
+  it("uses the alert frame dimensions for its composition canvas and drag geometry", async () => {
+    const alert = fixtureAlert();
+    alert.doc.frame = { w: 800, h: 200, x: 12, y: 8, sw: 42 };
+    const circle = {
+      id: "circle-frame", name: "Kreis", type: "shape" as const, x: 55, y: 10, w: 20, h: 80, z: 2, opacity: 1,
+      states: ["normal" as const], enter: { type: "none" as const, delay_ms: 0, duration_ms: 0 },
+      exit: { type: "none" as const, delay_ms: 0, duration_ms: 0 }, shape: "circle" as const,
+      fill: { color: "#ffffff" }, border: null, glow: null
+    };
+    alert.doc.layers.push(circle);
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+
+    const viewport = query<HTMLElement>(window.document, ".canvas-frame")!;
+    const canvas = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
+    expect(viewport.style.aspectRatio).toBe("1920 / 1080");
+    expect(viewport.style.width).toBe("752px");
+    expect(viewport.style.height).toBe("423px");
+    expect(canvas.style.aspectRatio).toBe("800 / 200");
+    expect(canvas.style.width).toBe("752px");
+    expect(canvas.style.height).toBe("188px");
+
+    query<HTMLButtonElement>(window.document, '[data-layer-action="select"][data-layer-action-id="circle-frame"]')!.click();
+    const event = (type: "pointerdown" | "pointermove" | "pointerup", target: HTMLElement, x: number, y: number) => {
+      const pointer = new window.Event(type, { bubbles: true }) as unknown as Event;
+      Object.defineProperties(pointer, { pointerId: { value: 1 }, clientX: { value: x }, clientY: { value: y },
+        shiftKey: { value: true }, altKey: { value: true } });
+      target.dispatchEvent(pointer);
+    };
+    const handle = query<HTMLElement>(window.document, '[data-layer-id="circle-frame"] [data-resize="e"]')!;
+    const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
+    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true,
+      value: () => ({ x: 0, y: 0, left: 0, top: 0, right: 752, bottom: 188, width: 752, height: 188, toJSON: () => ({}) }) });
+    event("pointerdown", handle, 100, 100);
+    event("pointermove", stage, 137.6, 100);
+    event("pointerup", stage, 137.6, 100);
+
+    expect(query<HTMLInputElement>(window.document, '[data-properties] [data-property="h"]')?.value).toBe("100");
+    await window.happyDOM.abort();
+  });
+
+  it("keeps portrait alert frames inside the stable scene viewport", async () => {
+    const alert = fixtureAlert();
+    alert.doc.frame = { w: 200, h: 800, x: 0, y: 0, sw: 100 };
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+
+    const viewport = query<HTMLElement>(window.document, ".canvas-frame")!;
+    const canvas = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
+    expect(viewport.style.aspectRatio).toBe("1920 / 1080");
+    expect(viewport.style.width).toBe("752px");
+    expect(viewport.style.height).toBe("423px");
+    expect(canvas.style.aspectRatio).toBe("200 / 800");
+    expect(Number.parseFloat(canvas.style.width)).toBeCloseTo(105.75);
+    expect(canvas.style.height).toBe("423px");
+    await window.happyDOM.abort();
+  });
+
+  it("sends editor test events to the overlay while Abspielen stays local", async () => {
+    const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
+    const { window } = await initializeEditor((path, method, body) => {
+      calls.push({ path, method, ...(body ? { body: JSON.parse(body) as Record<string, unknown> } : {}) });
+      return Response.json({});
+    });
+    changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
+    query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+    await vi.waitFor(() => expect(calls.some((call) => call.path === "/api/c/1234/test" && call.method === "POST")).toBe(true));
+    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow" });
+    expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test gesendet.");
+    expect(query<HTMLButtonElement>(window.document, "[data-editor-play]")!.textContent).toBe("Abspielen");
+
+    query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+    expect(query<HTMLButtonElement>(window.document, "[data-editor-play]")!.textContent).toBe("Stoppen");
+    expect(calls.filter((call) => call.path === "/api/c/1234/test")).toHaveLength(1);
+    await window.happyDOM.abort();
+  });
+
+  it("shows an error when sending an editor test event fails", async () => {
+    const { window } = await initializeEditor((path, method) => path === "/api/c/1234/test" && method === "POST"
+      ? Response.json({ error: "temporary_failure" }, { status: 503 }) : Response.json({}));
+    query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.dataset.kind).toBe("error"));
+    expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test konnte nicht gesendet werden");
+    await window.happyDOM.abort();
+  });
+
+  it("applies zoom to the canvas frame that owns the zoom styles", async () => {
+    const { window } = await initializeEditor();
+    changeValue<HTMLSelectElement>(window, "[data-canvas-zoom]", "25");
+    expect(query<HTMLElement>(window.document, "[data-canvas-stage]")?.dataset.zoom).toBe("25");
+    await window.happyDOM.abort();
+  });
+
+  it("moves layers in all four keyboard directions and respects their lock", async () => {
+    const { window } = await initializeEditor();
+    const layer = query<HTMLButtonElement>(window.document, '[data-layer-action="select"][data-layer-action-id="clip"]')!;
+    const x = () => Number(query<HTMLInputElement>(window.document, '[data-property="x"]')!.value);
+    const y = () => Number(query<HTMLInputElement>(window.document, '[data-property="y"]')!.value);
+    fireEvent.keyDown(layer, { key: "ArrowLeft" });
+    expect(x()).toBe(9.5);
+    fireEvent.keyDown(layer, { key: "ArrowRight" });
+    expect(x()).toBe(10);
+    fireEvent.keyDown(layer, { key: "ArrowUp" });
+    expect(y()).toBe(9.5);
+    fireEvent.keyDown(layer, { key: "ArrowDown" });
+    expect(y()).toBe(10);
+    query<HTMLButtonElement>(window.document, '[data-layer-action="lock"][data-layer-action-id="clip"]')!.click();
+    fireEvent.keyDown(layer, { key: "ArrowRight" });
+    fireEvent.keyDown(layer, { key: "ArrowDown" });
+    expect(x()).toBe(10);
+    expect(y()).toBe(10);
+    await window.happyDOM.abort();
+  });
+
+  it("supports editor undo and redo shortcuts outside text inputs", async () => {
+    const { window } = await initializeEditor();
+    const layer = query<HTMLButtonElement>(window.document, '[data-layer-action="select"][data-layer-action-id="clip"]')!;
+    const x = () => Number(query<HTMLInputElement>(window.document, '[data-property="x"]')!.value);
+    fireEvent.keyDown(layer, { key: "ArrowRight" });
+    expect(x()).toBe(10.5);
+
+    const name = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
+    const inputUndo = new window.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+    name.dispatchEvent(inputUndo as unknown as Event);
+    expect(inputUndo.defaultPrevented).toBe(false);
+    expect(x()).toBe(10.5);
+
+    const root = query<HTMLElement>(window.document, "[data-editor-workspace]");
+    const undo = new window.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+    root.dispatchEvent(undo as unknown as Event);
+    expect(undo.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(x()).toBe(10));
+
+    const redo = new window.KeyboardEvent("keydown", { key: "z", metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    root.dispatchEvent(redo as unknown as Event);
+    expect(redo.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(x()).toBe(10.5));
+    await window.happyDOM.abort();
+  });
+
+  it("forces alert conflict reloads to fetch the latest server version", async () => {
+    let detailReads = 0;
+    const { window, client } = await initializeEditor((path, method) => {
+      if (path === "/api/c/1234/alerts/1" && method === "PUT") {
+        return Response.json({ error: "revision_conflict" }, { status: 409 });
+      }
+      if (path === "/api/c/1234/alerts/1" && method === "GET") {
+        detailReads += 1;
+        return Response.json({ ...fixtureAlert(), name: "Latest server version", revision: 7 });
+      }
+      return Response.json({});
+    });
+    changeValue<HTMLInputElement>(window, '[data-alert-name]', "Local edit");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-conflict]")?.hasAttribute("hidden")).toBe(false));
+    client.setQueryDefaults(keys.alerts("1234", 1), { staleTime: 30_000 });
+    client.setQueryData(keys.alerts("1234", 1), { ...fixtureAlert(), name: "Fresh cached version" });
+    query<HTMLButtonElement>(window.document, "[data-editor-conflict] button")!.click();
+    await vi.waitFor(() => expect(detailReads).toBe(1));
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value)
+      .toBe("Latest server version"));
+    await window.happyDOM.abort();
+  });
+
+  it("forces Alert-Box conflict reloads to fetch the latest server version", async () => {
+    let configReads = 0;
+    const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
+      if (method === "PUT") return Response.json({ error: "revision_conflict" }, { status: 409 });
+      configReads += 1;
+      return configReads === 1
+        ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 })
+        : Response.json({ config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } }, block_terms: [], revision: 2 });
+    });
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview]")?.hasAttribute("hidden")).toBe(false));
+    client.setQueryDefaults(keys.config("1234"), { staleTime: 30_000 });
+    query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!.click();
+    await vi.waitFor(() => expect(configReads).toBe(2));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-canvas-dimensions]")?.textContent).toContain("1080 × 1920"));
+    await window.happyDOM.abort();
+  });
+
+  it("adopts the trimmed alert name after saving without leaving the editor dirty", async () => {
+    let savedName = "";
+    const { window } = await initializeEditor((path, method, body) => {
+      if (path === "/api/c/1234/alerts/1" && method === "PUT") {
+        savedName = (JSON.parse(body ?? "{}") as { name?: string }).name ?? "";
+        return Response.json({ ...fixtureAlert(), name: savedName, revision: 2 });
+      }
+      return Response.json({});
+    });
+    changeValue<HTMLInputElement>(window, '[data-alert-name]', "Raid ");
+    save(window);
+    await vi.waitFor(() => expect(savedName).toBe("Raid"));
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value).toBe("Raid"));
+    expect(query<HTMLElement>(window.document, "[data-page-save]")?.dataset.editorDirty).toBe("false");
     await window.happyDOM.abort();
   });
 
   it("keeps the clicked inspector target mounted when another property commits", async () => {
     const { window } = await initializeEditor();
-    const x = query<HTMLInputElement>(window.document, '[data-properties] [data-property="x"]')!;
     const opacity = query<HTMLInputElement>(window.document, '[data-properties] [data-property="opacity"]')!;
-    x.value = "11";
-    x.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLInputElement>(window, '[data-properties] [data-property="x"]', "11");
 
     expect(opacity.isConnected).toBe(true);
     expect(window.document.querySelector('[data-properties] [data-property="opacity"]')).toBe(opacity);
@@ -165,8 +394,7 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-alert-delete]")!.click();
     await started;
     query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
-    const name = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
-    name.value = "Draft B";
+    const name = changeValue<HTMLInputElement>(window, "[data-alert-name]", "Draft B");
     finishDelete();
     await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gelöscht"));
 
@@ -189,10 +417,8 @@ describe("composition editor regression behavior", () => {
       if (method === "GET" && path.endsWith("/alerts/1")) { reloadReads++; reloadStarted(); return reloadGate; }
       return Response.json({});
     }, undefined, [first, second]);
-    const name = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
-    name.value = "Unsaved conflict draft";
-    name.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Unsaved conflict draft");
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-editor-conflict] button")).not.toBeNull());
     const reload = query<HTMLButtonElement>(window.document, "[data-editor-conflict] button")!;
     reload.click();
@@ -220,14 +446,11 @@ describe("composition editor regression behavior", () => {
       if (method === "PUT" && path.endsWith("/alerts/1")) { writes.push(body ?? ""); saveStarted(); return gate; }
       return Response.json({});
     }, undefined, [alert]);
-    const name = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
-    name.value = "Saved once";
-    name.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    const name = changeValue<HTMLInputElement>(window, "[data-alert-name]", "Saved once");
+    save(window);
     await started;
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
-    name.value = "Edited while saving";
-    name.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+    save(window);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Edited while saving");
     expect(writes).toHaveLength(1);
     expect(name.value).toBe("Edited while saving");
     finishSave(Response.json({ ...alert, name: "Saved once", revision: 2 }));
@@ -248,9 +471,7 @@ describe("composition editor regression behavior", () => {
 
   it("fits a portrait canvas to both frame dimensions", async () => {
     const { window } = await initializeEditor();
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
     const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
     expect(stage.style.width).toBe("253.125px");
     expect(stage.style.height).toBe("450px");
@@ -259,12 +480,8 @@ describe("composition editor regression behavior", () => {
 
   it("keeps the same video element while animating its exit", async () => {
     const { window } = await initializeEditor();
-    const durationMode = query<HTMLSelectElement>(window.document, '[data-property="duration.mode"]')!;
-    durationMode.value = "fixed";
-    durationMode.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    const minDuration = query<HTMLInputElement>(window.document, '[data-property="duration.min_ms"]')!;
-    minDuration.value = "1000";
-    minDuration.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLSelectElement>(window, '[data-property="duration.mode"]', "fixed");
+    changeValue<HTMLInputElement>(window, '[data-property="duration.min_ms"]', "1000");
     query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
     const originalVideo = query<HTMLVideoElement>(window.document, "[data-canvas] video")!;
     originalVideo.currentTime = 2;
@@ -318,6 +535,31 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("keeps other alerts visible while a delete write is pending", async () => {
+    let finishDelete!: (response: Response) => void;
+    const pendingDelete = new Promise<Response>((resolve) => { finishDelete = resolve; });
+    const first = fixtureAlert();
+    const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
+    const deletes: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "DELETE") { deletes.push(path); return pendingDelete; }
+      return Response.json({});
+    }, undefined, [first, second]);
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+
+    const firstDelete = query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!;
+    const secondDelete = query<HTMLButtonElement>(window.document, '[data-alert-delete="2"]')!;
+    firstDelete.click();
+    await vi.waitFor(() => expect(firstDelete.disabled).toBe(true));
+    expect(secondDelete.disabled).toBe(true);
+    secondDelete.click();
+
+    await vi.waitFor(() => expect(deletes).toEqual(["/api/c/1234/alerts/1"]));
+    expect(window.document.querySelector('[data-alert-id="2"]')).not.toBeNull();
+    finishDelete(new Response(null, { status: 204 }));
+    await window.happyDOM.abort();
+  });
+
   it("prevents repeated overview duplication while the first request is pending", async () => {
     let finishDuplicate!: (response: Response) => void;
     const pendingDuplicate = new Promise<Response>((resolve) => { finishDuplicate = resolve; });
@@ -331,6 +573,7 @@ describe("composition editor regression behavior", () => {
     duplicate.click();
     await vi.waitFor(() => expect(duplicate.disabled).toBe(true));
     duplicate.click();
+    await vi.waitFor(() => expect(duplicateRequests).toBe(1));
     expect(duplicateRequests).toBe(1);
     finishDuplicate(Response.json({ ...fixtureAlert(), id: 2, record_id: "duplicate-record", name: "Fixture alert Kopie" }));
     await vi.waitFor(() => expect(window.document.querySelectorAll(".alert-tile")).toHaveLength(2));
@@ -354,32 +597,87 @@ describe("composition editor regression behavior", () => {
     Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
     query<HTMLElement>(window.document, "[data-timeline-playhead]")!.dispatchEvent(
       new window.KeyboardEvent("keydown", { key: "End", bubbles: true }) as unknown as Event);
-    query<HTMLInputElement>(window.document, "[data-preview-loop]")!.checked = true;
+    act(() => { query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click(); });
     query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
     query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
     expect(playAudio).toHaveBeenCalledTimes(1);
-    expect(timers[1]?.delay).toBeGreaterThan(0);
+    const cycleTimer = timers.find((timer) => timer.delay > 0);
+    expect(cycleTimer?.delay).toBeGreaterThan(0);
     expect(query<HTMLElement>(window.document, "[data-timeline-playhead]")!.getAttribute("aria-valuenow")).toBe("0");
-    (timers[1]!.callback as () => void)();
+    (cycleTimer!.callback as () => void)();
     expect(playAudio).toHaveBeenCalledTimes(2);
     expect(pauseAudio).toHaveBeenCalledTimes(1);
     expect(query<HTMLElement>(window.document, "[data-timeline-playhead]")!.getAttribute("aria-valuenow")).toBe("0");
     await window.happyDOM.abort();
   });
 
+  it("restarts preview videos at each loop boundary with sound disabled", async () => {
+    const { window } = await initializeEditor();
+    const timers: Array<{ callback: TimerHandler; delay: number }> = [];
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: (callback: TimerHandler, delay = 0) => {
+      timers.push({ callback, delay }); return timers.length;
+    } });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: vi.fn() });
+    const play = vi.fn(() => Promise.resolve());
+    Object.defineProperty(window.HTMLVideoElement.prototype, "play", { value: play, configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
+    const video = query<HTMLVideoElement>(window.document, "[data-canvas] video")!;
+    query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click();
+    query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+    video.currentTime = 5;
+    const cycleTimer = timers.find((timer) => timer.delay > 0);
+
+    expect(cycleTimer).toBeDefined();
+    (cycleTimer!.callback as () => void)();
+
+    expect(video.currentTime).toBe(0);
+    expect(play).toHaveBeenCalledTimes(2);
+    await window.happyDOM.abort();
+  });
+
+  it("does not restart a video removed from the preview during looped playback", async () => {
+    const alert = fixtureAlert();
+    const videoLayer = alert.doc.layers[0];
+    if (videoLayer?.type === "video") { videoLayer.audio = true; videoLayer.loop = true; }
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+    const timers: Array<{ callback: TimerHandler; delay: number }> = [];
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: (callback: TimerHandler, delay = 0) => {
+      timers.push({ callback, delay }); return timers.length;
+    } });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: vi.fn() });
+    const play = vi.fn(() => Promise.resolve());
+    Object.defineProperty(window.HTMLVideoElement.prototype, "play", { value: play, configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
+    const video = query<HTMLVideoElement>(window.document, "[data-canvas] video")!;
+    query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click();
+    query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
+    query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+    expect(play).toHaveBeenCalledTimes(1);
+    query<HTMLButtonElement>(window.document, '[data-layer-action="visibility"][data-layer-action-id="clip"]')!.click();
+    expect(window.document.querySelector("[data-canvas] video")).toBeNull();
+    const cycleTimer = timers.find((timer) => timer.delay > 0);
+
+    expect(cycleTimer).toBeDefined();
+    (cycleTimer!.callback as () => void)();
+
+    expect(video.isConnected).toBe(false);
+    expect(play).toHaveBeenCalledTimes(1);
+    await window.happyDOM.abort();
+  });
+
   it("stops looped preview audio when switching to another settings section", async () => {
     const alert = fixtureAlert();
     alert.doc.sound_media_id = 4;
-    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+    const { window, leaveEditor } = await initializeEditor(() => Response.json({}), undefined, [alert]);
     const pause = vi.fn();
     Object.defineProperty(window.HTMLAudioElement.prototype, "play", { value: () => Promise.resolve(), configurable: true });
     Object.defineProperty(window.HTMLAudioElement.prototype, "pause", { value: pause, configurable: true });
     Object.defineProperty(window.HTMLVideoElement.prototype, "play", { value: () => Promise.resolve(), configurable: true });
     Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
-    query<HTMLInputElement>(window.document, "[data-preview-loop]")!.checked = true;
+    act(() => { query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click(); });
     query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
     query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:section", { detail: { panel: "rules" } }));
+    leaveEditor();
     expect(pause).toHaveBeenCalled();
     expect(query<HTMLElement>(window.document, "[data-editor-workspace]")!.hidden).toBe(true);
     await window.happyDOM.abort();
@@ -391,7 +689,7 @@ describe("composition editor regression behavior", () => {
     const oldRules = new Promise<Response>((resolve) => { releaseOld = resolve; });
     const newRules = new Promise<Response>((resolve) => { releaseNew = resolve; });
     let ruleReads = 0;
-    const { window } = await initializeEditor((path) => {
+    const { window, client } = await initializeEditor((path) => {
       if (path.endsWith("/rules")) {
         ruleReads++;
         if (ruleReads === 1) return Response.json({ rules: [] });
@@ -402,11 +700,16 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     const tile = query<HTMLElement>(window.document, ".alert-tile")!;
     const usage = query<HTMLElement>(window.document, ".alert-used-by")!;
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:rules-changed"));
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:rules-changed"));
+    await vi.waitFor(() => expect(ruleReads).toBe(1));
+    const oldRefresh = client.refetchQueries({ queryKey: keys.rules("1234"), type: "active" });
+    await vi.waitFor(() => expect(ruleReads).toBe(2));
+    const newRefresh = client.refetchQueries({ queryKey: keys.rules("1234"), type: "active" }, { cancelRefetch: true });
+    await vi.waitFor(() => expect(ruleReads).toBe(3));
     releaseNew(Response.json({ rules: [{ name: "Neue Regel", always_actions: [{ type: "alert", alert_id: 1 }], choices: [] }] }));
+    await newRefresh;
     await vi.waitFor(() => expect(usage.textContent).toContain("Neue Regel"));
     releaseOld(Response.json({ rules: [{ name: "Veraltete Regel", always_actions: [{ type: "alert", alert_id: 1 }], choices: [] }] }));
+    await oldRefresh;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(query<HTMLElement>(window.document, ".alert-tile")).toBe(tile);
     expect(usage.textContent).toContain("Neue Regel");
@@ -418,22 +721,28 @@ describe("composition editor regression behavior", () => {
     let finishNew!: (response: Response) => void;
     const oldMedia = new Promise<Response>((resolve) => { finishOld = resolve; });
     const newMedia = new Promise<Response>((resolve) => { finishNew = resolve; });
-    const { window } = await initializeEditor(() => Response.json({}), undefined, [fixtureAlert()], (request) => {
+    let mediaReads = 0;
+    const { window, client } = await initializeEditor(() => Response.json({}), undefined, [fixtureAlert()], (request) => {
+      mediaReads = request;
       if (request === 1) return Response.json({ media: [
         { id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/clip", used_by: [] }
       ] });
       return request === 2 ? oldMedia : newMedia;
     });
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:media-changed"));
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:media-changed"));
+    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Clip"));
+    const oldRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" });
+    await vi.waitFor(() => expect(mediaReads).toBe(2));
+    const newRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" }, { cancelRefetch: true });
     finishNew(Response.json({ media: [
       { id: 3, kind: "video", name: "Newest Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/new", used_by: [] }
     ] }));
+    await newRefresh;
     await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent)
       .toBe("Newest Clip"));
     finishOld(Response.json({ media: [
       { id: 3, kind: "video", name: "Old Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/old", used_by: [] }
     ] }));
+    await oldRefresh;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Newest Clip");
     await window.happyDOM.abort();
@@ -457,9 +766,7 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     const canvas = query<HTMLElement>(window.document, ".alert-tile .alert-preview-canvas")!;
     const initialTransform = canvas.style.transform;
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
     expect(query<HTMLElement>(window.document, "[data-obs-size]")!.textContent).toBe("1080 × 1920 px");
     expect(query<HTMLElement>(window.document, ".alert-tile .alert-preview-canvas")).toBe(canvas);
     expect(canvas.style.width).toBe("1080px");
@@ -473,10 +780,8 @@ describe("composition editor regression behavior", () => {
       ? Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 })
       : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 2 }));
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    save(window);
     await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
     expect(window.document.querySelector("[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
     await window.happyDOM.abort();
@@ -492,10 +797,8 @@ describe("composition editor regression behavior", () => {
     });
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    save(window);
     await vi.waitFor(() => expect(saveStarted).toBe(true));
     query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
     expect(query<HTMLElement>(window.document, "[data-editor-workspace]")!.hidden).toBe(false);
@@ -517,18 +820,15 @@ describe("composition editor regression behavior", () => {
       return configGets === 1 ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 }) : pendingReload;
     });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    const preset = changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview] button")).not.toBeNull());
     const reload = query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!;
     reload.click();
     expect(reload.disabled).toBe(true);
     reload.click();
     expect(configGets).toBe(2);
-    preset.value = "4:1";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "4:1");
     finishReload(Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 2 }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(preset.value).toBe("4:1");
@@ -562,7 +862,8 @@ describe("composition editor regression behavior", () => {
       move(query<HTMLElement>(window.document, `[data-canvas] [data-layer-id="${scenario.id}"]`)!, "pointerdown", 100, 100);
       const stage = query<HTMLElement>(window.document, "[data-canvas-stage]")!;
       move(stage, "pointermove", 140, 120); move(stage, "pointerup", 140, 120);
-      window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+      await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.dataset.editorDirty).toBe("true"));
+      save(window);
       await vi.waitFor(() => expect(savedDoc).toBeDefined());
       const saved = savedDoc!.layers.find((candidate) => candidate.id === scenario.id)!;
       expect(saved.x).toBeCloseTo(scenario.original.x + 5, 2);
@@ -661,9 +962,7 @@ describe("composition editor regression behavior", () => {
     const canvas = query<HTMLElement>(window.document, ".alert-tile .alert-preview-canvas")!;
     expect(canvas.style.width).toBe("1920px");
     const previousObservations = observeCalls;
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
     expect(canvas.children).toHaveLength(0);
     expect(observeCalls).toBeGreaterThan(previousObservations);
     observerCallback!([{ target: observedPreview as HTMLElement, isIntersecting: true } as unknown as IntersectionObserverEntry],
@@ -680,11 +979,9 @@ describe("composition editor regression behavior", () => {
       }), { status: 400, headers: { "content-type": "application/json" } });
       return Response.json({});
     });
-    const x = query<HTMLInputElement>(window.document, '[data-property="x"]')!;
-    x.value = "12";
-    x.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
     expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.dataset.editorDirty).toBe("true");
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent)
       .toContain("markierte Ebene"));
 
@@ -701,10 +998,8 @@ describe("composition editor regression behavior", () => {
       }), { status: 400, headers: { "content-type": "application/json" } });
       return Response.json({});
     });
-    const x = query<HTMLInputElement>(window.document, '[data-property="x"]')!;
-    x.value = "12";
-    x.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("duration_ms"));
     expect(window.document.querySelector('[data-canvas] [data-layer-id="clip"]')?.classList.contains("is-invalid")).toBe(true);
     await window.happyDOM.abort();
@@ -717,10 +1012,8 @@ describe("composition editor regression behavior", () => {
       }), { status: 400, headers: { "content-type": "application/json" } });
       return Response.json({});
     });
-    const x = query<HTMLInputElement>(window.document, '[data-property="x"]')!;
-    x.value = "12";
-    x.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("duration.min_ms"));
     expect(window.document.querySelector("[data-toast]")?.textContent).toContain("range");
     expect(window.document.querySelector("[data-canvas] .is-invalid")).toBeNull();
@@ -729,25 +1022,27 @@ describe("composition editor regression behavior", () => {
 
   it("carries block terms with a reloaded settings revision", async () => {
     let reload = false;
-    const { window } = await initializeEditor(() => Response.json({}), (method) => {
+    const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
       if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
       if (reload) return Response.json({ config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } },
         block_terms: ["remote-term"], revision: 2 });
       return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } },
         block_terms: ["baseline-term"], revision: 1 });
     });
-    let revisionDetail: { block_terms?: string[] } | null = null;
-    window.document.addEventListener("alertwerk:config-revision", (event) => {
-      revisionDetail = (event as unknown as CustomEvent<{ block_terms?: string[] }>).detail;
-    });
-    const preset = query<HTMLSelectElement>(window.document, "[data-box-preset]")!;
-    preset.value = "9:16";
-    preset.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
-    window.document.dispatchEvent(new window.CustomEvent("alertwerk:save-alerts"));
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    save(window);
     await vi.waitFor(() => expect(window.document.querySelector("[data-box-conflict-overview] button")).not.toBeNull());
     reload = true;
     query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")!.click();
-    await vi.waitFor(() => expect(revisionDetail?.block_terms).toEqual(["remote-term"]));
+    await vi.waitFor(() => expect(client.getQueryData<{ block_terms?: string[] }>(keys.config("1234"))?.block_terms).toEqual(["remote-term"]));
+    await window.happyDOM.abort();
+  });
+
+  it("loads the overlay URL from shared link data", async () => {
+    const { window } = await initializeEditor((path) => path.endsWith("/links")
+      ? Response.json({ links: { overlay: "https://overlay.example/o/demo" } }) : Response.json({}));
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-overlay-url]")?.value)
+      .toBe("https://overlay.example/o/demo"), { timeout: 500 });
     await window.happyDOM.abort();
   });
 });

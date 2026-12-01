@@ -1,3 +1,5 @@
+import type { AlertDocument, CanvasSize, CompositionLayer } from "./shared/types";
+
 export interface Geometry {
   x: number;
   y: number;
@@ -17,6 +19,124 @@ export interface SnapGuide {
 export interface SnapResult {
   geometry: Geometry;
   guides: SnapGuide[];
+}
+
+export interface CropFrameResult {
+  doc: AlertDocument;
+  clamped: boolean;
+}
+
+export function cropFrameToContent(doc: AlertDocument, sceneSize: CanvasSize): CropFrameResult {
+  if (doc.layers.length === 0) return { doc, clamped: false };
+  let bx = 100;
+  let by = 100;
+  let right = 0;
+  let bottom = 0;
+  for (const layer of doc.layers) {
+    const leftEdge = Math.max(0, Math.min(100, layer.x));
+    const topEdge = Math.max(0, Math.min(100, layer.y));
+    const rightEdge = Math.max(0, Math.min(100, layer.x + layer.w));
+    const bottomEdge = Math.max(0, Math.min(100, layer.y + layer.h));
+    bx = Math.min(bx, leftEdge);
+    by = Math.min(by, topEdge);
+    right = Math.max(right, rightEdge);
+    bottom = Math.max(bottom, bottomEdge);
+  }
+  if (right - bx < 1 || bottom - by < 1) return { doc, clamped: false };
+  const current = doc.frame ?? { w: sceneSize.w, h: sceneSize.h, x: 0, y: 0, sw: 100 };
+  const currentHeightPct = current.sw * (sceneSize.w / sceneSize.h) * (current.h / current.w);
+  const horizontal = constrainedCropAxis(bx, right, current.w, current.x, current.sw, doc.layers, "x", "w");
+  const vertical = constrainedCropAxis(by, bottom, current.h, current.y, currentHeightPct,
+    doc.layers, "y", "h");
+  if (!horizontal || !vertical) return { doc, clamped: true };
+  bx = horizontal.start;
+  by = vertical.start;
+  const bw = horizontal.length;
+  const bh = vertical.length;
+  if (bw < 1 || bh < 1) return { doc, clamped: false };
+
+  const next = structuredClone(doc);
+  next.frame = {
+    w: Math.round(current.w * bw / 100),
+    h: Math.round(current.h * bh / 100),
+    x: current.x + current.sw * bx / 100,
+    y: current.y + currentHeightPct * by / 100,
+    sw: current.sw * bw / 100
+  };
+  let clamped = horizontal.adjusted || vertical.adjusted;
+  const scale = (value: number, factor: number, minimum: number, maximum: number): number => {
+    const scaled = value * factor;
+    const bounded = Math.max(minimum, Math.min(maximum, scaled));
+    if (bounded !== scaled) clamped = true;
+    return bounded;
+  };
+  const heightScale = 100 / bh;
+  const widthScale = 100 / bw;
+  next.layers = next.layers.map((layer) => {
+    layer.x = (layer.x - bx) / bw * 100;
+    layer.y = (layer.y - by) / bh * 100;
+    layer.w = layer.w / bw * 100;
+    layer.h = layer.h / bh * 100;
+    scaleLayerValues(layer, heightScale, widthScale, scale);
+    return layer;
+  });
+  return { doc: next, clamped };
+}
+
+function constrainedCropAxis(start: number, end: number, frameSize: number, framePosition: number,
+  frameScale: number, layers: CompositionLayer[], positionKey: "x" | "y", sizeKey: "w" | "h"):
+  { start: number; length: number; adjusted: boolean } | null {
+  const minimumSwLength = positionKey === "x" ? 100 / frameScale : 0;
+  const maximumSwLength = positionKey === "x" ? 150 / frameScale * 100 : Number.POSITIVE_INFINITY;
+  const minimumLength = Math.max(end - start, 50 / frameSize * 100, minimumSwLength,
+    ...layers.map((layer) => layer[sizeKey] / 150 * 100));
+  const maximumLength = Math.min(4096 / frameSize * 100, maximumSwLength,
+    ...layers.map((layer) => layer[sizeKey] / 0.1 * 100));
+  if (!Number.isFinite(minimumLength) || !Number.isFinite(maximumLength) || minimumLength > maximumLength) {
+    return null;
+  }
+
+  const minimumStart = Math.max(end - minimumLength,
+    ...layers.map((layer) => layer[positionKey] - minimumLength * 1.5),
+    (-50 - framePosition) * 100 / frameScale);
+  const maximumStart = Math.min(start,
+    ...layers.map((layer) => layer[positionKey] + minimumLength * 0.5),
+    (150 - framePosition) * 100 / frameScale);
+  if (minimumStart > maximumStart) return null;
+
+  const adjustedStart = Math.max(minimumStart, Math.min(maximumStart, start));
+  const adjustedEnd = adjustedStart + minimumLength;
+  const epsilon = 1e-9;
+  return {
+    start: adjustedStart,
+    length: minimumLength,
+    adjusted: Math.abs(adjustedStart - start) > epsilon || Math.abs(adjustedEnd - end) > epsilon
+  };
+}
+
+function scaleLayerValues(layer: CompositionLayer, heightScale: number, widthScale: number,
+  scale: (value: number, factor: number, minimum: number, maximum: number) => number): void {
+  if (layer.type === "text") {
+    layer.size_pct = scale(layer.size_pct, heightScale, 1, 50);
+    if (layer.stroke) layer.stroke.width_pct = scale(layer.stroke.width_pct, heightScale, 0, 10);
+    if (layer.shadow) {
+      layer.shadow.blur_pct = scale(layer.shadow.blur_pct, heightScale, 0, 20);
+      layer.shadow.dx_pct = scale(layer.shadow.dx_pct, widthScale, -20, 20);
+      layer.shadow.dy_pct = scale(layer.shadow.dy_pct, heightScale, -20, 20);
+    }
+    if (layer.bg) {
+      layer.bg.radius_pct = scale(layer.bg.radius_pct, heightScale, 0, 50);
+      layer.bg.pad_pct = scale(layer.bg.pad_pct, heightScale, 0, 50);
+    }
+  } else if (layer.type === "shape") {
+    if (layer.border) layer.border.width_pct = scale(layer.border.width_pct, heightScale, 0.1, 10);
+    if (layer.glow) {
+      layer.glow.blur_pct = scale(layer.glow.blur_pct, heightScale, 0, 10);
+      layer.glow.spread_pct = scale(layer.glow.spread_pct, heightScale, 0, 5);
+    }
+  } else if (layer.type === "avatar" && layer.ring) {
+    layer.ring.width_pct = scale(layer.ring.width_pct, heightScale, 0.1, 5);
+  }
 }
 
 export function orderLayersForEditor<T extends { z: number }>(layers: readonly T[]): T[] {

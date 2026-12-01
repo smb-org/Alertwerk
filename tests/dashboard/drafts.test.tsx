@@ -1,0 +1,105 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { useDraft } from "../../src/dashboard/shell/drafts";
+import { renderDashboard } from "./test-utils";
+
+interface DraftValue { value: string; revision: number }
+
+function DraftHarness({ serverValue, save, draftValue = "local" }: {
+  serverValue: DraftValue;
+  save?: (value: DraftValue) => Promise<DraftValue>;
+  draftValue?: string;
+}) {
+  const draftState = useDraft("rules", serverValue, { save: save ?? (async (value) => value) });
+  return <div>
+    <output data-testid="draft">{JSON.stringify(draftState.draft)}</output>
+    <output data-testid="dirty">{String(draftState.dirty)}</output>
+    <button type="button" onClick={() => draftState.setDraft({ ...draftState.draft, value: draftValue })}>Edit</button>
+    <button type="button" onClick={() => draftState.setDraft({ ...draftState.draft, value: "submitted" })}>Submit edit</button>
+    <button type="button" onClick={() => void draftState.save()}>Save draft</button>
+    <button type="button" onClick={() => draftState.setDraft({ ...draftState.draft, value: "later edit" })}>Edit during save</button>
+  </div>;
+}
+
+describe("draft registry", () => {
+  it("does not replace a dirty draft when server data changes", async () => {
+    const { rerender } = renderDashboard(<DraftHarness serverValue={{ value: "server", revision: 1 }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    rerender(<DraftHarness serverValue={{ value: "other manager", revision: 2 }} />);
+
+    await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent('{"value":"local","revision":1}'));
+    expect(screen.getByTestId("dirty")).toHaveTextContent("true");
+  });
+
+  it("adopts server updates while the draft is clean", async () => {
+    const { rerender } = renderDashboard(<DraftHarness serverValue={{ value: "old", revision: 1 }} />);
+
+    rerender(<DraftHarness serverValue={{ value: "new", revision: 2 }} />);
+
+    await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent('{"value":"new","revision":2}'));
+    expect(screen.getByTestId("dirty")).toHaveTextContent("false");
+  });
+
+  it("advances the base revision while preserving a newer draft edited during save", async () => {
+    let finishSave!: (value: DraftValue) => void;
+    const save = vi.fn((value: DraftValue) => {
+      void value;
+      return new Promise<DraftValue>((resolve) => { finishSave = resolve; });
+    });
+    const Harness = () => {
+      const [serverValue, setServerValue] = useState({ value: "server", revision: 1 });
+      return <>
+        <DraftHarness serverValue={serverValue} draftValue="submitted" save={async (submitted) => {
+          const saved = await save(submitted);
+          setServerValue(saved);
+          return saved;
+        }} />
+      </>;
+    };
+    renderDashboard(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Submit edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ value: "submitted", revision: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit during save" }));
+    finishSave({ value: "submitted", revision: 2 });
+
+    await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent('{"value":"later edit","revision":2}'),
+      { timeout: 1000 });
+    expect(screen.getByTestId("dirty")).toHaveTextContent("true");
+  });
+
+  it("does not advance the revision when a save acknowledgement belongs to another record", async () => {
+    let finishSave!: (value: { record_id: string; value: string; revision: number }) => void;
+    const save = vi.fn((value: { record_id: string; value: string; revision: number }) => {
+      void value;
+      return new Promise<{ record_id: string; value: string; revision: number }>((resolve) => { finishSave = resolve; });
+    });
+    function IdentityHarness() {
+      const [serverValue, setServerValue] = useState({ record_id: "record-a", value: "server", revision: 1 });
+      const draft = useDraft("identity", serverValue, { save: async (submitted) => {
+        const saved = await save(submitted);
+        setServerValue(saved);
+        return saved;
+      } });
+      return <>
+        <output data-testid="draft">{JSON.stringify(draft.draft)}</output>
+        <button type="button" onClick={() => draft.setDraft({ ...draft.draft, value: "submitted" })}>Submit edit</button>
+        <button type="button" onClick={() => void draft.save()}>Save draft</button>
+        <button type="button" onClick={() => draft.setDraft({ ...draft.draft, record_id: "record-b", value: "other record" })}>Switch record</button>
+      </>;
+    }
+
+    renderDashboard(<IdentityHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Submit edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ record_id: "record-a", value: "submitted", revision: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch record" }));
+    finishSave({ record_id: "record-a", value: "submitted", revision: 2 });
+
+    await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent(
+      '{"record_id":"record-b","value":"other record","revision":1}'
+    ));
+  });
+});

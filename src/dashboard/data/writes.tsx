@@ -1,0 +1,138 @@
+import { useCallback, useRef } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { ApiError, displayError } from "./api";
+import { keys, resourceKey } from "./keys";
+import { discardDraft } from "../shell/drafts";
+import { toast } from "../shell/toast";
+
+const dependents: Record<string, readonly string[]> = {
+  alerts: ["rules", "media"],
+  rules: ["alerts"],
+  media: ["alerts"],
+  voices: ["alerts"],
+  topfi: ["media"],
+  config: ["config"]
+};
+
+const draftSections: Record<string, string | null> = {
+  config: "lists",
+  lists: null,
+  rules: "rules",
+  alerts: "alerts",
+  media: "media",
+  voices: "voice",
+  topfi: "topfi"
+};
+
+export interface UseWriteOptions<TVariables, TData> {
+  channelId: string;
+  resource: string;
+  queue?: boolean;
+  fn: (variables: TVariables) => Promise<TData>;
+  onSaved?: (data: TData, variables: TVariables) => void;
+  onError?: (error: unknown) => void;
+}
+
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+  const queryClient = useQueryClient();
+  const key = resourceKey(channelId, resource);
+  const inFlight = useRef(false);
+  const mutation = useMutation<TData, unknown, TVariables>({
+    scope: { id: `${channelId}:${resource}` },
+    mutationFn: fn,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: key });
+    },
+    onSuccess: async (data, variables) => {
+      if (resource === "config" && data !== undefined) {
+        // GET and PUT /config share the same {config, block_terms, revision} shape.
+        queryClient.setQueryData(key, data);
+      } else {
+        await invalidateResource(queryClient, channelId, resource, variables);
+      }
+      onSaved?.(data, variables);
+      await invalidateWriteDependents(queryClient, channelId, resource);
+    },
+    onError: (error) => {
+      if (onError) {
+        onError(error);
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409 &&
+          (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
+        const section = draftSections[resource];
+        toast.sticky(<span>
+          Konflikt: {resourceLabel(resource)} wurde zwischenzeitlich geändert. {" "}
+          <button type="button" className="toast-action" onClick={() => {
+            void reloadAndDiscardDraft(queryClient, key, section).catch(() => {
+              toast("Die aktuellen Daten konnten nicht geladen werden. Bitte erneut versuchen.", "error");
+            });
+          }}>Neu laden</button>
+        </span>);
+        return;
+      }
+      toast(displayError(error), "error");
+    }
+  });
+
+  const run = useCallback(async (variables: TVariables): Promise<TData | undefined> => {
+    if (!queue && (inFlight.current || mutation.isPending)) return undefined;
+    inFlight.current = true;
+    try { return await mutation.mutateAsync(variables); }
+    finally { inFlight.current = false; }
+  }, [mutation, queue]);
+
+  return { run, isPending: mutation.isPending, error: mutation.error };
+}
+
+export async function invalidateWriteDependents(queryClient: QueryClient, channelId: string, resource: string): Promise<void> {
+  await Promise.all((dependents[resource] ?? []).map((dependent) =>
+    queryClient.invalidateQueries({ queryKey: resourceKey(channelId, dependent) })));
+}
+
+async function invalidateResource<TVariables>(
+  queryClient: ReturnType<typeof useQueryClient>,
+  channelId: string,
+  resource: string,
+  variables: TVariables
+): Promise<void> {
+  if (resource === "rules") {
+    const eventType = isRecord(variables) && typeof variables.event_type === "string"
+      ? variables.event_type : null;
+    if (eventType) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.rules(channelId), exact: true }),
+        queryClient.invalidateQueries({ queryKey: keys.rules(channelId, eventType) }),
+        queryClient.invalidateQueries({ queryKey: keys.ruleCounts(channelId) })
+      ]);
+      return;
+    }
+  }
+  await queryClient.invalidateQueries({ queryKey: resourceKey(channelId, resource) });
+}
+
+async function reloadAndDiscardDraft(
+  queryClient: ReturnType<typeof useQueryClient>,
+  queryKey: readonly unknown[],
+  section: string | null | undefined
+): Promise<void> {
+  const queries = queryClient.getQueryCache().findAll({ queryKey })
+    .filter((query) => !query.isDisabled() && !query.isStatic());
+  if (queries.length === 0) throw new Error("No current query to reload");
+
+  await queryClient.refetchQueries({ queryKey, type: "all" }, { throwOnError: true });
+  if (queries.some((query) => query.state.status !== "success" || query.state.fetchStatus === "paused")) {
+    throw new Error("The current query did not finish loading");
+  }
+  if (section) discardDraft(section);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resourceLabel(resource: string): string {
+  return ({ config: "Die Einstellungen", rules: "Die Regeln", alerts: "Die Alert-Vorlage", media: "Das Medium",
+    lists: "Die Liste", voices: "Die Stimme", topfi: "Die Topfi-Einstellungen" } as Record<string, string>)[resource] ?? "Der Eintrag";
+}

@@ -55,6 +55,11 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   const json = JSON.stringify(value);
   if (new TextEncoder().encode(json).byteLength > 64 * 1024) add("$", "document_too_large");
   if (value.v !== 2) add("v", "version");
+  if (hasOwn(value, "frame") && (!isRecord(value.frame) || Object.keys(value.frame).length !== 5 ||
+      !Number.isInteger(value.frame.w) || !inRange(value.frame.w, 50, 4096) ||
+      !Number.isInteger(value.frame.h) || !inRange(value.frame.h, 50, 4096) ||
+      !inRange(value.frame.x, -50, 150) || !inRange(value.frame.y, -50, 150) ||
+      !inRange(value.frame.sw, 1, 150))) add("frame", "frame");
   if (!inRange(value.volume, 0, 1)) add("volume", "range");
   if (value.sound_media_id !== null && !positiveInteger(value.sound_media_id)) add("sound_media_id", "media_id");
   if (value.sound_media_id !== null && mediaKinds && mediaKinds.get(value.sound_media_id as number) !== "audio") {
@@ -63,6 +68,8 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   if (!isRecord(value.ai) || typeof value.ai.enabled !== "boolean" || typeof value.ai.prompt !== "string") add("ai", "shape");
   if (!isRecord(value.tts) || typeof value.tts.enabled !== "boolean" || value.tts.provider !== "google" ||
       typeof value.tts.voice !== "string" || typeof value.tts.read_user_text !== "boolean") add("tts", "shape");
+  if (isRecord(value.tts) && hasOwn(value.tts, "text") && value.tts.text !== null &&
+      (typeof value.tts.text !== "string" || value.tts.text.length > 200)) add("tts.text", "text_length");
   if (!isRecord(value.duration) || !isStringMember(value.duration.mode, DURATION_MODES) ||
       !positiveInteger(value.duration.min_ms) || !positiveInteger(value.duration.max_ms) ||
       (typeof value.duration.min_ms === "number" && typeof value.duration.max_ms === "number" &&
@@ -168,7 +175,8 @@ export function resolveScene(
   const state: RenderState = event.blocked || (event.type === "channel.cheer" && event.isAnonymous)
     ? "neutral"
     : requestedState;
-  const canvas = options.canvas ?? { w: 1920, h: 1080 };
+  const sceneSize = options.canvas ?? { w: 1920, h: 1080 };
+  const canvas = doc.frame ? { w: doc.frame.w, h: doc.frame.h } : sceneSize;
   const placeholders: Record<string, string> = {};
   for (const [key, value] of Object.entries(event.placeholders ?? {})) {
     placeholders[key] = value == null ? "" : String(value);
@@ -258,6 +266,7 @@ export function resolveScene(
 
   return {
     canvas: { ...canvas },
+    ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
     state,
     visual_ms: visualMs,
     visible_ms: visibleMs,

@@ -1,10 +1,17 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { settingsPath, type E2ESession } from "./session";
 
 test.skip(!process.env.CAPTURE_SETTINGS_SHOTS, "Set CAPTURE_SETTINGS_SHOTS=1 to capture layout artboards.");
 
 async function seedEventLogDemoEvent(page: Page): Promise<void> {
+  const alreadySeeded = await page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/events?type=channel.raid&test=test&limit=100");
+    const result = await response.json() as { events?: unknown[] };
+    return (result.events?.length ?? 0) > 0;
+  });
+  if (alreadySeeded) return;
   const setup = await page.evaluate(async () => {
     const alertsResponse = await fetch("/api/c/4567/alerts");
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
@@ -222,6 +229,111 @@ async function expectCompositionWarningHasItsOwnRow(page: Page, width: number): 
     .toBeLessThanOrEqual(bounds!.columnBottom + 1);
 }
 
+async function expectSceneContentUnclipped(page: Page, width: number): Promise<void> {
+  const layout = await page.evaluate(() => {
+    const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
+    const stageWrap = document.querySelector<HTMLElement>(".scene-stage-wrap");
+    const list = document.querySelector<HTMLElement>(".scene-list");
+    const boxSettings = document.querySelector<HTMLElement>("[data-box-settings-home] [data-box-settings]");
+    const background = document.querySelector<HTMLElement>(".scene-view-head [data-scene-bg-control]");
+    if (!stage || !stageWrap || !list || !boxSettings || !background) return null;
+    const rect = (element: HTMLElement) => {
+      const bounds = element.getBoundingClientRect();
+      return { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height };
+    };
+    const stageBounds = rect(stage);
+    const wrapBounds = rect(stageWrap);
+    const listBounds = rect(list);
+    const controls = [rect(boxSettings), rect(background)];
+    const conflictSlot = boxSettings.querySelector<HTMLElement>(".box-conflict-slot")?.getBoundingClientRect();
+    const overlap = controls[0]!.left < controls[1]!.right - 1 && controls[0]!.right > controls[1]!.left + 1 &&
+      controls[0]!.top < controls[1]!.bottom - 1 && controls[0]!.bottom > controls[1]!.top + 1;
+    const frames = [...document.querySelectorAll<HTMLElement>("[data-scene-alert],[data-scene-topfi]")].map((element) => {
+      const bounds = element.getBoundingClientRect();
+      return { label: element.getAttribute("aria-label") ?? "Szenenelement", left: bounds.left, top: bounds.top,
+        right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height };
+    });
+    const outsideStage = frames.filter((frame) => frame.width > 0 && frame.height > 0 &&
+      (frame.left < stageBounds.left - 1 || frame.top < stageBounds.top - 1 ||
+        frame.right > stageBounds.right + 1 || frame.bottom > stageBounds.bottom + 1)).map((frame) => frame.label);
+    return { stageBounds, wrapBounds, listBounds, overlap, outsideStage,
+      boxSettingsHeight: rect(boxSettings).height, conflictSlotHeight: conflictSlot?.height ?? 0 };
+  });
+  expect(layout, `scene stage, list, and controls render at ${width}px`).not.toBeNull();
+  expect(layout!.stageBounds.width, `scene stage has width at ${width}px`).toBeGreaterThan(0);
+  expect(layout!.stageBounds.height, `scene stage has height at ${width}px`).toBeGreaterThan(0);
+  expect(layout!.stageBounds.width, `scene canvas fills its column at ${width}px`)
+    .toBeGreaterThanOrEqual(layout!.wrapBounds.width - 26);
+  expect(layout!.stageBounds.width / layout!.stageBounds.height, `scene canvas keeps its configured ratio at ${width}px`)
+    .toBeCloseTo(1920 / 1080, 2);
+  expect(layout!.conflictSlotHeight, `hidden conflict space collapses at ${width}px`).toBeLessThanOrEqual(1);
+  if (width >= 900) {
+    expect(layout!.boxSettingsHeight, `Alert-Box card stays compact at ${width}px`).toBeLessThanOrEqual(100);
+  }
+  expect(layout!.stageBounds.left, `scene stage stays inside its card at ${width}px`).toBeGreaterThanOrEqual(layout!.wrapBounds.left - 1);
+  expect(layout!.stageBounds.right, `scene stage stays inside its card at ${width}px`).toBeLessThanOrEqual(layout!.wrapBounds.right + 1);
+  expect(layout!.overlap, `Alert-Box and background controls do not overlap at ${width}px`).toBe(false);
+  expect(layout!.outsideStage, `alert and Topfi boxes stay on the scene stage at ${width}px`).toEqual([]);
+  if (width >= 900) {
+    expect(layout!.stageBounds.right, `scene stage and placement list do not overlap at ${width}px`)
+      .toBeLessThanOrEqual(layout!.listBounds.left + 1);
+  } else {
+    expect(layout!.listBounds.top, `placement list follows the scene stage at ${width}px`)
+      .toBeGreaterThanOrEqual(layout!.wrapBounds.bottom - 1);
+  }
+}
+
+async function captureAndCompare(page: Page, output: string, name: string): Promise<void> {
+  const buffer = await page.screenshot({
+    path: resolve(output, name),
+    mask: [
+      page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-stage-url], [data-connection-details] input[data-goal-url]'),
+      page.locator("[data-event-log-list] .event-log-time .event-log-row"),
+      page.locator("[data-event-log-detail] dt").filter({ hasText: /^(Empfangen|Ereigniszeit)$/u })
+        .locator("xpath=following-sibling::dd[1]")
+    ]
+  });
+  expect(buffer).toMatchSnapshot(name, { maxDiffPixelRatio: 0.002 });
+}
+
+test("captures the unauthenticated login screen at phone and desktop sizes", async ({ page }) => {
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
+
+  for (const viewport of [{ width: 360, height: 740 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/channels");
+    await expect(page.getByRole("heading", { name: "Anmelden" })).toBeVisible();
+    await expect(page.getByText("Melde dich mit Twitch an, um Alerts, Regeln und Overlay deines Kanals zu verwalten.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Mit Twitch anmelden" })).toHaveAttribute("href", "/auth/login");
+    const dimensions = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
+    expect(dimensions.scroll, `login screen at ${viewport.width}px`).toBeLessThanOrEqual(dimensions.viewport);
+    await page.screenshot({ path: resolve(output, `login-screen-${viewport.width}x${viewport.height}.png`) });
+  }
+});
+
+async function configureTopfiPreview(page: Page): Promise<void> {
+  const previewImage = page.locator('[data-panel="topfi"] [data-topfi-preview-image]');
+  await expect(previewImage).toHaveCount(1);
+  await expect(previewImage).toBeEnabled();
+  const firstImage = await previewImage.locator("option").nth(1).getAttribute("value");
+  expect(firstImage).toBeTruthy();
+  if (await previewImage.inputValue() !== firstImage) {
+    await previewImage.selectOption(firstImage!);
+    await page.locator("[data-page-save]").click();
+    await expect(page.locator("[data-page-save]")).toBeDisabled();
+  }
+}
+
+async function expectTopfiPreviewLoaded(page: Page): Promise<void> {
+  const preview = page.locator("[data-scene-topfi] [data-topfi-preview-image]");
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((image) => {
+    const element = image as HTMLImageElement;
+    return element.complete && element.naturalWidth > 0;
+  })).toBe(true);
+}
+
 async function expectAsideAndTileContentUnclipped(page: Page, width: number): Promise<void> {
   const clipped = await page.evaluate(() => {
     const aside = document.querySelector<HTMLElement>("[data-settings-aside]");
@@ -262,8 +374,9 @@ async function expectAsideAndTileContentUnclipped(page: Page, width: number): Pr
 }
 
 test("captures every settings section, Event-Log list and detail, alert overview, and Raid editor", async ({ page }) => {
+  test.setTimeout(90_000);
   const response = await page.context().request.post("/__test/session", {
-    headers: { origin: "http://localhost:22175" }
+    headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
   });
   const body = await response.text();
   expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
@@ -271,10 +384,10 @@ test("captures every settings section, Event-Log list and detail, alert overview
   expect(cookie).toBeTruthy();
   await page.context().addCookies([{
     name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
-    url: "https://localhost:22175", secure: true, httpOnly: true, sameSite: "Lax"
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
-  const session = JSON.parse(body) as { settings: string };
-  const settingsUrl = new URL(session.settings, "http://localhost:22175").toString();
+  const session = JSON.parse(body) as E2ESession;
+  const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
   const output = resolve(".gstack/tmp/shots");
   await mkdir(output, { recursive: true });
 
@@ -291,7 +404,8 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
     const browserSourceUrl = capturePage.locator("[data-overlay-url]");
     await expect(browserSourceUrl).toHaveValue(/\/o\//u);
-    await expect(capturePage.locator("[data-shell-status]")).not.toHaveText("Verbindung wird geladen");
+    await expect(capturePage.locator("[data-shell-status]")).toHaveText("Overlay getrennt");
+    await expect(capturePage.locator("[data-topfi-status]")).toHaveText("Nicht konfiguriert");
     if (!eventLogDemoReady) {
       await seedEventLogDemoEvent(capturePage);
       eventLogDemoReady = true;
@@ -323,9 +437,12 @@ test("captures every settings section, Event-Log list and detail, alert overview
         expect(emptyTermChipHeight, `empty blocked-term chips leave no blank band at ${viewport.width}px`)
           .toBeLessThanOrEqual(1);
       }
+      if (section.key === "topfi") {
+        await configureTopfiPreview(capturePage);
+      }
       await capturePage.mouse.move(0, 0);
       await capturePage.mouse.move(0, 0);
-    await capturePage.screenshot({ path: resolve(output, `settings-${section.key}-${viewport.width}x${viewport.height}.png`) });
+      await captureAndCompare(capturePage, output, `settings-${section.key}-${viewport.width}x${viewport.height}.png`);
     }
 
     await capturePage.locator('[role=tab][data-section="event-log"]').click();
@@ -345,7 +462,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     const listDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(listDimensions.scroll, `Event-Log list at ${viewport.width}px`).toBeLessThanOrEqual(listDimensions.viewport);
     await capturePage.mouse.move(0, 0);
-    await capturePage.screenshot({ path: resolve(output, `settings-event-log-list-${viewport.width}x${viewport.height}.png`) });
+    await captureAndCompare(capturePage, output, `settings-event-log-list-${viewport.width}x${viewport.height}.png`);
 
     await eventLogRow.click();
     await expect(capturePage.locator("[data-event-log-detail]")).toContainText("Routing");
@@ -372,7 +489,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     expect(detailDimensions.scroll, `Event-Log detail at ${viewport.width}px`).toBeLessThanOrEqual(detailDimensions.viewport);
     await capturePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
     await capturePage.mouse.move(0, 0);
-    await capturePage.screenshot({ path: resolve(output, `settings-event-log-detail-${viewport.width}x${viewport.height}.png`) });
+    await captureAndCompare(capturePage, output, `settings-event-log-detail-${viewport.width}x${viewport.height}.png`);
 
     await capturePage.locator('[role=tab][data-section="alerts"]').click();
     await expect(capturePage.locator('[role=tab][data-section="alerts"]')).toHaveAttribute("aria-selected", "true");
@@ -396,8 +513,23 @@ test("captures every settings section, Event-Log list and detail, alert overview
     const overviewDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(overviewDimensions.scroll, `alerts overview at ${viewport.width}px`).toBeLessThanOrEqual(overviewDimensions.viewport);
     await capturePage.mouse.move(0, 0);
-    await capturePage.screenshot({ path: resolve(output, `settings-alerts-overview-${viewport.width}x${viewport.height}.png`) });
+    await captureAndCompare(capturePage, output, `settings-alerts-overview-${viewport.width}x${viewport.height}.png`);
     await expectAsideAndTileContentUnclipped(capturePage, viewport.width);
+
+    const sceneView = capturePage.locator('[data-alert-view="scene"]');
+    await expect(sceneView).toHaveCount(1);
+    await sceneView.click();
+    await expect(capturePage.locator("[data-scene-stage]")).toBeVisible();
+    await capturePage.waitForTimeout(200);
+    await expect(capturePage.locator("[data-scene-alert]").first()).toBeVisible();
+    await expect(capturePage.locator("[data-scene-topfi]")).toBeVisible();
+    await expectTopfiPreviewLoaded(capturePage);
+    const sceneDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
+    expect(sceneDimensions.scroll, `scene view at ${viewport.width}px`).toBeLessThanOrEqual(sceneDimensions.viewport);
+    await expectSceneContentUnclipped(capturePage, viewport.width);
+    await capturePage.mouse.move(0, 0);
+    await captureAndCompare(capturePage, output, `settings-alerts-scene-${viewport.width}x${viewport.height}.png`);
+    await capturePage.locator('[data-alert-view="tiles"]').click();
 
     await capturePage.getByRole("button", { name: "Raid öffnen" }).click();
     await expect(capturePage.locator("[data-editor-workspace]")).toBeVisible();
@@ -424,16 +556,50 @@ test("captures every settings section, Event-Log list and detail, alert overview
     if (viewport.width === 1024) { expect(stage!.width).toBeGreaterThanOrEqual(480); expect(stage!.height).toBeGreaterThanOrEqual(270); }
     if (viewport.width === 800) { expect(stage!.width).toBeGreaterThanOrEqual(320); expect(stage!.height).toBeGreaterThanOrEqual(180); }
     await capturePage.mouse.move(0, 0);
-    await capturePage.screenshot({ path: resolve(output, `settings-alerts-editor-raid-${viewport.width}x${viewport.height}.png`) });
+    await captureAndCompare(capturePage, output, `settings-alerts-editor-raid-${viewport.width}x${viewport.height}.png`);
     await expectCompositionWarningHasItsOwnRow(capturePage, viewport.width);
     await expectEditorContentUnclipped(capturePage, viewport.width);
+    const frameSettings = capturePage.locator("[data-frame-settings] summary");
+    await expect(frameSettings).toHaveCount(1);
+    const stableCanvas = await capturePage.locator(".canvas-frame").boundingBox();
+    await frameSettings.click();
+    await capturePage.locator("[data-frame-preset]").selectOption("banner");
+    await expect(capturePage.locator("[data-canvas-dimensions]")).toContainText("Rahmen 800 × 200");
+    const framedCanvas = await capturePage.locator(".canvas-frame").boundingBox();
+    expect(framedCanvas?.x).toBeCloseTo(stableCanvas!.x, 0);
+    expect(framedCanvas?.y).toBeCloseTo(stableCanvas!.y, 0);
+    expect(framedCanvas?.width).toBeCloseTo(stableCanvas!.width, 0);
+    expect(framedCanvas?.height).toBeCloseTo(stableCanvas!.height, 0);
+    await expectEditorContentUnclipped(capturePage, viewport.width);
+    await capturePage.mouse.move(0, 0);
+    await captureAndCompare(capturePage, output, `settings-alerts-editor-frame-${viewport.width}x${viewport.height}.png`);
     await capturePage.close();
   }
+});
 
+test("captures mobile settings and editor layouts", async ({ page }) => {
+  test.setTimeout(90_000);
+  const response = await page.context().request.post("/__test/session", {
+    headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
+  });
+  const body = await response.text();
+  expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
+  const cookie = response.headers()["set-cookie"]?.split(";", 1)[0];
+  expect(cookie).toBeTruthy();
+  await page.context().addCookies([{
+    name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
+  }]);
+  const session = JSON.parse(body) as E2ESession;
+  const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
   const phonePage = await page.context().newPage();
   await phonePage.setViewportSize({ width: 360, height: 740 });
   await phonePage.goto(settingsUrl);
+  await seedEventLogDemoEvent(phonePage);
   await expect(phonePage.locator("[data-current-section]")).toHaveText("Regeln");
+  await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   const phoneTabs = phonePage.locator("[data-rule-tabs]");
   const lastRuleTab = phoneTabs.locator('[role="tab"]').last();
   await expect(lastRuleTab).toBeAttached();
@@ -447,14 +613,14 @@ test("captures every settings section, Event-Log list and detail, alert overview
   await lastRuleTab.click();
   await expect(lastRuleTab).toHaveAttribute("aria-selected", "true");
   await phonePage.mouse.move(0, 0);
-  await phonePage.screenshot({ path: resolve(output, "settings-rules-360x740.png") });
+  await captureAndCompare(phonePage, output, "settings-rules-360x740.png");
 
   await phonePage.locator('[role=tab][data-section="connection"]').click();
   await expect(phonePage.locator('[data-panel="connection"]')).toBeVisible();
   const connectionWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(connectionWidth.scroll).toBeLessThanOrEqual(connectionWidth.viewport);
   await phonePage.mouse.move(0, 0);
-  await phonePage.screenshot({ path: resolve(output, "settings-connection-360x740.png") });
+  await captureAndCompare(phonePage, output, "settings-connection-360x740.png");
 
   await phonePage.locator('[role=tab][data-section="event-log"]').click();
   await expect(phonePage.locator('[data-panel="event-log"]')).toBeVisible();
@@ -465,16 +631,37 @@ test("captures every settings section, Event-Log list and detail, alert overview
   await expect(phonePage.locator("[data-event-log-list] .event-log-row").first()).toBeVisible();
   const eventLogWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(eventLogWidth.scroll).toBeLessThanOrEqual(eventLogWidth.viewport);
+  await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   await phonePage.mouse.move(0, 0);
-  await phonePage.screenshot({ path: resolve(output, "settings-event-log-list-360x740.png") });
+  await captureAndCompare(phonePage, output, "settings-event-log-list-360x740.png");
+
+  await phonePage.locator('[role=tab][data-section="topfi"]').click();
+  await expect(phonePage.locator('[data-panel="topfi"]')).toBeVisible();
+  await configureTopfiPreview(phonePage);
 
   await phonePage.locator('[role=tab][data-section="alerts"]').click();
   await expect(phonePage.locator('[role=tab][data-section="alerts"]')).toHaveAttribute("aria-selected", "true");
   await expect(phonePage.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
   const overviewWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(overviewWidth.scroll).toBeLessThanOrEqual(overviewWidth.viewport);
+  await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   await phonePage.mouse.move(0, 0);
-  await phonePage.screenshot({ path: resolve(output, "settings-alerts-overview-360x740.png") });
+  await captureAndCompare(phonePage, output, "settings-alerts-overview-360x740.png");
+  const phoneSceneView = phonePage.locator('[data-alert-view="scene"]');
+  await expect(phoneSceneView).toHaveCount(1);
+  await phoneSceneView.click();
+  await expect(phonePage.locator("[data-scene-stage]")).toBeVisible();
+  await expect(phonePage.locator("[data-scene-alert]").first()).toBeVisible();
+  await expect(phonePage.locator("[data-scene-topfi]")).toBeVisible();
+  await expectTopfiPreviewLoaded(phonePage);
+  const phoneSceneWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
+  expect(phoneSceneWidth.scroll).toBeLessThanOrEqual(phoneSceneWidth.viewport);
+  await expectSceneContentUnclipped(phonePage, 360);
+  await phonePage.locator("[data-scene-stage]").evaluate((stage) => stage.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
+  await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
+  await phonePage.mouse.move(0, 0);
+  await captureAndCompare(phonePage, output, "settings-alerts-scene-360x740.png");
+  await phonePage.locator('[data-alert-view="tiles"]').click();
   await phonePage.getByRole("button", { name: "Raid öffnen" }).click();
   await expect(phonePage.locator("[data-editor-workspace]")).toBeVisible();
   await expect(phonePage.locator('[data-canvas] [data-layer-id="panel"]')).toBeVisible();
@@ -503,9 +690,26 @@ test("captures every settings section, Event-Log list and detail, alert overview
   }
   await expectCompositionWarningHasItsOwnRow(phonePage, 360);
   await expectEditorContentUnclipped(phonePage, 360, false);
+  const phoneFrameSettings = phonePage.locator("[data-frame-settings] summary");
+  await expect(phoneFrameSettings).toHaveCount(1);
+  const stablePhoneCanvas = await phonePage.locator(".canvas-frame").boundingBox();
+  await phoneFrameSettings.click();
+  await phonePage.locator("[data-frame-preset]").selectOption("banner");
+  await expect(phonePage.locator("[data-canvas-dimensions]")).toContainText("Rahmen 800 × 200");
+  const framedPhoneCanvas = await phonePage.locator(".canvas-frame").boundingBox();
+  expect(framedPhoneCanvas?.x).toBeCloseTo(stablePhoneCanvas!.x, 0);
+  expect(framedPhoneCanvas?.y).toBeCloseTo(stablePhoneCanvas!.y, 0);
+  expect(framedPhoneCanvas?.width).toBeCloseTo(stablePhoneCanvas!.width, 0);
+  expect(framedPhoneCanvas?.height).toBeCloseTo(stablePhoneCanvas!.height, 0);
+  await expectEditorContentUnclipped(phonePage, 360, false);
+  await phonePage.locator("[data-frame-settings]").evaluate((details) => { (details as HTMLDetailsElement).open = false; });
+  await phonePage.locator(".canvas-frame").scrollIntoViewIfNeeded();
+  await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
+  await phonePage.mouse.move(0, 0);
+  await captureAndCompare(phonePage, output, "settings-alerts-editor-frame-360x740.png");
   const phoneDimensions = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(phoneDimensions.scroll, "phone editor does not create horizontal page overflow").toBeLessThanOrEqual(phoneDimensions.viewport);
   await phonePage.mouse.move(0, 0);
-  await phonePage.screenshot({ path: resolve(output, "settings-alerts-editor-raid-360x740.png") });
+  await captureAndCompare(phonePage, output, "settings-alerts-editor-raid-360x740.png");
   await phonePage.close();
 });

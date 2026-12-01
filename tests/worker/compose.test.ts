@@ -102,6 +102,43 @@ describe("alert composition", () => {
     }
   });
 
+  it("keeps legacy frame-less documents on the supplied scene canvas", () => {
+    const scene = resolveScene(doc, "normal", { type: "channel.follow" }, { canvas: { w: 1280, h: 720 } });
+
+    expect(scene.canvas).toEqual({ w: 1280, h: 720 });
+    expect(scene).not.toHaveProperty("place");
+  });
+
+  it("resolves a frame as the canvas and carries its placement in scene coordinates", () => {
+    const framed = { ...doc, frame: { w: 800, h: 200, x: 10, y: 80, sw: 50 } } as unknown as AlertDocument;
+    const scene = resolveScene(framed, "normal", { type: "channel.follow", avatarUrl: "https://cdn.example/avatar.png" },
+      { canvas: { w: 1920, h: 1080 } });
+
+    expect(scene.canvas).toEqual({ w: 800, h: 200 });
+    expect(scene.place).toEqual({ scene: { w: 1920, h: 1080 }, x: 10, y: 80, sw: 50 });
+    const avatar = scene.layers.find((layer) => layer.id === "avatar")!;
+    expect(avatar.w * scene.canvas.w).toBeCloseTo(avatar.h * scene.canvas.h);
+  });
+
+  it("validates the optional frame and spoken-text fields", () => {
+    const frame = { w: 800, h: 200, x: 10, y: 80, sw: 50 };
+    expect(validateComposition({ ...doc, frame }).valid).toBe(true);
+    expect(validateComposition({ ...doc, frame: { w: 800, h: 200, x: 10, y: 80 } }).errors)
+      .toContainEqual({ path: "frame", code: "frame" });
+    expect(validateComposition({ ...doc, frame: { ...frame, extra: true } }).errors)
+      .toContainEqual({ path: "frame", code: "frame" });
+    expect(validateComposition({ ...doc, frame: { ...frame, w: 800.5 } }).errors)
+      .toContainEqual({ path: "frame", code: "frame" });
+    expect(validateComposition({ ...doc, frame: null }).errors)
+      .toContainEqual({ path: "frame", code: "frame" });
+    expect(validateComposition({ ...doc, tts: { ...doc.tts, text: null } }).valid).toBe(true);
+    expect(validateComposition({ ...doc, tts: { ...doc.tts, text: "x".repeat(200) } }).valid).toBe(true);
+    expect(validateComposition({ ...doc, tts: { ...doc.tts, text: "x".repeat(201) } }).errors)
+      .toContainEqual({ path: "tts.text", code: "text_length" });
+    expect(validateComposition({ ...doc, tts: { ...doc.tts, text: 42 } }).errors)
+      .toContainEqual({ path: "tts.text", code: "text_length" });
+  });
+
   it("reports shape validation errors at the field paths", () => {
     const base = {
       id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 12,

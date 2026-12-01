@@ -1,18 +1,22 @@
 import { Buffer } from "node:buffer";
 import { expect, test } from "@playwright/test";
+import { channelPickerPath, settingsPath, type E2ESession } from "./session";
+
+let e2eSession: E2ESession;
 
 test.beforeEach(async ({ page }) => {
-  const response = await page.context().request.post("/__test/session", { headers: { origin: "http://localhost:22175" } });
+  const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
   const body = await response.text();
   expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
   const cookie = response.headers()["set-cookie"]?.split(";", 1)[0];
   expect(cookie).toBeTruthy();
   await page.context().addCookies([{
     name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
-    url: "https://localhost:22175", secure: true, httpOnly: true, sameSite: "Lax"
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
-  const data = JSON.parse(body) as { settings: string };
-  await page.goto(data.settings);
+  const data = JSON.parse(body) as E2ESession;
+  e2eSession = data;
+  await page.goto(settingsPath(data));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
 });
 
@@ -121,9 +125,11 @@ test("settings sections and composition editor do not cause horizontal page over
 
 test("channel picker fits 360 px without horizontal overflow or post-load jumps", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.goto("/channels");
+  await page.goto(channelPickerPath());
   await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Einstellungen öffnen" })).toBeVisible();
+  const settingsLink = page.getByRole("link", { name: "Einstellungen öffnen" });
+  await expect(settingsLink).toBeVisible();
+  await expect(settingsLink).toHaveAttribute("href", settingsPath(e2eSession));
   const geometry = async () => page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     viewport: window.innerWidth,
@@ -148,7 +154,9 @@ test("failed logout toasts do not block retry clicks on settings or the channel 
     await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"temporary_failure"}' });
   });
 
-  for (const [path, toastSelector] of [["/settings/4567", "[data-toast]"], ["/channels", "[data-channel-toast]"]] as const) {
+  for (const [path, toastSelector] of [[
+    settingsPath(e2eSession), "[data-toast]"
+  ], [channelPickerPath(), "[data-channel-toast]"]] as const) {
     await page.goto(path);
     const button = page.getByRole("button", { name: "Abmelden" });
     const startingPosts = logoutPosts;
@@ -157,6 +165,63 @@ test("failed logout toasts do not block retry clicks on settings or the channel 
     await button.click();
     await expect.poll(() => logoutPosts).toBe(startingPosts + 2);
   }
+});
+
+test("test sessions expose only SPA settings and removed legacy UI paths are not served", async ({ page }) => {
+  const response = await page.context().request.post("/__test/session", {
+    headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
+  });
+  expect(response.ok()).toBeTruthy();
+  const session = await response.json() as { settings: string };
+  expect(Object.keys(session).sort()).toEqual(["settings"]);
+  const channelId = session.settings.split("/").at(-1);
+  expect(channelId).toBeTruthy();
+
+  const oldSettings = await page.context().request.get(`/legacy/settings/${channelId}`);
+  const oldChannels = await page.context().request.get("/legacy/channels");
+  expect(oldSettings.status()).toBe(404);
+  expect(oldChannels.status()).toBe(404);
+});
+
+test("SPA shell serves a strict CSP and keeps growing lists below their controls", async ({ page }) => {
+  const response = await page.reload();
+  const policy = response?.headers()["content-security-policy"] ?? "";
+  expect(policy).toContain("default-src 'none'");
+  expect(policy).toContain("script-src 'self'");
+  expect(policy).toContain("style-src 'self'");
+  expect(policy).not.toContain("unsafe-inline");
+  expect(policy).not.toContain("nonce-");
+
+  await page.getByRole("tab", { name: "Listen" }).click();
+  const controlsInOrder = await page.evaluate(() => {
+    const memberRows = document.querySelector("[data-member-items]")!;
+    const addMembers = document.querySelector(".member-add-row")!;
+    const blockTerms = document.querySelector("[data-block-terms]")!;
+    return [
+      Boolean(memberRows.compareDocumentPosition(addMembers) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(addMembers.compareDocumentPosition(blockTerms) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ];
+  });
+  expect(controlsInOrder).toEqual([true, true]);
+});
+
+test("logout stays on the current SPA page until the request succeeds", async ({ page }) => {
+  let releaseRequest!: () => void;
+  let markRequestStarted!: () => void;
+  const pendingRequest = new Promise<void>((resolve) => { releaseRequest = resolve; });
+  const requestStarted = new Promise<void>((resolve) => { markRequestStarted = resolve; });
+  const settingsUrl = page.url();
+  await page.route("**/auth/logout", async (route) => {
+    markRequestStarted();
+    await pendingRequest;
+    await route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
+  });
+
+  await page.getByRole("button", { name: "Abmelden" }).click();
+  await requestStarted;
+  expect(page.url()).toBe(settingsUrl);
+  releaseRequest();
+  await page.waitForURL(/\/channels$/u);
 });
 
 test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {

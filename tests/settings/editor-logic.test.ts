@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BoundedHistory, clampGeometry, orderLayersForEditor, resizeGeometry, snapGeometry,
+import { BoundedHistory, clampGeometry, cropFrameToContent, orderLayersForEditor, resizeGeometry, snapGeometry,
   snapResizeGeometry, validateUpload } from "../../src/editor";
+import { createStandardAlertDocument } from "../../src/composition-presets";
+import { validateComposition } from "../../src/shared/compose";
 
 describe("composition editor logic", () => {
   it("snaps layer edges and centers to canvas and neighboring layers", () => {
@@ -105,5 +107,87 @@ describe("composition editor logic", () => {
     expect(validateUpload({ type: "application/pdf", size: 1_000 })).toBe("unsupported_type");
     expect(validateUpload({ type: "image/png", size: 60 * 1024 * 1024 })).toBe("too_large");
     expect(validateUpload({ type: "audio/x-wav", size: 1_000 })).toBeNull();
+  });
+
+  it("crops a full-scene alert to its content and preserves scene-space pixel geometry", () => {
+    const base = createStandardAlertDocument();
+    const main = base.layers.find((layer) => layer.type === "text")!;
+    if (main.type !== "text") throw new Error("text fixture required");
+    const doc = { ...base, layers: [{ ...main, x: 12, y: 60, w: 76, h: 26, size_pct: 5 }] };
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 });
+
+    expect(cropped.doc.frame).toMatchObject({ w: 1459, h: 281, x: 12, y: 60, sw: 76 });
+    expect(cropped.doc.layers[0]).toMatchObject({ x: 0, y: 0, w: 100, h: 100 });
+    expect(cropped.doc.layers[0]).toMatchObject({ size_pct: expect.closeTo(5 * 100 / 26) });
+    const layer = cropped.doc.layers[0]!;
+    const frame = cropped.doc.frame!;
+    const before = { x: 1920 * 0.12, y: 1080 * 0.6, w: 1920 * 0.76, h: 1080 * 0.26 };
+    const after = {
+      x: 1920 * frame.x / 100 + 1920 * frame.sw / 100 * layer.x / 100,
+      y: 1080 * frame.y / 100 + 1920 * frame.sw / 100 * frame.h / frame.w * layer.y / 100,
+      w: 1920 * frame.sw / 100 * layer.w / 100,
+      h: 1920 * frame.sw / 100 * frame.h / frame.w * layer.h / 100
+    };
+    expect(Math.abs(after.x - before.x)).toBeLessThan(0.5);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(0.5);
+    expect(Math.abs(after.w - before.w)).toBeLessThan(0.5);
+    expect(Math.abs(after.h - before.h)).toBeLessThan(0.5);
+  });
+
+  it("crops an existing frame using its current placement and dimensions", () => {
+    const base = createStandardAlertDocument();
+    const main = base.layers.find((layer) => layer.type === "text")!;
+    if (main.type !== "text") throw new Error("text fixture required");
+    const doc = { ...base, frame: { w: 800, h: 300, x: 10, y: 20, sw: 50 },
+      layers: [{ ...main, x: 20, y: 20, w: 60, h: 60 }] };
+
+    expect(cropFrameToContent(doc, { w: 1920, h: 1080 }).doc.frame)
+      .toMatchObject({ w: 480, h: 180, x: 20, y: expect.closeTo(26.6667), sw: 30 });
+  });
+
+  it("keeps remapped layer geometry valid when content crosses the scene edge", () => {
+    const base = createStandardAlertDocument();
+    const panel = base.layers.find((layer) => layer.id === "panel")!;
+    const doc = { ...base, layers: [{ ...panel, x: -10, y: 20, w: 20, h: 40 }] };
+
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 });
+
+    expect(cropped.clamped).toBe(true);
+    expect(cropped.doc.layers[0]).toMatchObject({ x: -50, w: 150 });
+    expect(validateComposition(cropped.doc).valid).toBe(true);
+  });
+
+  it("expands a crop to the minimum frame height without stretching its layer", () => {
+    const base = createStandardAlertDocument();
+    const panel = base.layers.find((layer) => layer.id === "panel")!;
+    const doc = { ...base, frame: { w: 800, h: 200, x: 10, y: 20, sw: 50 },
+      layers: [{ ...panel, x: 0, y: 0, w: 50, h: 10 }] };
+
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 });
+
+    expect(cropped.clamped).toBe(true);
+    expect(cropped.doc.frame).toMatchObject({ w: 400, h: 50 });
+    expect(cropped.doc.layers[0]).toMatchObject({ w: 100, h: 40 });
+  });
+
+  it("leaves a crop unchanged when all layer content is outside the scene", () => {
+    const base = createStandardAlertDocument();
+    const panel = base.layers.find((layer) => layer.id === "panel")!;
+    const doc = { ...base, layers: [{ ...panel, x: 100, y: 100, w: 10, h: 10 }] };
+
+    expect(cropFrameToContent(doc, { w: 1920, h: 1080 })).toEqual({ doc, clamped: false });
+  });
+
+  it("leaves an empty composition unchanged and reports style values clamped by crop", () => {
+    const base = createStandardAlertDocument();
+    const empty = { ...base, layers: [] };
+    expect(cropFrameToContent(empty, { w: 1920, h: 1080 })).toEqual({ doc: empty, clamped: false });
+
+    const main = base.layers.find((layer) => layer.type === "text")!;
+    if (main.type !== "text") throw new Error("text fixture required");
+    const doc = { ...base, layers: [{ ...main, x: 12, y: 60, w: 76, h: 26, size_pct: 40 }] };
+    const cropped = cropFrameToContent(doc, { w: 1920, h: 1080 });
+    expect(cropped.clamped).toBe(true);
+    expect(cropped.doc.layers[0]).toMatchObject({ size_pct: 50 });
   });
 });

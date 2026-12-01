@@ -1,0 +1,141 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+
+export interface DraftEntry {
+  dirty: boolean;
+  pending?: boolean;
+  valid: boolean;
+  save: () => Promise<void>;
+  discard: () => void;
+}
+
+export interface DraftOptions<T> {
+  validate?: (draft: T) => boolean;
+  save: (draft: T) => Promise<T | void>;
+}
+
+const listeners = new Set<() => void>();
+let entries = new Map<string, DraftEntry>();
+let snapshot: ReadonlyMap<string, DraftEntry> = entries;
+
+export function subscribeDrafts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getDraftSnapshot(): ReadonlyMap<string, DraftEntry> {
+  return snapshot;
+}
+
+export function registerDraft(sectionId: string, entry: DraftEntry): () => void {
+  entries = new Map(entries).set(sectionId, entry);
+  publishDrafts();
+  return () => {
+    if (entries.get(sectionId) !== entry) return;
+    entries = new Map(entries);
+    entries.delete(sectionId);
+    publishDrafts();
+  };
+}
+
+export function discardDraft(sectionId: string): void {
+  snapshot.get(sectionId)?.discard();
+}
+
+export function useDraftRegistry(): ReadonlyMap<string, DraftEntry> {
+  return useSyncExternalStore(subscribeDrafts, getDraftSnapshot, getDraftSnapshot);
+}
+
+export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOptions<T>) {
+  const [draft, setDraftState] = useState<T>(() => clone(serverValue));
+  const [baseline, setBaseline] = useState<T>(() => clone(serverValue));
+  const draftRef = useRef(draft);
+  const baselineRef = useRef(baseline);
+  const updateDraft = useCallback((next: T) => {
+    draftRef.current = next;
+    setDraftState(next);
+  }, []);
+  const dirty = !equal(draft, serverValue);
+  const valid = options.validate?.(draft) ?? true;
+
+  useLayoutEffect(() => {
+    const nextServerValue = clone(serverValue);
+    const wasClean = equal(draftRef.current, baselineRef.current);
+    baselineRef.current = nextServerValue;
+    // Sync query data into a clean draft before paint; dirty drafts remain untouched.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setBaseline(nextServerValue);
+    if (wasClean) {
+      draftRef.current = nextServerValue;
+      setDraftState(nextServerValue);
+    }
+  }, [serverValue]);
+
+  const discard = useCallback(() => updateDraft(clone(serverValue)), [serverValue, updateDraft]);
+  const save = useCallback(async () => {
+    if (!valid || !dirty) return;
+    const submitted = clone(draftRef.current);
+    const response = await options.save(submitted);
+    const saved = clone(response === undefined ? submitted : response);
+    baselineRef.current = saved;
+    setBaseline(saved);
+    if (equal(draftRef.current, submitted)) {
+      updateDraft(saved);
+    } else {
+      const acknowledgedRevision = revisionOf(saved);
+      if (acknowledgedRevision !== null && sameRecordIdentity(submitted, saved, draftRef.current)) {
+        updateDraft(withRevision(draftRef.current, acknowledgedRevision));
+      }
+    }
+  }, [dirty, options, updateDraft, valid]);
+
+  useEffect(() => registerDraft(sectionId, { dirty, valid, save, discard }), [sectionId, dirty, valid, save, discard]);
+
+  return { draft, setDraft: updateDraft, dirty, valid, save, discard };
+}
+
+export function hasDirtyDrafts(drafts: ReadonlyMap<string, DraftEntry>): boolean {
+  return [...drafts.values()].some((draft) => draft.dirty || draft.pending);
+}
+
+function publishDrafts(): void {
+  snapshot = entries;
+  for (const listener of listeners) listener();
+}
+
+function equal(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function clone<T>(value: T): T {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)) as T;
+}
+
+function revisionOf(value: unknown): number | null {
+  if (!isRecord(value) || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0) return null;
+  return value.revision as number;
+}
+
+function withRevision<T>(value: T, revision: number): T {
+  if (!isRecord(value) || !Object.hasOwn(value, "revision")) return value;
+  return { ...value, revision } as T;
+}
+
+function sameRecordIdentity(...values: unknown[]): boolean {
+  const identities = values.map(recordIdentity);
+  if (identities.every((identity) => identity === null)) return true;
+  if (identities.some((identity) => identity === null)) return false;
+  return identities.every((identity) => identity!.key === identities[0]!.key &&
+    equal(identity!.value, identities[0]!.value));
+}
+
+function recordIdentity(value: unknown): { key: string; value: unknown } | null {
+  if (!isRecord(value)) return null;
+  for (const key of ["record_id", "recordId", "id"]) {
+    if (Object.hasOwn(value, key)) return { key, value: value[key] };
+  }
+  return null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

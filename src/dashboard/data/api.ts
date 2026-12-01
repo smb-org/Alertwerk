@@ -1,0 +1,83 @@
+export interface ApiErrorData {
+  error?: string;
+  fields?: Array<{ field?: string; code?: string }>;
+  [key: string]: unknown;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly data: ApiErrorData | null;
+
+  constructor(status: number, code: string, data: ApiErrorData | null = null) {
+    super(code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+export type ApiRequestInit = Omit<RequestInit, "body"> & { body?: unknown };
+
+export async function request<T = unknown>(path: string, init: ApiRequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  let body = init.body as BodyInit | null | undefined;
+  if (body !== undefined && typeof body !== "string" && !(body instanceof FormData) &&
+      !(body instanceof Blob) && !(body instanceof URLSearchParams) && !(body instanceof ArrayBuffer)) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(body);
+  }
+  const response = await fetch(path, {
+    ...init,
+    body,
+    headers,
+    credentials: init.credentials ?? "same-origin"
+  });
+  if (response.status === 204) return null as T;
+  const text = await response.text();
+  let data: unknown = null;
+  if (text) {
+    try { data = JSON.parse(text) as unknown; }
+    catch { data = { message: text }; }
+  }
+  if (!response.ok) {
+    const errorData = isRecord(data) ? data as ApiErrorData : null;
+    throw new ApiError(response.status, errorData?.error ?? "request_failed", errorData);
+  }
+  return data as T;
+}
+
+export function displayError(error: unknown): string {
+  const apiError = error instanceof ApiError ? error : null;
+  const code = apiError?.code ?? "request_failed";
+  const messages: Record<string, string> = {
+    unauthorized: "Melde dich an, um fortzufahren.",
+    forbidden: "Du darfst diese Änderung nicht vornehmen.",
+    not_authorized: "Für diese Aktion fehlt die Twitch-Autorisierung.",
+    revision_conflict: "Die Einstellungen wurden zwischenzeitlich geändert.",
+    record_identity_conflict: "Der Eintrag wurde zwischenzeitlich ersetzt.",
+    alert_limit: "Die maximale Anzahl an Alerts ist erreicht.",
+    alert_name_exists: "Ein Alert mit diesem Namen existiert bereits.",
+    in_use: "Der Eintrag wird noch verwendet.",
+    list_limit: "Die maximale Anzahl an Listen ist erreicht.",
+    list_member_limit: "Die maximale Anzahl an Listeneinträgen ist erreicht.",
+    list_name_exists: "Eine Liste mit diesem Namen existiert bereits.",
+    media_delete_pending: "Das Medium wird gerade gelöscht.",
+    replay_blocked: "Dieses Event kann nicht erneut abgespielt werden.",
+    replay_scene_unavailable: "Die Alert-Szene ist nicht verfügbar.",
+    rule_limit: "Die maximale Anzahl an Regeln ist erreicht.",
+    topfi_integration_unavailable: "Die Topfi-Integration ist derzeit nicht verfügbar.",
+    request_failed: "Die Anfrage konnte nicht abgeschlossen werden.",
+    network_error: "Die Anfrage konnte nicht abgeschlossen werden. Bitte erneut versuchen."
+  };
+  if (messages[code]) return messages[code]!;
+  const firstField = apiError?.data?.fields?.[0];
+  if (firstField?.code === "range") return "Ein Zahlenwert liegt außerhalb des erlaubten Bereichs.";
+  if (firstField?.code === "text") return "Bitte prüfe den Namen oder Text.";
+  return "Die Änderung konnte nicht gespeichert werden.";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

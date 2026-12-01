@@ -19,8 +19,18 @@ const settingsResult = spawnSync(process.execPath, [resolve("node_modules/vitest
   stdio: "inherit"
 });
 if (settingsResult.status !== 0) process.exit(settingsResult.status ?? 1);
+const dashboardResult = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", "vitest.dashboard.config.ts", "--passWithNoTests"], {
+  env,
+  stdio: "inherit"
+});
+if (dashboardResult.status !== 0) process.exit(dashboardResult.status ?? 1);
 const overlayBundleResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-bundle.mjs")], {
   env,
   stdio: "inherit"
 });
-process.exit(overlayBundleResult.status ?? 1);
+if (overlayBundleResult.status !== 0) process.exit(overlayBundleResult.status ?? 1);
+const deployResult = spawnSync(process.execPath, [resolve("scripts/test-deploy.mjs")], {
+  env,
+  stdio: "inherit"
+});
+process.exit(deployResult.status ?? 1);

@@ -1,0 +1,283 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
+import { keys } from "../../src/dashboard/data/keys";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import type { AlertDocument } from "../../src/shared/types";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+export interface SceneTestAlert {
+  id: number;
+  record_id: string;
+  name: string;
+  revision: number;
+  doc: AlertDocument;
+}
+
+export function sceneAlert(overrides: Partial<SceneTestAlert> = {}): SceneTestAlert {
+  const main = {
+    id: "main", name: "Haupttext", type: "text" as const, x: 12, y: 60, w: 76, h: 26, z: 1, opacity: 1,
+    states: ["normal" as const], enter: { type: "none" as const, delay_ms: 0, duration_ms: 0 },
+    exit: { type: "none" as const, delay_ms: 0, duration_ms: 0 }, text: "{name} ist da!", role: "main" as const,
+    font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null,
+    align: "center" as const, valign: "middle" as const, max_lines: 2, bg: null
+  };
+  return {
+    id: 41, record_id: "scene-alert-record", name: "Raid", revision: 3,
+    doc: {
+      v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+      tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+      duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, layers: [main]
+    },
+    ...overrides
+  };
+}
+
+export interface SceneTestHarness {
+  client: QueryClient;
+  calls: Array<{ url: string; method: string; body: Record<string, unknown> | null }>;
+  setActive: (active: boolean) => void;
+  latestAlert: SceneTestAlert;
+  addAlert: (alert: SceneTestAlert) => void;
+  refreshAlert: (alert: SceneTestAlert) => void;
+  refreshAlertById: (alert: SceneTestAlert) => void;
+  removeAlert: (id: number) => void;
+  finishAlertsLoad: () => void;
+  finishConfigLoad: () => void;
+  finishTopfiLoad: () => void;
+  finishAlertPlacementWrite: () => void;
+  finishAlertsRefetch: () => void;
+  deferNextAlertsRefetch: () => void;
+  finishConfigPut: () => void;
+  deferAlertDetailRead: (id: number) => void;
+  finishAlertDetailRead: () => void;
+  detailReadAborted: boolean;
+  remoteUpdateConfig: (value: Record<string, unknown>) => void;
+  recoverAlerts: () => void;
+  remoteUpdateTopfi: (value: Record<string, unknown>) => void;
+  latestConfig: Record<string, unknown>;
+  latestTopfi: Record<string, unknown>;
+}
+
+export function renderSceneSection(alert = sceneAlert(), options: {
+  media?: unknown[];
+  sceneBg?: unknown;
+  topfiPreviewMediaId?: number | null;
+  topfiPlace?: { x: number; y: number; sw: number };
+  sceneSize?: { w: number; h: number };
+  sceneAlertConflict?: boolean;
+  deferAlerts?: boolean;
+  deferConfig?: boolean;
+  deferTopfi?: boolean;
+  deferAlertPlacementWrite?: boolean;
+  deferFirstConfigPut?: boolean;
+  failFirstAlerts?: boolean;
+  failFirstConfig?: boolean;
+  failFirstTopfi?: boolean;
+} = {}) {
+  const calls: SceneTestHarness["calls"] = [];
+  let latestAlert = structuredClone(alert);
+  let latestAlerts = [latestAlert];
+  let latestConfig: Record<string, unknown> = {
+    config: { alert_box: { preset: options.sceneSize ? "custom" : "16:9",
+      ...(options.sceneSize ?? { w: 1920, h: 1080 }) }, ...(options.sceneBg ? { scene_bg: options.sceneBg } : {}) },
+    block_terms: [], revision: 1
+  };
+  let latestTopfi: Record<string, unknown> = {
+    enabled: false, embed: { x: 1245, foot: 818, size: 510, subtitles: true },
+    preview_media_id: options.topfiPreviewMediaId ?? null,
+    scene_place: { scene: { w: 1920, h: 1080 }, ...(options.topfiPlace ?? { x: 64.84, y: 28.52, sw: 26.56 }) }
+  };
+  let releaseAlerts: (() => void) | undefined;
+  let releaseAlertsRefetch: (() => void) | undefined;
+  let releaseConfig: (() => void) | undefined;
+  let releaseConfigPut: (() => void) | undefined;
+  let releaseTopfi: (() => void) | undefined;
+  let releaseAlertPlacementWrite: (() => void) | undefined;
+  let releaseAlertDetailRead: (() => void) | undefined;
+  let deferredAlertDetailId: number | undefined;
+  let detailReadAborted = false;
+  let deferNextAlertsRefetch = false;
+  let deferredConfigPut = false;
+  let deferredAlertPlacementWrite = false;
+  let alertsFailureCount = options.failFirstAlerts ? 1 : 0;
+  let configFailureCount = options.failFirstConfig ? 1 : 0;
+  let topfiFailureCount = options.failFirstTopfi ? 1 : 0;
+  const fetcher = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(String(input), "https://alertwerk.test");
+    const method = init.method ?? "GET";
+    const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : null;
+    calls.push({ url: url.pathname, method, body });
+    if (url.pathname.endsWith("/alerts") && method === "GET") {
+      if (alertsFailureCount > 0) {
+        alertsFailureCount -= 1;
+        return Response.json({ error: "network_error" }, { status: 500 });
+      }
+      if (options.deferAlerts) return new Promise<Response>((resolve) => {
+        releaseAlerts = () => resolve(Response.json({ alerts: latestAlerts }));
+      });
+      if (deferNextAlertsRefetch) {
+        deferNextAlertsRefetch = false;
+        const staleAlerts = structuredClone(latestAlerts);
+        return new Promise<Response>((resolve) => {
+          releaseAlertsRefetch = () => resolve(Response.json({ alerts: staleAlerts }));
+        });
+      }
+      return Response.json({ alerts: latestAlerts });
+    }
+    const alertId = Number(url.pathname.split("/").at(-1));
+    const alertRecord = latestAlerts.find((item) => item.id === alertId);
+    if (url.pathname.includes("/alerts/") && method === "GET" && alertRecord) {
+      if (deferredAlertDetailId === alertId) {
+        deferredAlertDetailId = undefined;
+        return new Promise<Response>((resolve) => {
+          init.signal?.addEventListener("abort", () => { detailReadAborted = true; });
+          releaseAlertDetailRead = () => resolve(Response.json(alertRecord));
+        });
+      }
+      return Response.json(alertRecord);
+    }
+    if (url.pathname.includes("/alerts/") && method === "PUT" && alertRecord) {
+      const saveAlert = (): Response => {
+        if (options.sceneAlertConflict || body?.expected_revision !== alertRecord.revision) {
+          latestAlert = { ...latestAlert, revision: Math.max(latestAlert.revision, alertRecord.revision) + 1,
+            doc: { ...latestAlert.doc, frame: { w: 1920, h: 1080, x: 4, y: 7, sw: 80 } } };
+          latestAlerts = latestAlerts.map((item) => item.id === latestAlert.id ? latestAlert : item);
+          return Response.json({ error: "revision_conflict" }, { status: 409 });
+        }
+        if (body?.expected_record_id !== alertRecord.record_id) return Response.json({ error: "record_identity_conflict" }, { status: 409 });
+        const saved = { ...alertRecord, name: String(body?.name ?? alertRecord.name),
+          doc: (body?.doc as AlertDocument | undefined) ?? alertRecord.doc, revision: alertRecord.revision + 1 };
+        latestAlerts = latestAlerts.map((item) => item.id === saved.id ? saved : item);
+        if (saved.id === latestAlert.id) latestAlert = saved;
+        return Response.json(saved);
+      };
+      if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
+        deferredAlertPlacementWrite = true;
+        return new Promise<Response>((resolve) => {
+        releaseAlertPlacementWrite = () => resolve(saveAlert());
+        });
+      }
+      return saveAlert();
+    }
+    if (url.pathname.endsWith("/media")) return Response.json({ media: options.media ?? [
+      { id: 8, kind: "image", name: "Wolken", mime: "image/png", bytes: 42, duration_ms: null, url: "/media/clouds" }
+    ] });
+    if (url.pathname.endsWith("/config") && method === "PUT") {
+      if (body?.expected_revision !== latestConfig.revision) return Response.json({ error: "revision_conflict" }, { status: 409 });
+      const updates = Object.fromEntries(Object.entries(body ?? {}).filter(([key]) => key !== "expected_revision"));
+      latestConfig = { ...latestConfig, config: { ...(latestConfig.config as object), ...updates }, revision: Number(latestConfig.revision) + 1 };
+      if (options.deferFirstConfigPut && !deferredConfigPut) {
+        deferredConfigPut = true;
+        const saved = structuredClone(latestConfig);
+        return new Promise<Response>((resolve) => { releaseConfigPut = () => resolve(Response.json(saved)); });
+      }
+      return Response.json(latestConfig);
+    }
+    if (url.pathname.endsWith("/config")) {
+      if (configFailureCount > 0) {
+        configFailureCount -= 1;
+        return Response.json({ error: "network_error" }, { status: 500 });
+      }
+      if (options.deferConfig && method === "GET") return new Promise<Response>((resolve) => {
+        releaseConfig = () => resolve(Response.json(latestConfig));
+      });
+      return Response.json(latestConfig);
+    }
+    if (url.pathname.endsWith("/topfi") && method === "PUT") {
+      const embed = { ...(latestTopfi.embed as Record<string, unknown>), ...(body?.embed as Record<string, unknown> ?? {}) };
+      const placePatch = body?.scene_place as Partial<{ x: number; y: number; sw: number }> | undefined;
+      const place = placePatch ? { ...(latestTopfi.scene_place as { x: number; y: number; sw: number }), ...placePatch } : undefined;
+      const expectedPlace = body?.expected_scene_place as { x: number; y: number; sw: number } | undefined;
+      const currentPlace = latestTopfi.scene_place as { x: number; y: number; sw: number };
+      if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y || expectedPlace.sw !== currentPlace.sw)) {
+        return Response.json({ error: "revision_conflict" }, { status: 409 });
+      }
+      if (place) {
+        embed.x = Math.round(place.x / 100 * 1920);
+        embed.size = Math.round(place.sw / 100 * 1920);
+        embed.foot = Math.round(place.y / 100 * 1080) + Number(embed.size);
+      }
+      latestTopfi = { ...latestTopfi, ...body, embed, scene_place: { scene: { w: 1920, h: 1080 },
+        ...(place ?? latestTopfi.scene_place as object) } };
+      return Response.json(latestTopfi);
+    }
+    if (url.pathname.endsWith("/topfi")) {
+      if (topfiFailureCount > 0) {
+        topfiFailureCount -= 1;
+        return Response.json({ error: "network_error" }, { status: 500 });
+      }
+      if (options.deferTopfi && method === "GET") return new Promise<Response>((resolve) => {
+        releaseTopfi = () => resolve(Response.json(latestTopfi));
+      });
+      return Response.json(latestTopfi);
+    }
+    if (url.pathname.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+    if (url.pathname.endsWith("/links")) return Response.json({ links: { overlay: "https://overlay.test/scene" } });
+    if (url.pathname.endsWith("/rules")) return Response.json({ rules: [] });
+    return Response.json({});
+  };
+  vi.stubGlobal("fetch", fetcher);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
+  const appView = (active: boolean) => <QueryClientProvider client={client}>
+    <Toasts />
+    <AlertsSection channelId="scene-channel" active={active} />
+    <SaveBar activeSection="alerts" />
+  </QueryClientProvider>;
+  const view = render(appView(true));
+  return {
+    ...view,
+    client,
+    calls,
+    setActive(active: boolean) { view.rerender(appView(active)); },
+    get latestAlert() { return latestAlert; },
+    addAlert(alert: SceneTestAlert) {
+      latestAlerts = [...latestAlerts.filter((item) => item.id !== alert.id), structuredClone(alert)];
+      client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
+    },
+    refreshAlert(alert: SceneTestAlert) {
+      const refreshed = structuredClone(alert);
+      if (latestAlert.id === refreshed.id) latestAlert = refreshed;
+      latestAlerts = latestAlerts.map((item) => item.id === refreshed.id ? refreshed : item);
+      client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
+    },
+    refreshAlertById(alert: SceneTestAlert) {
+      const refreshed = structuredClone(alert);
+      if (latestAlert.id === refreshed.id) latestAlert = refreshed;
+      latestAlerts = latestAlerts.map((item) => item.id === refreshed.id ? refreshed : item);
+      client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
+    },
+    removeAlert(id: number) {
+      latestAlerts = latestAlerts.filter((item) => item.id !== id);
+      client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
+    },
+    finishAlertsLoad() { releaseAlerts?.(); },
+    finishConfigLoad() { releaseConfig?.(); },
+    finishTopfiLoad() { releaseTopfi?.(); },
+    finishAlertPlacementWrite() { releaseAlertPlacementWrite?.(); },
+    deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },
+    finishAlertsRefetch() { releaseAlertsRefetch?.(); },
+    finishConfigPut() { releaseConfigPut?.(); },
+    deferAlertDetailRead(id: number) { deferredAlertDetailId = id; },
+    finishAlertDetailRead() { releaseAlertDetailRead?.(); },
+    get detailReadAborted() { return detailReadAborted; },
+    recoverAlerts() { alertsFailureCount = 0; client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts }); },
+    remoteUpdateTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
+    remoteUpdateConfig(value: Record<string, unknown>) {
+      latestConfig = structuredClone(value);
+      client.setQueryData(keys.config("scene-channel"), latestConfig);
+    },
+    get latestConfig() { return latestConfig; },
+    get latestTopfi() { return latestTopfi; }
+  } satisfies SceneTestHarness & ReturnType<typeof render>;
+}
+
+export function seedSceneQuery(client: QueryClient, channelId: string, alert: SceneTestAlert): void {
+  client.setQueryData(keys.alerts(channelId), { alerts: [alert] });
+}

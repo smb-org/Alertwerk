@@ -84,55 +84,6 @@ function cookieState(cookie: string): { state: string } {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Twitch OAuth routes", () => {
-  it("shows the existing login page on /channels without a session", async () => {
-    const response = await handleRequest(request("/channels"), authEnv());
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/html");
-    expect(await response.text()).toContain("Mit Twitch anmelden");
-    expect(response.headers.get("content-security-policy")).toContain("nonce-");
-  });
-
-  it("renders active and invited channels with owner actions and escaped names", async () => {
-    const ownerId = syntheticChannelId();
-    const activeId = syntheticChannelId();
-    const invitedId = syntheticChannelId();
-    const rows: DirectoryChannelRow[] = [
-      { channelId: activeId, login: "alert_owner", displayName: "<img src=x onerror=alert(1)>", status: "active", role: "manager" },
-      { channelId: ownerId, login: "owner_login", displayName: "Eigener Kanal", status: "invited", role: "owner" },
-      { channelId: invitedId, login: "other_owner", displayName: "Eingeladener Kanal", status: "invited", role: "owner" }
-    ];
-    const response = await handleRequest(request("/channels", { headers: { cookie: await session(ownerId, "owner_login") } }),
-      authEnv({}, { channelsFor: async () => rows }));
-    const markup = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(markup).toContain(`href="/settings/${activeId}"`);
-    expect(markup).toContain(`href="/auth/authorize?c=${ownerId}"`);
-    expect(markup).toContain("Der Besitzer muss diesen Kanal bei Twitch autorisieren.");
-    expect(markup).toContain("Noch nicht autorisiert");
-    expect(markup).toContain("Manager");
-    expect(markup).toContain("&lt;img src=x onerror=alert(1)&gt;");
-    expect(markup).not.toContain("<img src=x onerror=alert(1)>");
-    expect(markup).toContain("data-logout");
-    expect(markup).toContain("/auth/logout");
-    expect(markup).toContain("font-display:optional");
-    expect(markup).not.toContain("font-display:swap");
-    const nonce = response.headers.get("content-security-policy")?.match(/nonce-([^';]+)/u)?.[1];
-    expect(nonce).toBeTruthy();
-    expect(markup).toContain(`<style nonce="${nonce}">`);
-    expect(markup).toContain(`<script nonce="${nonce}">`);
-  });
-
-  it("renders a friendly empty state when the session has no channels", async () => {
-    const userId = syntheticChannelId();
-    const response = await handleRequest(request("/channels", { headers: { cookie: await session(userId, "new_user") } }),
-      authEnv());
-
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain("Noch keine Kanäle");
-  });
-
   it("keeps /api/channels as a session-protected JSON route", async () => {
     const userId = syntheticChannelId();
     const channels: DirectoryChannelRow[] = [
@@ -142,7 +93,7 @@ describe("Twitch OAuth routes", () => {
       authEnv({}, { channelsFor: async () => channels }));
 
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ channels });
+    expect(await response.json()).toEqual({ channels, user_id: userId });
   });
 
   it("starts identity login with a signed short-lived state cookie and an empty scope parameter", async () => {

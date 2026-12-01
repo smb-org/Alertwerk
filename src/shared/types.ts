@@ -215,14 +215,30 @@ export interface AlertDocument {
   volume: number;
   sound_media_id: number | null;
   ai: { enabled: boolean; prompt: string };
-  tts: { enabled: boolean; provider: "google"; voice: string; read_user_text: boolean };
+  tts: { enabled: boolean; provider: "google"; voice: string; read_user_text: boolean; text?: string | null };
+  frame?: AlertFrame;
   duration: { mode: "media" | "fixed"; min_ms: number; max_ms: number };
   layers: CompositionLayer[];
+}
+
+export interface AlertFrame {
+  w: number;
+  h: number;
+  x: number;
+  y: number;
+  sw: number;
 }
 
 export interface CanvasSize {
   w: number;
   h: number;
+}
+
+export interface ScenePlace {
+  scene: CanvasSize;
+  x: number;
+  y: number;
+  sw: number;
 }
 
 export interface EventRenderContext {
@@ -263,6 +279,7 @@ export interface ResolvedLayer {
 
 export interface ResolvedScene {
   canvas: CanvasSize;
+  place?: ScenePlace;
   state: RenderState;
   visual_ms: number;
   visible_ms: number;

@@ -13,7 +13,6 @@ import {
   type SessionClaims
 } from "./crypto";
 import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
-import { createSettingsNonce, renderChannelsPage, renderRulesLoginPage, renderRulesPage, validSettingsChannelId } from "./settings";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
@@ -94,7 +93,8 @@ interface ChannelRpc {
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
     Promise<{ ok: boolean; error?: string }>;
   stageConfig(generation: number): Promise<{
-    origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean }
+    origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean };
+    scene: { w: number; h: number }
   } | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
@@ -215,27 +215,10 @@ export async function handleRequest(
       headers: { ...noStoreHeaders(), "Set-Cookie": cookie }
     });
   }
-  const settingsMatch = url.pathname.match(/^\/settings\/([^/]+)$/u);
-  if (settingsMatch && request.method === "GET" && validSettingsChannelId(settingsMatch[1]!)) {
-    const channelId = settingsMatch[1]!;
-    const session = await currentSession(request, env);
-    const nonce = createSettingsNonce();
-    const policy = settingsContentSecurityPolicy(nonce);
-    if (!session) return htmlResponse(renderRulesLoginPage(), policy);
-    if (!await directory(env).authorize(session.uid, session.epoch, channelId)) {
-      return new Response(null, { status: 404, headers: noStoreHeaders() });
-    }
-    const channel = (await directory(env).channelsFor(session.uid, session.epoch))
-      .find((entry) => entry.channelId === channelId);
-    return htmlResponse(renderRulesPage(channelId, channel?.displayName ?? channel?.login ?? "Kanal", nonce), policy);
-  }
-  if (url.pathname === "/channels" && request.method === "GET") {
-    const session = await currentSession(request, env);
-    const nonce = createSettingsNonce();
-    const policy = settingsContentSecurityPolicy(nonce);
-    if (!session) return htmlResponse(renderRulesLoginPage(), policy);
-    const channels = await directory(env).channelsFor(session.uid, session.epoch);
-    return htmlResponse(renderChannelsPage(channels, session.uid, nonce), policy);
+  const isSettingsShell = url.pathname === "/channels" || /^\/settings\/[0-9]{1,25}$/u.test(url.pathname);
+  if (isSettingsShell && request.method === "GET") return serveShell(request, env);
+  if (url.pathname === "/" && request.method === "GET") {
+    return Response.redirect(new URL("/channels", url).href, 302);
   }
   if (url.pathname === "/health" && request.method === "GET") {
     return Response.json({ ok: true, version: "0.1.0" }, { headers: noStoreHeaders() });
@@ -289,7 +272,7 @@ export async function handleRequest(
     if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
     const session = await currentSession(request, env);
     if (!session) return errorResponse("unauthorized", 401);
-    return Response.json({ channels: await directory(env).channelsFor(session.uid, session.epoch) }, {
+    return Response.json({ user_id: session.uid, channels: await directory(env).channelsFor(session.uid, session.epoch) }, {
       headers: noStoreHeaders()
     });
   }
@@ -395,7 +378,7 @@ export async function handleRequest(
     }
     const config = await resolved.stub.stageConfig(resolved.verified.generation);
     const rendered = renderStageHtml(config?.origin ?? null, config?.widgetKey, rolePathMatch[2]!,
-      url.searchParams.get("debug") === "1", url.origin, config?.embed);
+      url.searchParams.get("debug") === "1", url.origin, config?.embed, config?.scene);
     return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
   }
 
@@ -1491,9 +1474,23 @@ function htmlResponse(body: string, contentSecurityPolicy: string): Response {
   });
 }
 
-function settingsContentSecurityPolicy(nonce: string): string {
-  return `default-src 'none'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data:; font-src 'self'; ` +
-    "media-src 'self' blob:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'";
+async function serveShell(request: Request, env: WorkerEnvironment): Promise<Response> {
+  const asset = await env.ASSETS.fetch(new URL("/", request.url));
+  const headers = new Headers(asset.headers);
+  headers.set("Content-Type", asset.headers.get("content-type") ?? "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Content-Security-Policy", settingsShellContentSecurityPolicy());
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
+}
+
+function settingsShellContentSecurityPolicy(): string {
+  const development = import.meta.env.MODE === "development";
+  return `default-src 'none'; script-src 'self'${development ? " 'unsafe-inline'" : ""}; ` +
+    `style-src 'self'${development ? " 'unsafe-inline'" : ""}; img-src 'self' data:; font-src 'self'; ` +
+    `media-src 'self' blob:; connect-src 'self'${development ? " ws:" : ""}; base-uri 'none'; ` +
+    "object-src 'none'; form-action 'self'; frame-ancestors 'none'";
 }
 
 function errorResponse(error: string, status: number): Response {

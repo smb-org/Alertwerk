@@ -1,0 +1,233 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { LoginScreen } from "../../src/dashboard/shell/LoginScreen";
+import { NotFound } from "../../src/dashboard/shell/NotFound";
+import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { useDraft } from "../../src/dashboard/shell/drafts";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { toast } from "../../src/dashboard/shell/toast";
+import { renderDashboard } from "./test-utils";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const savedDraft = { value: "saved" };
+const saveDraft = async (value: typeof savedDraft) => value;
+
+function DraftPanel({ section }: { section: string }) {
+  const { draft, setDraft } = useDraft(section, savedDraft, { save: saveDraft });
+  return <label>{section}<input aria-label={section} value={draft.value}
+    onChange={(event) => setDraft({ value: event.currentTarget.value })} /></label>;
+}
+
+function SaveBarHarness() {
+  const [activeSection, setActiveSection] = useState("alerts");
+  return <>
+    <button type="button" onClick={() => setActiveSection("alerts")}>Alerts</button>
+    <button type="button" onClick={() => setActiveSection("lists")}>Listen</button>
+    <DraftPanel section="alerts" />
+    <DraftPanel section="lists" />
+    <SaveBar activeSection={activeSection} />
+  </>;
+}
+
+describe("settings shell", () => {
+  it("keeps all eight panels mounted and changes the active tab", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] });
+      if (path.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      if (path.endsWith("/alerts")) return Response.json({ alerts: [] });
+      if (path.endsWith("/media")) return Response.json({ media: [] });
+      if (path.endsWith("/config")) return Response.json({ config: {}, block_terms: [] });
+      if (path.endsWith("/lists")) return Response.json({ lists: [] });
+      if (path.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+      if (path.endsWith("/topfi/status")) return Response.json({ ready: false });
+      if (path.endsWith("/topfi")) return Response.json({ enabled: false, embed: {} });
+      if (path.endsWith("/status")) return Response.json({ configured: {}, unconfigured: [],
+        overlay_socket: { connected: false, count: 0 }, queue_size: 0 });
+      if (path.endsWith("/subscriptions")) return Response.json({ subscriptions: { ids: [] } });
+      if (path.endsWith("/links")) return Response.json({ links: {} });
+      if (path.endsWith("/members")) return Response.json({ members: [] });
+      return Response.json({});
+    }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab")).toHaveLength(8);
+    for (const section of ["rules", "alerts", "lists", "media", "voice", "topfi", "connection", "event-log"]) {
+      expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
+    }
+    expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
+    expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Event-Log" }));
+
+    expect(screen.getByRole("tab", { name: "Event-Log" })).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector('[data-panel="event-log"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
+    expect(screen.getByText("Event-Log", { selector: "[data-current-section]" })).toBeInTheDocument();
+  });
+
+  it("shows the login screen when the session API returns 401", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":"unauthorized"}', { status: 401 })));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByRole("heading", { name: "Anmelden" })).toBeInTheDocument();
+    expect(screen.getByText("Melde dich mit Twitch an, um Alerts, Regeln und Overlay deines Kanals zu verwalten.")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Mit Twitch anmelden" })).toHaveAttribute("href", "/auth/login");
+  });
+
+  it("shows not found when the requested channel is absent", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "42", channels: [] })));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByRole("heading", { name: "Kanal nicht gefunden" })).toBeInTheDocument();
+  });
+
+  it("shows a retryable error when the channel lookup fails", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":"temporary_failure"}', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] }));
+    vi.stubGlobal("fetch", fetcher);
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByRole("heading", { name: "Kanäle konnten nicht geladen werden" }, { timeout: 1000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Erneut laden" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Kanal nicht gefunden" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Erneut laden" }));
+    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
+  });
+
+  it("discards only the active section and recomputes the save bar when returning to Alerts", () => {
+    renderDashboard(<SaveBarHarness />);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "alerts" }), { target: { value: "alert draft" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "lists" }), { target: { value: "list draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Listen" }));
+    expect(screen.getByRole("button", { name: "Verwerfen" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+    expect(screen.getByRole("textbox", { name: "lists" })).toHaveValue("saved");
+    expect(screen.getByRole("textbox", { name: "alerts" })).toHaveValue("alert draft");
+
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "alerts" })).toHaveValue("alert draft");
+  });
+});
+
+describe("login and not found screens", () => {
+  it("links the login screen to Twitch OAuth", () => {
+    renderDashboard(<LoginScreen />);
+    expect(screen.getByText("Alertwerk")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Anmelden" })).toBeInTheDocument();
+    expect(screen.getByText("Melde dich mit Twitch an, um Alerts, Regeln und Overlay deines Kanals zu verwalten.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Mit Twitch anmelden" })).toHaveAttribute("href", "/auth/login");
+  });
+
+  it("offers a channel picker link from the not found screen", () => {
+    renderDashboard(<NotFound />);
+    expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
+  });
+});
+
+describe("toasts", () => {
+  it("shows only the latest toast, hides it after four seconds, and keeps sticky messages", () => {
+    vi.useFakeTimers();
+    renderDashboard(<Toasts />);
+
+    act(() => toast("First message"));
+    act(() => toast("Latest message", "error"));
+    expect(screen.getByText("Latest message")).toBeInTheDocument();
+    expect(screen.queryByText("First message")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
+
+    act(() => toast.sticky(<span>Conflict <button type="button">Neu laden</button></span>));
+    act(() => vi.advanceTimersByTime(8_000));
+    expect(screen.getByRole("button", { name: "Neu laden" })).toBeInTheDocument();
+    expect(document.querySelector("[data-toast]")).not.toHaveAttribute("hidden");
+  });
+});
+
+describe("EventSub result toast", () => {
+  const settingsApi = (sync: { status: string; updatedAt: number }, oauth = "authorized") => vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+    ] });
+    if (path === "/auth/me") return Response.json({ channels: [
+      { channel_id: "1234", oauth: { status: oauth } }
+    ] });
+    if (path === "/api/c/1234/subscriptions") return Response.json({ subscriptions: { ids: [] }, sync });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  it("shows the EventSub result toast and removes its query parameter", async () => {
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    window.history.replaceState(null, "", "/settings/1234?eventsub=partial&keep=1");
+    vi.stubGlobal("fetch", settingsApi({ status: "partial", updatedAt: Date.now() }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByText(/einige EventSub-Abos/)).toHaveAttribute("data-kind", "error");
+    expect(document.querySelector("[data-toast]")).toHaveAttribute("aria-live", "assertive");
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/1234?keep=1");
+    expect(window.location.search).toBe("?keep=1");
+  });
+
+  it.each([
+    { name: "stored status does not match", status: "partial", updatedAt: Date.now(), oauth: "authorized" },
+    { name: "stored status is older than ten minutes", status: "ok", updatedAt: Date.now() - 10 * 60 * 1_000 - 1, oauth: "authorized" },
+    { name: "channel is not authorized", status: "ok", updatedAt: Date.now(), oauth: "not_authorized" }
+  ])("silently drops an EventSub result when $name", async ({ status, updatedAt, oauth }) => {
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    window.history.replaceState(null, "", "/settings/1234?eventsub=ok&keep=1");
+    vi.stubGlobal("fetch", settingsApi({ status, updatedAt }, oauth));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden"));
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/settings/1234?keep=1");
+    expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("maps the reconcile failure result to the stored failed sync status", async () => {
+    window.history.replaceState(null, "", "/settings/1234?eventsub=reconcile_failed");
+    vi.stubGlobal("fetch", settingsApi({ status: "failed", updatedAt: Date.now() }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByText(/Abos konnten nicht abgeglichen werden/)).toBeInTheDocument();
+  });
+
+  it("ignores unknown EventSub result values", async () => {
+    window.history.replaceState(null, "", "/settings?eventsub=constructor");
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    replaceState.mockClear();
+    vi.stubGlobal("fetch", settingsApi({ status: "ok", updatedAt: Date.now() }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Regeln" })).toBeInTheDocument());
+    expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("?eventsub=constructor");
+  });
+});

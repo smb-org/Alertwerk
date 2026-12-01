@@ -1,0 +1,348 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { validateUpload } from "../../editor";
+import { ApiError, displayError, request } from "../data/api";
+import { keys } from "../data/keys";
+import { useWrite } from "../data/writes";
+import { toast } from "../shell/toast";
+
+interface MediaItem {
+  id: number;
+  name: string;
+  kind: "image" | "video" | "audio" | string;
+  mime: string;
+  bytes: number;
+  duration_ms?: number | null;
+  url: string;
+  used_by?: Array<{ name: string }>;
+}
+
+interface MediaResponse {
+  media: MediaItem[];
+}
+
+interface DeleteVariables {
+  id: number;
+}
+
+type DeleteResult = { ok: true } | { ok: false; error: unknown };
+type UploadResult = { ok: true } | { ok: false; error: unknown };
+
+interface UploadVariables {
+  file: File;
+  onProgress: (value: number) => void;
+}
+
+interface MediaFeedback {
+  text: string;
+  kind: "ok" | "error";
+  hidden: boolean;
+  retry?: () => void;
+}
+
+const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
+
+export function MediaSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+  const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const uploadQueue = useRef<File[]>([]);
+  const uploadRunning = useRef(false);
+  const [queueVersion, setQueueVersion] = useState(0);
+
+  const mediaQuery = useQuery({
+    queryKey: keys.media(channelId),
+    queryFn: ({ signal }) => request<MediaResponse>(channelApi(channelId, "/media"), { signal })
+  });
+  const refetchMedia = mediaQuery.refetch;
+
+  useEffect(() => {
+    if (active) void refetchMedia();
+  }, [active, refetchMedia]);
+
+  const reservedFeedback = useCallback((text: string, error: boolean): void => {
+    setFeedback({ text, kind: error ? "error" : "ok", hidden: true });
+    toast(text, error ? "error" : "status");
+  }, []);
+
+  const uploadWrite = useWrite<UploadVariables, UploadResult>({
+    channelId,
+    resource: "media",
+    fn: async ({ file, onProgress }) => {
+      try {
+        const validation = validateUpload(file);
+        if (validation) return { ok: false, error: validation };
+        const duration = file.type.startsWith("video/") || file.type.startsWith("audio/")
+          ? await readDuration(file)
+          : 0;
+        await sendUpload(channelId, file, duration, onProgress);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    }
+  });
+  const uploadPending = uploadWrite.isPending;
+  const runUpload = uploadWrite.run;
+
+  const pumpQueue = useCallback(() => {
+    if (uploadRunning.current || uploadPending || uploadQueue.current.length === 0) return;
+    const file = uploadQueue.current.shift();
+    if (!file) return;
+    uploadRunning.current = true;
+    setUploading(true);
+    setQueuedCount(uploadQueue.current.length);
+    setProgress(0);
+    setFeedback({ text: `Lade ${file.name} hoch …`, kind: "ok", hidden: false });
+    void runUpload({ file, onProgress: setProgress }).then((result) => {
+      if (!result) return;
+      if (result.ok) {
+        reservedFeedback("Medium hochgeladen.", false);
+      } else {
+        reservedFeedback(uploadErrorMessage(result.error), true);
+      }
+    }).finally(() => {
+      uploadRunning.current = false;
+      setUploading(false);
+      setProgress(0);
+      setQueuedCount(uploadQueue.current.length);
+      setQueueVersion((version) => version + 1);
+    });
+  }, [reservedFeedback, runUpload, uploadPending]);
+
+  useEffect(() => { pumpQueue(); }, [pumpQueue, queueVersion]);
+
+  function enqueue(files: FileList | File[]): void {
+    uploadQueue.current.push(...Array.from(files));
+    setQueuedCount(uploadQueue.current.length);
+    setQueueVersion((version) => version + 1);
+  }
+
+  function showDeleteFailure(item: MediaItem, error: unknown, retry: () => void): void {
+    const apiError = error instanceof ApiError ? error : null;
+    const references = apiError?.data?.used_by;
+    if (Array.isArray(references) && references.length > 0) {
+      const names = references.map((reference) => isRecord(reference) && typeof reference.name === "string" ? reference.name : "")
+        .filter(Boolean).join(", ");
+      toast(names ? `Medium wird noch verwendet: ${names}` : displayError(error), "error");
+      return;
+    }
+    const text = apiError?.code === "media_delete_failed"
+      ? "Medium konnte nicht gelöscht werden."
+      : displayError(error);
+    setFeedback({ text, kind: "error", hidden: false, retry: () => {
+      void retry();
+    } });
+  }
+
+  function beginDelete(): void {
+    setFeedback((previous) => ({ text: previous?.text ?? "", kind: previous?.kind ?? "ok", hidden: true }));
+  }
+
+  const media = mediaQuery.data?.media ?? [];
+  const isUploading = uploading || queuedCount > 0;
+
+  return <>
+    <div>
+      <h1 className="panel-title" data-panel-heading="media">Medien</h1>
+      <p className="panel-intro">Bilder, Videos und Audio für deine Alerts.</p>
+    </div>
+    <div className="card media-content">
+      <label className="upload-drop" data-media-drop data-dragging={dragging ? "true" : undefined}
+        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => { event.preventDefault(); setDragging(false); enqueue(event.dataTransfer.files); }}>
+        <input type="file" data-media-upload accept={acceptedTypes} multiple
+          onChange={(event) => { enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
+        <span>Dateien hierher ziehen oder auswählen</span>
+        <span className="btn-small upload-select-button">Dateien auswählen</span>
+        <small>Bis zu 50 MB je Datei · 100 Medien · 500 MB je Kanal</small>
+      </label>
+      <div className="upload-progress-slot">
+        <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
+      </div>
+      <div className="section-state" data-media-status role="status" aria-live="polite"
+        data-kind={feedback?.kind} hidden={feedback?.hidden ?? false}>
+        {feedback?.retry
+          ? <>{feedback.text} <button type="button" disabled={uploadWrite.isPending} onClick={feedback.retry}>Erneut versuchen</button></>
+          : feedback?.text ?? ""}
+      </div>
+      <div className="media-grid" data-media-list>
+        {media.length === 0 && !mediaQuery.isPending
+          ? <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>
+          : media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId}
+            onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+      </div>
+    </div>
+  </>;
+}
+
+function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
+  item: MediaItem;
+  channelId: string;
+  onDeletePending: () => void;
+  onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
+  onDeleteSuccess: () => void;
+}) {
+  const renameWrite = useWrite<{ id: number; name: string }, MediaItem>({
+    channelId,
+    resource: "media",
+    fn: ({ id, name: nextName }) => request<MediaItem>(channelApi(channelId, `/media/${String(id)}`), {
+      method: "PATCH", body: { name: nextName }
+    }),
+    onSaved: () => toast("Medienname gespeichert.")
+  });
+  const deleteWrite = useWrite<DeleteVariables, DeleteResult>({
+    channelId,
+    resource: "media",
+    fn: async ({ id }) => {
+      try {
+        await request<void>(channelApi(channelId, `/media/${String(id)}`), { method: "DELETE", body: {} });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    }
+  });
+
+  async function deleteMedia(skipConfirm: boolean): Promise<void> {
+    if (!skipConfirm && !window.confirm(`Medium „${item.name}“ löschen?`)) return;
+    onDeletePending();
+    const result = await deleteWrite.run({ id: item.id });
+    if (!result) return;
+    if (result.ok) {
+      onDeleteSuccess();
+      return;
+    }
+    onDeleteFailure(item, result.error, () => deleteMedia(true));
+  }
+
+  const kindLabels: Record<string, string> = { audio: "Audio", image: "Bild", video: "Video" };
+  const bytesPerMb = 1024 * 1024;
+  const size = item.bytes < bytesPerMb
+    ? `${String(Math.max(1, Math.round(item.bytes / 1024)))} kB`
+    : `${number(item.bytes / bytesPerMb)} MB`;
+  const duration = item.duration_ms ? ` · ${number(item.duration_ms / 1000)} s` : "";
+
+  return <article className="media-card" data-kind={item.kind}>
+    {item.kind === "image" || item.kind === "video"
+      ? item.kind === "video"
+        ? <video src={item.url} className="media-preview" muted playsInline controls />
+        : <img src={item.url} className="media-preview" alt={item.name} />
+      : <AudioPreview url={item.url} />}
+    <input className="media-card-name" defaultValue={item.name} aria-label={`Name von ${item.name}`}
+      onBlur={(event) => {
+        const input = event.currentTarget;
+        const name = input.value;
+        if (name === item.name) return;
+        void renameWrite.run({ id: item.id, name }).then((saved) => {
+          if (!saved) input.value = item.name;
+        });
+      }} />
+    <p className="media-meta muted">
+      <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
+      <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
+    </p>
+    <p className="muted">{item.used_by?.length
+      ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
+      : "Nicht verwendet"}</p>
+    <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
+      aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>
+  </article>;
+}
+
+function AudioPreview({ url }: { url: string }) {
+  const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  return <div className="media-preview media-audio-preview" aria-label="Audio-Vorschau">
+    <span className="media-audio-wave" aria-hidden="true">
+      <svg viewBox="0 0 48 48"><path d="M8 19h8l10-8v26l-10-8H8zM32 18a9 9 0 0 1 0 12m4-17a16 16 0 0 1 0 22" /></svg>
+    </span>
+    <button type="button" className="media-audio-play" aria-label={playing ? "Anhalten" : "Abspielen"}
+      title={playing ? "Anhalten" : "Abspielen"} aria-pressed={playing} onClick={async () => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        if (audio.paused) {
+          try { await audio.play(); setPlaying(true); }
+          catch { toast("Audio konnte nicht abgespielt werden.", "error"); }
+        } else {
+          audio.pause();
+          setPlaying(false);
+        }
+      }}>
+      <svg viewBox="0 0 24 24">{playing
+        ? <path d="M8 6h3v12H8zM14 6h3v12h-3z" />
+        : <path d="m8 5 12 7-12 7z" />}</svg>
+    </button>
+    <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} />
+  </div>;
+}
+
+async function sendUpload(channelId: string, file: File, duration: number, onProgress: (value: number) => void): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", channelApi(channelId, "/media"));
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", file.type);
+    xhr.setRequestHeader("x-aw-name", encodeURIComponent(file.name));
+    if (duration) xhr.setRequestHeader("x-aw-duration-ms", String(Math.min(60_000, duration)));
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded / event.total * 100);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      try { reject(new Error(JSON.parse(xhr.responseText).error ?? "upload_failed")); }
+      catch { reject(new Error("upload_failed")); }
+    };
+    xhr.onerror = () => reject(new Error("upload_failed"));
+    xhr.send(file);
+  });
+}
+
+function readDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const media = document.createElement(file.type.startsWith("video/") ? "video" : "audio");
+    const url = URL.createObjectURL(file);
+    media.preload = "metadata";
+    media.onloadedmetadata = () => {
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : 0);
+    };
+    media.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(0);
+    };
+    media.src = url;
+  });
+}
+
+function uploadErrorMessage(error: unknown): string {
+  const code = error instanceof Error ? error.message : "upload_failed";
+  const messages: Record<string, string> = {
+    too_large: "Datei ist größer als 50 MB.",
+    upload_too_large: "Datei ist größer als 50 MB.",
+    unsupported_type: "Dateityp wird nicht unterstützt.",
+    upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
+    media_limit: "Der Medienspeicher dieses Kanals ist voll.",
+    media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
+    media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
+  };
+  return messages[code] ?? "Upload fehlgeschlagen. Bitte Dateityp und Verbindung prüfen.";
+}
+
+function channelApi(channelId: string, path: string): string {
+  return `/api/c/${encodeURIComponent(channelId)}${path}`;
+}
+
+function number(value: number): string {
+  return new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

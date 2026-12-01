@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { settingsPath, type E2ESession } from "./session";
 
 async function ensureLayerMenu(page: Page): Promise<void> {
   const details = page.locator(".layer-add-menu details");
@@ -43,17 +44,17 @@ async function ensureAlertSettingsOpen(page: Page): Promise<void> {
 }
 
 test.beforeEach(async ({ page }) => {
-  const response = await page.context().request.post("/__test/session", { headers: { origin: "http://localhost:22175" } });
+  const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
   const body = await response.text();
   expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
   const cookie = response.headers()["set-cookie"]?.split(";", 1)[0];
   expect(cookie).toBeTruthy();
   await page.context().addCookies([{
     name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
-    url: "https://localhost:22175", secure: true, httpOnly: true, sameSite: "Lax"
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
-  const data = JSON.parse(body) as { settings: string };
-  await page.goto(data.settings);
+  const data = JSON.parse(body) as E2ESession;
+  await page.goto(settingsPath(data));
   await page.getByRole("tab", { name: "Alerts" }).click();
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
   await page.locator("[data-alert-open]").first().click();
