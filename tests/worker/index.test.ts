@@ -678,7 +678,7 @@ describe("multichannel Worker routes", () => {
     const token = rotated.url.split("/").pop()!;
     const verified = await verifyLink(testEnv.LINK_KEY!, token, "o");
     expect(channels.status).toBe(200);
-    expect(await channels.json()).toMatchObject({ channels: [{ channelId, role: "manager" }] });
+    expect(await channels.json()).toMatchObject({ user_id: managerId, channels: [{ channelId, role: "manager" }] });
     expect(api.status).toBe(200);
     expect(await api.json()).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ is_fallback: true })]) });
     expect(eventsApi.status).toBe(200);
@@ -1232,7 +1232,7 @@ describe("multichannel Worker routes", () => {
     expect(getByName).not.toHaveBeenCalled();
   });
 
-  it("serves the catalog-driven rules page and revision-protected rule and list CRUD", async () => {
+  it("supports revision-protected rule and list CRUD", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
     const jsonRequest = (path: string, method: string, body?: unknown): Request => sessionRequest(path, cookie, {
@@ -1241,25 +1241,13 @@ describe("multichannel Worker routes", () => {
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
 
-    const page = await handleRequest(sessionRequest(`/settings/${channelId}`, cookie), env);
-    expect(page.status).toBe(200);
-    const markup = await page.text();
-    const csp = page.headers.get("content-security-policy") ?? "";
-    const nonce = /script-src 'self' 'nonce-([^']+)'/u.exec(csp)?.[1];
-    expect(csp).not.toContain("unsafe-inline");
-    expect(csp).toContain("font-src 'self'");
-    expect(nonce).toBeTruthy();
-    expect([...markup.matchAll(/<(?:script|style)\b[^>]*>/gu)].every(([tag]) => tag.includes(`nonce="${nonce}"`))).toBe(true);
-    expect(markup).toContain("Häufig");
-    expect(markup).toContain("src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')");
-    expect(markup).toContain("src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')");
-    expect(markup).toContain("aria-live=\"polite\"");
-    expect(csp).toContain("media-src 'self' blob:");
-    expect(markup).toContain("Verfügbar, sobald Topfi verbunden ist");
-
     const initial = await handleRequest(sessionRequest(`/api/c/${channelId}/rules?event_type=channel.follow`, cookie), env);
     expect(initial.status).toBe(200);
     expect(await initial.json()).toMatchObject({ rules: [expect.objectContaining({ is_fallback: true, revision: 1 })] });
+
+    const counts = await handleRequest(sessionRequest(`/api/c/${channelId}/rules/counts`, cookie), env);
+    expect(counts.status).toBe(200);
+    expect(await counts.json()).toMatchObject({ counts: { "channel.follow": 1, "channel.raid": 1 } });
 
     const create = await handleRequest(jsonRequest(`/api/c/${channelId}/lists`, "POST", {
       name: "Fixture List", expected_revision: 0
@@ -1496,6 +1484,49 @@ describe("multichannel Worker routes", () => {
     expect(await staleListIdentity.json()).toMatchObject({ error: "record_identity_conflict" });
   });
 
+  it("serves the SPA shell without a session and applies a strict CSP", async () => {
+    const fetchAsset = vi.fn(async (asset: RequestInfo | URL) => {
+      void asset;
+      return new Response('<!doctype html><html><body><div id="root"></div></body></html>', {
+        headers: { "content-type": "text/html" }
+      });
+    });
+    const shellEnv = { ASSETS: { fetch: fetchAsset } } as unknown as WorkerEnvironment;
+
+    const shell = await handleRequest(request("/settings/4567"), shellEnv);
+    const picker = await handleRequest(request("/channels"), shellEnv);
+    const csp = shell.headers.get("content-security-policy") ?? "";
+
+    expect(shell.status).toBe(200);
+    expect(picker.status).toBe(200);
+    expect(await shell.text()).toContain('<div id="root"></div>');
+    expect(await picker.text()).toContain('<div id="root"></div>');
+    expect(fetchAsset).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetchAsset.mock.calls[0]?.[0])).pathname).toBe("/");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("style-src 'self'");
+    expect(csp).toContain("font-src 'self'");
+    expect(csp).toContain("media-src 'self' blob:");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).not.toContain("nonce-");
+  });
+
+  it("does not serve pages at the removed legacy UI paths", async () => {
+    const settings = await handleRequest(request("/legacy/settings/1234"), env);
+    const channels = await handleRequest(request("/legacy/channels"), env);
+
+    expect(settings.status).toBe(404);
+    expect(channels.status).toBe(404);
+  });
+
+  it("redirects the root URL to the channel picker", async () => {
+    const response = await handleRequest(request("/"), {} as WorkerEnvironment);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("https://alertwerk.test/channels");
+  });
+
   it("tests partial config revisions, voice defaults, and Topfi setting validation", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
@@ -1534,6 +1565,45 @@ describe("multichannel Worker routes", () => {
     const invalidTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
       embed: { x: -1, foot: 200, size: 300, subtitles: true } }), env);
     expect(invalidTopfi.status).toBe(400);
+  });
+
+  it("merges partial Topfi updates while preserving placement fields the user did not edit", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const json = (path: string, method: string, body?: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method, headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const initialResponse = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi`, cookie), env);
+    const initial = await initialResponse.json() as {
+      embed: { x: number; foot: number; size: number; subtitles: boolean };
+      scene_place: { x: number; y: number; sw: number; scene: unknown };
+    };
+
+    const subtitleUpdate = await handleRequest(json("/topfi", "PUT", { embed: { subtitles: false } }), env);
+    expect(subtitleUpdate.status).toBe(200);
+    expect(await subtitleUpdate.json()).toMatchObject({
+      enabled: false,
+      embed: { ...initial.embed, subtitles: false },
+      scene_place: initial.scene_place
+    });
+
+    const coordinateUpdate = await handleRequest(json("/topfi", "PUT", { embed: { x: 900 } }), env);
+    expect(coordinateUpdate.status).toBe(200);
+    expect(await coordinateUpdate.json()).toMatchObject({
+      embed: { x: 900, foot: initial.embed.foot, size: initial.embed.size, subtitles: false }
+    });
+
+    const initialPlace = { x: initial.scene_place.x, y: initial.scene_place.y, sw: initial.scene_place.sw };
+    const stalePlacementUpdate = await handleRequest(json("/topfi", "PUT", {
+      embed: { subtitles: true },
+      scene_place: initialPlace,
+      expected_scene_place: initialPlace
+    }), env);
+    expect(stalePlacementUpdate.status).toBe(409);
+    expect(await stalePlacementUpdate.json()).toMatchObject({ error: "revision_conflict" });
+    const afterStaleUpdate = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi`, cookie), env);
+    expect(await afterStaleUpdate.json()).toMatchObject({ embed: { subtitles: false, x: 900 }, scene_place: { x: 46.875 } });
   });
 
   it("keeps the test session endpoint unavailable without TEST_MODE or on a remote base URL", async () => {

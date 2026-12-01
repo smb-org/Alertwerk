@@ -4,7 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const port = 22175;
+const requested = Number(process.env.E2E_PORT);
+const port = Number.isInteger(requested) && requested >= 1024 && requested <= 65535 ? requested : 22175;
 const probe = createServer();
 await new Promise((resolve, reject) => {
   probe.once("error", (error) => reject(new Error(`E2E port ${port} is unavailable: ${error.message}`)));
@@ -12,7 +13,8 @@ await new Promise((resolve, reject) => {
 });
 
 const persistDirectory = await mkdtemp(join(tmpdir(), "alertwerk-e2e-state-"));
-const args = ["exec", "wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1",
+const args = ["exec", "wrangler", "--cwd", "dist/alertwerk", "--config", "wrangler.json", "dev",
+  "--port", String(port), "--ip", "127.0.0.1",
   "--persist-to", persistDirectory,
   "--var", `TEST_MODE:${process.env.TEST_MODE}`,
   "--var", `SESSION_KEY:${process.env.SESSION_KEY}`,

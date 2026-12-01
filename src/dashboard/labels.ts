@@ -1,0 +1,57 @@
+import { EVENT_TYPES, type EventType } from "../shared/types";
+import { fieldsForEvent, type FieldDescriptor } from "../shared/catalog";
+
+export const eventLabels: Record<string, string> = {
+  "channel.raid": "Raid", "channel.follow": "Neuer Follower", "stream.online": "Stream gestartet",
+  "stream.offline": "Stream beendet", "channel.subscribe": "Neuer Sub",
+  "channel.subscription.gift": "Verschenkte Subs", "channel.subscription.message": "Resub",
+  "channel.cheer": "Cheer", "channel.bits.use": "Bits",
+  "channel.channel_points_custom_reward_redemption.add": "Kanalpunkte",
+  "channel.shoutout.create": "Shoutout gestartet", "channel.shoutout.receive": "Shoutout erhalten",
+  "channel.hype_train.begin": "Hype Train gestartet", "channel.hype_train.progress": "Hype Train läuft",
+  "channel.hype_train.end": "Hype Train beendet", "channel.chat.message": "Chatnachricht",
+  "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
+};
+
+export const actionLabels: Record<string, string> = {
+  alert: "Alert abspielen", topfi: "Topfi-Delegation", chat_reply: "Chat-Antwort", ignore: "Ignorieren",
+  webhook: "Webhook senden", obs_scene: "OBS-Szene wechseln", counter: "Zähler anpassen", tts: "Sprachausgabe"
+};
+
+export const statusLabels: Record<string, string> = {
+  queued: "In Warteschlange", playing: "Wird abgespielt", pending_eval: "Wird geprüft", done: "Abgeschlossen",
+  expired: "Abgelaufen", failed: "Fehlgeschlagen", ignored: "Ignoriert", cooldown: "Cooldown aktiv",
+  delegating: "Wird übergeben", delegated: "Übergeben", active: "Aktiv", enabled: "Aktiv", unknown: "Unbekannt"
+};
+
+export const actionStateLabels: Record<string, string> = {
+  pending: "Ausstehend", running: "Läuft", done: "Erledigt", failed: "Fehlgeschlagen", unknown: "Unbekannt",
+  skipped: "Übersprungen"
+};
+
+export const phaseLabels: Record<string, string> = { prep: "Vorbereitung", sent: "Gestartet", stopping: "Wird beendet" };
+
+export const reasonLabels: Record<string, string> = {
+  no_rule: "Keine passende Regel", no_fallback: "Kein Rückfall-Alert verfügbar", blocked: "Durch Sperrliste blockiert",
+  cooldown: "Cooldown aktiv", pending_eval: "Prüfung ausstehend", remote_eval_expired: "Prüfung abgelaufen",
+  policy: "Durch Richtlinie blockiert", unavailable: "Nicht verfügbar", unconfigured: "Nicht konfiguriert",
+  malformed_event: "Ereignisdaten ungültig", gift_recipient: "Geschenk-Empfänger", platform_gift: "Twitch-Geschenk",
+  merged_user: "Mitgliedschaftsereignisse zusammengeführt", replay: "Wiedergabe",
+  not_authorized: "Twitch muss neu autorisiert werden.", replay_scene_unavailable: "Keine gespeicherte Szene vorhanden",
+  replay_blocked: "Durch Sperrliste oder Sperrbegriffe blockiert", replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
+  replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.", replay_event_not_found: "Ereignis nicht mehr verfügbar"
+};
+
+export const outcomeLabels: Record<string, string> = {
+  miss: "Trifft nicht zu", matched: "Passt", cooldown: "Cooldown aktiv", pending: "Prüfung ausstehend",
+  not_checked: "Nicht geprüft"
+};
+
+export const operatorLabels: Record<string, string> = {
+  eq: "ist", neq: "ist nicht", gte: "mindestens", lte: "höchstens", between: "zwischen", in: "ist einer von",
+  nin: "ist keiner von", contains: "enthält", in_list: "ist in Liste", not_in_list: "ist nicht in Liste"
+};
+
+export const catalog: Record<EventType, FieldDescriptor[]> = Object.fromEntries(EVENT_TYPES.map((type) => [
+  type, fieldsForEvent(type).filter((field) => field.source !== "remote")
+])) as Record<EventType, FieldDescriptor[]>;

@@ -5,12 +5,6 @@ import { evaluate, type EvalEnv } from "../../src/rules";
 import { EVENT_FIELDS, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
 import { EVENT_TYPES, type EventType, type Rule } from "../../src/shared/types";
 
-declare global {
-  interface ImportMeta {
-    glob(pattern: string, options: { eager: true; import: "default" }): Record<string, unknown>;
-  }
-}
-
 interface EventFixture { event_type: EventType; version: string; event: Record<string, unknown> }
 const fixtures = import.meta.glob("../fixtures/eventsub/*.json", { eager: true, import: "default" }) as
   Record<string, EventFixture>;

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { Window } from "happy-dom";
-import { resolveScene, resolveSceneClientSource } from "../../src/shared/compose";
-import { STARTER_COMPOSITIONS } from "../../src/composition-presets";
-import { compositionEditorClientScript } from "../../src/composition-editor";
 import { overlayAnimationStyle, overlayCanvasFit, renderScene } from "../../src/stage";
 
 describe("shared composition renderer", () => {
@@ -117,30 +114,4 @@ describe("shared composition renderer", () => {
     await window.happyDOM.abort();
   });
 
-  it("executes the exact browser-embedded resolver and renderer for a shape and avatar ring", async () => {
-    const window = new Window();
-    const clientScript = compositionEditorClientScript();
-    expect(clientScript).toContain(`const render=${renderScene.toString()}`);
-    expect(clientScript).toContain(resolveSceneClientSource());
-    const browserResolve = window.eval(`${resolveSceneClientSource()};resolveScene`) as typeof resolveScene;
-    const browserRender = window.eval(`(${renderScene.toString()})`) as typeof renderScene;
-    const starter = STARTER_COMPOSITIONS.find((item) => item.id === "raid")!;
-    const event = { type: "channel.raid", avatarUrl: "data:image/png;base64,AA==",
-      placeholders: { name: "Mira", viewers: 24 } };
-    const options = { canvas: { w: 1920, h: 1080 }, visualMs: 4_000 };
-    const expected = resolveScene(starter.doc, "normal", event, options);
-    const actual = browserResolve(starter.doc, "normal", event, options);
-    expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
-
-    const hostCanvas = window.document.createElement("div");
-    const embeddedCanvas = window.document.createElement("div");
-    renderScene(hostCanvas as unknown as HTMLElement, expected, { canvasHeight: 500 });
-    browserRender(embeddedCanvas as unknown as HTMLElement, actual, { canvasHeight: 500 });
-    const styles = (canvas: HTMLElement) => [...canvas.querySelectorAll<HTMLElement>(".aw-layer")]
-      .map((layer) => ({ id: layer.dataset.layerId, style: layer.style.cssText,
-        children: [...layer.children].map((child) => (child as HTMLElement).style.cssText) }));
-    expect(styles(embeddedCanvas as unknown as HTMLElement)).toEqual(styles(hostCanvas as unknown as HTMLElement));
-    expect(embeddedCanvas.querySelector('[data-layer-id="avatar"]')?.getAttribute("style")).toContain("border");
-    await window.happyDOM.abort();
-  });
 });

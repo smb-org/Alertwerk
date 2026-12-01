@@ -1,0 +1,402 @@
+import { BoundedHistory, clampGeometry, type Geometry } from "../../editor";
+import type { AlertDocument, RenderState } from "../../shared/types";
+
+export interface EditorAlertIdentity {
+  id: number | null;
+  recordId: string;
+  revision: number;
+}
+
+export interface EditorBoxState {
+  w: number;
+  h: number;
+  preset: string;
+  savedW: number;
+  savedH: number;
+  savedPreset: string;
+  revision: number;
+  blockTerms: string[];
+}
+
+export interface EditorSnapshot {
+  doc: AlertDocument | null;
+  name: string;
+  selectedLayerId: string | null;
+  alert: EditorAlertIdentity;
+  savedSnapshot: string;
+  dirty: boolean;
+  box: EditorBoxState;
+  boxDirty: boolean;
+  zoom: string;
+  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string };
+  canUndo: boolean;
+  canRedo: boolean;
+  hiddenLayers: ReadonlySet<string>;
+  lockedLayers: ReadonlySet<string>;
+  invalidLayerIds: ReadonlySet<string>;
+  configConflict: boolean;
+  editorConflict: boolean;
+  editorOpen: boolean;
+  overlayUrl: string;
+}
+
+interface EditorHistoryEntry {
+  doc: AlertDocument | null;
+  name: string;
+}
+
+export interface EditorStoreOptions {
+  doc?: AlertDocument;
+  name?: string;
+  box?: Partial<EditorBoxState>;
+  alert?: Partial<EditorAlertIdentity>;
+}
+
+export interface EditorStore {
+  getSnapshot: () => EditorSnapshot;
+  subscribe: (listener: () => void) => () => void;
+  subscribeTime: (listener: () => void) => () => void;
+  getTimeSnapshot: () => number;
+  actions: {
+    mutate: (change: (doc: AlertDocument) => void, history?: "push" | "debounced" | "none") => void;
+    setGeometry: (layerId: string, geometry: Geometry, options?: { transient?: boolean }) => void;
+    commitGeometryDrag: () => void;
+    beginHistoryTransaction: () => void;
+    commitHistoryTransaction: () => void;
+    setDocument: (doc: AlertDocument | null, name: string, alert?: Partial<EditorAlertIdentity>, saved?: boolean) => void;
+    setName: (name: string, history?: "push" | "debounced" | "none") => void;
+    setSelectedLayer: (id: string | null) => void;
+    setBox: (box: Partial<EditorBoxState>) => void;
+    setBoxSaved: (box: Partial<EditorBoxState>) => void;
+    acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
+    setZoom: (zoom: string) => void;
+    setPreview: (preview: Partial<EditorSnapshot["preview"]>) => void;
+    setPreviewTime: (milliseconds: number) => void;
+    setOverlayUrl: (url: string) => void;
+    setConflict: (kind: "box" | "editor", visible: boolean) => void;
+    setEditorOpen: (open: boolean) => void;
+    setInvalidLayer: (id: string, invalid: boolean) => void;
+    toggleHiddenLayer: (id: string) => void;
+    toggleLockedLayer: (id: string) => void;
+    markSaved: (doc: AlertDocument, name: string, alert: EditorAlertIdentity) => void;
+    acknowledgeSaved: (submittedDoc: AlertDocument, submittedName: string, canonicalName: string, alert: EditorAlertIdentity,
+      editorDoc?: AlertDocument) => void;
+    undo: () => boolean;
+    redo: () => boolean;
+    clearHistory: () => void;
+  };
+}
+
+const defaultBox: EditorBoxState = {
+  w: 1920, h: 1080, preset: "16:9", savedW: 1920, savedH: 1080, savedPreset: "16:9", revision: 1, blockTerms: []
+};
+
+const defaultDoc: AlertDocument = {
+  v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+  tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+  duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 }, layers: []
+};
+
+export function createEditorStore(options: EditorStoreOptions = {}): EditorStore {
+  const listeners = new Set<() => void>();
+  const timeListeners = new Set<() => void>();
+  let timeSnapshot = 0;
+  let history = new BoundedHistory<EditorHistoryEntry>({ doc: options.doc ?? defaultDoc, name: options.name ?? "Neuer Alert" });
+  let historyBack = 0;
+  let historyForward = 0;
+  let geometryDragStart: string | null = null;
+  let transactionStart: string | null = null;
+  let textHistoryTimer: ReturnType<typeof setTimeout> | undefined;
+  let state = makeSnapshot(options);
+  let snapshot = state;
+
+  function publish(): void {
+    snapshot = state;
+    for (const listener of listeners) listener();
+  }
+
+  function update(next: Partial<EditorSnapshot>): void {
+    state = { ...state, ...next };
+    state.dirty = isDirty(state);
+    state.boxDirty = isBoxDirty(state.box);
+    state.canUndo = historyBack > 0;
+    state.canRedo = historyForward > 0;
+    publish();
+  }
+
+  function pushHistory(entry: EditorHistoryEntry): void {
+    history.push(entry);
+    historyBack = Math.min(50, historyBack + 1);
+    historyForward = 0;
+  }
+
+  function historyMove(direction: "undo" | "redo"): boolean {
+    flushTextHistory();
+    if (direction === "undo" ? historyBack === 0 : historyForward === 0) return false;
+    const result = direction === "undo" ? history.undo() : history.redo();
+    if (!result) return false;
+    if (direction === "undo") { historyBack -= 1; historyForward += 1; }
+    else { historyBack += 1; historyForward -= 1; }
+    state = { ...state, doc: result.doc, name: result.name,
+      selectedLayerId: result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
+    state.dirty = isDirty(state);
+    state.canUndo = historyBack > 0;
+    state.canRedo = historyForward > 0;
+    publish();
+    return true;
+  }
+
+  function commitGeometryDrag(): void {
+    if (geometryDragStart === null) return;
+    const before = geometryDragStart;
+    geometryDragStart = null;
+    if (before !== editorState(state)) {
+      pushHistory(historyEntry(state));
+      state = { ...state, canUndo: true, canRedo: false };
+      publish();
+    }
+  }
+
+  function commitHistoryTransaction(): void {
+    if (transactionStart === null) return;
+    const before = transactionStart;
+    transactionStart = null;
+    if (before !== editorState(state)) {
+      pushHistory(historyEntry(state));
+      state = { ...state, canUndo: true, canRedo: false };
+      publish();
+    }
+  }
+
+  function flushTextHistory(): void {
+    if (textHistoryTimer === undefined) return;
+    clearTimeout(textHistoryTimer);
+    textHistoryTimer = undefined;
+    if (state.doc) {
+      pushHistory(historyEntry(state));
+      state.canUndo = true;
+      state.canRedo = false;
+    }
+  }
+
+  const actions: EditorStore["actions"] = {
+    mutate(change, historyMode = "push") {
+      if (!state.doc) return;
+      if (historyMode === "push") flushTextHistory();
+      else if (textHistoryTimer !== undefined) {
+        clearTimeout(textHistoryTimer);
+        textHistoryTimer = undefined;
+      }
+      const doc = clone(state.doc);
+      const before = JSON.stringify(doc);
+      change(doc);
+      if (before === JSON.stringify(doc)) return;
+      state = { ...state, doc };
+      if (historyMode === "push") pushHistory(historyEntry(state));
+      else if (historyMode === "debounced") {
+        textHistoryTimer = setTimeout(() => {
+          textHistoryTimer = undefined;
+          pushHistory(historyEntry(state));
+          state.canUndo = true;
+          state.canRedo = false;
+          publish();
+        }, 500);
+      }
+      state.dirty = isDirty(state);
+      state.canUndo = state.canUndo || historyMode === "push";
+      if (historyMode === "push") state.canRedo = false;
+      publish();
+    },
+    setGeometry(layerId, geometry, opts = {}) {
+      if (!state.doc) return;
+      const layer = state.doc.layers.find((item) => item.id === layerId);
+      if (!layer) return;
+      if (opts.transient && geometryDragStart === null) geometryDragStart = editorState(state);
+      const doc = clone(state.doc);
+      const target = doc.layers.find((item) => item.id === layerId);
+      if (!target) return;
+      Object.assign(target, clampGeometry(geometry));
+      state = { ...state, doc };
+      state.dirty = isDirty(state);
+      state.canUndo = historyBack > 0;
+      state.canRedo = historyForward > 0;
+      if (opts.transient) {
+        snapshot = state;
+        return;
+      }
+      if (!opts.transient) {
+        if (geometryDragStart !== null) commitGeometryDrag();
+        else {
+          pushHistory(historyEntry(state));
+          state.canUndo = true;
+          state.canRedo = false;
+        }
+      }
+      publish();
+    },
+    commitGeometryDrag,
+    beginHistoryTransaction() { flushTextHistory(); transactionStart = editorState(state); },
+    commitHistoryTransaction,
+    setDocument(doc, name, alert = {}, saved = true) {
+      flushTextHistory();
+      geometryDragStart = null;
+      const clonedDoc = doc ? clone(doc) : null;
+      state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
+        alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
+        hiddenLayers: new Set(), lockedLayers: new Set(),
+        savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
+        editorConflict: false, invalidLayerIds: new Set() };
+      history = new BoundedHistory(historyEntry(state));
+      historyBack = 0;
+      historyForward = 0;
+      state.dirty = isDirty(state);
+      state.canUndo = false;
+      state.canRedo = false;
+      publish();
+    },
+    setName(name, historyMode = "push") {
+      if (name === state.name) return;
+      state = { ...state, name };
+      state.dirty = isDirty(state);
+      if (historyMode === "push") {
+        flushTextHistory();
+        pushHistory(historyEntry(state));
+        state.canUndo = true;
+        state.canRedo = false;
+      } else if (historyMode === "debounced") {
+        if (textHistoryTimer !== undefined) clearTimeout(textHistoryTimer);
+        textHistoryTimer = setTimeout(() => {
+          textHistoryTimer = undefined;
+          pushHistory(historyEntry(state));
+          state.canUndo = true;
+          state.canRedo = false;
+          publish();
+        }, 500);
+      }
+      publish();
+    },
+    setSelectedLayer(id) { update({ selectedLayerId: id }); },
+    setBox(box) { update({ box: { ...state.box, ...box } }); },
+    setBoxSaved(box) {
+      const next = { ...state.box, ...box };
+      next.savedW = next.w;
+      next.savedH = next.h;
+      next.savedPreset = next.preset;
+      update({ box: next, configConflict: false });
+    },
+    acknowledgeBoxSaved(submitted, metadata) {
+      const next = { ...state.box, savedW: submitted.w, savedH: submitted.h, savedPreset: submitted.preset,
+        revision: metadata.revision, blockTerms: [...metadata.blockTerms] };
+      state = { ...state, box: next, configConflict: false };
+      state.dirty = isDirty(state);
+      state.boxDirty = isBoxDirty(next);
+      publish();
+    },
+    setZoom(zoom) { update({ zoom }); },
+    setPreview(preview) { update({ preview: { ...state.preview, ...preview } }); },
+    setPreviewTime(milliseconds) {
+      timeSnapshot = milliseconds;
+      for (const listener of timeListeners) listener();
+    },
+    setOverlayUrl(overlayUrl) { update({ overlayUrl }); },
+    setConflict(kind, visible) { update(kind === "box" ? { configConflict: visible } : { editorConflict: visible }); },
+    setEditorOpen(open) { update({ editorOpen: open }); },
+    setInvalidLayer(id, invalid) {
+      const invalidLayerIds = new Set(state.invalidLayerIds);
+      if (invalid) invalidLayerIds.add(id); else invalidLayerIds.delete(id);
+      update({ invalidLayerIds });
+    },
+    toggleHiddenLayer(id) {
+      const hiddenLayers = new Set(state.hiddenLayers);
+      if (hiddenLayers.has(id)) hiddenLayers.delete(id); else hiddenLayers.add(id);
+      update({ hiddenLayers });
+    },
+    toggleLockedLayer(id) {
+      const lockedLayers = new Set(state.lockedLayers);
+      if (lockedLayers.has(id)) lockedLayers.delete(id); else lockedLayers.add(id);
+      update({ lockedLayers });
+    },
+    markSaved(doc, name, alert) {
+      state = { ...state, doc: clone(doc), name, alert, savedSnapshot: JSON.stringify({ doc, name }), editorConflict: false };
+      state.dirty = isDirty(state);
+      history = new BoundedHistory(historyEntry(state));
+      historyBack = 0;
+      historyForward = 0;
+      state.canUndo = false;
+      state.canRedo = false;
+      publish();
+    },
+    acknowledgeSaved(submittedDoc, submittedName, canonicalName, alert, editorDoc = submittedDoc) {
+      const unchanged = editorState(state) === JSON.stringify({ doc: editorDoc, name: submittedName });
+      const current = historyEntry(state);
+      state = { ...state, doc: unchanged ? clone(submittedDoc) : current.doc, name: unchanged ? canonicalName : current.name,
+        alert, savedSnapshot: JSON.stringify({ doc: submittedDoc, name: canonicalName }), editorConflict: false };
+      history = new BoundedHistory(historyEntry({ ...state, doc: clone(submittedDoc), name: canonicalName }));
+      historyBack = 0;
+      historyForward = 0;
+      if (!unchanged) {
+        pushHistory(current);
+        state.canUndo = true;
+      } else state.canUndo = false;
+      state.canRedo = false;
+      state.dirty = isDirty(state);
+      publish();
+    },
+    undo() { return historyMove("undo"); },
+    redo() { return historyMove("redo"); },
+    clearHistory() {
+      history = new BoundedHistory(historyEntry(state));
+      historyBack = 0;
+      historyForward = 0;
+      state.canUndo = false;
+      state.canRedo = false;
+      publish();
+    }
+  };
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    subscribeTime(listener) { timeListeners.add(listener); return () => timeListeners.delete(listener); },
+    getTimeSnapshot: () => timeSnapshot,
+    actions
+  };
+}
+
+function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
+  const box = { ...defaultBox, ...(options.box ?? {}) };
+  const doc = options.doc ? clone(options.doc) : null;
+  const name = options.name ?? "Neuer Alert";
+  const state: EditorSnapshot = {
+    doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
+    alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
+    savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
+    box, boxDirty: false, zoom: "100",
+    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid" },
+    canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
+    configConflict: false, editorConflict: false, editorOpen: false, overlayUrl: ""
+  };
+  state.dirty = isDirty(state);
+  state.boxDirty = isBoxDirty(box);
+  return state;
+}
+
+function editorState(state: EditorSnapshot): string {
+  return JSON.stringify({ doc: state.doc, name: state.name });
+}
+
+function isDirty(state: EditorSnapshot): boolean {
+  return state.doc !== null && editorState(state) !== state.savedSnapshot || isBoxDirty(state.box);
+}
+
+function historyEntry(state: EditorSnapshot): EditorHistoryEntry {
+  return { doc: clone(state.doc), name: state.name };
+}
+
+function isBoxDirty(box: EditorBoxState): boolean {
+  return box.w !== box.savedW || box.h !== box.savedH || box.preset !== box.savedPreset;
+}
+
+function clone<T>(value: T): T {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)) as T;
+}

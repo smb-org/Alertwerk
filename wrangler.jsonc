@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "alertwerk",
   "main": "src/index.ts",
+  "build": { "command": "pnpm run build" },
   "compatibility_date": "2026-10-25",
   "workers_dev": false,
   "routes": [{ "pattern": "alertwerk.esembe.app", "custom_domain": true }],
@@ -20,7 +21,7 @@
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "alertwerk-media" }],
   "assets": {
     "binding": "ASSETS",
-    "directory": "./assets",
+    "directory": "./dist/client",
     "run_worker_first": [
       "/health",
       "/o/*",
@@ -32,7 +33,10 @@
       "/__test/*",
       "/auth/*",
       "/admin/*",
-      "/eventsub"
+      "/eventsub",
+      "/",
+      "/channels",
+      "/settings/*"
     ]
   }
 }

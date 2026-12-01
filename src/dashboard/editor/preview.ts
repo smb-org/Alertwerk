@@ -1,0 +1,95 @@
+import { resolveScene } from "../../shared/compose";
+import type { AlertDocument, CanvasSize, RenderState, ResolvedScene } from "../../shared/types";
+
+export interface EditorMedia {
+  id: number;
+  kind: "image" | "video" | "audio";
+  name: string;
+  mime: string;
+  bytes: number;
+  duration_ms: number | null;
+  url: string;
+  used_by?: Array<{ name: string }>;
+}
+
+export interface EditorAlert {
+  id: number;
+  record_id: string;
+  name: string;
+  revision: number;
+  doc: AlertDocument;
+  used_by?: Array<{ name: string }>;
+}
+
+export const eventLabels: Record<string, string> = {
+  "channel.raid": "Raid", "channel.follow": "Neuer Follower", "channel.subscribe": "Neuer Sub",
+  "channel.subscription.gift": "Verschenkte Subs", "channel.subscription.message": "Resub",
+  "channel.cheer": "Cheer", "channel.bits.use": "Bits", "channel.channel_points_custom_reward_redemption.add": "Kanalpunkte",
+  "channel.shoutout.create": "Shoutout gestartet", "channel.shoutout.receive": "Shoutout erhalten",
+  "channel.hype_train.begin": "Hype Train gestartet", "channel.hype_train.progress": "Hype Train läuft",
+  "channel.hype_train.end": "Hype Train beendet", "channel.chat.message": "Chatnachricht",
+  "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
+};
+
+const placeholdersByEvent: Record<string, string[]> = {
+  "channel.raid": ["name", "event", "channel", "viewers", "category", "ai"],
+  "channel.follow": ["name", "event", "channel", "ai"],
+  "channel.subscribe": ["name", "event", "channel", "tier", "ai"],
+  "channel.subscription.gift": ["name", "event", "channel", "amount", "tier", "total_gifted", "ai"],
+  "channel.subscription.message": ["name", "event", "channel", "tier", "months", "streak", "message", "ai"],
+  "channel.cheer": ["name", "event", "channel", "amount", "message", "ai"],
+  "channel.bits.use": ["name", "event", "channel", "amount", "message", "type", "ai"],
+  "channel.channel_points_custom_reward_redemption.add": ["name", "event", "channel", "reward", "cost", "message", "ai"],
+  "channel.shoutout.create": ["name", "event", "channel", "viewers", "ai"],
+  "channel.shoutout.receive": ["name", "event", "channel", "viewers", "ai"],
+  "channel.hype_train.begin": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
+  "channel.hype_train.progress": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
+  "channel.hype_train.end": ["name", "event", "channel", "level", "total", "ai"],
+  "channel.chat.message": ["name", "event", "channel", "command", "args", "message", "ai"],
+  "alertwerk.test": ["name", "event", "channel", "ai"],
+  "alertwerk.follow_wave": ["event", "channel", "count", "ai"]
+};
+
+const examples: Record<string, string> = {
+  name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
+  tier: "Stufe 1", amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
+  type: "Power-up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
+  progress: "75", command: "!hallo", args: "an alle", count: "12",
+  ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
+};
+
+export function placeholderNames(type: string): string[] {
+  return placeholdersByEvent[type] ?? ["name", "event", "channel", "ai"];
+}
+
+export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], box: CanvasSize,
+  type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set()): ResolvedScene {
+  const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
+  const placeholders = Object.fromEntries(placeholderNames(type).filter((key) => key !== "event")
+    .map((key) => [key, examples[key] ?? ""]));
+  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; }
+  const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
+  const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
+    .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
+  const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
+    .map((item) => [item.id, item.duration_ms!]));
+  const sound = media.find((item) => item.id === doc.sound_media_id && item.kind === "audio");
+  const visibleDoc = hiddenLayers.size ? { ...doc, layers: doc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : doc;
+  return resolveScene(visibleDoc, state, event, {
+    canvas: { ...box }, aiText: examples.ai, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null,
+    availableMediaIds: new Set(media.map((item) => item.id))
+  });
+}
+
+export function tilePreviewType(alert: { name: string; doc: AlertDocument }): string {
+  return alert.name.toLocaleLowerCase("de-DE").includes("follow-welle") ||
+    alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"))
+    ? "alertwerk.follow_wave" : "channel.raid";
+}
+
+export function sampleTextForTemplate(value: string, type: string): string {
+  return value.replace(/\{([^}]+)\}/gu, (_whole, key: string) => {
+    if (key === "event") return eventLabels[type] ?? "Ereignis";
+    return examples[key] ?? "";
+  });
+}

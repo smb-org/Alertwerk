@@ -29,6 +29,7 @@ import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from ".
 import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
   persistMediaMetadata, storeMediaUpload } from "./media";
 import { matchesBlockTerms } from "./text-policy";
+import { topfiScenePlacement, type StageEmbed } from "./stage";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument, createStandardAlertDocument } from "./composition-presets";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
@@ -690,8 +691,16 @@ export class ChannelObject extends DurableObject<Env> {
     if (path === "/voices/preview" && request.method === "POST") return this.previewVoice(await readApiJson(request, 2_048));
     if (path === "/topfi" && request.method === "GET") {
       const value = parseJson(this.readKv("topfi"));
-      return apiJson({ enabled: false,
-        embed: isRecord(value) && isRecord(value.embed) ? value.embed : { x: 1245, foot: 818, size: 510, subtitles: true } });
+      const embed = isRecord(value) && isRecord(value.embed) ? value.embed as unknown as StageEmbed
+        : { x: 1245, foot: 818, size: 510, subtitles: true };
+      const previewMediaId = isRecord(value) && typeof value.preview_media_id === "number" &&
+        Number.isSafeInteger(value.preview_media_id) && value.preview_media_id > 0
+        ? value.preview_media_id as number : null;
+      const previewKind = previewMediaId === null ? null : this.ctx.storage.sql.exec<{ kind: string }>(
+        "SELECT kind FROM media WHERE id = ? AND pending_deletion = 0", previewMediaId
+      ).toArray()[0]?.kind;
+      return apiJson({ enabled: false, embed, preview_media_id: previewKind === "image" ? previewMediaId : null,
+        scene_place: topfiScenePlacement(embed, this.sceneSize()) });
     }
     if (path === "/topfi" && request.method === "PUT") return this.updateTopfiSettings(await readApiJson(request, 2_048));
     if (path === "/rules" && request.method === "GET") {
@@ -699,6 +708,9 @@ export class ChannelObject extends DurableObject<Env> {
       if (eventType && !isEventType(eventType)) return apiError("invalid_event_type", 400);
       const rules = this.readRules(eventType as EventType | null);
       return apiJson({ rules });
+    }
+    if (path === "/rules/counts" && request.method === "GET") {
+      return apiJson({ counts: this.enabledRuleCounts() });
     }
     if (path === "/rules" && request.method === "POST") {
       const parsed = await readApiJson(request, 64 * 1024);
@@ -1055,6 +1067,17 @@ export class ChannelObject extends DurableObject<Env> {
     const rules = rows.map((row) => this.ruleFromRow(row));
     if (type === "channel.chat.message") this.chatRulesCache = rules;
     return rules;
+  }
+
+  private enabledRuleCounts(): Record<EventType, number> {
+    const counts = Object.fromEntries(EVENT_TYPES.map((type) => [type, 0])) as Record<EventType, number>;
+    const rows = this.ctx.storage.sql.exec<{ event_type: string; count: number }>(
+      "SELECT event_type, COUNT(*) AS count FROM rule WHERE enabled = 1 GROUP BY event_type"
+    ).toArray();
+    for (const row of rows) {
+      if (EVENT_TYPES.includes(row.event_type as EventType)) counts[row.event_type as EventType] = row.count;
+    }
+    return counts;
   }
 
   eventSubTypes(): string[] {
@@ -1466,7 +1489,7 @@ export class ChannelObject extends DurableObject<Env> {
   private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
-    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms"];
+    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms", "scene_bg"];
     const unknown = Object.keys(value).find((key) => !allowed.includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const currentRevision = Number(this.readKv("settings_revision") ?? 1);
@@ -1483,6 +1506,23 @@ export class ChannelObject extends DurableObject<Env> {
         return apiValidation([{ field: "alert_box", code: "shape" }]);
       }
       next.alert_box = { preset: value.alert_box.preset, w: value.alert_box.w, h: value.alert_box.h };
+    }
+    if (value.scene_bg !== undefined) {
+      const background = value.scene_bg;
+      const validSolid = isRecord(background) && typeof background.kind === "string" &&
+        ["checker", "black", "white"].includes(background.kind) &&
+        Object.keys(background).length === 1;
+      const validImageShape = isRecord(background) && background.kind === "image" &&
+        Object.keys(background).length === 2 && Number.isSafeInteger(background.media_id) &&
+        (background.media_id as number) > 0;
+      const imageKind = validImageShape ? this.ctx.storage.sql.exec<{ kind: string }>(
+        "SELECT kind FROM media WHERE id = ? AND pending_deletion = 0", background.media_id as number
+      ).toArray()[0]?.kind : null;
+      if (!validSolid && (!validImageShape || imageKind !== "image")) {
+        return apiValidation([{ field: "scene_bg", code: "shape" }]);
+      }
+      next.scene_bg = validImageShape ? { kind: "image", media_id: background.media_id } :
+        { kind: background.kind };
     }
     if (value.timezone !== undefined) {
       if (typeof value.timezone !== "string" || value.timezone.length > 80) {
@@ -1540,18 +1580,79 @@ export class ChannelObject extends DurableObject<Env> {
   private updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
-    if (Object.keys(value).some((key) => !["enabled", "embed"].includes(key)) || typeof value.enabled !== "boolean" ||
-        !isRecord(value.embed) || !Number.isSafeInteger(value.embed.x) || (value.embed.x as number) < 0 ||
-        (value.embed.x as number) > 1920 || !Number.isSafeInteger(value.embed.foot) || (value.embed.foot as number) < 0 ||
-        (value.embed.foot as number) > 1080 || !Number.isSafeInteger(value.embed.size) ||
-        (value.embed.size as number) < 100 || (value.embed.size as number) > 1920 ||
-        typeof value.embed.subtitles !== "boolean" || Object.keys(value.embed).some((key) =>
-          !["x", "foot", "size", "subtitles"].includes(key))) {
+    const stored = parseJson(this.readKv("topfi"));
+    const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
+    const currentEmbed = {
+      x: Number.isSafeInteger(storedEmbed.x) && (storedEmbed.x as number) >= 0 && (storedEmbed.x as number) <= 1920
+        ? storedEmbed.x as number : 1245,
+      foot: Number.isSafeInteger(storedEmbed.foot) && (storedEmbed.foot as number) >= 0 && (storedEmbed.foot as number) <= 1080
+        ? storedEmbed.foot as number : 818,
+      size: Number.isSafeInteger(storedEmbed.size) && (storedEmbed.size as number) >= 100 && (storedEmbed.size as number) <= 1920
+        ? storedEmbed.size as number : 510,
+      subtitles: typeof storedEmbed.subtitles === "boolean" ? storedEmbed.subtitles : true
+    };
+    const validPlace = (place: unknown): place is Record<string, number> => isRecord(place) && Object.keys(place).length === 3 &&
+      numberInRange(place.x, 0, 100) && numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100) &&
+      numberInRange(place.sw, 100 / 1920 * 100, 100);
+    const validPlacePatch = (place: unknown): place is Partial<Record<"x" | "y" | "sw", number>> =>
+      isRecord(place) && Object.keys(place).length > 0 && Object.keys(place).every((key) => key === "x" || key === "y" || key === "sw") &&
+      (!Object.hasOwn(place, "x") || numberInRange(place.x, 0, 100)) &&
+      (!Object.hasOwn(place, "y") || numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100)) &&
+      (!Object.hasOwn(place, "sw") || numberInRange(place.sw, 100 / 1920 * 100, 100));
+    if (Object.keys(value).some((key) => !["enabled", "embed", "scene_place", "expected_scene_place", "preview_media_id"].includes(key)) ||
+        (Object.hasOwn(value, "enabled") && typeof value.enabled !== "boolean") ||
+        (Object.hasOwn(value, "expected_scene_place") &&
+          (!Object.hasOwn(value, "scene_place") || !validPlace(value.expected_scene_place))) ||
+        (Object.hasOwn(value, "preview_media_id") && value.preview_media_id !== null &&
+          (!Number.isSafeInteger(value.preview_media_id) || (value.preview_media_id as number) < 1)) ||
+        (Object.hasOwn(value, "embed") && (!isRecord(value.embed) || Object.keys(value.embed).some((key) =>
+          !["x", "foot", "size", "subtitles"].includes(key)))) ||
+        (isRecord(value.embed) && ((Object.hasOwn(value.embed, "x") && (!Number.isSafeInteger(value.embed.x) ||
+          (value.embed.x as number) < 0 || (value.embed.x as number) > 1920)) ||
+          (Object.hasOwn(value.embed, "foot") && (!Number.isSafeInteger(value.embed.foot) ||
+            (value.embed.foot as number) < 0 || (value.embed.foot as number) > 1080)) ||
+          (Object.hasOwn(value.embed, "size") && (!Number.isSafeInteger(value.embed.size) ||
+            (value.embed.size as number) < 100 || (value.embed.size as number) > 1920)) ||
+          (Object.hasOwn(value.embed, "subtitles") && typeof value.embed.subtitles !== "boolean")))) {
       return apiValidation([{ field: "topfi", code: "shape" }]);
     }
-    if (value.enabled) return apiError("topfi_integration_unavailable", 409);
-    const config = { enabled: value.enabled, embed: { x: value.embed.x, foot: value.embed.foot,
-      size: value.embed.size, subtitles: value.embed.subtitles } };
+    let x = isRecord(value.embed) && Object.hasOwn(value.embed, "x") ? value.embed.x as number : currentEmbed.x;
+    let foot = isRecord(value.embed) && Object.hasOwn(value.embed, "foot") ? value.embed.foot as number : currentEmbed.foot;
+    let size = isRecord(value.embed) && Object.hasOwn(value.embed, "size") ? value.embed.size as number : currentEmbed.size;
+    const subtitles = isRecord(value.embed) && Object.hasOwn(value.embed, "subtitles")
+      ? value.embed.subtitles as boolean : currentEmbed.subtitles;
+    if (Object.hasOwn(value, "scene_place")) {
+      const patch = value.scene_place;
+      if (!validPlacePatch(patch)) {
+        return apiValidation([{ field: "topfi", code: "shape" }]);
+      }
+      const currentPlace = topfiScenePlacement(currentEmbed, this.sceneSize());
+      const expectedPlace = value.expected_scene_place as Record<string, number> | undefined;
+      if (expectedPlace && (expectedPlace.x !== currentPlace.x || expectedPlace.y !== currentPlace.y ||
+          expectedPlace.sw !== currentPlace.sw)) return apiError("revision_conflict", 409);
+      const place = { x: patch.x ?? currentPlace.x, y: patch.y ?? currentPlace.y, sw: patch.sw ?? currentPlace.sw };
+      if (!validPlace(place)) return apiValidation([{ field: "topfi", code: "shape" }]);
+      x = Math.round(place.x / 100 * 1920);
+      size = Math.round(place.sw / 100 * 1920);
+      foot = Math.round(place.y / 100 * 1080) + size;
+      if (x < 0 || x > 1920 || foot < 0 || foot > 1080 || size < 100 || size > 1920) {
+        return apiValidation([{ field: "topfi", code: "shape" }]);
+      }
+    }
+    const enabled = Object.hasOwn(value, "enabled") ? value.enabled as boolean : false;
+    if (enabled) return apiError("topfi_integration_unavailable", 409);
+    const storedPreviewMediaId = isRecord(stored) && typeof stored.preview_media_id === "number" &&
+      Number.isSafeInteger(stored.preview_media_id) && stored.preview_media_id > 0
+      ? stored.preview_media_id as number : null;
+    const previewMediaId = Object.hasOwn(value, "preview_media_id")
+      ? value.preview_media_id as number | null : storedPreviewMediaId;
+    const previewKind = previewMediaId === null ? null : this.ctx.storage.sql.exec<{ kind: string }>(
+      "SELECT kind FROM media WHERE id = ? AND pending_deletion = 0", previewMediaId
+    ).toArray()[0]?.kind;
+    if (previewMediaId !== null && previewKind !== "image") return apiValidation([{ field: "preview_media_id", code: "media" }]);
+    const embed = { x, foot, size, subtitles };
+    const config = { enabled, embed, preview_media_id: previewMediaId,
+      scene_place: topfiScenePlacement(embed, this.sceneSize()) };
     this.writeKv("topfi", JSON.stringify(config));
     return apiJson(config);
   }
@@ -1657,9 +1758,10 @@ export class ChannelObject extends DurableObject<Env> {
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
-  private mediaReferences(): Map<number, Array<{ kind: "alert"; id: number; name: string; layer?: string }>> {
-    const references = new Map<number, Array<{ kind: "alert"; id: number; name: string; layer?: string }>>();
-    const add = (id: unknown, reference: { kind: "alert"; id: number; name: string; layer?: string }): void => {
+  private mediaReferences(): Map<number, Array<{ kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string }>> {
+    type MediaReference = { kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string };
+    const references = new Map<number, MediaReference[]>();
+    const add = (id: unknown, reference: MediaReference): void => {
       if (!Number.isSafeInteger(id)) return;
       const entries = references.get(id as number) ?? [];
       entries.push(reference);
@@ -1674,6 +1776,15 @@ export class ChannelObject extends DurableObject<Env> {
       if (Array.isArray(doc.layers)) for (const layer of doc.layers) {
         if (isRecord(layer)) add(layer.media_id, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
       }
+    }
+    const config = parseJson(this.readKv("config"));
+    if (isRecord(config) && isRecord(config.scene_bg) && config.scene_bg.kind === "image") {
+      add(config.scene_bg.media_id, { kind: "scene", id: 0, name: "Szene", layer: "Hintergrund" });
+    }
+    const topfi = parseJson(this.readKv("topfi"));
+    if (isRecord(topfi) && typeof topfi.preview_media_id === "number" && Number.isSafeInteger(topfi.preview_media_id) &&
+        topfi.preview_media_id > 0) {
+      add(topfi.preview_media_id, { kind: "topfi", id: 0, name: "Topfi", layer: "Vorschaubild" });
     }
     return references;
   }
@@ -2290,10 +2401,20 @@ export class ChannelObject extends DurableObject<Env> {
     return { ok: true };
   }
 
+  private sceneSize(): { w: number; h: number } {
+    const config = parseJson(this.readKv("config"));
+    const alertBox = isRecord(config) && isRecord(config.alert_box) ? config.alert_box : {};
+    return {
+      w: numberInRange(alertBox.w, 200, 4_096) ? alertBox.w : 1920,
+      h: numberInRange(alertBox.h, 200, 4_096) ? alertBox.h : 1080
+    };
+  }
+
   async stageConfig(generation: number): Promise<{
     origin: string;
     widgetKey: string;
     embed: { x: number; foot: number; size: number; subtitles: boolean };
+    scene: { w: number; h: number };
   } | null> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !this.checkLink(channelId, "s", generation)) return null;
@@ -2305,7 +2426,8 @@ export class ChannelObject extends DurableObject<Env> {
     const foot = numberInRange(embed.foot, -4_000, 6_000) ? embed.foot : 818;
     const size = numberInRange(embed.size, 20, 6_000) ? embed.size : 510;
     const subtitles = typeof embed.subtitles === "boolean" ? embed.subtitles : true;
-    return { origin: secret.origin, widgetKey: secret.widgetKey, embed: { x, foot, size, subtitles } };
+    return { origin: secret.origin, widgetKey: secret.widgetKey, embed: { x, foot, size, subtitles },
+      scene: this.sceneSize() };
   }
 
   async storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }> {
@@ -5567,18 +5689,16 @@ export class ChannelObject extends DurableObject<Env> {
       neutral ? Promise.resolve(null) : this.resolveAvatar(actor.id, fetcher),
       row.event_type === "channel.raid" && !neutral ? this.resolveRaidCategory(raiderId, deadlineAt, fetcher) : Promise.resolve("")
     ]);
-    const config = parseJson(this.readKv("config"));
-    const alertBox = isRecord(config) && isRecord(config.alert_box) ? config.alert_box : {};
-    const canvas = {
-      w: numberInRange(alertBox.w, 200, 4_096) ? alertBox.w : 1920,
-      h: numberInRange(alertBox.h, 200, 4_096) ? alertBox.h : 1080
-    };
+    const canvas = this.sceneSize();
     const placeholders = { ...parsedEvent.event.placeholders };
     if (row.event_type === "channel.raid") placeholders.category = raidCategory;
     const planTextOverride = isRecord(planValue) && typeof planValue.text_override === "string"
       ? planValue.text_override : null;
     const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
     const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
+    const ttsTemplate = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
+    const spokenFallback = planTextOverride ?? ttsTemplate ??
+      (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
     const readUserText = isRecord(planValue) && typeof planValue.tts_user_text === "boolean"
       ? planValue.tts_user_text : doc.tts.read_user_text;
     const actionEnv = this.actionEnvironment();
@@ -5603,9 +5723,9 @@ export class ChannelObject extends DurableObject<Env> {
     let ttsText: string | null = null;
     let ttsVoice: string | null = null;
     let cacheHit: boolean | null = null;
-    if (doc.tts.enabled && mainTemplate && !neutral && linkToken && Date.now() < deadlineAt) {
+    if (doc.tts.enabled && (mainTemplate || ttsTemplate) && !neutral && linkToken && Date.now() < deadlineAt) {
       const speech = speakPolicy({
-        template: aiText ?? fallbackText,
+        template: aiText ?? spokenFallback,
         placeholders,
         literal: aiText !== null,
         viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)

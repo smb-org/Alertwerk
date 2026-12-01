@@ -188,6 +188,25 @@ async function setFallbackActions(instance: ChannelTestStub, type: string, actio
   return id;
 }
 
+async function setFallbackAlertTextOverride(instance: ChannelTestStub, type: string, alertId: number,
+  textOverride: string): Promise<number> {
+  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${encodeURIComponent(type)}`));
+  const value = await response.json() as { rules: Array<Record<string, unknown>> };
+  const rule = value.rules.find((candidate) => candidate.is_fallback === true);
+  if (!rule || !Number.isSafeInteger(rule.id) || typeof rule.record_id !== "string" ||
+      !Number.isSafeInteger(rule.revision)) throw new Error(`fallback_rule_missing:${type}`);
+  const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event_type: type, name: rule.name, enabled: rule.enabled, priority: rule.priority,
+      conditions: rule.conditions, text_override: textOverride, cooldown_s: rule.cooldown_s,
+      cooldown_scope: rule.cooldown_scope, always_actions: [{ type: "alert", alert_id: alertId }],
+      choices: rule.choices, tts_user_text: false, expected_revision: rule.revision,
+      expected_record_id: rule.record_id })
+  }));
+  if (!updated.ok) throw new Error(`fallback_rule_update_failed:${updated.status}`);
+  return rule.id as number;
+}
+
 async function createRule(instance: ChannelTestStub, input: {
   eventType: string;
   name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
@@ -238,6 +257,23 @@ async function replaySource(instance: ChannelTestStub, channelId: string, messag
 }
 
 describe("ChannelObject schema and seed", () => {
+  it("returns enabled rule counts for every event type in one aggregate", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+
+    const allRules = await instance.fetch(new Request("https://channel.internal/rules"));
+    const allRulesBody = await allRules.json() as { rules: Array<{ event_type: string; enabled: boolean }> };
+    const response = await instance.fetch(new Request("https://channel.internal/rules/counts"));
+    const body = await response.json() as { counts: Record<string, number> };
+    const expected = Object.fromEntries(EVENT_TYPES.map((eventType) => [eventType,
+      allRulesBody.rules.filter((rule) => rule.event_type === eventType && rule.enabled).length]));
+
+    expect(response.status).toBe(200);
+    expect(body.counts).toEqual(expected);
+    expect(Object.keys(body.counts)).toEqual([...EVENT_TYPES]);
+  });
+
   it("keeps the application token cache from seeding a channel or scheduling channel cleanup", async () => {
     const appCache = channel("application");
     const schema = await appCache.inspectSchema();
@@ -3861,6 +3897,345 @@ describe("ChannelObject schema and seed", () => {
     await instance.ingest("channel.subscription.message", "1", "merge-boundary-exact", start + 120_000,
       resub("603"));
     await expect(instance.eventByMessageIdForTest("merge-boundary-exact")).resolves.toMatchObject({ status: "queued" });
+  });
+});
+
+describe("scene configuration and frame-aware alerts", () => {
+  it("accepts all scene background modes and validates uploaded image references", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const current = await instance.fetch(new Request("https://channel.internal/config"));
+    let revision = (await current.json() as { revision: number }).revision;
+    const backgrounds = [
+      { kind: "checker" }, { kind: "black" }, { kind: "white" }, { kind: "image", media_id: 1 }
+    ];
+    for (const scene_bg of backgrounds) {
+      const response = await instance.fetch(new Request("https://channel.internal/config", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, scene_bg })
+      }));
+      expect(response.status, await response.clone().text()).toBe(200);
+      const saved = await response.json() as { config: { scene_bg: unknown }; revision: number };
+      expect(saved.config.scene_bg).toEqual(scene_bg);
+      revision = saved.revision;
+    }
+
+    for (const scene_bg of [
+      { kind: "gradient" }, { kind: "black", extra: true }, { kind: "image", media_id: 2 }
+    ]) {
+      const response = await instance.fetch(new Request("https://channel.internal/config", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, scene_bg })
+      }));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: "validation_failed",
+        fields: [expect.objectContaining({ field: "scene_bg", code: "shape" })] });
+    }
+    const stale = await instance.fetch(new Request("https://channel.internal/config", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: revision - 1, scene_bg: { kind: "checker" } })
+    }));
+    expect(stale.status).toBe(409);
+  });
+
+  it("exposes the fixed Topfi placement in scene coordinates and rejects removing it", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const current = await instance.fetch(new Request("https://channel.internal/topfi"));
+    const topfi = await current.json() as { enabled: boolean; embed: Record<string, unknown>; preview_media_id: number | null };
+    expect(topfi.preview_media_id).toBeNull();
+    expect(topfi).toMatchObject({ enabled: false, scene_place: {
+      x: 1245 / 1920 * 100, y: (818 - 510) / 1080 * 100, sw: 510 / 1920 * 100
+    } });
+
+    const update = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...topfi, scene_place: { x: 50, y: 25, sw: 25 } })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const updated = await update.json() as { embed: Record<string, unknown>; scene_place: Record<string, unknown> };
+    expect(updated).toMatchObject({ embed: { x: 960, foot: 750, size: 480 },
+      scene_place: { x: 50, y: 25, sw: 25 } });
+
+    const previewUpdate = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false, embed: updated.embed, scene_place: { x: 50, y: 25, sw: 25 }, preview_media_id: 1 })
+    }));
+    expect(previewUpdate.status, await previewUpdate.clone().text()).toBe(200);
+    expect(await previewUpdate.json()).toMatchObject({ preview_media_id: 1 });
+    const previewRead = await instance.fetch(new Request("https://channel.internal/topfi"));
+    expect(await previewRead.json()).toMatchObject({ preview_media_id: 1 });
+    const invalidPreview = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false, embed: updated.embed, preview_media_id: 2 })
+    }));
+    expect(invalidPreview.status).toBe(400);
+
+    const removal = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...topfi, scene_place: null })
+    }));
+    expect(removal.status).toBe(400);
+  });
+
+  it("preserves untouched Topfi coordinates and rejects a stale placement guard", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const current = await instance.fetch(new Request("https://channel.internal/topfi"));
+    const initial = await current.json() as { scene_place: { x: number; y: number; sw: number } };
+    const expected = { x: initial.scene_place.x, y: initial.scene_place.y, sw: initial.scene_place.sw };
+    const partial = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scene_place: { x: 40 }, expected_scene_place: expected })
+    }));
+    expect(partial.status, await partial.clone().text()).toBe(200);
+    expect(await partial.json()).toMatchObject({ scene_place: { x: 40, y: expected.y, sw: expected.sw } });
+
+    const stale = await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scene_place: { y: 45 }, expected_scene_place: expected })
+    }));
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: "revision_conflict" });
+    const after = await instance.fetch(new Request("https://channel.internal/topfi"));
+    expect(await after.json()).toMatchObject({ scene_place: { x: 40, y: expected.y, sw: expected.sw } });
+  });
+
+  it("round-trips legacy Topfi pixel boundary placements through scene coordinates", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const placements = [0, 1920].flatMap((x) => [0, 1080].flatMap((foot) => [100, 1920].map((size) => ({
+      x, foot, size, subtitles: true
+    }))));
+
+    for (const embed of placements) {
+      const legacyWrite = await instance.fetch(new Request("https://channel.internal/topfi", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false, embed })
+      }));
+      expect(legacyWrite.status, await legacyWrite.clone().text()).toBe(200);
+
+      const read = await instance.fetch(new Request("https://channel.internal/topfi"));
+      const value = await read.json() as { embed: typeof embed; scene_place: {
+        scene: { w: number; h: number }; x: number; y: number; sw: number
+      } };
+      const { x: placeX, y: placeY, sw } = value.scene_place;
+      const sceneWrite = await instance.fetch(new Request("https://channel.internal/topfi", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false, embed: value.embed,
+          scene_place: { x: placeX, y: placeY, sw } })
+      }));
+      expect(sceneWrite.status, await sceneWrite.clone().text()).toBe(200);
+      expect(await sceneWrite.json()).toMatchObject({ embed });
+      const stored = await instance.fetch(new Request("https://channel.internal/topfi"));
+      expect(await stored.json()).toMatchObject({ embed });
+    }
+  });
+
+  it("rejects non-string kinds for solid scene backgrounds", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const current = await instance.fetch(new Request("https://channel.internal/config"));
+    const revision = (await current.json() as { revision: number }).revision;
+    const update = await instance.fetch(new Request("https://channel.internal/config", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: revision, scene_bg: { kind: ["black"] } })
+    }));
+
+    expect(update.status).toBe(400);
+    expect(await update.json()).toMatchObject({ error: "validation_failed", fields: [
+      expect.objectContaining({ field: "scene_bg", code: "shape" })
+    ] });
+  });
+
+  it("round-trips frame and spoken-text fields without migrating existing alert documents", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown>
+    }> };
+    const existing = alerts.alerts[0]!;
+    expect(existing.doc).not.toHaveProperty("frame");
+    const doc = structuredClone(existing.doc);
+    doc.frame = { w: 800, h: 200, x: 10, y: 80, sw: 50 };
+    doc.tts = { ...(doc.tts as Record<string, unknown>), text: "Danke {name}" };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${existing.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: existing.name, doc, expected_revision: existing.revision,
+        expected_record_id: existing.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    expect(await update.json()).toMatchObject({ doc: {
+      frame: { w: 800, h: 200, x: 10, y: 80, sw: 50 }, tts: { text: "Danke {name}" }
+    } });
+  });
+
+  it("sends a framed scene to the overlay while legacy alerts omit scene placement", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts[0]!;
+    const doc = structuredClone(selected.doc);
+    doc.frame = { w: 800, h: 200, x: 10, y: 80, sw: 50 };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status).toBe(200);
+    const ruleId = await setFallbackActions(instance, "channel.follow", [{ type: "alert", alert_id: selected.id }]);
+    expect(await instance.ingest("channel.follow", "2", "frame-overlay-alert", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-frame" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const alert = messages.find((message) => message.t === "alert")!;
+    expect(alert.scene).toMatchObject({ canvas: { w: 800, h: 200 },
+      place: { scene: { w: 1920, h: 1080 }, x: 10, y: 80, sw: 50 } });
+    socket.close();
+  });
+
+  it("uses tts.text when present, honors viewer-text policy, and allows speech without a main layer", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+    const doc = structuredClone(selected.doc);
+    doc.layers = (doc.layers as Array<Record<string, unknown>>).filter((layer) =>
+      !(layer.type === "text" && layer.role === "main"));
+    doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
+    doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false,
+      text: "Hallo {name}: {message}" };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const ruleId = await setFallbackActions(instance, "channel.subscription.message", [
+      { type: "alert", alert_id: selected.id }
+    ]);
+    await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+    expect(await instance.ingest("channel.subscription.message", "1", "spoken-template-only", Date.now(),
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "viewer-spoken",
+        message: "private viewer text" }), { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const speech = JSON.parse((await instance.fetchCallsForTest())[0]!.body) as { input: { text: string } };
+    expect(speech.input.text).toBe("Hallo Fixture Viewer:");
+    overlay.close();
+  });
+
+  it("uses the rule text override ahead of tts.text", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+    const doc = structuredClone(selected.doc);
+    doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
+    doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, text: "Dokumenttext" };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const ruleId = await setFallbackAlertTextOverride(instance, "channel.follow", selected.id, "Regeltext {name}");
+    await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+    expect(await instance.ingest("channel.follow", "2", "tts-rule-text-priority", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-rule-text" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const call = (await instance.fetchCallsForTest()).find((entry) => entry.url.includes("texttospeech.googleapis.com"));
+    expect(call).toBeDefined();
+    expect(JSON.parse(call!.body)).toMatchObject({ input: { text: "Regeltext Fixture Viewer" } });
+    overlay.close();
+  });
+
+  it("uses accepted AI text ahead of the rule override and tts.text", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{
+      id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown>
+    }> };
+    const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+    const doc = structuredClone(selected.doc);
+    doc.ai = { enabled: true, prompt: "Schreibe eine kurze Begrüßung" };
+    doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "Dokumenttext" };
+    const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+        expected_record_id: selected.record_id })
+    }));
+    expect(update.status, await update.clone().text()).toBe(200);
+    const ruleId = await setFallbackAlertTextOverride(instance, "channel.follow", selected.id, "Regeltext");
+    await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
+      AI_GATEWAY_TOKEN: "fixture-gateway-token", ANTHROPIC_API_KEY: "fixture-anthropic-key",
+      GOOGLE_TTS_API_KEY: "fixture-google-key" });
+    await instance.setFetchFixturesForTest([
+      { path: "/v1/fixture-account/fixture-gateway/anthropic/v1/messages",
+        body: { stop_reason: "end_turn", content: [{ type: "text", text: "KI gewinnt" }] } },
+      { path: "/helix/users", body: { data: [{ id: "viewer-ai-text", profile_image_url: "https://static-cdn.jtvnw.net/avatar.png" }] } },
+      { body: { audioContent: btoa("fixture-mp3") } }
+    ]);
+    expect(await instance.ingest("channel.follow", "2", "tts-ai-text-priority", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-ai-text" }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+    const call = (await instance.fetchCallsForTest()).find((entry) => entry.url.includes("texttospeech.googleapis.com"));
+    expect(call).toBeDefined();
+    expect(JSON.parse(call!.body)).toMatchObject({ input: { text: "KI gewinnt" } });
+    overlay.close();
   });
 });
 

@@ -7,8 +7,19 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@cloudflare/vitest-plugin/types"]
+    "jsx": "react-jsx",
+    "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.worker.config.ts", "playwright.config.ts", "worker-configuration.d.ts"],
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "vite.config.ts",
+    "vitest.dashboard.config.ts",
+    "vitest.worker.config.ts",
+    "playwright.config.ts",
+    "worker-configuration.d.ts"
+  ],
   "exclude": ["node_modules", "dist", ".wrangler"]
 }

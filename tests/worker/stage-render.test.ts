@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  goalValueText, overlayAnimationStyle, overlayCanvasFit, overlayCanFinish, overlayTiming,
+  goalValueText, overlayAnimationStyle, overlayCanvasFit, overlayCanFinish, overlayPlacement, overlayTiming,
+  overlaySceneFit, topfiScenePlacement,
   renderGoalHtml, renderOverlayHtml, renderStageHtml
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
@@ -10,9 +11,10 @@ describe("overlay rendering helpers", () => {
     const rendered = renderOverlayHtml("test-overlay-token", "https://alertwerk.test");
 
     expect(rendered.body).toContain("id=\"canvas\"");
-    expect(rendered.body).toContain("sizeCanvas(scene.canvas)");
-    expect(rendered.body).toContain("canvas.style.transform='translate(-50%,-50%) scale('+fit.scale+')'");
-    expect(rendered.body).toContain("position:absolute;left:50%;top:50%");
+    expect(rendered.body).toContain("sizeCanvas(scene.canvas,scene.place)");
+    expect(rendered.body).toContain("canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')'");
+    expect(rendered.body).toContain("position:absolute;left:0;top:0");
+    expect(rendered.body).toContain("const overlayPlacement=" + overlayPlacement.toString());
     expect(rendered.body).toContain('layer.type === "text"');
     expect(rendered.body).toContain('layer.type === "video"');
     expect(rendered.body).toContain("scene.sound&&scene.sound.url");
@@ -47,6 +49,46 @@ describe("overlay rendering helpers", () => {
   it("centers a large alert canvas when the browser source is smaller", () => {
     expect(overlayCanvasFit({ width: 960, height: 540 }, { w: 1920, h: 1080 }))
       .toEqual({ scale: 0.5, centerX: 480, centerY: 270 });
+  });
+
+  it("places a framed alert over the scene at full and half browser-source size", () => {
+    const place = { scene: { w: 1920, h: 1080 }, x: 10, y: 80, sw: 50 };
+    expect(overlayPlacement({ width: 1920, height: 1080 }, { w: 800, h: 200 }, place))
+      .toEqual({ left: 192, top: 864, scale: 1.2 });
+    expect(overlayPlacement({ width: 960, height: 540 }, { w: 800, h: 200 }, place))
+      .toEqual({ left: 96, top: 432, scale: 0.6 });
+    expect(overlayPlacement({ width: 960, height: 540 }, { w: 1920, h: 1080 }))
+      .toEqual({ left: 0, top: 0, scale: 0.5 });
+  });
+
+  it("clips positioned alerts to the fitted scene boundary", () => {
+    const rendered = renderOverlayHtml("test-overlay-token", "https://alertwerk.test");
+    const place = { scene: { w: 1920, h: 1080 }, x: 0, y: -5, sw: 100 };
+
+    expect(overlaySceneFit({ width: 1920, height: 1200 }, { w: 1920, h: 1080 }))
+      .toEqual({ left: 0, top: 60, scale: 1 });
+    expect(overlayPlacement({ width: 1920, height: 1200 }, { w: 1920, h: 1080 }, place).top).toBe(6);
+    expect(rendered.body).toContain("#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}");
+    expect(rendered.body).toContain("const overlaySceneFit=" + overlaySceneFit.toString());
+    expect(rendered.body).toContain("root.style.width=fittedScene.w+'px';root.style.height=fittedScene.h+'px'");
+    expect(rendered.body).toContain("root.style.transform='translate('+clip.left+'px,'+clip.top+'px) scale('+clip.scale+')'");
+  });
+
+  it("expresses the existing Topfi embed placement in scene percentages", () => {
+    expect(topfiScenePlacement({ x: 1245, foot: 818, size: 510, subtitles: true }, { w: 1920, h: 1080 }))
+      .toEqual({ scene: { w: 1920, h: 1080 }, x: 1245 / 1920 * 100,
+        y: (818 - 510) / 1080 * 100, sw: 510 / 1920 * 100 });
+  });
+
+  it("sizes the Topfi Stage source to the scene and scales embed coordinates with it", () => {
+    const rendered = renderStageHtml("https://widget.example", "widget-key", "stage-token", false,
+      "https://alertwerk.test", { x: 1245, foot: 818, size: 510, subtitles: true }, { w: 1600, h: 400 });
+
+    expect(rendered.body).toContain('id="stage-canvas"');
+    expect(rendered.body).toContain("#stage-canvas{position:absolute;left:50%;top:50%;width:1600px;height:400px;");
+    expect(rendered.body).toContain("topfiX=1038");
+    expect(rendered.body).toContain("topfiFuss=539");
+    expect(rendered.body).toContain("topfiGroesse=425");
   });
 
   it("shares the socket heartbeat and recovery client across overlay, goal, and stage", () => {

@@ -1,18 +1,4 @@
-import { EVENT_TYPES, type EventType } from "./shared/types";
-import { fieldsForEvent } from "./shared/catalog";
-import { compositionEditorClientScript } from "./composition-editor";
-import { settingsPageClientScript } from "./settings-client";
-import { GOOGLE_TTS_VOICES } from "./shared/voice";
-import type { DirectoryChannelRow } from "./directory";
-
-export function createSettingsNonce(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(18));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
-}
-
-const SETTINGS_CSS = `@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}
+@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}
 @font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}
 @font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}
 *{box-sizing:border-box}
@@ -178,7 +164,7 @@ a{color:var(--ui-accent);text-decoration:none}
 .box-settings-editor .box-settings{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px;border:0}
 .box-settings-editor .box-settings .box-url{grid-column:1/-1}
 .box-settings-editor .box-settings .box-instruction{display:none}
-.box-conflict-slot{grid-column:1/-1;height:88px;min-height:88px}
+.box-conflict-slot{grid-column:1/-1;min-width:0}
 .box-config-conflict{box-sizing:border-box;display:flex;align-content:center;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;height:100%;padding:8px 10px;background:#2a2418;border:1px solid #6a5428;border-radius:5px;font-size:12px;line-height:1.35}
 .box-config-conflict::before{content:"⚠";color:var(--ui-accent)}
 .box-config-conflict button{background:transparent;border:0;color:var(--ui-accent);padding:0;text-decoration:underline}
@@ -812,6 +798,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .member-table tr.member-row{display:table-row;min-height:0}
 .member-table .member-row td{padding:6px 8px;border-top:1px solid var(--ui-line);vertical-align:middle}
 .member-table .member-row td:last-child{text-align:right}
+.member-table .member-row-placeholder td{color:var(--ui-muted);white-space:nowrap}
 .member-empty{padding:8px!important;color:var(--ui-muted);font-size:13px;font-weight:400}
 .member-table-scroll:has(.member-empty){border:0}
 .member-row,.list-row{min-height:36px}
@@ -856,7 +843,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .section-aside details[open] .aside-content{height:216px;max-height:216px;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden;gap:12px}
   .section-aside .aside-card{min-width:0;min-height:0;padding:10px;overflow:auto}
   .section-aside .aside-card h2{font-size:14px}
-  .global-header{position:sticky;top:0;z-index:6}
+  .global-header{position:sticky;top:0;z-index:6;background:var(--ui-bg)}
   .side-nav{top:64px;z-index:5}
   .section-layout[data-active-panel=rules] .section-aside{position:fixed;top:auto;left:16px;right:16px;bottom:68px;height:234px;z-index:12;padding:8px;background:var(--ui-bg);border:1px solid var(--ui-line);border-radius:8px}
   .section-layout[data-active-panel=rules] .section-aside summary{display:none}
@@ -1027,14 +1014,7 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
   body[data-editor-open=true] .layer-row>[data-layer-action=visibility],
   body[data-editor-open=true] .layer-row>[data-layer-action=lock]{width:18px;height:20px;min-height:20px}
 }
-@media(max-width:599px){
-  .event-tabs{max-height:none}
-  .box-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .box-settings .box-url{grid-column:1/-1}
-}
-}`;
 
-const CHANNELS_CSS = `
 .channel-picker-shell{min-height:100dvh;max-width:1120px;margin:0 auto}
 .channel-picker-main{width:100%;max-width:920px;margin:0 auto;padding:32px 28px 72px}
 .channel-picker-main>header{margin-bottom:24px}
@@ -1052,334 +1032,23 @@ const CHANNELS_CSS = `
 .channel-empty{min-height:152px;display:grid;align-content:center;gap:8px;padding:20px}
 .channel-empty h2{font-size:16px}
 .channel-empty p{margin:0;color:var(--ui-muted);font-size:13px}
+.login-screen{display:grid;place-items:center;min-height:100dvh;width:100%;padding:24px}
+.login-card{display:grid;gap:24px;width:min(100%,440px);padding:32px}
+.login-brand{min-height:24px}
+.login-copy{display:grid;gap:8px;min-width:0}
+.login-copy h1{margin:0}
+.login-copy .panel-intro{font-size:14px;line-height:1.55}
+.login-action{width:100%;white-space:normal}
 @media(max-width:520px){
   .channel-picker-main{padding:24px 16px 56px}
   .channel-card-row{grid-template-columns:minmax(0,1fr);gap:14px}
   .channel-actions{display:grid}
   .channel-action{width:100%}
+  .login-screen{padding:16px}
+  .login-card{padding:24px}
 }
-`;
-
-export function renderChannelsPage(channels: DirectoryChannelRow[], currentUserId: string,
-  nonce = createSettingsNonce()): string {
-  const roles: Record<DirectoryChannelRow["role"], string> = {
-    owner: "Besitzer", manager: "Manager", admin: "Super-Admin"
-  };
-  const channelCards = channels.map((channel) => {
-    const channelId = encodeURIComponent(channel.channelId);
-    const displayName = escapeHtml(channel.displayName || channel.login);
-    const login = escapeHtml(channel.login);
-    const role = roles[channel.role];
-    const statusLabel = channel.status === "active" ? "Aktiv" :
-      channel.status === "invited" ? "Noch nicht autorisiert" : "Gesperrt";
-    const state = channel.status === "active" ? "ok" : channel.status === "invited" ? "warning" : "error";
-    const action = channel.status === "active"
-      ? `<a class="channel-action" href="/settings/${channelId}">Einstellungen öffnen</a>`
-      : channel.status === "invited" && currentUserId === channel.channelId
-        ? `<a class="channel-action" href="/auth/authorize?c=${channelId}">Autorisieren</a>`
-        : "";
-    const note = channel.status === "invited" && currentUserId !== channel.channelId
-      ? `<p class="channel-note">Der Besitzer muss diesen Kanal bei Twitch autorisieren.</p>`
-      : channel.status === "suspended" ? `<p class="channel-note">Dieser Kanal ist gesperrt.</p>` : "";
-    return `<article class="card channel-card"><div class="channel-card-row"><div class="channel-info"><h2 class="channel-name">${displayName}</h2><p class="channel-login">@${login}</p><div class="channel-meta"><span class="chip">${role}</span><span class="status-chip" data-state="${state}">${statusLabel}</span></div>${note}</div>${action ? `<div class="channel-actions">${action}</div>` : ""}</div></article>`;
-  }).join("");
-  const list = channels.length > 0
-    ? `<div class="channel-list" aria-label="Deine Kanäle">${channelCards}</div>`
-    : `<section class="card channel-empty"><h2>Noch keine Kanäle</h2><p>Für dein Twitch-Konto sind noch keine Kanäle eingerichtet.</p></section>`;
-  const styles = SETTINGS_CSS.replace(/font-display:swap/gu, "font-display:optional");
-  const markup = `<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kanäle · Alertwerk</title><style>${styles}${CHANNELS_CSS}</style></head><body>
-<div class="channel-picker-shell"><header class="global-header"><div class="global-brand"><strong>Alertwerk</strong><span>Kanalauswahl</span></div><div class="global-status"><button type="button" class="btn-small logout-link" data-logout>Abmelden</button></div></header>
-<main class="channel-picker-main"><header><h1>Deine Kanäle</h1><p class="panel-intro">Wähle einen Kanal, um die Alertwerk-Einstellungen zu öffnen.</p></header>${list}</main></div>
-<div class="toast-region" data-channel-toast role="status" aria-live="polite" hidden></div>
-<script>(()=>{const button=document.querySelector('[data-logout]');const toast=document.querySelector('[data-channel-toast]');button?.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({})});if(!response.ok)throw new Error('logout_failed');location.assign('/channels')}catch{button.disabled=false;if(toast){toast.textContent='Abmelden fehlgeschlagen. Bitte erneut versuchen.';toast.dataset.kind='error';toast.setAttribute('role','alert');toast.setAttribute('aria-live','assertive');toast.hidden=false}}})})();</script>
-</body></html>`;
-  return markup.replace(/<(script|style)(?=[\s>])/gu, `<$1 nonce="${nonce}"`);
-}
-
-export function renderRulesPage(channelId: string, login: string, nonce = createSettingsNonce()): string {
-  const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
-  const eventLabels: Record<string, string> = {
-    "channel.raid": "Raid", "channel.follow": "Neuer Follower", "channel.subscribe": "Neuer Sub",
-    "channel.subscription.gift": "Verschenkte Subs", "channel.subscription.message": "Resub",
-    "channel.cheer": "Cheer", "channel.bits.use": "Bits", "channel.channel_points_custom_reward_redemption.add": "Kanalpunkte",
-    "channel.shoutout.create": "Shoutout gestartet", "channel.shoutout.receive": "Shoutout erhalten",
-    "channel.hype_train.begin": "Hype Train gestartet", "channel.hype_train.progress": "Hype Train läuft",
-    "channel.hype_train.end": "Hype Train beendet", "channel.chat.message": "Chatnachricht",
-    "stream.online": "Stream gestartet", "stream.offline": "Stream beendet",
-    "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
-  };
-  const actionLabels: Record<string, string> = {
-    alert: "Alert abspielen", topfi: "Topfi-Delegation", chat_reply: "Chat-Antwort", ignore: "Ignorieren",
-    webhook: "Webhook senden", obs_scene: "OBS-Szene wechseln", counter: "Zähler anpassen", tts: "Sprachausgabe"
-  };
-  const catalog = Object.fromEntries(eventTypes.map((type) => [type, fieldsForEvent(type).filter((field) =>
-    field.source !== "remote")]));
-  const data = JSON.stringify({ channelId, eventTypes, logTypes: EVENT_TYPES, eventLabels, actionLabels, catalog,
-    alertBox: { preset: "16:9", w: 1920, h: 1080 } }).replace(/</gu, "\\u003c")
-    .replace(/>/gu, "\\u003e").replace(/&/gu, "\\u0026");
-  const markup = `<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Regeln · Alertwerk</title><style>${SETTINGS_CSS}</style></head><body>
-<div class="toast-region" data-toast role="status" aria-live="polite" hidden></div>
-<div class="app-shell"><nav class="side-nav" aria-label="Einstellungen"><div class="brand">Alertwerk</div><div role="tablist" aria-label="Einstellungsbereiche">
-<button id="tab-rules" role="tab" aria-selected="true" aria-controls="panel-rules" data-section="rules">Regeln</button>
-<button id="tab-alerts" role="tab" aria-selected="false" aria-controls="panel-alerts" data-section="alerts">Alerts</button>
-<button id="tab-lists" role="tab" aria-selected="false" aria-controls="panel-lists" data-section="lists">Listen</button>
-<button id="tab-media" role="tab" aria-selected="false" aria-controls="panel-media" data-section="media">Medien</button>
-<button id="tab-voice" role="tab" aria-selected="false" aria-controls="panel-voice" data-section="voice">Stimme</button>
-<button id="tab-topfi" role="tab" aria-selected="false" aria-controls="panel-topfi" data-section="topfi">Topfi</button>
-<button id="tab-connection" role="tab" aria-selected="false" aria-controls="panel-connection" data-section="connection">Verbindung und Status</button>
-<button id="tab-event-log" role="tab" aria-selected="false" aria-controls="panel-event-log" data-section="event-log">Event-Log</button></div></nav>
-<div class="workspace"><header class="global-header"><div class="global-brand"><strong>Alertwerk</strong><span>Einstellungen für ${escapeHtml(login)}</span><span class="sr-only" data-current-section>Regeln</span></div><div class="global-status"><span class="status-chip" data-state="muted" data-shell-status>Verbindung wird geprüft</span><span class="status-chip" data-state="ok" data-live-status hidden></span><a class="btn-small" href="/channels">Kanäle</a><button type="button" class="btn-small logout-link" data-logout>Abmelden</button></div></header>
-<main class="workspace-main"><div class="section-layout"><div class="sections">
-<section class="panel" id="panel-rules" role="tabpanel" data-panel="rules" aria-labelledby="tab-rules"><div><h1 class="panel-title" data-panel-heading="rules">Regeln</h1><p class="panel-intro">Jede Regel prüft ihre Bedingungen von oben nach unten. Die erste passende spielt, sonst greift „Sonst“.</p></div>
-<div class="rule-layout"><div class="event-tabs" role="tablist" aria-label="Ereignistypen" data-rule-tabs></div><select id="event-type" hidden aria-hidden="true"></select>
-<section class="card rules-list"><div class="card-head"><h2 data-rule-event-label>Raid</h2><div class="action-row"><div class="rule-template-control"><button type="button" class="btn-small" data-rule-template>Aus Vorlage</button><div class="rule-template-menu" data-rule-template-menu hidden><button type="button" data-template-kind="Bot-Schutz">Bot-Schutz</button><button type="button" data-template-kind="Stammraider">Stammraider</button><button type="button" data-template-kind="Erster Sub">Erster Sub</button></div></div><button type="button" class="btn-small" data-new-rule>+ Regel hinzufügen</button></div></div><div id="rules" class="rules" aria-live="polite"></div></section>
-<section class="card rule-editor"><form id="rule-form" novalidate><input id="rule-id" type="hidden"><input id="revision" type="hidden" value="0"><div class="rule-editor-head"><h2 data-rule-editor-title>Neue Regel</h2><span class="mono muted" data-rule-revision></span></div>
-<div class="rule-fields"><label class="name-field">Name<input id="name" maxlength="80" required></label><div class="cooldown-pair"><label>Cooldown (s)<input id="cooldown" type="number" min="0" max="86400" value="0" class="mono"></label><label>Gilt je<select id="cooldown-scope"><option value="rule">Regel</option><option value="user">Nutzer</option></select></label></div>
-<label>Priorität<select id="priority"><option value="0">Normal</option><option value="1">Hoch</option></select></label><label>Text vorlesen<select id="tts-user-text"><option value="">Wie im Alert</option><option value="true">Ja</option><option value="false">Nein</option></select></label><label>Eigener Text<input id="text-override" maxlength="500"></label></div>
-<div class="rule-section"><h3>Bedingungen · alle müssen zutreffen</h3><div id="conditions" class="conditions"></div><button type="button" class="btn-quiet" id="add-condition">+ Bedingung</button></div>
-<div class="rule-section"><h3>Immer ausführen</h3><div class="action-list" data-always-actions></div><button type="button" class="btn-quiet" data-add-always>+ Aktion</button></div>
-<div class="rule-section"><h3>Varianten</h3><div class="choice-list" data-choices></div><div class="weight-status" data-weight-status aria-live="polite"><span data-weight-sum>100 = 100</span><button type="button" class="btn-quiet" data-balance-weights>Gewichte angleichen</button></div><button type="button" class="btn-quiet" data-add-choice>+ Variante</button></div><div class="editor-error" id="status" role="status" aria-live="polite"></div></form></section></div></section>
-<section class="panel" id="panel-alerts" role="tabpanel" data-panel="alerts" aria-labelledby="tab-alerts" hidden><div id="composition-editor">
-<div class="alert-overview" data-alert-overview><div class="overview-head"><div><h1 class="panel-title" data-panel-heading="alerts">Alerts</h1><p class="panel-intro">Alert-Kacheln zeigen die Komposition und wo sie verwendet wird.</p></div><button type="button" class="btn-primary" data-alert-create>+ Alert</button></div>
-<div data-box-settings-home><div class="box-settings" data-box-settings><label>Format<select data-box-preset><option>16:9</option><option>4:1</option><option>3:1</option><option>1:1</option><option>9:16</option><option value="custom">Benutzerdefiniert</option></select></label><div data-custom-size hidden><label>Breite<input type="number" min="200" max="4096" data-box-width></label><label>Höhe<input type="number" min="200" max="4096" data-box-height></label></div><label class="box-obs-size"><span>OBS-Quellgröße</span><span data-obs-size>1920 × 1080 px</span></label><button type="button" class="btn-small" data-copy-size title="Browserquelle in OBS auf genau diese Größe stellen." aria-label="OBS-Quellgröße kopieren">Größe kopieren</button><label class="box-url"><span>Overlay-URL</span><div class="box-copy-field"><input type="text" data-overlay-url readonly placeholder="Wird geladen …" aria-label="Browserquellen-URL"><button type="button" class="btn-small" data-copy-overlay-url>URL kopieren</button></div></label><p class="box-instruction">Browserquelle in OBS auf genau diese Größe stellen.</p><div class="box-conflict-slot"><div class="box-config-conflict" data-box-conflict-overview role="status" aria-live="polite" hidden></div></div></div></div>
-<div class="alert-tiles" data-alert-list aria-label="Alerts"></div></div>
-<div class="editor-workspace" data-editor-workspace hidden>
-<div class="editor-toolbar"><button type="button" class="back-button btn-small" data-alert-back>← Alerts</button><label class="alert-name-field"><span class="sr-only">Alert-Name</span><input data-alert-name maxlength="80" value="Neuer Alert"></label><button type="button" class="btn-small" data-editor-undo aria-label="Rückgängig"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M3 7.5h6a4 4 0 1 1 0 8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button><button type="button" class="btn-small" data-editor-redo aria-label="Wiederholen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 4 3.5 3.5L10 11M13 7.5H7a4 4 0 1 0 0 8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button><label class="preview-type">Vorschau<select class="preview-type-select" data-preview-type></select></label><div class="segmented" aria-label="Zustand"><button type="button" data-preview-state="normal" aria-pressed="true">Normal</button><button type="button" data-preview-state="neutral" aria-pressed="false">Neutral</button></div><span class="spacer"></span><button type="button" class="btn-small" data-editor-test-send>Test senden</button></div>
-<div class="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden></div>
-<div class="editor-layout"><section class="editor-column layer-column"><div class="layer-head"><h3>Ebenen</h3><div class="layer-add-menu"><details><summary>+ Ebene</summary><div class="layer-menu-popover"><h4>Ebenen</h4><button type="button" data-add-layer="video">Video hinzufügen</button><button type="button" data-add-layer="image">Bild hinzufügen</button><button type="button" data-add-layer="text">Text hinzufügen</button><button type="button" data-add-layer="avatar">Avatar hinzufügen</button><button type="button" data-add-layer="speaking">Sprechanzeige hinzufügen</button><button type="button" data-add-layer="shape">Form hinzufügen</button><h4>Bausteine</h4><select data-editor-preset><option value="">Baustein wählen</option></select><div class="menu-row"><button type="button" data-preset-insert>Einfügen</button></div><h4>Beispiele</h4><select data-starter-composition><option value="">Beispiel wählen</option></select><div class="menu-row"><button type="button" data-starter-import>Importieren</button></div></div></details></div></div><div class="editor-column-scroll" data-layer-list aria-label="Ebenenliste"></div><div class="layer-action-toolbar" data-layer-actions></div></section>
-<section class="editor-column canvas-column"><div class="canvas-tools"><span data-canvas-dimensions>Alert-Box 16:9 · OBS-Quelle 1920 × 1080</span><label>Zoom<select data-canvas-zoom><option value="25">25 %</option><option value="50">50 %</option><option value="75">75 %</option><option selected value="100">100 %</option></select></label><details class="box-settings-editor"><summary>Alert-Box</summary><div data-box-settings-slot></div></details></div><div class="canvas-stage-area"><div class="canvas-frame"><div class="canvas-stage" data-canvas-stage><div data-canvas aria-label="Kompositionsvorschau"></div><div data-guides aria-hidden="true"></div></div></div></div><p class="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p></section>
-<section class="editor-column editor-properties"><h3 class="editor-properties-head" data-property-heading>Eigenschaften</h3><div class="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften"></div><div class="composition-warning" data-composition-warning-inline role="alert">Keine Fehler in der Komposition.</div></section></div>
-<section class="editor-column timeline-panel"><div class="timeline-head"><h3>Zeitleiste</h3><button type="button" class="btn-small" data-editor-play>Abspielen</button><button type="button" class="icon-toggle" data-preview-sound aria-label="Ton einschalten" title="Ton einschalten" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4Z"/><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11"/></svg></button><label><input type="checkbox" data-preview-loop>Schleife</label><span class="timeline-readout" data-timeline-readout></span></div><div class="editor-column-scroll timeline-list" data-timeline aria-label="Animations-Zeitleiste"></div></section></div></div></section>
-<section class="panel" id="panel-lists" role="tabpanel" data-panel="lists" aria-labelledby="tab-lists" hidden><div><h1 class="panel-title" data-panel-heading="lists">Listen</h1><p class="panel-intro">Listen speichern Twitch-Nutzer anhand ihrer stabilen Nutzer-ID.</p></div><div class="list-layout"><section class="card"><div class="card-head"><h2>Eigene Listen</h2><div class="toolbar"><label class="list-name-field">Neue Liste<input data-list-name maxlength="64"></label><button type="button" data-list-create>Anlegen</button></div></div><div data-list-items></div><div class="section-state" data-list-state aria-live="polite"></div></section><section class="card"><div class="card-head"><h2 data-members-title>Mitglieder</h2><div class="member-toolbar"><label>Suche<input data-member-search placeholder="Login oder Anzeigename"></label><span data-member-page>Seite 1 · 0</span><button type="button" aria-label="Vorherige Seite" data-member-previous disabled>‹</button><button type="button" aria-label="Nächste Seite" data-member-next disabled>›</button></div></div><div class="member-table-scroll"><table class="member-table" aria-label="Listenmitglieder"><thead><tr><th>Mitglied</th><th>Aktion</th></tr></thead><tbody data-member-items></tbody></table></div><div class="toolbar member-add-row"><label>Logins hinzufügen<input data-member-logins autocomplete="off" placeholder="Login oder Anzeigename"></label><button type="button" data-member-add>Hinzufügen</button></div><div class="block-term-group" data-block-terms-wrap hidden><label>Sperrbegriffe<div class="term-chips" data-block-term-chips aria-label="Aktuelle Sperrbegriffe"></div><div class="term-entry-row"><input data-block-term-input placeholder="Begriff eingeben"><button type="button" class="btn-small" data-block-term-add>Hinzufügen</button></div><textarea class="sr-only" data-block-terms aria-hidden="true" tabindex="-1"></textarea></label></div><div class="section-state" data-member-state aria-live="polite"></div></section></div></section>
-<section class="panel" id="panel-media" role="tabpanel" data-panel="media" aria-labelledby="tab-media" hidden><div><h1 class="panel-title" data-panel-heading="media">Medien</h1><p class="panel-intro">Bilder, Videos und Audio für deine Alerts.</p></div><div class="card media-content"><label class="upload-drop" data-media-drop><input type="file" data-media-upload accept="image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav" multiple><span>Dateien hierher ziehen oder auswählen</span><span class="btn-small upload-select-button">Dateien auswählen</span><small>Bis zu 50 MB je Datei · 100 Medien · 500 MB je Kanal</small></label><div class="upload-progress-slot"><progress data-upload-progress max="100" value="0" hidden></progress></div><div class="section-state" data-media-status role="status" aria-live="polite"></div><div class="media-grid" data-media-list></div></div></section>
-<section class="panel" id="panel-voice" role="tabpanel" data-panel="voice" aria-labelledby="tab-voice" hidden><div><h1 class="panel-title" data-panel-heading="voice">Stimme</h1><p class="panel-intro">Die Standardstimme für deine Alerts festlegen und anhören.</p></div><div class="card voice-content"><div class="grid"><label>Anbieter<span class="provider-value">Google Cloud TTS</span></label><label>Standardstimme<select data-default-voice>${GOOGLE_TTS_VOICES.map((voice) => `<option value="${voice}">${voice.replace("de-DE-Neural2-", "Deutsch · Neural2 ")}</option>`).join("")}</select></label></div><div class="toolbar voice-test-row"><label>Testsatz<input data-voice-text maxlength="200" value="Hallo, das ist eine Stimmprobe."></label><button type="button" class="btn-small" data-voice-preview aria-pressed="false">Vorhören</button></div><audio data-voice-audio hidden></audio><div class="section-state" data-voice-status role="status" aria-live="polite"></div><p class="muted">Die Ausgabe folgt der Text- und Sperrbegriff-Richtlinie.</p></div></section>
-<section class="panel" id="panel-topfi" role="tabpanel" data-panel="topfi" aria-labelledby="tab-topfi" hidden><div><h1 class="panel-title" data-panel-heading="topfi">Topfi</h1><p class="panel-intro">Position und Darstellung des Topfi-Widgets festlegen.</p></div><div class="card"><div class="card-head"><h2>Topfi</h2><div class="topfi-head-actions"><span class="status-chip" data-state="warning" data-topfi-status>Wird geprüft</span><button type="button" data-topfi-check>Verbindung prüfen</button></div></div><label class="property-check topfi-switch"><input type="checkbox" data-topfi-enabled disabled><span>Delegation aktiv</span><small>Verfügbar, sobald Topfi verbunden ist.</small></label><div class="grid topfi-fields"><label>Widget-X<input type="number" min="0" max="1920" data-topfi-x></label><label>Widget-Fuß<input type="number" min="0" max="1080" data-topfi-foot></label><label>Widget-Größe<input type="number" min="100" max="1920" data-topfi-size></label></div><label class="property-check topfi-switch"><input type="checkbox" data-topfi-subtitles><span>Untertitel</span></label><p class="muted">Die Topfi-Zugangsdaten richtet der Betreiber ein.</p></div></section>
-<section class="panel" id="panel-connection" role="tabpanel" data-panel="connection" aria-labelledby="tab-connection" hidden><div><h1 class="panel-title" data-panel-heading="connection">Verbindung und Status</h1><p class="panel-intro">Twitch-Verbindung, EventSub-Abos und Manager.</p></div><section class="card"><div class="card-head"><h2>Twitch</h2><div class="toolbar"><a class="btn-small" href="/auth/authorize?c=${encodeURIComponent(channelId)}">Neu autorisieren</a><button type="button" data-refresh-connection>Aktualisieren</button></div></div><div class="connection-links" data-connection-details></div></section><section class="card manager-card"><div class="card-head"><h2>Manager</h2><div class="toolbar"><label>Login einladen<input data-manager-login autocomplete="off"></label><button type="button" data-manager-add>Einladen</button></div></div><div class="section-state" data-manager-state role="status" aria-live="polite"></div><div data-manager-list></div></section></section>
-
-<section class="panel event-log-panel" id="panel-event-log" role="tabpanel" data-panel="event-log" aria-labelledby="tab-event-log" hidden>
-<div><h1 class="panel-title" data-panel-heading="event-log">Event-Log</h1><p class="panel-intro">Gespeicherte Ereignisse mit Routing-Spur, Abspielverlauf und erneuter Wiedergabe.</p></div>
-<form class="event-log-filters" data-event-log-filters><label>Ereignistyp<select data-log-type><option value="">Alle Ereignistypen</option></select></label>
-<label>Status<select data-log-status><option value="">Alle Status</option><option value="queued">In Warteschlange</option><option value="playing">Wird abgespielt</option><option value="pending_eval">Wird geprüft</option><option value="done">Abgeschlossen</option><option value="expired">Abgelaufen</option><option value="failed">Fehlgeschlagen</option><option value="ignored">Ignoriert</option><option value="cooldown">Cooldown aktiv</option><option value="delegating">Wird übergeben</option><option value="delegated">Übergeben</option></select></label>
-<label>Quelle<select data-log-origin><option value="all">Echt und Test</option><option value="real">Echt</option><option value="test">Test</option></select></label>
-<div class="event-log-period" data-log-period-wrap><label>Zeitraum<select data-log-period><option value="today">Heute</option><option value="24h">24 Stunden</option><option value="7d">7 Tage</option><option value="custom">Eigener Zeitraum</option></select></label>
-<details class="event-log-custom-range" data-log-custom-range><summary>Eigener Zeitraum</summary><div class="event-log-custom-fields"><label>Von<input type="datetime-local" data-log-from></label><label>Bis<input type="datetime-local" data-log-to></label></div></details></div>
-<label>Nutzer<input data-log-user maxlength="80" autocomplete="off"></label>
-<div class="event-log-toolbar"><button type="button" class="btn-small btn-quiet" data-log-reset>Zurücksetzen</button></div></form>
-<div class="event-log-layout"><section class="card event-log-column"><div class="card-head"><h2 id="event-log-list-heading">Neueste Ereignisse</h2><span class="chip" data-log-count>0 Ereignisse</span></div>
-<div class="event-log-scroll" data-event-log-list role="region" aria-labelledby="event-log-list-heading" tabindex="0"></div><div class="event-log-toolbar"><button type="button" class="btn-small" data-log-more hidden>Ältere laden</button></div></section>
-<aside class="card event-log-column" data-open="false" aria-labelledby="event-log-detail-heading"><div class="card-head"><h2 id="event-log-detail-heading" data-event-log-detail-heading tabindex="-1">Ereignisdetails</h2><div class="event-log-toolbar"><button type="button" class="btn-small event-log-close" data-log-close aria-label="Schließen" title="Schließen" hidden>×</button><button type="button" class="btn-small" data-log-replay disabled hidden>Erneut abspielen</button></div></div>
-<div class="event-log-detail" data-event-log-detail role="region" aria-live="polite" aria-busy="false" aria-atomic="true"><p class="event-log-empty">Wähle ein Ereignis aus der Liste.</p></div></aside></div></section>
-</div><aside class="section-aside" data-settings-aside><details open><summary>Vorschau, Test und Status</summary><div class="aside-content"><section class="card aside-card"><h2>Vorschau</h2><div class="aside-preview" data-sidebar-preview aria-label="Alert-Vorschau"><div class="aside-preview-canvas" data-sidebar-preview-canvas></div></div><p class="aside-caption" data-sidebar-caption>Standard · Vorschau wird geladen</p></section><section class="card aside-card" data-rule-test><h2>Testen</h2><div class="aside-fields" data-rule-results></div><label>Variante erzwingen<select data-force-choice><option value="">Zufällig wählen</option></select></label><label class="property-check"><input type="checkbox" data-run-actions>Aktionen wirklich ausführen</label><div class="rule-check-hint" data-rule-check-hint role="status" aria-live="polite"></div><div class="rule-test-actions"><button type="button" class="btn-small" data-rule-check>Regel prüfen</button><button type="button" class="btn-primary" data-rule-test-send disabled>Test senden</button></div></section><section class="card aside-card" data-generic-test hidden><h2>Testen</h2><label>Ereignis<select data-test-type></select></label><button type="button" class="btn-primary" data-test-send>Test senden</button></section><section class="card aside-card"><h2>Status</h2><div class="status-list"><div class="status-line"><span>EventSub-Abos</span><span class="mono" data-aside-eventsub>—</span></div><div class="status-line"><span>Warteschlange</span><span class="mono" data-aside-queue>—</span></div><div class="status-line"><span>Letzter Alert</span><span class="mono" data-aside-last-alert>—</span></div></div></section></div></details></aside></div></main></div></div>
-<footer class="savebar"><span data-page-save-state>Alle Änderungen gespeichert</span><button type="button" data-page-discard disabled>Verwerfen</button><button type="button" data-page-save disabled>Speichern</button></footer>
-<script type="application/json" id="settings-data">${data}</script><script>function __name(target){return target}</script><script>
-(()=>{'use strict';
-const cfg=JSON.parse(document.getElementById('settings-data').textContent),api='/api/c/'+encodeURIComponent(cfg.channelId);
-const $=selector=>document.querySelector(selector),doc=document,type=$('#event-type'),form=$('#rule-form'),conditions=$('#conditions');
-const labels={eq:'ist',neq:'ist nicht',gte:'mindestens',lte:'höchstens',between:'zwischen',in:'ist einer von',nin:'ist keiner von',contains:'enthält',in_list:'ist in Liste',not_in_list:'ist nicht in Liste'};
-const actionNames=cfg.actionLabels;
-let selectedType=cfg.eventTypes[0],rules=[],selectedRule=null,draftBase=null,alerts=[],loadToken=0,dirty=false,previewData=null,draftGeneration=0,previewGeneration=0,countsGeneration=0,alertsGeneration=0,rulePreviewCaption=null;const ruleSaveInFlight=new Set(),ruleTestInFlight=new Set(),ruleMutationInFlight=new Set();
-async function request(path,method='GET',body){const response=await fetch(api+path,{method,credentials:'same-origin',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=response.status===204?null:await response.json();if(!response.ok){const error=new Error(data&&data.error||'request_failed');error.data=data;throw error}return data}
-function option(parent,value,label){const node=document.createElement('option');node.value=String(value);node.textContent=label;parent.append(node);return node}
-function userMessage(error){const code=error&&error.message||'';const map={not_authorized:'Für diese Aktion fehlt die Twitch-Autorisierung.',forbidden:'Du darfst diese Regel nicht ändern.',fallback_protected:'Die Sonst-Regel kann nicht gelöscht werden.',fallback_always_on:'Die Sonst-Regel bleibt immer aktiv.',weights_sum:'Die Varianten müssen zusammen 100 % ergeben.',actions_required:'Füge mindestens eine Aktion hinzu.',multiple_alert_actions:'Pro Variante ist nur eine Alert- oder Topfi-Aktion möglich.',invalid_event_type:'Dieser Ereignistyp ist nicht verfügbar.',revision_conflict:'Die Regel wurde zwischenzeitlich geändert. Lade sie neu.',record_identity_conflict:'Die Regel wurde zwischenzeitlich ersetzt. Lade sie neu.',request_failed:'Die Anfrage konnte nicht abgeschlossen werden.'};
-if(map[code])return map[code];const fields=error&&error.data&&error.data.fields;if(Array.isArray(fields)){const first=fields[0]||{};const codes={text:'Bitte prüfe den Namen oder Text.',range:'Ein Zahlenwert liegt außerhalb des erlaubten Bereichs.',value:'Ein Bedingungswert ist ungültig.',reference:'Wähle eine verfügbare Alert-Aktion.',weights_sum:map.weights_sum,actions_required:map.actions_required,chat_minimum:'Chat-Regeln benötigen mindestens fünf Sekunden Cooldown.'};return codes[first.code]||'Bitte prüfe die Regelwerte.'}return 'Die Regel konnte nicht gespeichert werden.'}
-function eventLabel(event){return cfg.eventLabels[event]||'Ereignis'}
-function setDirty(value){dirty=value;if(value)clearRulePreview();form.dataset.dirty=String(value);doc.dispatchEvent(new CustomEvent('alertwerk:rules-dirty',{detail:{dirty:value,valid:validDraft()}}));updateWeights();updateRuleTestAvailability()}
-function clearRulePreview(){previewGeneration++;previewData=null;const results=$('[data-rule-results]');if(results)results.replaceChildren();if(rulePreviewCaption!==null){const caption=$('[data-sidebar-caption]');if(caption)caption.textContent=rulePreviewCaption;rulePreviewCaption=null}}
-function validDraft(){return choiceRows().length===0||choiceRows().reduce((sum,row)=>sum+Number(row.querySelector('[data-choice-weight]').value||0),0)===100}
-function renderTabs(counts){const tabs=$('[data-rule-tabs]');tabs.replaceChildren();for(const event of cfg.eventTypes){const button=document.createElement('button');button.type='button';button.setAttribute('role','tab');button.dataset.event=event;button.setAttribute('aria-selected',String(event===selectedType));button.tabIndex=event===selectedType?0:-1;button.textContent=eventLabel(event);const count=document.createElement('span');count.className='mono';count.textContent=String(counts&&counts[event]||0);button.append(count);button.addEventListener('click',()=>setType(event));button.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight'].includes(event.key))return;const buttons=[...tabs.querySelectorAll('button')];const at=buttons.indexOf(button),next=buttons[(at+(event.key==='ArrowRight'?1:buttons.length-1))%buttons.length];next.focus();next.click();event.preventDefault()});tabs.append(button)}for(const button of doc.querySelectorAll('[data-template-kind]')){const kind=button.dataset.templateKind;button.disabled=kind==='Stammraider'&&selectedType!=='channel.raid'||kind==='Erster Sub'&&selectedType!=='channel.subscribe'}$('#event-type').value=selectedType;$('#rule-event-label')&&($('#rule-event-label').textContent=eventLabel(selectedType));const heading=$('[data-rule-event-label]');if(heading)heading.textContent=eventLabel(selectedType)}
-function setType(event){
-if(event===selectedType)return;
-if(dirty&&!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;
-draftGeneration++;dirty=false;selectedType=event;type.value=event;selectedRule=null;draftBase=null;rules=[];clearRulePreview();resetForm();renderRules();$('#rules').setAttribute('aria-busy','true');renderTabs();void loadRules()}
-function fieldChoices(){return cfg.catalog[selectedType]||[]}
-function addCondition(saved){const row=document.createElement('div');row.className='condition';row.dataset.dirty=saved?'false':'true';row.savedCondition=saved?structuredClone(saved):null;
-const field=document.createElement('select');field.setAttribute('aria-label','Feld');const all=fieldChoices();for(const group of ['Häufig','Alle Felder','Kontext']){const items=all.filter(item=>item.group===group);if(!items.length)continue;const groups=[...new Set(items.map(item=>item.section).filter(Boolean))];for(const section of groups){const groupNode=document.createElement('optgroup');groupNode.label=section;for(const item of items.filter(entry=>entry.section===section))option(groupNode,item.field,item.label);field.append(groupNode)}const plain=items.filter(item=>!item.section);if(plain.length){const groupNode=document.createElement('optgroup');groupNode.label=group;for(const item of plain)option(groupNode,item.field,item.label);field.append(groupNode)}}
-const operator=document.createElement('select');operator.setAttribute('aria-label','Operator');let control=document.createElement('input');control.setAttribute('aria-label','Wert');if(saved)field.value=saved.field;
-function update(){const old=operator.value,descriptor=all.find(item=>item.field===field.value);operator.replaceChildren();for(const op of descriptor&&descriptor.operators||[])option(operator,op,labels[op]||'ist');if(saved&&field.value===saved.field)operator.value=saved.op;else if([...operator.options].some(item=>item.value===old))operator.value=old;
-const useSelect=descriptor&&(descriptor.type==='bool'||descriptor.type==='enum'&&!['in','nin'].includes(operator.value));let next=control;if(useSelect){next=document.createElement('select');next.setAttribute('aria-label','Wert');if(descriptor.type==='bool'){option(next,'true','Ja');option(next,'false','Nein')}else for(const value of descriptor.enumValues||[])option(next,value,value)}else{next=document.createElement('input');next.setAttribute('aria-label','Wert');next.type=descriptor&&descriptor.type==='int'&&field.value!=='ctx.combo'&&!['in','nin','between'].includes(operator.value)?'number':'text';next.step='1'}if(control!==next){control.replaceWith(next);control=next;row.valueControl=control}
-if(field.value==='ctx.local_time')control.placeholder='Zeitfenster und Wochentage';else if(field.value==='ctx.combo')control.placeholder='Ereignisanzahl, Minuten und Bereich';else if(['in_list','not_in_list'].includes(operator.value))control.placeholder='Listen-ID';else if(['in','nin','between'].includes(operator.value))control.placeholder='Werte getrennt durch Komma';else control.placeholder=descriptor&&descriptor.type==='time'?'ISO-Zeitstempel':'Wert';
-if(saved&&field.value===saved.field){const value=saved.value;control.value=Array.isArray(value)?value.join(', '):value&&typeof value==='object'?JSON.stringify(value):String(value==null?'':value)}}
-field.addEventListener('change',()=>{row.dataset.dirty='true';saved=null;update();setDirty(true)});operator.addEventListener('change',()=>{row.dataset.dirty='true';saved=null;update();setDirty(true)});row.addEventListener('input',event=>{if(event.target!==field&&event.target!==operator){row.dataset.dirty='true';setDirty(true)}});row.addEventListener('change',event=>{if(event.target!==field&&event.target!==operator){row.dataset.dirty='true';setDirty(true)}});
-row.append(field,operator,control);row.valueControl=control;const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Bedingung entfernen');remove.addEventListener('click',()=>{row.remove();setDirty(true)});row.append(remove);conditions.append(row);update()}
-function readConditions(){return [...conditions.querySelectorAll('.condition')].map(row=>{if(row.dataset.dirty!=='true'&&row.savedCondition)return structuredClone(row.savedCondition);const field=row.querySelector('select[aria-label="Feld"]'),operator=row.querySelector('select[aria-label="Operator"]'),input=row.valueControl||row.querySelector('[aria-label="Wert"]'),descriptor=fieldChoices().find(item=>item.field===field.value);let value=input.value;if(field.value==='ctx.combo'||field.value==='ctx.local_time'||['in_list','not_in_list'].includes(operator.value)){try{value=JSON.parse(value)}catch{}}else if(descriptor&&descriptor.type==='bool')value=value==='true';else if(['in','nin','between'].includes(operator.value)){if(value.trim().charAt(0)==='['){try{const array=JSON.parse(value);if(Array.isArray(array))value=array}catch{}}if(typeof value==='string')value=value.split(',').map(item=>descriptor&&descriptor.type==='int'?(item.trim()===''?Number.NaN:Number(item.trim())):item.trim())}else if(descriptor&&descriptor.type==='int')value=value.trim()===''?Number.NaN:Number(value);return{field:field.value,op:operator.value,value}})}
-function actionOptions(){const choices=[['alert','Alert abspielen'],['ignore','Ignorieren']];if(selectedType==='channel.chat.message')choices.push(['chat_reply','Chat-Antwort']);return choices}
-function actionSummary(action){if(!action)return'Keine Aktion';if(action.type==='alert'){const alert=alerts.find(item=>item.id===action.alert_id);return'Alert „'+(alert&&alert.name||'Alert')+'“'}return actionNames[action.type]||'Aktion'}
-function renderActionEditor(holder,action){const row=document.createElement('div');row.className='action-chip';row.dataset.actionRow='true';row.savedAction=action?structuredClone(action):null;row.dataset.unchanged=action?'true':'false';const select=document.createElement('select');select.setAttribute('aria-label','Aktion');for(const [value,label]of actionOptions())option(select,value,label);if(action&&!actionOptions().some(item=>item[0]===action.type)){const legacy=option(select,action.type,actionNames[action.type]||'Aktion');legacy.disabled=action.type==='topfi';select.value=action.type}else select.value=action&&action.type||'alert';const config=document.createElement('span');config.className='action-config';function draw(){config.replaceChildren();const current=select.value;if(current==='alert'||current==='topfi'){const target=document.createElement('select');target.setAttribute('aria-label','Alert');target.dataset.actionAlert='true';option(target,'','Alert wählen');for(const item of alerts)option(target,item.id,item.name);if(action)target.value=String(current==='topfi'?action.fallback_alert_id:action.alert_id);config.append(target)}else if(current==='chat_reply'){const input=document.createElement('input');input.placeholder=action&&action.mode==='claude'?'KI-Antwort-Prompt':'Chat-Antwort';input.value=action&&(action.mode==='claude'?action.prompt:action.text)||'';input.dataset.actionText='true';config.append(input)}else if(current==='obs_scene'){const input=document.createElement('input');input.placeholder='Szenenname';input.value=action&&action.scene||'';input.dataset.actionScene='true';config.append(input)}else if(current==='counter'){const name=document.createElement('input');name.placeholder='Zählername';name.value=action&&action.counter||'';name.dataset.actionCounter='true';const delta=document.createElement('input');delta.type='text';delta.placeholder='Änderung oder {amount}';delta.setAttribute('aria-label','Änderung oder {amount}');delta.value=String(action&&action.delta!=null?action.delta:1);delta.dataset.actionDelta='true';config.append(name,delta)}else if(current==='webhook'){const note=document.createElement('span');note.className='muted';note.textContent='Webhook-Ziel bleibt gespeichert';config.append(note)}else if(current==='ignore'){const note=document.createElement('span');note.className='muted';note.textContent='Keine weitere Aktion';config.append(note)}}
-select.addEventListener('change',()=>{row.dataset.unchanged='false';row.savedAction=null;action=null;draw();setDirty(true)});const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Aktion entfernen');remove.addEventListener('click',()=>{row.remove();updateWeights();setDirty(true)});row.append(select,config,remove);holder.append(row);draw();const edited=()=>{row.dataset.unchanged='false';setDirty(true)};config.addEventListener('input',edited);config.addEventListener('change',edited);return row}
-function readAction(row){if(row.dataset.unchanged==='true'&&row.savedAction)return structuredClone(row.savedAction);const type=row.querySelector('[aria-label="Aktion"]').value,saved=row.savedAction&&row.savedAction.type===type?structuredClone(row.savedAction):{type};if(type==='alert'){saved.alert_id=Number(row.querySelector('[data-action-alert]').value);return saved}if(type==='topfi'){saved.fallback_alert_id=Number(row.querySelector('[data-action-alert]').value);return saved}if(type==='ignore'){saved.count_as=saved.count_as??null;return saved}if(type==='chat_reply'){if(!saved.mode)saved.mode='fixed';if(saved.mode==='claude')saved.prompt=row.querySelector('[data-action-text]').value;else saved.text=row.querySelector('[data-action-text]').value;return saved}if(type==='obs_scene'){saved.scene=row.querySelector('[data-action-scene]').value;return saved}if(type==='counter'){saved.counter=row.querySelector('[data-action-counter]').value;const delta=row.querySelector('[data-action-delta]').value.trim();saved.delta=delta==='{amount}'?delta:delta===''?0:Number(delta);return saved}return row.savedAction||{type:'ignore',count_as:null}}
-function actionRows(holder){return [...holder.querySelectorAll('[data-action-row]')]}
-function renderActionList(holder,actions){holder.replaceChildren();for(const action of actions||[])renderActionEditor(holder,action)}
-function choiceRows(){return [...$('[data-choices]').querySelectorAll('[data-choice-row]')]}
-function addChoice(choice){
-const row=document.createElement('div');row.className='choice-row';row.dataset.choiceRow='true';
-const weight=document.createElement('input');weight.type='number';weight.min='0';weight.max='100';weight.value=String(choice&&choice.weight_pct!=null?choice.weight_pct:100);weight.className='mono';weight.setAttribute('aria-label','Varianten-Gewicht in Prozent');weight.dataset.choiceWeight='true';weight.addEventListener('input',()=>{updateWeights();setDirty(true)});
-const actions=document.createElement('div');actions.className='action-row-editor';actions.dataset.choiceActions='true';renderActionList(actions,choice&&choice.actions||[]);
-if(!choice)renderActionEditor(actions,{type:'alert',alert_id:alerts[0]&&alerts[0].id||0});
-const addAction=document.createElement('button');addAction.type='button';addAction.className='btn-quiet';addAction.dataset.addAction='true';addAction.textContent='+ Aktion';addAction.addEventListener('click',()=>{renderActionEditor(actions,{type:'alert',alert_id:alerts[0]&&alerts[0].id||0});setDirty(true)});
-const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Variante entfernen');remove.addEventListener('click',()=>{row.remove();updateWeights();setDirty(true)});
-row.append(weight,actions,addAction,remove);$('[data-choices]').append(row)}
-function readActions(holder){return actionRows(holder).map(readAction)}
-function readChoices(){return choiceRows().map(row=>({weight_pct:Number(row.querySelector('[data-choice-weight]').value),actions:readActions(row.querySelector('[data-choice-actions]'))}))}
-function updateWeights(){const rows=choiceRows(),sum=rows.reduce((total,row)=>total+Number(row.querySelector('[data-choice-weight]').value||0),0),formula=rows.map(row=>String(Number(row.querySelector('[data-choice-weight]').value||0))).join(' + ');const status=$('[data-weight-status]');status.dataset.empty=String(rows.length===0);status.dataset.valid=String(rows.length===0||sum===100);$('[data-weight-sum]').textContent=rows.length?(formula+' = '+String(sum)):'Keine Varianten';doc.dispatchEvent(new CustomEvent('alertwerk:rules-dirty',{detail:{dirty:dirty,valid:validDraft()}}))}
-function resetForm(){form.reset();$('#rule-id').value='';$('#revision').value='0';$('#name').value='';$('#cooldown').value='0';$('#priority').value='0';$('#cooldown-scope').value='rule';$('#tts-user-text').value='';$('#text-override').value='';conditions.replaceChildren();$('[data-always-actions]').replaceChildren();$('[data-choices]').replaceChildren();$('#conditions').closest('.rule-section').removeAttribute('hidden');$('#add-condition').hidden=false;$('#name').disabled=false;$('#rule-editor-title')&&($('#rule-editor-title').textContent='Neue Regel');const heading=$('[data-rule-editor-title]');if(heading)heading.textContent='Neue Regel';const revision=$('[data-rule-revision]');if(revision)revision.textContent='';$('#status').textContent='';renderActionEditor($('[data-always-actions]'),{type:'ignore',count_as:null});setDirty(false);updateChoiceSelect()}
-function updateChoiceSelect(){const select=$('[data-force-choice]');select.replaceChildren();option(select,'','Zufällig wählen');for(let index=0;index<choiceRows().length;index++)option(select,index,'Variante '+String(index+1)+' ('+String(Number(choiceRows()[index].querySelector('[data-choice-weight]').value||0))+' %)');updateRuleTestAvailability()}
-function ruleTestReady(){return !dirty&&Boolean(selectedRule&&selectedRule.id)&&JSON.stringify(readChoices())===JSON.stringify(selectedRule.choices||[])}
-function updateRuleTestAvailability(){const listBusy=ruleListBusy(selectedType),check=$('[data-rule-check]'),hint=$('[data-rule-check-hint]');if(check)check.disabled=dirty||listBusy;if(hint)hint.textContent=dirty?'Speichere die Regel zuerst, um sie zu prüfen.':listBusy?'Regeln werden gerade aktualisiert.':'';const button=$('[data-rule-test-send]');if(button)button.disabled=!ruleTestReady()||ruleTestInFlight.has(String(selectedRule&&selectedRule.id||''))}
-function ruleListBusy(eventType){return ruleMutationInFlight.has(eventType)||ruleMutationInFlight.has('save:'+eventType)}
-function discardRuleDraft(){if(draftBase){const saved=structuredClone(draftBase);dirty=false;clearRulePreview();editRule(saved)}else resetNew()}
-function editRule(rule){if(dirty&&selectedRule&&selectedRule.id===rule.id)return;if(dirty&&selectedRule&&selectedRule.id!==rule.id&&!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;draftGeneration++;clearRulePreview();selectedRule=rule;draftBase=structuredClone(rule);resetForm();$('#rule-id').value=String(rule.id);$('#revision').value=String(rule.revision);$('#name').value=rule.name;$('#priority').value=String(rule.priority);$('#cooldown').value=String(rule.cooldown_s);$('#cooldown-scope').value=rule.cooldown_scope;$('#tts-user-text').value=rule.tts_user_text==null?'':String(rule.tts_user_text);$('#text-override').value=rule.text_override||'';const heading=$('[data-rule-editor-title]');if(heading)heading.textContent='Regel „'+rule.name+'“';const revision=$('[data-rule-revision]');if(revision)revision.textContent='Revision '+String(rule.revision);conditions.replaceChildren();(rule.conditions&&rule.conditions.all||[]).forEach(addCondition);if(rule.is_fallback){$('#add-condition').hidden=true;$('#conditions').closest('.rule-section').setAttribute('hidden','')}else $('#conditions').closest('.rule-section').removeAttribute('hidden');renderActionList($('[data-always-actions]'),rule.always_actions||[]);for(const choice of rule.choices||[])addChoice(choice);updateChoiceSelect();setDirty(false);renderRules()}
-function resetNew(){draftGeneration++;clearRulePreview();selectedRule=null;draftBase=null;resetForm();if(choiceRows().length===0)addChoice({weight_pct:100,actions:[{type:'alert',alert_id:alerts[0]&&alerts[0].id||0}]});updateChoiceSelect();renderRules()}
-function actionText(rule){const names=(rule.always_actions||[]).map(actionSummary);const variant=(rule.choices||[]).map(choice=>String(choice.weight_pct)+' % '+(choice.actions||[]).map(actionSummary).join(' + '));return [...names,...variant].join(' · ')||'Keine Aktionen'}
-function conditionText(rule){const items=(rule.conditions&&rule.conditions.all||[]).map(condition=>{const descriptor=(cfg.catalog[rule.event_type]||[]).find(item=>item.field===condition.field);const field=descriptor&&descriptor.label||'Bedingung';const value=descriptor&&descriptor.type==='id'?'Nutzer ausgewählt':Array.isArray(condition.value)?condition.value.length+' Werte':condition.value&&typeof condition.value==='object'?'Auswahl':String(condition.value);return field+' '+(labels[condition.op]||'ist')+' '+value});return items.length?items.join(' und '):'ohne zusätzliche Bedingungen'}
-function renderRules(){const list=$('#rules');list.replaceChildren();const movable=rules.filter(rule=>!rule.is_fallback),listBusy=ruleListBusy(selectedType);for(const rule of rules){const row=document.createElement('article');row.className='rule-row'+(selectedRule&&selectedRule.id===rule.id?' is-selected':'')+(rule.is_fallback?' fallback-row':'');row.dataset.ruleId=String(rule.id);const drag=document.createElement('button');drag.type='button';drag.className='rule-edit';drag.textContent=rule.is_fallback?'':'⠿';drag.setAttribute('aria-label','Verschieben');drag.disabled=Boolean(rule.is_fallback)||listBusy;drag.addEventListener('keydown',event=>{if(!['ArrowUp','ArrowDown'].includes(event.key))return;void moveRule(rule,event.key==='ArrowUp'?-1:1);event.preventDefault()});row.append(drag);const switcher=document.createElement('button');switcher.type='button';switcher.className='rule-toggle';switcher.setAttribute('role','switch');switcher.setAttribute('aria-checked',String(Boolean(rule.enabled)));switcher.setAttribute('aria-label','Regel '+rule.name+' aktivieren');switcher.disabled=Boolean(rule.is_fallback)||listBusy;switcher.addEventListener('click',()=>void toggleRule(rule));row.append(switcher);const info=document.createElement('button');info.type='button';info.className='rule-info rule-edit';info.setAttribute('aria-label','Regel bearbeiten: '+rule.name);const title=document.createElement('strong');title.textContent=rule.is_fallback?'Sonst':rule.name;const sentence=document.createElement('span');sentence.className='rule-sentence';sentence.textContent=rule.is_fallback?'In allen anderen Fällen: '+actionText(rule)+'.':'Wenn '+conditionText(rule)+': '+actionText(rule)+'.';info.append(title,sentence);info.addEventListener('click',()=>editRule(rule));row.append(info);const tags=document.createElement('div');tags.className='rule-tags';if(rule.is_fallback){const chip=document.createElement('span');chip.className='chip fallback-lock';chip.textContent='fest';tags.append(chip)}else{if(rule.priority===1)addChip(tags,'Priorität hoch');if(rule.cooldown_s>0)addChip(tags,'Cooldown '+String(rule.cooldown_s)+' s');if((rule.always_actions||[]).some(action=>action.type==='topfi')||(rule.choices||[]).some(choice=>choice.actions.some(action=>action.type==='topfi')))addChip(tags,'Topfi');const edit=document.createElement('button');edit.type='button';edit.className='rule-edit';edit.textContent='Bearbeiten';edit.addEventListener('click',()=>editRule(rule));tags.append(edit);const up=document.createElement('button');up.type='button';up.className='rule-edit';up.textContent='↑';up.setAttribute('aria-label','Nach oben verschieben');up.disabled=movable.indexOf(rule)===0||listBusy;up.addEventListener('click',()=>void moveRule(rule,-1));tags.append(up);const down=document.createElement('button');down.type='button';down.className='rule-edit';down.textContent='↓';down.setAttribute('aria-label','Nach unten verschieben');down.disabled=movable.indexOf(rule)===movable.length-1||listBusy;down.addEventListener('click',()=>void moveRule(rule,1));tags.append(down);const remove=document.createElement('button');remove.type='button';remove.className='rule-edit';remove.textContent='Löschen';remove.setAttribute('aria-label','Regel löschen');remove.disabled=listBusy;remove.addEventListener('click',()=>void deleteRule(rule));tags.append(remove)}row.append(tags);list.append(row)}if(!rules.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Noch keine Regeln für diesen Ereignistyp.';list.append(empty)}}
-function addChip(holder,text){const chip=document.createElement('span');chip.className='chip';chip.textContent=text;holder.append(chip)}
-async function loadRules(preserveSelection=false){
-const token=++loadToken,eventType=selectedType,selectedId=selectedRule&&selectedRule.id,draftAtStart=dirty?JSON.stringify(ruleBody()):null,generationAtStart=draftGeneration;
-try{
-const data=await request('/rules?event_type='+encodeURIComponent(eventType));
-if(token!==loadToken||eventType!==selectedType)return;
-rules=data.rules||[];$('#rules').removeAttribute('aria-busy');doc.dispatchEvent(new CustomEvent('alertwerk:rules-changed'));renderRules();
-const currentRule=selectedId===null?null:rules.find(rule=>rule.id===selectedId);
-const draftChanged=draftGeneration!==generationAtStart||(dirty&&JSON.stringify(ruleBody())!==draftAtStart);
-if(preserveSelection&&currentRule&&!draftChanged){editRule(currentRule)}
-else if(preserveSelection&&dirty&&!draftChanged){}
-else if(!draftChanged){const active=rules.find(rule=>!rule.is_fallback)||rules.find(rule=>rule.is_fallback);if(active)editRule(active);else resetNew()}
-void updateCounts()
-}catch(error){if(token===loadToken&&eventType===selectedType){$('#rules').removeAttribute('aria-busy');$('#status').textContent=userMessage(error)}}
-}
-async function updateCounts(){
-const token=++countsGeneration;
-const results=await Promise.all(cfg.eventTypes.map(async event=>{try{const data=await request('/rules?event_type='+encodeURIComponent(event));return[event,(data.rules||[]).filter(rule=>rule.enabled).length]}catch{return[event,0]}}));
-if(token!==countsGeneration)return;
-const counts=Object.fromEntries(results);renderTabs(counts)}
-async function loadAlerts(){
-const token=++alertsGeneration;
-try{
-const data=await request('/alerts');
-if(token!==alertsGeneration)return;
-alerts=data.alerts||[];
-for(const select of doc.querySelectorAll('[data-action-alert]')){const current=select.value;select.replaceChildren();option(select,'','Alert wählen');for(const alert of alerts)option(select,alert.id,alert.name);select.value=current}
-for(const select of doc.querySelectorAll('[data-action="alert-id"]')){const current=select.value;select.replaceChildren();for(const alert of alerts)option(select,alert.id,alert.name);select.value=current}
-renderRules()
-}catch{if(token===alertsGeneration){} }
-}
-function updateChoicesAndActions(){updateChoiceSelect();renderRules();updateWeights()}
-function ruleBody(){const tts=$('#tts-user-text').value;return{event_type:selectedType,name:$('#name').value.trim(),enabled:selectedRule?Boolean(selectedRule.enabled):true,priority:Number($('#priority').value),conditions:{v:1,all:readConditions()},text_override:$('#text-override').value||null,cooldown_s:Number($('#cooldown').value),cooldown_scope:$('#cooldown-scope').value,tts_user_text:tts===''?null:tts==='true',always_actions:readActions($('[data-always-actions]')),choices:readChoices(),expected_revision:Number($('#revision').value),...(draftBase?{expected_record_id:draftBase.record_id}:{})}}
-async function saveRule(){
-if(!dirty)return;
-if(!validDraft()){const status=$('[data-weight-status]');status.focus&&status.focus();return}
-if(!$('#name').value.trim()){const field=$('#name');field.focus();field.setAttribute('aria-invalid','true');return}
-const body=ruleBody(),submitted=JSON.stringify(body),id=$('#rule-id').value,generation=draftGeneration,eventType=selectedType;
-const saveKey=id?'saved:'+id:'draft:'+generation;
-if(ruleSaveInFlight.has(saveKey)||ruleListBusy(eventType))return;
-ruleSaveInFlight.add(saveKey);ruleMutationInFlight.add('save:'+eventType);renderRules();
-try{
-const saved=await request(id?'/rules/'+id:'/rules',id?'PUT':'POST',body);
-let refreshedRules=null;
-try{const data=await request('/rules?event_type='+encodeURIComponent(eventType));refreshedRules=data.rules||[]}catch{}
-if(!refreshedRules){refreshedRules=eventType===selectedType?rules.slice():[];const index=refreshedRules.findIndex(rule=>rule.id===saved.id);if(index>=0)refreshedRules[index]=saved;else{const fallbackIndex=refreshedRules.findIndex(rule=>rule.is_fallback);const position=Number.isSafeInteger(saved.position)?Math.max(0,Math.min(saved.position,refreshedRules.length)):fallbackIndex<0?refreshedRules.length:fallbackIndex;refreshedRules.splice(position,0,saved)}}
-else{const index=refreshedRules.findIndex(rule=>rule.id===saved.id);if(index>=0){if((refreshedRules[index].revision||0)<=(saved.revision||0))refreshedRules[index]=saved}else{const fallbackIndex=refreshedRules.findIndex(rule=>rule.is_fallback);const position=Number.isSafeInteger(saved.position)?Math.max(0,Math.min(saved.position,refreshedRules.length)):fallbackIndex<0?refreshedRules.length:fallbackIndex;refreshedRules.splice(position,0,saved)}}
-if(selectedType===eventType){rules=refreshedRules;renderRules()}
-doc.dispatchEvent(new CustomEvent('alertwerk:rules-changed'));void updateCounts();
-if(generation===draftGeneration&&selectedType===eventType){const changed=JSON.stringify(ruleBody())!==submitted;selectedRule=saved;draftBase=structuredClone(saved);$('#rule-id').value=String(saved.id);$('#revision').value=String(saved.revision);const revision=$('[data-rule-revision]');if(revision)revision.textContent='Revision '+String(saved.revision);$('#status').textContent='';if(changed){setDirty(true);renderRules()}else{setDirty(false);editRule(saved)}}
-const toast=$('[data-toast]');if(toast){toast.textContent='Regel gespeichert.';toast.dataset.kind='status';toast.hidden=false;setTimeout(()=>toast.hidden=true,3500)}
-}catch(error){if(generation===draftGeneration&&selectedType===eventType)$('#status').textContent=userMessage(error)}
-finally{ruleSaveInFlight.delete(saveKey);ruleMutationInFlight.delete('save:'+eventType);if(selectedType===eventType)renderRules();updateRuleTestAvailability()}
-}
-function makeRuleTemplate(kind){if(kind==='Stammraider'&&selectedType!=='channel.raid'||kind==='Erster Sub'&&selectedType!=='channel.subscribe')return;resetNew();const name=$('#name');if(kind==='Bot-Schutz'){name.value='Bot-Schutz';addCondition({field:'ctx.blocked',op:'eq',value:true});renderActionList($('[data-always-actions]'),[{type:'ignore',count_as:null}]);$('[data-choices]').replaceChildren()}else if(kind==='Erster Sub'){name.value='Erster Sub';addCondition({field:'ctx.first_sub',op:'eq',value:true})}else{name.value='Stammraider';addCondition({field:'twitch.viewers',op:'gte',value:10})}setDirty(true);const menu=$('[data-rule-template-menu]');if(menu)menu.hidden=true}
-async function moveRule(rule,offset){
-const eventType=selectedType;if(ruleListBusy(eventType))return;
-const movable=rules.filter(item=>!item.is_fallback),index=movable.findIndex(item=>item.id===rule.id),target=index+offset;if(target<0||target>=movable.length)return;
-const reordered=movable.slice();[reordered[index],reordered[target]]=[reordered[target],reordered[index]];
-const expected_revisions={},expected_record_ids={};for(const item of rules){expected_revisions[String(item.id)]=item.revision;expected_record_ids[String(item.id)]=item.record_id}
-const selectedId=selectedRule&&selectedRule.id,generation=draftGeneration;
-ruleMutationInFlight.add(eventType);renderRules();
-try{const data=await request('/rules/reorder','POST',{event_type:eventType,ids:reordered.map(item=>item.id),expected_revisions,expected_record_ids});if(selectedType!==eventType)return;rules=data.rules||reordered;renderRules();
-if(selectedRule&&selectedRule.id===selectedId&&draftGeneration===generation){const updated=rules.find(item=>item.id===selectedId);if(updated){selectedRule=updated;draftBase=structuredClone(updated);$('#revision').value=String(updated.revision);const revision=$('[data-rule-revision]');if(revision)revision.textContent='Revision '+String(updated.revision);updateRuleTestAvailability()}}
-}catch(error){if(selectedType===eventType)$('#status').textContent=userMessage(error)}
-finally{ruleMutationInFlight.delete(eventType);if(selectedType===eventType)renderRules()}
-}
-async function toggleRule(rule){
-const eventType=selectedType;if(ruleListBusy(eventType))return;
-if(dirty){if(!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;discardRuleDraft()}
-const body={...rule,event_type:eventType,enabled:!rule.enabled,expected_revision:rule.revision,expected_record_id:rule.record_id};delete body.id;delete body.record_id;delete body.position;delete body.is_fallback;delete body.needs_remote;delete body.updated_at;delete body.revision;
-ruleMutationInFlight.add(eventType);renderRules();
-try{await request('/rules/'+rule.id,'PUT',body);if(selectedType===eventType)await loadRules(true)}catch(error){if(selectedType===eventType)$('#status').textContent=userMessage(error)}
-finally{ruleMutationInFlight.delete(eventType);if(selectedType===eventType)renderRules()}
-}
-async function deleteRule(rule){
-const eventType=selectedType;if(rule.is_fallback||ruleListBusy(eventType))return;
-if(!confirm('Regel „'+rule.name+'“ löschen?'))return;
-if(dirty){if(!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;discardRuleDraft()}
-ruleMutationInFlight.add(eventType);renderRules();
-try{await request('/rules/'+rule.id,'DELETE',{expected_revision:rule.revision,expected_record_id:rule.record_id});if(selectedType===eventType)await loadRules(true)}catch(error){if(selectedType===eventType)$('#status').textContent=userMessage(error)}
-finally{ruleMutationInFlight.delete(eventType);if(selectedType===eventType)renderRules()}
-}
-async function checkRule(){
-if(!selectedRule||!selectedRule.id){$('#status').textContent='Speichere die Regel zuerst, um sie zu prüfen.';return}
-clearRulePreview();
-const ruleId=selectedRule.id,eventType=selectedType,generation=draftGeneration,token=previewGeneration,rule=selectedRule;
-try{
-const choice=$('[data-force-choice]').value,body=choice===''?{}:{force_choice:Number(choice)};
-const result=await request('/rules/'+ruleId+'/preview','POST',body);
-if(token!==previewGeneration||selectedType!==eventType||draftGeneration!==generation||selectedRule&&selectedRule.id!==ruleId||dirty)return;
-previewData=result;
-const results=$('[data-rule-results]');results.replaceChildren();
-result.conditions.forEach((item,index)=>{const line=document.createElement('div');line.className='condition-result';const descriptor=(cfg.catalog[eventType]||[]).find(entry=>entry.field===item.field);const text=document.createElement('span');text.textContent=descriptor&&descriptor.label||'Bedingung '+String(index+1);const value=document.createElement('strong');value.textContent=item.matched?'wahr':'falsch';value.dataset.match=String(item.matched);line.append(text,value);results.append(line)});
-const caption=$('[data-sidebar-caption]');if(caption){rulePreviewCaption=caption.textContent||'';caption.textContent=result.text||'Keine passende Variante'}
-$('#status').textContent=result.matched?'Regel passt auf das Testereignis.':'Mindestens eine Bedingung trifft nicht zu.'
-}catch(error){if(token===previewGeneration&&selectedType===eventType&&draftGeneration===generation)$('#status').textContent=userMessage(error)}
-}
-function ruleTestFields(){
-const fields={};
-for(const condition of selectedRule&&selectedRule.conditions&&selectedRule.conditions.all||[]){
-if(!condition.field.startsWith('twitch.'))continue;
-const descriptor=(cfg.catalog[selectedType]||[]).find(item=>item.field===condition.field);
-let value=condition.value;
-if(Array.isArray(value))value=value[0]??'';
-if(condition.op==='neq')value=typeof value==='number'?value+1:String(value)==='Preview'?'Preview 2':'Preview';
-else if(condition.op==='gte'&&Number.isFinite(Number(value)))value=Number(value);
-else if(condition.op==='lte'&&Number.isFinite(Number(value)))value=Number(value);
-else if(condition.op==='between'&&Array.isArray(condition.value)){const low=Number(condition.value[0]),high=Number(condition.value[1]);value=Math.min(Math.floor(high),Math.max(Math.ceil(low),Math.ceil(low)))}
-else if(condition.op==='in'&&Array.isArray(condition.value))value=condition.value[0]??'';
-else if(condition.op==='nin')value=descriptor&&descriptor.type==='int'?999:'Preview';
-else if(condition.op==='contains')value=String(value||'Preview');
-fields[condition.field.slice(7)]=value
-}
-return fields
-}
-async function sendRuleTest(){
-if(!ruleTestReady()){updateRuleTestAvailability();$('#status').textContent='Speichere die Regel und ihre Varianten zuerst, um diesen Test zu senden.';return}
-const ruleId=selectedRule.id,key=String(ruleId);if(ruleTestInFlight.has(key))return;
-const selected=$('[data-force-choice]').value,body={type:selectedType,fields:ruleTestFields(),run_fx:$('[data-run-actions]').checked};body.force_rule_id=ruleId;if(selected!=='')body.force_choice=Number(selected);
-if(body.run_fx&&!confirm('Die Aktionen können echte Nebenwirkungen auslösen. Test senden?'))return;
-ruleTestInFlight.add(key);updateRuleTestAvailability();
-try{await request('/test','POST',body);const toast=$('[data-toast]');if(toast){toast.textContent='Test gesendet.';toast.dataset.kind='status';toast.hidden=false;setTimeout(()=>toast.hidden=true,3500)}}
-catch(error){if(selectedRule&&selectedRule.id===ruleId)$('#status').textContent=userMessage(error)}
-finally{ruleTestInFlight.delete(key);updateRuleTestAvailability()}
-}
-for(const event of cfg.eventTypes)option(type,event,eventLabel(event));type.value=selectedType;renderTabs({});
-$('#add-condition').addEventListener('click',()=>{addCondition();setDirty(true)});$('[data-new-rule]').addEventListener('click',()=>{if(dirty&&!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;resetNew()});$('[data-rule-template]').addEventListener('click',()=>{if(dirty&&!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;const menu=$('[data-rule-template-menu]');if(menu)menu.hidden=!menu.hidden;else makeRuleTemplate('Stammraider')});
-for(const button of doc.querySelectorAll('[data-template-kind]'))button.addEventListener('click',()=>{if(dirty&&!confirm('Ungespeicherte Regeländerungen verwerfen?'))return;makeRuleTemplate(button.dataset.templateKind)});
-$('[data-add-always]').addEventListener('click',()=>{renderActionEditor($('[data-always-actions]'),{type:'alert',alert_id:alerts[0]&&alerts[0].id||0});setDirty(true)});$('[data-add-choice]').addEventListener('click',()=>{addChoice({weight_pct:0,actions:[{type:'alert',alert_id:alerts[0]&&alerts[0].id||0}]});updateChoicesAndActions();setDirty(true)});$('[data-balance-weights]').addEventListener('click',()=>{const rows=choiceRows();if(!rows.length)return;const before=rows.slice(0,-1).reduce((sum,row)=>sum+Number(row.querySelector('[data-choice-weight]').value||0),0);rows[rows.length-1].querySelector('[data-choice-weight]').value=String(Math.max(0,100-before));updateWeights();updateChoiceSelect();setDirty(true)});
-form.addEventListener('input',event=>{if(event.target.matches('input,select,textarea'))setDirty(true)});form.addEventListener('change',event=>{if(event.target.matches('input,select,textarea')){setDirty(true);updateWeights();updateChoiceSelect()}});form.addEventListener('submit',event=>{event.preventDefault()});$('[data-rule-check]').addEventListener('click',()=>void checkRule());$('[data-rule-test-send]').addEventListener('click',()=>void sendRuleTest());doc.addEventListener('alertwerk:alerts-changed',()=>void loadAlerts());doc.addEventListener('alertwerk:save-rules',()=>void saveRule());doc.addEventListener('alertwerk:discard-rules',discardRuleDraft);
-request('/alerts').then(data=>{alerts=data.alerts||[];resetNew();return loadRules()}).catch(()=>{resetNew();void loadRules()});
-})();
-</script><script>${settingsPageClientScript()}</script><script>${compositionEditorClientScript()}</script></body></html>`;
-  return markup.replace(/<(script|style)(?=[\s>])/gu, `<$1 nonce="${nonce}"`);
-}
-
-export function renderRulesLoginPage(): string {
-  return `<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Alertwerk Regeln</title><body><main><h1>Regeln bearbeiten</h1><p>Melde dich an, um die Regeln dieses Kanals zu verwalten.</p><a href="/auth/login">Mit Twitch anmelden</a></main></body></html>`;
-}
-
-export function validSettingsChannelId(value: string): value is string { return /^[0-9]{1,25}$/u.test(value); }
-export function isRulesEventType(value: string): value is EventType { return EVENT_TYPES.includes(value as EventType); }
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]!);
+@media(max-width:599px){
+  .event-tabs{max-height:none}
+  .box-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .box-settings .box-url{grid-column:1/-1}
 }
