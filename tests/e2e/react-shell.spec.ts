@@ -22,8 +22,8 @@ test("SPA shell keeps its frame and fixed save bar in place while tabs change", 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
   const tabs = page.getByRole("tablist", { name: "Einstellungsbereiche" }).getByRole("tab");
-  await expect(tabs).toHaveCount(8);
-  await expect(page.locator("[data-panel]")).toHaveCount(8);
+  await expect(tabs).toHaveCount(9);
+  await expect(page.locator("[data-panel]")).toHaveCount(9);
   const savebar = page.locator(".savebar");
   const before = await savebar.boundingBox();
   expect(await savebar.evaluate((element) => getComputedStyle(element).position)).toBe("fixed");

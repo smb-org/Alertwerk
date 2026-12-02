@@ -145,10 +145,9 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(subtitles);
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     const topfiX = await screen.findByLabelText("Topfi X %");
     fireEvent.change(topfiX, { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -162,7 +161,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 50 });
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     expect(await screen.findByLabelText("Topfi X %")).toHaveValue(50);
   });
 
@@ -172,9 +171,8 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -190,9 +188,8 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     app.remoteMoveTopfi({ ...app.latestTopfi,
@@ -211,9 +208,8 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(await screen.findByLabelText("Untertitel"));
 
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -246,9 +242,8 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("omits scene placement guards when only Topfi subtitles are edited", async () => {
     const app = await setup();
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -262,9 +257,8 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("omits scene placement guards when only the Topfi preview image is edited", async () => {
     const app = await setup();
     fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
     fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));

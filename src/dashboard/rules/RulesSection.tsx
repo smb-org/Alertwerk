@@ -32,6 +32,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const [eventType, setEventType] = useState<EventType>("channel.raid");
   const [selectedRuleState, setSelectedRuleState] = useState<Rule | null>(null);
   const [creating, setCreating] = useState(false);
+  const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
   const [status, setStatus] = useState("");
   const [preview, setPreview] = useState<{ conditions: Array<{ field: string; matched: boolean }>; text: string; matched: boolean } | null>(null);
   const [forceChoice, setForceChoice] = useState("");
@@ -61,6 +62,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     queryFn: ({ signal }) => request<{ alerts: AlertChoice[] }>(api + "/alerts", { signal }),
     enabled: active
   });
+  useEffect(() => {
+    if (!rulesQuery.isPending) return;
+    const timer = window.setTimeout(() => setRulesLoadingAnnounced(true), 0);
+    return () => window.clearTimeout(timer);
+  }, [rulesQuery.isPending]);
+
   const rules = rulesQuery.data?.rules ?? noRules;
   const alerts = alertsQuery.data?.alerts ?? noAlerts;
   const selectedRule = useMemo(() => {
@@ -403,9 +410,18 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             <button type="button" className="btn-small" data-new-rule onClick={startNewRule}>+ Regel hinzufügen</button>
           </div>
         </div>
-        <div id="rules" className="rules" aria-live="polite" aria-busy={rulesQuery.isFetching} data-rule-list-event={eventType}>
-          {rulesQuery.isPending && <div className="rule-row muted" aria-hidden="true">Regeln werden geladen …</div>}
-          {rulesQuery.isError && <p className="muted">{ruleError(rulesQuery.error)}</p>}
+        <div id="rules" className="rules rules-reserved" aria-live="polite"
+          aria-busy={rulesQuery.isFetching && !rulesQuery.isPending} data-rule-list-event={eventType}>
+          <span className="sr-only" role="status">{rulesLoadingAnnounced && rulesQuery.isPending ? "Regeln werden geladen …" : ""}</span>
+          {rulesQuery.isPending && <>
+            {[0, 1, 2].map((row) => <div className="rules-skeleton-row" aria-hidden="true" key={row}>
+              <span className="rules-skeleton-marker" />
+              <span className="rules-skeleton-toggle" />
+              <span className="rules-skeleton-copy" />
+              <span className="rules-skeleton-actions" />
+            </div>)}
+          </>}
+          {rulesQuery.isError && <p className="muted rules-message">{ruleError(rulesQuery.error)}</p>}
           {showList && rules.map((rule) => <RuleRow
             key={eventType + ":" + rule.id}
             rule={rule}
@@ -418,7 +434,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             onDelete={() => { void deleteRule(rule); }}
             onMove={(offset) => { void moveRule(rule, offset); }}
           />)}
-          {showList && rules.length === 0 && <p className="muted">Noch keine Regeln für diesen Ereignistyp.</p>}
+          {showList && rules.length === 0 && !rulesQuery.isError &&
+            <p className="muted rules-message rules-empty-message">Noch keine Regeln für diesen Ereignistyp.</p>}
         </div>
       </section>
       <section className="card rule-editor">

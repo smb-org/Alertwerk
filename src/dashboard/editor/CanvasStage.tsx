@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { overlayCanvasFit, overlayAnimationStyle, overlayTiming, renderScene } from "../../stage";
+import type { CanvasSize } from "../../shared/types";
 import { resolveEditorScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
@@ -8,12 +9,15 @@ import type { EditorStore } from "./store";
 interface CanvasStageProps {
   store: EditorStore;
   media: readonly EditorMedia[];
+  savedSceneSize: CanvasSize;
   background?: SceneBackground;
 }
 
-export function CanvasStage({ store, media, background }: CanvasStageProps) {
+export function CanvasStage({ store, media, savedSceneSize, background }: CanvasStageProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const sceneWidth = savedSceneSize.w;
+  const sceneHeight = savedSceneSize.h;
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -27,9 +31,9 @@ export function CanvasStage({ store, media, background }: CanvasStageProps) {
     const draw = (): void => {
       const current = store.getSnapshot();
       if (!current.doc) { stage.replaceChildren(); return; }
-      const sceneSize = { w: current.box.w, h: current.box.h };
-      const canvasSize = current.doc.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : sceneSize;
-      const frameBackground = sceneBackgroundStyle(background, media, current.doc.frame, sceneSize);
+      const renderSceneSize = { w: sceneWidth, h: sceneHeight };
+      const canvasSize = current.doc.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : renderSceneSize;
+      const frameBackground = sceneBackgroundStyle(background, media, current.doc.frame, renderSceneSize);
       frame.dataset.bg = frameBackground.dataBg;
       frame.style.backgroundColor = "";
       frame.style.backgroundImage = "";
@@ -44,15 +48,15 @@ export function CanvasStage({ store, media, background }: CanvasStageProps) {
           height: area.clientHeight - Number.parseFloat(areaStyle?.paddingTop ?? "0") - Number.parseFloat(areaStyle?.paddingBottom ?? "0")
         };
         const fitArea = { width: Math.min(1040, available.width), height: available.height };
-        const viewportFit = overlayCanvasFit(fitArea, sceneSize);
-        const sceneViewport = { width: sceneSize.w * viewportFit.scale, height: sceneSize.h * viewportFit.scale };
+        const viewportFit = overlayCanvasFit(fitArea, renderSceneSize);
+        const sceneViewport = { width: renderSceneSize.w * viewportFit.scale, height: renderSceneSize.h * viewportFit.scale };
         const canvasFit = overlayCanvasFit(sceneViewport, canvasSize);
         const width = canvasSize.w * canvasFit.scale;
         const height = canvasSize.h * canvasFit.scale;
         if (viewport) {
           viewport.style.width = `${String(sceneViewport.width)}px`;
           viewport.style.height = `${String(sceneViewport.height)}px`;
-          viewport.style.aspectRatio = `${String(sceneSize.w)} / ${String(sceneSize.h)}`;
+          viewport.style.aspectRatio = `${String(renderSceneSize.w)} / ${String(renderSceneSize.h)}`;
         }
         frame.style.inset = "auto";
         frame.style.left = "50%";
@@ -132,7 +136,7 @@ export function CanvasStage({ store, media, background }: CanvasStageProps) {
       },
       getCanvasSize: () => {
         const current = store.getSnapshot();
-        return current.doc?.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : { w: current.box.w, h: current.box.h };
+        return current.doc?.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : { w: sceneWidth, h: sceneHeight };
       },
       onSelect: (id) => store.actions.setSelectedLayer(id),
       onChange: (id, geometry, display, nextGuides) => {
@@ -219,7 +223,7 @@ export function CanvasStage({ store, media, background }: CanvasStageProps) {
     if (area) resize?.observe(area);
     draw();
     return () => { unsubscribe(); unsubscribeTime(); resize?.disconnect(); detachDrag(); };
-  }, [background, store, media]);
+  }, [background, store, media, sceneWidth, sceneHeight]);
 
   return <div ref={frameRef} className="canvas-stage" data-canvas-stage>
     <div ref={stageRef} data-canvas aria-label="Kompositionsvorschau" />

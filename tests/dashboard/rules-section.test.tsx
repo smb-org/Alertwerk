@@ -77,6 +77,36 @@ describe("rules page editor", () => {
     vi.restoreAllMocks();
   });
 
+  it("reserves the rules list while three loading skeleton rows are replaced by rules", async () => {
+    let resolveRules!: (response: Response) => void;
+    const rulesResponse = new Promise<Response>((resolve) => { resolveRules = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/rules") && !url.pathname.endsWith("/rules/counts")) return rulesResponse;
+      if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
+      return Response.json({ rules: [] });
+    });
+    const window = mountRules(fetchMock);
+
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/rules?event_type="))).toBe(true));
+    const list = window.document.getElementById("rules")!;
+    expect(list).toHaveAttribute("aria-busy", "false");
+    expect(list.querySelectorAll(".rules-skeleton-row")).toHaveLength(3);
+    expect(list.querySelectorAll(".rules-skeleton-row[aria-hidden='true']")).toHaveLength(3);
+    const loadingStatus = list.querySelector('[role="status"]');
+    expect(loadingStatus).toBeTruthy();
+    expect(loadingStatus).toHaveClass("sr-only");
+    expect(loadingStatus).toHaveAttribute("role", "status");
+    await vi.waitFor(() => expect(loadingStatus).toHaveTextContent("Regeln werden geladen …"));
+    expect(loadingStatus?.closest(".rule-row")).toBeNull();
+    expect(list).toHaveClass("rules-reserved");
+
+    resolveRules(Response.json({ rules: [roundTripRule] }));
+    await vi.waitFor(() => expect(list.querySelector("[data-rule-id='77']")).not.toBeNull());
+    expect(list).toHaveClass("rules-reserved");
+  });
+
   it("shows connection and event status in the rules sidebar", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");

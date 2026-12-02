@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, vi } from "vitest";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
+import type { SceneTarget } from "../../src/dashboard/editor/SceneView";
 import type { AlertDocument } from "../../src/shared/types";
 
 afterEach(() => {
@@ -52,9 +54,11 @@ export interface SceneTestHarness {
   finishConfigLoad: () => void;
   finishTopfiLoad: () => void;
   finishAlertPlacementWrite: () => void;
+  finishEditorAlertSave: () => void;
   finishAlertsRefetch: () => void;
   deferNextAlertsRefetch: () => void;
   finishConfigPut: () => void;
+  failNextTopfiStatus: () => void;
   deferAlertDetailRead: (id: number) => void;
   finishAlertDetailRead: () => void;
   detailReadAborted: boolean;
@@ -65,17 +69,46 @@ export interface SceneTestHarness {
   latestTopfi: Record<string, unknown>;
 }
 
+function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
+  active: boolean;
+  selectedTarget?: SceneTarget;
+  onOpenTopfiSettings?: () => void;
+}) {
+  const [activeSection, setActiveSection] = useState<"alerts" | "scene">(selectedTarget ? "scene" : "alerts");
+  const [target, setTarget] = useState(selectedTarget);
+  return <>
+    <nav role="tablist" aria-label="Einstellungsbereiche">
+      <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
+        onClick={() => setActiveSection("alerts")}>Alerts</button>
+      <button type="button" role="tab" data-section="scene" aria-selected={activeSection === "scene"}
+        onClick={() => setActiveSection("scene")}>Szene</button>
+    </nav>
+    <AlertsSection channelId="scene-channel" active={active} editorActive={active && activeSection === "alerts"}
+      activeSection={active ? activeSection : "inactive"} selectedTarget={target}
+      onOpenScene={(selected) => { setTarget(selected); setActiveSection("scene"); }}
+      onOpenAlerts={() => setActiveSection("alerts")} onOpenTopfiSettings={onOpenTopfiSettings} />
+    <SaveBar activeSection={activeSection} />
+  </>;
+}
+
 export function renderSceneSection(alert = sceneAlert(), options: {
   media?: unknown[];
   sceneBg?: unknown;
+  topfiEnabled?: boolean;
+  topfiStatusReady?: boolean;
+  topfiStatusReason?: "busy" | "no_widget" | "budget_exhausted" | null;
+  topfiStatusError?: "topfi_not_configured";
   topfiPreviewMediaId?: number | null;
+  onOpenTopfiSettings?: () => void;
   topfiPlace?: { x: number; y: number; sw: number };
+  selectedTarget?: SceneTarget;
   sceneSize?: { w: number; h: number };
   sceneAlertConflict?: boolean;
   deferAlerts?: boolean;
   deferConfig?: boolean;
   deferTopfi?: boolean;
   deferAlertPlacementWrite?: boolean;
+  deferEditorAlertSave?: boolean;
   deferFirstConfigPut?: boolean;
   failFirstAlerts?: boolean;
   failFirstConfig?: boolean;
@@ -90,7 +123,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     block_terms: [], revision: 1
   };
   let latestTopfi: Record<string, unknown> = {
-    enabled: false, embed: { x: 1245, foot: 818, size: 510, subtitles: true },
+    enabled: options.topfiEnabled ?? false, embed: { x: 1245, foot: 818, size: 510, subtitles: true },
     preview_media_id: options.topfiPreviewMediaId ?? null,
     scene_place: { scene: { w: 1920, h: 1080 }, ...(options.topfiPlace ?? { x: 64.84, y: 28.52, sw: 26.56 }) }
   };
@@ -100,15 +133,18 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   let releaseConfigPut: (() => void) | undefined;
   let releaseTopfi: (() => void) | undefined;
   let releaseAlertPlacementWrite: (() => void) | undefined;
+  let releaseEditorAlertSave: (() => void) | undefined;
   let releaseAlertDetailRead: (() => void) | undefined;
   let deferredAlertDetailId: number | undefined;
   let detailReadAborted = false;
   let deferNextAlertsRefetch = false;
   let deferredConfigPut = false;
   let deferredAlertPlacementWrite = false;
+  let deferredEditorAlertSave = false;
   let alertsFailureCount = options.failFirstAlerts ? 1 : 0;
   let configFailureCount = options.failFirstConfig ? 1 : 0;
   let topfiFailureCount = options.failFirstTopfi ? 1 : 0;
+  let topfiStatusFailureCount = 0;
   const fetcher = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -133,6 +169,10 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     }
     const alertId = Number(url.pathname.split("/").at(-1));
     const alertRecord = latestAlerts.find((item) => item.id === alertId);
+    if (url.pathname.includes("/alerts/") && method === "DELETE" && alertRecord) {
+      latestAlerts = latestAlerts.filter((item) => item.id !== alertId);
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname.includes("/alerts/") && method === "GET" && alertRecord) {
       if (deferredAlertDetailId === alertId) {
         deferredAlertDetailId = undefined;
@@ -163,6 +203,10 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         return new Promise<Response>((resolve) => {
         releaseAlertPlacementWrite = () => resolve(saveAlert());
         });
+      }
+      if (options.deferEditorAlertSave && !deferredEditorAlertSave) {
+        deferredEditorAlertSave = true;
+        return new Promise<Response>((resolve) => { releaseEditorAlertSave = () => resolve(saveAlert()); });
       }
       return saveAlert();
     }
@@ -208,6 +252,18 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         ...(place ?? latestTopfi.scene_place as object) } };
       return Response.json(latestTopfi);
     }
+    if (url.pathname.endsWith("/topfi/status")) {
+      if (options.topfiStatusError === "topfi_not_configured") {
+        return Response.json({ error: "topfi_not_configured" }, { status: 503 });
+      }
+      if (topfiStatusFailureCount > 0) {
+        topfiStatusFailureCount -= 1;
+        return Response.json({ error: "topfi_status_failed" }, { status: 502 });
+      }
+      return Response.json({ ready: options.topfiStatusReady ?? options.topfiEnabled ?? false,
+        reason: options.topfiStatusReason ?? null, busy: options.topfiStatusReason === "busy",
+        budget: { available: options.topfiStatusReason !== "budget_exhausted" } });
+    }
     if (url.pathname.endsWith("/topfi")) {
       if (topfiFailureCount > 0) {
         topfiFailureCount -= 1;
@@ -227,8 +283,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
   const appView = (active: boolean) => <QueryClientProvider client={client}>
     <Toasts />
-    <AlertsSection channelId="scene-channel" active={active} />
-    <SaveBar activeSection="alerts" />
+    <SceneTestShell active={active} selectedTarget={options.selectedTarget} onOpenTopfiSettings={options.onOpenTopfiSettings} />
   </QueryClientProvider>;
   const view = render(appView(true));
   return {
@@ -261,9 +316,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     finishConfigLoad() { releaseConfig?.(); },
     finishTopfiLoad() { releaseTopfi?.(); },
     finishAlertPlacementWrite() { releaseAlertPlacementWrite?.(); },
+    finishEditorAlertSave() { releaseEditorAlertSave?.(); },
     deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },
     finishAlertsRefetch() { releaseAlertsRefetch?.(); },
     finishConfigPut() { releaseConfigPut?.(); },
+    failNextTopfiStatus() { topfiStatusFailureCount += 1; },
     deferAlertDetailRead(id: number) { deferredAlertDetailId = id; },
     finishAlertDetailRead() { releaseAlertDetailRead?.(); },
     get detailReadAborted() { return detailReadAborted; },

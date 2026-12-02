@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FocusEvent, KeyboardEvent } from "react";
-import type { RenderState } from "../../shared/types";
+import type { CanvasSize, RenderState } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { placeholderNames, resolveEditorScene, sampleTextForTemplate } from "./preview";
 import { useEditor } from "./hooks";
@@ -12,14 +12,14 @@ interface InspectorProps {
   store: EditorStore;
   media: readonly EditorMedia[];
   voices?: readonly string[];
+  savedSceneSize: CanvasSize;
 }
 
-export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES }: InspectorProps) {
+export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
-  const box = useEditor(store, (snapshot) => snapshot.box);
   const rootRef = useRef<HTMLElement>(null);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const [settingsOverride, setSettingsOverride] = useState<{ alertId: number | null; open: boolean } | null>(null);
@@ -114,7 +114,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES }: Inspecto
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
   const previewDoc = { ...doc, ai: { ...doc.ai, enabled: false } };
-  const resolvedText = resolveEditorScene(previewDoc, media, { w: box.w, h: box.h }, previewType, "normal")
+  const resolvedText = resolveEditorScene(previewDoc, media, savedSceneSize, previewType, "normal")
     .layers.find((layer) => layer.id === mainText?.id)?.text ?? sampleTextForTemplate(mainTextValue, previewType);
   const aiExample = sampleTextForTemplate("{ai}", previewType);
 

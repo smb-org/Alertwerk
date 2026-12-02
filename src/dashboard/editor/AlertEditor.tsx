@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { EVENT_TYPES } from "../../shared/types";
-import { BoxSettings } from "./BoxSettings";
+import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
 import { CanvasStage } from "./CanvasStage";
 import { Inspector } from "./Inspector";
 import { LayerList } from "./LayerList";
@@ -17,30 +16,34 @@ interface AlertEditorProps {
   media: readonly EditorMedia[];
   voices: readonly string[];
   onClose: () => void;
+  onOpenScene: () => void;
   onReloadAlert: () => void;
   onReloadConfig: () => void;
   alertReloading: boolean;
   configReloading: boolean;
   testSending: boolean;
   onSendTest: (type: string) => void;
-  overlayUrl: string;
   sceneBackground?: SceneBackground;
+  savedSceneSize: CanvasSize;
+  sceneSizeDraft: boolean;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
 }
 
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function AlertEditor({ store, media, voices, onClose, onReloadAlert, onReloadConfig, alertReloading, configReloading,
-  testSending, onSendTest, overlayUrl, sceneBackground, backgroundPending, onBackgroundChange }: AlertEditorProps) {
+export function AlertEditor({ store, media, voices, onClose, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
+  testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
-  const box = useEditor(store, (snapshot) => snapshot.box);
+  const sceneWidth = savedSceneSize.w;
+  const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
+  const configConflict = useEditor(store, (snapshot) => snapshot.configConflict);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const soundRef = useRef<HTMLAudioElement | null>(null);
@@ -59,7 +62,7 @@ export function AlertEditor({ store, media, voices, onClose, onReloadAlert, onRe
     const root = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
     const videos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
     const docWindow = root?.ownerDocument.defaultView;
-    const sceneDuration = doc ? resolveEditorScene(doc, media, store.getSnapshot().box, preview.type, preview.state).visible_ms : 0;
+    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state).visible_ms : 0;
     const sound = doc?.sound_media_id === null ? undefined : media.find((item) => item.id === doc?.sound_media_id && item.kind === "audio");
     const playCycle = (): void => {
       if (!preview.sound || !sound?.url || !docWindow) return;
@@ -103,9 +106,18 @@ export function AlertEditor({ store, media, voices, onClose, onReloadAlert, onRe
       if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
       cycleTimerRef.current = undefined;
     };
-  }, [doc, media, preview.loop, preview.playing, preview.sound, preview.state, preview.type, store]);
+  }, [doc, media, preview.loop, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
+
+  useEffect(() => {
+    if (!configConflict) return;
+    const details = rootRef.current?.querySelector<HTMLDetailsElement>(".box-settings-editor");
+    if (details) details.open = true;
+  }, [configConflict, editorOpen]);
 
   return <div ref={rootRef} className="editor-workspace" data-editor-workspace hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
+    {sceneSizeDraft && <span className="scene-size-draft-hint" data-scene-size-draft-hint role="status" style={{ position: "fixed" }}>
+      Szenengröße noch nicht gespeichert
+    </span>}
     <div className="editor-toolbar">
       <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>← Alerts</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
@@ -133,24 +145,34 @@ export function AlertEditor({ store, media, voices, onClose, onReloadAlert, onRe
       <LayerList store={store} media={media} />
       <section className="editor-column canvas-column">
         <div className="canvas-tools"><span data-canvas-dimensions>{doc?.frame
-          ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${box.w} × ${box.h}`
-          : `Rahmen Vollbild · Szene ${box.w} × ${box.h}`}</span>
+          ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
+          : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
           <label>Zoom<select data-canvas-zoom value={zoom}
             onChange={(event) => store.actions.setZoom(event.currentTarget.value)}>
             <option value="25">25 %</option><option value="50">50 %</option><option value="75">75 %</option><option value="100">100 %</option>
           </select></label>
-          {editorOpen && <details className="box-settings-editor"><summary>Alert-Box</summary><div data-box-settings-slot>
-            <BoxSettings store={store} overlayUrl={overlayUrl} onReload={onReloadConfig} reloading={configReloading} />
+          {editorOpen && <details className="box-settings-editor" onToggle={(event) => {
+            const details = event.currentTarget;
+            const summary = details.querySelector("summary");
+            if (details.open && summary) details.style.setProperty("--box-settings-top", `${summary.getBoundingClientRect().bottom + 6}px`);
+          }}><summary>Alert-Box</summary><div className="editor-box-summary" data-box-settings-slot>
+            <span data-editor-box-summary>Szene · {sceneWidth} × {sceneHeight}</span>
+            <button type="button" className="btn-small" data-open-scene-box onClick={onOpenScene}>In Szene ändern</button>
+            {configConflict && <div className="box-config-conflict" data-box-conflict-editor role="status" aria-live="polite">
+              <span>Die Alert-Box-Einstellungen wurden zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
+              <button type="button" disabled={configReloading} onClick={onReloadConfig}>Neu laden und vergleichen</button>
+            </div>}
           </div></details>}
-          <FrameSettings store={store} media={media} sceneSize={{ w: box.w, h: box.h }} background={sceneBackground}
+          <FrameSettings store={store} media={media} savedSceneSize={savedSceneSize} background={sceneBackground}
             backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} />
         </div>
-        <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media} background={sceneBackground} /></div></div>
+        <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
+          savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
         <p className="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p>
       </section>
-      <Inspector store={store} media={media} voices={voices} />
+      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} />
     </div>
-    <Timeline store={store} media={media} />
+    <Timeline store={store} media={media} savedSceneSize={savedSceneSize} />
     <span className="sr-only" data-editor-alert-id={alertId ?? "new"} />
   </div>;
 }
