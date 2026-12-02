@@ -6,7 +6,7 @@ import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type Ru
 import type { FieldDescriptor } from "../../shared/catalog";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
-import { actionLabels, catalog, eventLabels, operatorLabels } from "../labels";
+import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
@@ -233,6 +233,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   function makeTemplate(kind: string): void {
     if (kind === "Stammraider" && eventType !== "channel.raid") return;
     if (kind === "Erster Sub" && eventType !== "channel.subscribe") return;
+    if (kind === "Upgrade" && eventType !== "channel.subscribe") return;
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     const next = makeBlankRule(eventType, alerts[0]?.id ?? 0);
     next.name = kind;
@@ -242,6 +243,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       next.choices = [];
     } else if (kind === "Erster Sub") {
       next.conditions.all = [{ field: "ctx.first_sub", op: "eq", value: true }];
+    } else if (kind === "Upgrade") {
+      next.conditions.all = [{ field: "ctx.upgrade", op: "eq", value: true }];
     } else {
       next.conditions.all = [{ field: "twitch.viewers", op: "gte", value: 10 }];
     }
@@ -407,12 +410,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 if (menu) menu.hidden = !menu.hidden;
               }}>Aus Vorlage</button>
               <div className="rule-template-menu" data-rule-template-menu hidden>
-                {["Bot-Schutz", "Stammraider", "Erster Sub"].map((kind) => <button
+                {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade"].map((kind) => <button
                   key={kind}
                   type="button"
                   data-template-kind={kind}
                   disabled={(kind === "Stammraider" && eventType !== "channel.raid") ||
-                    (kind === "Erster Sub" && eventType !== "channel.subscribe")}
+                    ((kind === "Erster Sub" || kind === "Upgrade") && eventType !== "channel.subscribe")}
                   onClick={() => makeTemplate(kind)}
                 >{kind}</button>)}
               </div>
@@ -692,7 +695,8 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
     onChange({
       field: fieldName,
       op: (nextDescriptor?.operators[0] ?? "eq") as ConditionOperator,
-      value: nextDescriptor?.type === "bool" ? false : nextDescriptor?.type === "int" ? 0 : ""
+      value: nextDescriptor?.type === "bool" ? false : nextDescriptor?.type === "int" ? 0
+        : nextDescriptor?.type === "enum" ? nextDescriptor.enumValues?.[0] ?? "" : ""
     });
   }
 
@@ -736,7 +740,9 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
       onChange={(event) => changeValue(event.currentTarget.value)} data-condition-value>
       {descriptor?.type === "bool" ? <>
         <option value="true">Ja</option><option value="false">Nein</option>
-      </> : (descriptor?.enumValues ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
+      </> : (descriptor?.enumValues ?? []).map((value) => <option key={value} value={value}>
+        {enumValueLabels[value] ?? value}
+      </option>)}
     </select> : <input aria-label="Wert" type={valueType} step="1" value={valueText}
       placeholder={conditionPlaceholder(condition, descriptor)} onChange={(event) => changeValue(event.currentTarget.value)} />}
     <button type="button" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
@@ -921,12 +927,25 @@ function actionSummary(action: RuleAction, alerts: AlertChoice[]): string {
 
 function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
+  if (rule.event_type === "channel.subscribe") {
+    Object.assign(values, { "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
+      "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
+  }
   for (const condition of rule.conditions?.all ?? []) {
-    if (!condition.field.startsWith("twitch.")) continue;
+    const isTwitchField = condition.field.startsWith("twitch.");
+    const isUpgradeField = rule.event_type === "channel.subscribe" &&
+      ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"].includes(condition.field);
+    if (!isTwitchField && !isUpgradeField) continue;
     const descriptor = fields.find((item) => item.field === condition.field);
     let value = condition.value;
     if (Array.isArray(value)) value = value[0] ?? "";
-    if (condition.op === "neq") value = typeof value === "number" ? value + 1 : String(value) === "Preview" ? "Preview 2" : "Preview";
+    if (condition.op === "neq" && isUpgradeField) {
+      if (condition.field === "ctx.upgrade") value = condition.value !== true;
+      else if (descriptor?.type === "enum") value = descriptor.enumValues?.find((item) => item !== condition.value) ?? value;
+      else value = typeof value === "number" ? value + 1 : value;
+    } else if (condition.op === "neq") {
+      value = typeof value === "number" ? value + 1 : String(value) === "Preview" ? "Preview 2" : "Preview";
+    }
     else if ((condition.op === "gte" || condition.op === "lte") && Number.isFinite(Number(value))) value = Number(value);
     else if (condition.op === "between" && Array.isArray(condition.value)) {
       const low = Number(condition.value[0]);
@@ -935,7 +954,11 @@ function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, u
     } else if (condition.op === "in" && Array.isArray(condition.value)) value = condition.value[0] ?? "";
     else if (condition.op === "nin") value = descriptor?.type === "int" ? 999 : "Preview";
     else if (condition.op === "contains") value = String(value || "Preview");
-    values[condition.field.slice(7)] = value;
+    values[isTwitchField ? condition.field.slice(7) : condition.field] = value;
+  }
+  if (values["ctx.upgrade"] === false) {
+    values["ctx.upgrade_kind"] = "none";
+    values["ctx.previous_tier"] = null;
   }
   return values;
 }

@@ -21,6 +21,86 @@ export interface ParsedEvent {
 
 export type ParseEventResult = { ok: true; event: ParsedEvent } | { ok: false; field: string };
 
+export interface SubUpgradeInfo {
+  v: 1;
+  upgrade: boolean;
+  kind: "none" | "tier" | "prime" | "gift";
+  previous_tier: "1000" | "2000" | "3000" | null;
+  duration_months: number;
+  duration_known?: boolean;
+  known: boolean;
+  notice: "none" | "matched" | "timeout";
+  partial_conversion?: boolean;
+  conversion_kind_pending?: boolean;
+}
+
+type SubscriptionTier = "1000" | "2000" | "3000";
+
+export function detectSubUpgrade(prev: { tier: SubscriptionTier; source: string; active: boolean } | null,
+  tier: string, tableReady: boolean): SubUpgradeInfo {
+  const previousRank = prev ? subscriptionTierRank(prev.tier) : 0;
+  const currentRank = subscriptionTierRank(tier);
+  const kind = prev?.active && prev.source === "prime" ? "prime"
+    : prev?.active && prev.source === "gift" ? "gift"
+      : prev?.active && currentRank > previousRank ? "tier" : "none";
+  return {
+    v: 1,
+    upgrade: kind !== "none",
+    kind,
+    previous_tier: kind === "none" || !prev ? null : prev.tier,
+    duration_months: 1,
+    known: prev !== null || tableReady,
+    notice: "none"
+  };
+}
+
+export function applySubNotice(info: SubUpgradeInfo,
+  notice: { kind: "sub" | "prime" | "gift"; is_prime: boolean; duration_months: number | null } | null): SubUpgradeInfo {
+  if (!notice) {
+    const updated = { ...info, duration_known: true, notice: "timeout" as const };
+    delete updated.partial_conversion;
+    delete updated.conversion_kind_pending;
+    return updated;
+  }
+  let kind = info.kind;
+  let previousTier = info.previous_tier;
+  let known = info.known;
+  if (notice.kind === "sub" && notice.is_prime) {
+    kind = "none";
+    previousTier = null;
+  } else if (notice.kind === "prime") {
+    kind = "prime";
+    previousTier = "1000";
+    known = true;
+  } else if (notice.kind === "gift") {
+    kind = "gift";
+    known = true;
+  }
+  const updated: SubUpgradeInfo = {
+    ...info,
+    upgrade: kind !== "none",
+    kind,
+    previous_tier: previousTier,
+    duration_months: Number.isSafeInteger(notice.duration_months) && (notice.duration_months as number) > 0
+      ? notice.duration_months as number : info.duration_months,
+    duration_known: info.duration_known === true ||
+      (Number.isSafeInteger(notice.duration_months) && (notice.duration_months as number) > 0),
+    known,
+    notice: "matched"
+  };
+  delete updated.partial_conversion;
+  delete updated.conversion_kind_pending;
+  if (notice.kind === "sub" && !notice.is_prime) {
+    if (kind === "none") updated.partial_conversion = true;
+    else if (kind === "tier" && previousTier === "1000") updated.conversion_kind_pending = true;
+  }
+  return updated;
+}
+
+function subscriptionTierRank(tier: string): number {
+  return tier === "1000" ? 1 : tier === "2000" ? 2 : tier === "3000" ? 3 : 0;
+}
+
 const EXPECTED_VERSIONS: Record<EventType, string> = {
   "channel.raid": "1", "channel.follow": "2", "stream.online": "1", "stream.offline": "1",
   "channel.subscribe": "1", "channel.subscription.gift": "1", "channel.subscription.message": "1",
@@ -231,6 +311,13 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   const reward = isRecord(event.reward) ? event.reward : {};
   const message = isRecord(event.message) ? event.message : {};
   const tier = typeof event.tier === "string" ? Number.parseInt(event.tier, 10) / 1000 : Number.NaN;
+  const sub = type === "channel.subscribe" && isRecord(event.alertwerk_sub) && event.alertwerk_sub.v === 1
+    ? event.alertwerk_sub : null;
+  const previousTier = typeof sub?.previous_tier === "string" && ["1000", "2000", "3000"].includes(sub.previous_tier)
+    ? `Stufe ${subscriptionTierRank(sub.previous_tier)}` : "";
+  const upgradeKinds: Record<string, string> = {
+    tier: "Höhere Stufe", prime: "Prime zu bezahlt", gift: "Geschenk zu bezahlt"
+  };
   return {
     name: actor?.name ?? actor?.login ?? "",
     viewers: numeric(event.viewers),
@@ -248,7 +335,10 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
     count: numeric(event.count) ?? "",
     category: text(event.category_name) ?? "",
     type: text(event.type) ?? "",
-    level: numeric(event.level) ?? ""
+    level: numeric(event.level) ?? "",
+    previous_tier: previousTier,
+    upgrade_kind: typeof sub?.kind === "string" ? upgradeKinds[sub.kind] ?? "" : "",
+    duration_months: numeric(sub?.duration_months) ?? ""
   };
 }
 

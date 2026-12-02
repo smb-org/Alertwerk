@@ -297,6 +297,7 @@ function EventDetail({ data }: { data: JsonRecord }) {
     .includes(String(entry.state ?? entry.status)));
   const eventType = isEventType(event.type) ? event.type : undefined;
   const fields = eventType ? catalog[eventType] : [];
+  const subUpgrade = eventType === "channel.subscribe" ? subscriptionUpgradeSummary(event) : null;
 
   return <>
     <DetailSection title="Eingang">
@@ -304,6 +305,7 @@ function EventDetail({ data }: { data: JsonRecord }) {
         ["Nachrichten-ID", event.message_id], ["Empfangen", eventTime(event.received_at)], ["Ereigniszeit", eventTime(event.occurred_at)],
         ["Nutzer", event.user_name ?? event.user_login], ["Quelle", event.is_test ? "Test" : "Echt"],
         ["Gesperrt", event.blocked ? "Ja" : "Nein"], ["Wiederholung von", event.replay_of ?? null],
+        ...(subUpgrade ? [["Abo-Wechsel", subUpgrade] as [string, unknown]] : []),
         ["Ausgelöst von", event.replayed_by ?? null]]} />
       <EventJson value={event.payload} />
     </DetailSection>
@@ -378,6 +380,26 @@ function EventJson({ value, label = "Payload anzeigen" }: { value: unknown; labe
   return <details className="event-json"><summary>{label}</summary>
     <pre>{JSON.stringify(value ?? null, null, 2)}</pre>
   </details>;
+}
+
+function subscriptionUpgradeSummary(event: JsonRecord): string | null {
+  const payload = asRecord(event.payload);
+  const stamp = asRecord(payload.alertwerk_sub);
+  if (stamp.v !== 1 || typeof stamp.upgrade !== "boolean") return null;
+  const tierLabels: Record<string, string> = { "1000": "Stufe 1", "2000": "Stufe 2", "3000": "Stufe 3" };
+  const currentTier = typeof payload.tier === "string" ? tierLabels[payload.tier] ?? "Stufe unbekannt" : "Stufe unbekannt";
+  const previousTier = typeof stamp.previous_tier === "string" ? tierLabels[stamp.previous_tier] ?? "Stufe unbekannt" : null;
+  const summary = stamp.kind === "tier" ? `${previousTier ?? "Unbekannt"} → ${currentTier}`
+    : stamp.kind === "prime" ? `Prime → ${currentTier}`
+      : stamp.kind === "gift" ? `Geschenk → ${currentTier}` : "Kein Upgrade";
+  const parts = [summary];
+  if (typeof stamp.duration_months === "number" && stamp.duration_months > 1) {
+    parts.push(`${stamp.duration_months} Monate im Voraus`);
+  }
+  parts.push(stamp.known === false ? "Vorzustand unbekannt" : "Vorzustand bekannt");
+  parts.push(stamp.notice === "matched" ? "Chat-Meldung zugeordnet"
+    : stamp.notice === "timeout" ? "keine Chat-Meldung (Zeitlimit)" : "nicht abgewartet");
+  return parts.join(" · ");
 }
 
 function buildFilters(values: Record<string, string>): FilterSnapshot {

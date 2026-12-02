@@ -244,6 +244,23 @@ describe("independent EventSub payload catalog", () => {
     }
   });
 
+  it("exposes upgrade conditions only on channel.subscribe with their specified remote operators", () => {
+    expect(fieldsForEvent("channel.subscribe").filter((field) => field.field.startsWith("ctx.upgrade") ||
+      field.field === "ctx.previous_tier" || field.field === "ctx.duration_months")).toEqual([
+      expect.objectContaining({ field: "ctx.upgrade", label: "Ist ein Upgrade", type: "bool", source: "remote",
+        operators: ["eq"] }),
+      expect.objectContaining({ field: "ctx.upgrade_kind", label: "Upgrade-Art", type: "enum", source: "remote",
+        operators: ["eq", "in"], enumValues: ["tier", "prime", "gift"] }),
+      expect.objectContaining({ field: "ctx.previous_tier", label: "Vorherige Stufe", type: "enum",
+        source: "remote", operators: ["eq", "in"], enumValues: ["1000", "2000", "3000"] }),
+      expect.objectContaining({ field: "ctx.duration_months", label: "Monate im Voraus", type: "int",
+        source: "remote", operators: ["gte", "lte", "eq", "between"] })
+    ]);
+    expect(fieldsForEvent("channel.follow").some((field) => field.field.startsWith("ctx.upgrade"))).toBe(false);
+    expect(fieldsForEvent("channel.follow").some((field) => field.field === "ctx.previous_tier" ||
+      field.field === "ctx.duration_months")).toBe(false);
+  });
+
   it("evaluates every non-stream rule event against one type-specific fixture field", () => {
     const ruleTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
     for (const type of ruleTypes) {

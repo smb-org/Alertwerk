@@ -23,6 +23,7 @@ interface BudgetChannel {
     scopes: string[] }): Promise<{ ok: boolean; error?: string }>;
   setUserAccessTokenForTest(token: string): Promise<void>;
   setUserValidatedAtForTest(at: number): Promise<void>;
+  setEventSubState(state: { ids: string[] }): Promise<void>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string }>): Promise<void>;
 }
 
@@ -80,6 +81,33 @@ describe("event write budget", () => {
         expect(sqlRowsWritten, type).toBeLessThanOrEqual(40);
       }
     }
+  });
+
+  it("keeps subscription notice writes bounded and irrelevant notices write-free", async () => {
+    const channelId = "7628";
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setEventSubState({ ids: ["fixture-chat-sub"] });
+    const options = { eventSub: { subscriptionId: "fixture-chat-sub",
+      condition: { broadcaster_user_id: channelId, user_id: channelId } } };
+    const writesBefore = await instance.totalSqlRowsWrittenForTest();
+    const rowsBefore = await instance.rowCountsForTest();
+
+    expect(await instance.ingest("channel.chat.notification", "1", "fixture-write-budget-notice", Date.now(), {
+      broadcaster_user_id: channelId, chatter_user_id: "7630", notice_type: "resub",
+      resub: { is_prime: false, duration_months: 3 }
+    }, options)).toBe("silent");
+    const signalWrites = await instance.totalSqlRowsWrittenForTest() - writesBefore;
+    expect(signalWrites).toBeGreaterThanOrEqual(2);
+    expect(signalWrites).toBeLessThanOrEqual(5);
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: rowsBefore.event, seen_id: rowsBefore.seen_id + 1,
+      sub_notice: rowsBefore.sub_notice + 1 });
+
+    const filteredWrites = await instance.totalSqlRowsWrittenForTest();
+    expect(await instance.ingest("channel.chat.notification", "1", "fixture-write-budget-irrelevant", Date.now(), {
+      broadcaster_user_id: channelId, chatter_user_id: "7630", notice_type: "raid"
+    }, options)).toBe("silent");
+    expect(await instance.totalSqlRowsWrittenForTest()).toBe(filteredWrites);
   });
 
   it("stores malformed known subscription payloads as failed rows without evaluating fallbacks", async () => {

@@ -1,6 +1,6 @@
 # Alertwerk: Implementierungsspezifikation
 
-Stand: 2026-11-28, Rev. 3. Status: freigegeben zur Umsetzung.
+Stand: 2026-12-01, Rev. 4. Status: freigegeben zur Umsetzung.
 Diese Datei ist die einzige Implementierungsvorlage für Alertwerk und ersetzt den Abschnitt "Wedge spec" in `docs/memos/twitch-alerts-wedge.md`. Das Memo bleibt als Entscheidungshistorie bestehen (D1–D9, Eng Review, Outside Voice). Wo dieses Dokument dem Memo widerspricht, gilt dieses Dokument.
 
 ### Änderungsprotokoll (Rev. 3)
@@ -11,6 +11,10 @@ Diese Datei ist die einzige Implementierungsvorlage für Alertwerk und ersetzt d
 - **D14 — Rollenmatrix**: Manager, Besitzer und Super-Admin haben getrennte Rechte; insbesondere dürfen nur Besitzer und Super-Admins Links rotieren, Super-Admins verwalten Kanalzugang und Topfi-Secrets.
 - **D15 — Kapazität**: höchstens drei aktive Kanäle; Chat-Regeln dürfen höchstens auf zwei Kanälen aktiviert sein. Die Kapazitätsprüfungen erfolgen im Directory.
 - Unverändert aus Rev. 2: Kompositions-Alerts, Bühnenhalter, Topfi-Antwortmatrix und Stage-Relais, Dedupe, Regel-Auswertung, Aktionszustände, Sprechtext-Richtlinie, Test-Pfad, Twitch-Fakten, Upload-Limits, Chat-Schreibbudget, Shoutout-Entfall, Follow-Welle und anonyme Cheers.
+
+### Änderungsprotokoll (Rev. 4)
+
+- **Issue #27 — Abo-Upgrades**: eventgespeister Abo-Zustand plus Helix-Snapshot, Chat-Hinweise für Prime-/Geschenk-Umstiege, optionale Bedingungen und Platzhalter auf `channel.subscribe`. Nur Regeln, die eines der vier neuen Felder verwenden, warten höchstens `SUB_NOTICE_HOLD_MS`; andere Subscribe-Alerts bleiben sofort.
 
 Verwandte Dateien:
 - sensitron/Topfi `docs/api/openapi.yaml`, 1.0.0-entwurf.3 (OpenAPI 3.1) samt Design-Notiz: der verbindliche Vertrag der Topfi-Delegation (Topfi hostet die API und das Widget, Alertwerk ist die "Regie" und ruft). Hostnamen stehen hier nur als Platzhalter `<topfi-host>`. Bei Widerspruch gilt Topfis Vertrag; ein eigener Alertwerk-Entwurf besteht nicht mehr. Das Bedingungsvokabular (Abschnitt 4) stammt aus der Twitch-EventSub-Referenz.
@@ -325,6 +329,51 @@ CREATE TABLE sub_seen (user_id TEXT PRIMARY KEY, first_at INTEGER NOT NULL);
 -- 60-s-Zusammenführung je Person (Topfi-Pflicht g); Fenster zählt ab erstem dauerhaften Empfang
 CREATE TABLE sub_merge (user_id TEXT PRIMARY KEY, first_received_at INTEGER NOT NULL, message_id TEXT NOT NULL);
 
+-- Abo-Zustand und kurzlebige Chat-Hinweise (Migration 10; nicht SCHEMA_STATEMENTS)
+CREATE TABLE sub_state (
+  user_id TEXT PRIMARY KEY,
+  login TEXT,
+  tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+  source TEXT NOT NULL CHECK (source IN ('paid','gift','prime')),
+  ended_at INTEGER,
+  ended_event_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  source_event_at INTEGER NOT NULL,
+  baseline_generation INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE sub_notice (
+  user_id TEXT NOT NULL,
+  tier_key TEXT NOT NULL CHECK (tier_key IN ('1000','2000','3000','gift','unknown')),
+  kind TEXT NOT NULL CHECK (kind IN ('sub','prime','gift')),
+  is_prime INTEGER NOT NULL DEFAULT 0,
+  duration_months INTEGER,
+  received_at INTEGER NOT NULL,
+  tier TEXT CHECK (tier IS NULL OR tier IN ('1000','2000','3000')),
+  PRIMARY KEY (user_id, tier_key)
+) WITHOUT ROWID;
+CREATE TABLE sub_end_reconcile (
+  user_id TEXT PRIMARY KEY,
+  tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+  is_gift INTEGER NOT NULL CHECK (is_gift IN (0,1)),
+  received_at INTEGER NOT NULL,
+  next_at INTEGER NOT NULL,
+  source_event_at INTEGER NOT NULL,
+  baseline_generation INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX sub_end_reconcile_due ON sub_end_reconcile(next_at, received_at);
+CREATE TABLE sub_message_reconcile (
+  user_id TEXT PRIMARY KEY,
+  login TEXT,
+  tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+  is_gift INTEGER CHECK (is_gift IS NULL OR is_gift IN (0,1)),
+  is_prime INTEGER NOT NULL DEFAULT 0 CHECK (is_prime IN (0,1)),
+  received_at INTEGER NOT NULL,
+  next_at INTEGER NOT NULL,
+  source_event_at INTEGER NOT NULL,
+  baseline_generation INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX sub_message_reconcile_due ON sub_message_reconcile(next_at, received_at);
+
 -- Kurzzeitfenster für Combo und Follow-Welle (24 h, höchstens 5000 Zeilen)
 CREATE TABLE recent (
   event_type TEXT NOT NULL, user_id TEXT, at_ms INTEGER NOT NULL
@@ -341,7 +390,9 @@ CREATE TABLE user_cache (
 ```
 ```
 
-Trimmen (im Tick): Abgeschlossene Originale werden getrennt auf die letzten 500 Zeilen begrenzt; abgeschlossene Replays werden separat auf die letzten 50 begrenzt. Die Quoten zählen nur abgeschlossene Zeilen ohne Halter (`deadline_at IS NULL`), offenen Topfi-Versuch (`next_try_at IS NULL`) oder offene Aktion (`fx_pending = 0`). **Aktive Zeilen bleiben zusätzlich erhalten**: `queued`/`playing`/`pending_eval`/`delegating` sowie Zeilen mit einem dieser offenen Marker werden weder in die Quoten eingerechnet noch gelöscht. Das Log ist damit **nicht** das Dedupe-Ledger: `seen_id` wird unabhängig davon nur nach 1 h gelöscht (Twitch verwirft Zustellungen älter als 10 min; 1 h deckt Wiederholungen und Uhrabweichung). `sub_merge` älter als 5 min, `recent` älter als 24 h (höchstens 5000 Zeilen), `user_cache` älter als 7 Tage und abgelaufene `cooldown`-Zeilen werden im Tick gelöscht.
+Trimmen (im Tick): Abgeschlossene Originale werden getrennt auf die letzten 500 Zeilen begrenzt; abgeschlossene Replays werden separat auf die letzten 50 begrenzt. Die Quoten zählen nur abgeschlossene Zeilen ohne Halter (`deadline_at IS NULL`), offenen Topfi-Versuch (`next_try_at IS NULL`) oder offene Aktion (`fx_pending = 0`). **Aktive Zeilen bleiben zusätzlich erhalten**: `queued`/`playing`/`pending_eval`/`delegating` sowie Zeilen mit einem dieser offenen Marker werden weder in die Quoten eingerechnet noch gelöscht. Das Log ist damit **nicht** das Dedupe-Ledger: `seen_id` wird unabhängig davon nur nach 1 h gelöscht (Twitch verwirft Zustellungen älter als 10 min; 1 h deckt Wiederholungen und Uhrabweichung). `sub_merge` älter als 5 min, `sub_state`-Zeilen mit `ended_at` älter als 1 h, `sub_notice` älter als 60 s, `recent` älter als 24 h (höchstens 5000 Zeilen), `user_cache` älter als 7 Tage und abgelaufene `cooldown`-Zeilen werden im Tick gelöscht.
+
+Migration 10 erstellt `sub_state`, `sub_notice`, `sub_end_reconcile` und `sub_message_reconcile` vollständig. `channel.subscription.message` enthält keine Geschenk-Information. Nach einer kurzen Übergangsfrist fragt der Tick deshalb den aktuellen Helix-Zustand ab, bevor er den gespeicherten Zustand ersetzt. Fehlende Token-Scopes und Helix-Fehler verschieben die Abstimmung um `SUB_SNAPSHOT_RETRY_MS`. Helix-Snapshots aktualisieren die Beobachtungszeit `updated_at`, aber nicht den Zeitstempel des letzten autoritativen Webhooks `source_event_at`. Die Tabellen stehen ausschließlich in Migration 10; `SCHEMA_STATEMENTS` und Migrationen 1–9 bleiben unverändert. Neue Kanallöschroutinen müssen alle vier Tabellen ebenfalls entfernen.
 
 Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
 
@@ -349,7 +400,7 @@ Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending
 
 | Schlüssel | Wert (JSON) | Anmerkung |
 |---|---|---|
-| `schema_version` | `3` | Migrationsstand |
+| `schema_version` | `10` | Migrationsstand |
 | `channel_id` | Twitch-User-ID | beim Aktivieren im Channel-DO gespeichert; Name des DO muss derselben ID entsprechen |
 | `link_gen` | `{"overlay":0,"goal":0,"stage":0}` | Generation je signiertem Link-Token; Rotation erhöht nur die betroffene Generation |
 | `cleanup_next_at` | Unix-Millisekunden (`INTEGER`) | Nächster Lauf der stündlichen Aufräumarbeiten (`nextWake()`) |
@@ -371,6 +422,9 @@ Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending
 | `follow_wave` | `{"active":bool,"ignored":n,"started_at":ms,"below_since":ms\|null}` | Zustand der Follow-Welle (5.7 Nr. 5); wird bei jedem ignorierten Follow und beim Ende geschrieben |
 | `last_greet` | `{"kind":"claude|template|neutral","at":ms}` | `/admin/c/<id>/status` zeigt es (Outside Voice 5) |
 | `stats` | `{"day":"..","webhooks":n,"chat":n,"writes_est":n}` | Tageszähler (Abschnitt 11.3), höchstens einmal je Minute geschrieben |
+| `sub_snapshot` | `{"generation"?:n,"baseline_stale"?:true,"run_at":ms,"cursor":string|null,"next_at":ms,"done_at":ms,"deferrals"?:number,"held_users"?:string[]}` | Helix-Snapshot für `sub_state`; ein abgeschlossener Snapshot wird nach 7 Tagen erneuert, offene Läufe werden fortgesetzt; nach drei Deadline-Deferrals folgt ein Retry nach `SUB_SNAPSHOT_RETRY_MS`; während des Laufs übersprungene Nutzer bleiben bis zum Abschluss gespeichert; `generation` verwirft Läufe, die vor einer Baseline-Invalidierung gestartet wurden |
+
+Der erste Snapshot läuft nach der Aktivierung über den bestehenden Scheduler an; pro Tick werden höchstens drei Seiten gelesen. Die Helix-Aktualisierung läuft als Hintergrundarbeit und wird vom Alarm-Tick für Queue und Alert nicht abgewartet. Ohne gespeicherten `channel:read:subscriptions`-Scope wird nicht angefragt und der nächste Versuch auf 24 h gesetzt. Token-/Helix-Fehler verwerfen einen Teil-Lauf und versuchen es nach 15 min erneut. Nur ein vollständiger Lauf markiert nicht mehr vorhandene, ältere Zeilen als beendet. Beim Ende einer Kanalsperre wird die bisherige aktive Basis als veraltet behandelt, ein Teil- oder abgeschlossener Snapshot verworfen und ein neuer vollständiger Lauf sofort geplant.
 
 ### 3.3 JSON-Formen
 
@@ -723,6 +777,10 @@ Alle Kontextfelder haben das Präfix `ctx.` und gelten, wo nicht anders vermerkt
 | `ctx.same_game` (Raider spielt dasselbe Spiel) | bool `eq`; nur Raid, Shoutout.create/receive | Get Channel Information des Actors (frisch, kein Cache) gegen `channel_state.category` | App-Token | 0 (immer frisch, Teil des Tick-Enrichments) |
 | `ctx.session_count` (n-tes Event dieses Typs in der Session) | int `eq/gte/lte/between` | Tabelle `stat` (Session = `stream.online` bis `stream.offline`; außerhalb `session_id=0`); das aktuelle Event ist mitgezählt | lokal | dauerhaft |
 | `ctx.session_amount` (Session-Summe: Bits, Gift-Subs, Raider) | int | `stat.amount` (`bits`, `total`, `viewers`), aktuelles Event mitgezählt | lokal | dauerhaft |
+| `ctx.upgrade` (Ist ein Upgrade) | bool `eq` | `alertwerk_sub` im gespeicherten Subscribe-Payload; Zustand aus `sub_state`, optional ergänzt durch Chat-Hinweis | lokal gestempelt; Chat-Hinweis über vorhandene Chat-Scopes | nur bei `channel.subscribe` |
+| `ctx.upgrade_kind` (Upgrade-Art) | enum `eq/in`: `tier`, `prime`, `gift` | Stempel `alertwerk_sub.kind` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
+| `ctx.previous_tier` (Vorherige Stufe) | enum `eq/in`: `1000`, `2000`, `3000` | Stempel `alertwerk_sub.previous_tier` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
+| `ctx.duration_months` (Monate im Voraus) | int `gte/lte/eq/between` | `sub.duration_months`/`resub.duration_months` aus zugeordneter Chat-Meldung; bei Timeout `1` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
 
 Verhalten und Grenzen:
 - **Bot-Schutz** ist eine vorbereitete Regel-Vorlage im Editor: "Follow von Konto jünger als N Tage: ignorieren" (`ctx.account_age_days lte N` + `ignore`; `ignore.count_as` zählt mit). **Follow-Wellen** sind dagegen ein eigener, nicht abschaltbarer Systemmechanismus mit rollendem Zähler und Zusammenfassungs-Alert (5.7 Nr. 5, Schwelle und Fenster in `config.follow_wave`), keine Regel.
@@ -731,6 +789,9 @@ Verhalten und Grenzen:
 - Rollen-Abruf geschieht nur, wenn mindestens eine Regel dieses Typs `ctx.role` nutzt (`needs_remote`). Der Follower-Abruf braucht `moderator:read:followers` (bereits Teil der OAuth-Scopes).
 - `ctx.same_game` vergleicht Kategorie-IDs. Hat einer der beiden keine Kategorie, ist der Wert `false`.
 - Zuordnung "Sub-Rolle" beim Typ `channel.subscribe`/`subscription.message`: immer `true` für den Abonnenten, ohne Abruf.
+- Abo-Zustand wird in `sub_state` aus `channel.subscribe`, `channel.subscription.message`, `channel.subscription.end` und vollständigen Helix-Snapshots aufgebaut. Prime ist nur aus Chat-Meldungen sicher erkennbar; Helix selbst unterscheidet Prime nicht. Geschenk-/Prime-Upgrades können zusätzlich durch `prime_paid_upgrade` und `gift_paid_upgrade` erkannt werden.
+- Die vier Upgrade-Felder gelten nur für `channel.subscribe`. Ein Subscribe wird nur dann höchstens `SUB_NOTICE_HOLD_MS` (3 s) in `pending_eval` gehalten, wenn eine passende lokale Regel eines dieser Felder benötigt und noch keine frische Chat-Meldung vorliegt. Ohne solche Regel bleibt der bisherige Subscribe-Pfad sofortig. Bei Timeout gelten Tabellenwissen, `notice='timeout'` und `duration_months=1`; ohne Tabellenwissen ist `upgrade=false`, `known=false`.
+- Die UI zeigt Enum-Werte als „Höhere Stufe“, „Prime zu bezahlt“, „Geschenk zu bezahlt“ sowie „Stufe 1/2/3“; gespeichert werden die Katalogwerte `tier`/`prime`/`gift` und `1000`/`2000`/`3000`.
 
 ---
 
@@ -892,6 +953,19 @@ Diese Filter laufen in `ingest()` vor `evaluate()` und gelten für **alle** Ausg
    - *Ende*: die Rate fällt unter die Schwelle, sobald weniger als `threshold` Follows im Fenster liegen (`t_below` = `at_ms` des `threshold`-ten jüngsten Follows + `window_s`). Bleibt sie **`window_s` lang** darunter, endet die Welle bei `t_end = t_below + window_s`; ein neues Follow, das die Rate wieder auf `>= threshold` bringt, setzt `below_since` zurück (und wird ignoriert). `t_end` wird bei jedem `nextWake()` aus `recent` neu berechnet und ist Teil der Alarmzeit (5.2); der Zustand überlebt Hibernation und Neustart.
    - *Zusammenfassung*: beim Ende wird **ein** synthetisches Event `alertwerk.follow_wave` (`message_id = 'wave-<started_at>'`, Felder `count = ignored`, `started_at`, `ended_at`) durch dieselbe Pipeline gegeben (Regeln des Typs, Standard: "Sonst" mit Alert "Follow-Welle", Text `{count} neue Follower`; der Alert ist frei konfigurierbar). `count` zählt die **ignorierten** Follows (die zuvor gespielten sind schon gewürdigt). Danach `active=false`, `ignored=0`. Ein Zustand ohne ignorierte Follows erzeugt keine Zusammenfassung.
    - Test-Follows (`isTest`) berühren weder `recent` noch den Zustand.
+6. **Abo-Wechsel** (nur `channel.subscribe`, nur echte Events mit Actor-ID): `sub_state` hält Stufe und Quelle (`paid`, `gift`, `prime`) einschließlich eines kurzen Endzustands; Chat-Hinweise werden in `sub_notice` kurz zwischengespeichert. Wiederzustellungen aller drei Signalwege sind über `seen_id` in derselben Transaktion idempotent. Der Event-Payload erhält `alertwerk_sub` mit Upgrade-Art, Vorstufe, Vorauszahlungsmonaten, Tabellenwissen und Hinweisstatus. Die optionale Log-Zeile „Abo-Wechsel“ zeigt Ergebnis und ob eine Chat-Meldung zugeordnet wurde. Ein Geschenk-Empfänger bleibt weiterhin `gift_recipient`; sein Abo-Zustand wird unabhängig davon aktualisiert. `sub_message_reconcile` und `sub_end_reconcile` warten bei einer mehrdeutigen Quellen- oder Tier-Änderung, solange eine aktivierte Regel Upgrade-Bedingungen oder Upgrade-Platzhalter nutzt; so kann ein Webhook den vorherigen Zustand noch autoritativ ersetzen.
+
+   Nur wenn eine lokale passende Regel eines der vier neuen Upgrade-Felder als **Bedingung** nutzt und der Chat-Hinweis noch fehlt, wartet das Subscribe selbst in `pending_eval` bis höchstens `SUB_NOTICE_HOLD_MS` (3 s). Platzhalter allein halten nie: Ohne Upgrade-Bedingung bleibt das Subscribe sofort und behält dennoch den beobachteten vorherigen Tier-Zustand. `nextWake()` plant `hold_until` als nächsten Alarmzeitpunkt; vor dem Fälligkeitstermin wird ein Halter nicht erneut ausgewertet.
+
+   **Haltebarriere pro Nutzer:** Solange ein Subscribe eines Nutzers in `pending_eval` wartet, werden spätere `channel.subscribe`- und `channel.subscription.message`-Events desselben Nutzers sowie Events, die durch diese Subscribe-Auswertung blockiert sind, als geordnete `pending_eval`-Zeilen gehalten. Ein späteres `channel.subscription.end` wird als eigene Reconcile-Zeile aufbewahrt und an die letzte vorherige Abo-Barriere gehängt; es schreibt bis zur Freigabe keinen Abo-Zustand. Subscribe- und Resub-Events, die nach einem gehaltenen Endsignal eintreffen, warten, bis dieses aus der Haltebarriere freigegeben und regulär zur Reconcile-Warteschlange übergeben wurde. Gehaltene Events und Endmeldungen schreiben bis zur Freigabe weder `recent`/`stat`/`sub_seen` noch `sub_merge` oder Abo-Zustand und lösen keine Cooldown-Aktion aus. Helix-Snapshots und bereits gestartete Quellen-/Tier-Abstimmungen ändern den Zustand eines Nutzers mit aktiver Barriere nicht; dies gilt unabhängig davon, ob die Abstimmung vor oder nach dem Subscribe begann. Die Abstimmung wird nach der Freigabe erneut geplant. Wird ein Nutzer auf einer Snapshot-Seite wegen einer aktiven Barriere übersprungen, bleibt dieser Nachweis über alle Seiten und Ticks desselben Snapshot-Laufs erhalten; der Nutzer wird beim abschließenden Abwesenheitslauf ausgenommen und der Snapshot nach `SUB_SNAPSHOT_RETRY_MS` erneut geplant. Jeder wartende Event hängt an seinem unmittelbaren Vorgänger mit kleinerer `seq`; der Scheduler folgt dieser azyklischen Kette ohne feste Tiefengrenze bis zur nächsten Fälligkeit. Hinweisfelder werden erst nach dem Auffrischen des Zustands bei Freigabe abgeschlossen; passende Chat-Hinweise aus `sub_notice` werden dabei auch geladen, wenn für den wartenden Event noch kein eigener Hinweis-Termin bestand. Für einen wartenden Subscribe gilt ein künftiger Weckzeitpunkt seines Vorgängers als gültige Hinweisfrist; liegt er bereits vor dem Empfang des wartenden Events, beginnt für diesen Event eine neue 3-s-Frist. Ein bereits zwischengespeicherter Hinweis wird genau einem Event zugeordnet: bei einer alleinigen fremden Cooldown-Barriere dem aktuellen Event, bei einer Nutzersubscribe-Barriere erst dem ersten passenden Event bei Freigabe. Die Zuordnung entfernt den Hinweis atomar aus `sub_notice`, auch wenn ihn eine gewöhnliche Remote-Auswertung verwendet; spätere wartende Subscribes erben ihn nicht. Nach Abschluss des Vorgängers wird der nächste Eintrag in Empfangsreihenfolge durch den normalen Pfad ausgewertet: der aktuelle `sub_merge`-Eintrag wird vor den Zählern geprüft; andernfalls werden Kontext, Zähler und Cooldowns neu gelesen und genau einmal angewendet. Ein erfolgreicher freigegebener Event ersetzt auch einen abgelaufenen `sub_merge`-Eintrag, bevor der nächste wartet. Bei `pending_eval` berücksichtigen gemeinsame Cooldowns alle lokal passenden Kandidaten ab der ersten ausstehenden Regel, auch wenn erst eine niedrigere Regel den Cooldown setzt; eine frühere gewöhnliche Remote-Auswertung verdeckt keine spätere Haltebarriere desselben Bereichs. Bleibt der Eintrag wegen Remote-Daten ausstehend, hält er die folgenden Abo-Events weiter zurück. Ein gemergtes Event zählt entsprechend dem Systemfilter nicht zur Historie. Tests schreiben nie in echtes `sub_state`.
+
+   **Azyklischer Barrierengraph:** Jedes Event und jedes gespeicherte Signal erhält eine persistente, monoton steigende `arrival_seq` im selben Sequenzraum (`event.seq` ist die Sequenz von Eventzeilen). Die zentrale Barrier-Erstellung akzeptiert ausschließlich Kanten vom späteren Element zum streng früheren Element (`predecessor.arrival_seq < dependent.arrival_seq`); bei gleicher oder höherer Vorgängersequenz wird keine Kante angelegt. Das gilt auch für Reconcile-Zeilen, Cooldowns und Endsignale. So ist der Barrierengraph durch Konstruktion azyklisch; Tests prüfen nach jedem Upgrade-Szenario zusätzlich auf Vorwärtskanten und Zyklen.
+
+   **Übergangsbasis und Ablauf:** Ob ein gehaltenes Subscribe einen Hinweis-Halt benötigt, wird aus dem dauerhaft gespeicherten Event-Payload, dem gespeicherten Plan und den aktivierten lokalen Regeln abgeleitet; ein späterer Scheduler-Batch darf die Entscheidung nicht aus seinen gerade vorhandenen `work.fields` ableiten. Läuft ein gehaltener Event ab, unterdrückt der Ablauf den Alert, wendet aber zuerst seinen gespeicherten Abo-Nachweis an. Das geschieht in `seq`-Reihenfolge und erst, wenn die Vorgängerbarriere freigegeben ist; danach wird der Event als `expired` markiert. `is_test=1` schreibt dabei weiterhin nie in echtes `sub_state`. Ändert ein Snapshot erstmals Tier oder Quelle einer aktiven Zeile, hält `sub_transition` den vorherigen Tier-/Quellenwert bis zum Ablauf derselben `SUB_SWITCH_GRACE_MS`-Frist wie bei End-/Resub-Übergängen als Vergleichsbasis fest. Eine noch gültige Übergangsbasis ist unveränderlich: spätere Snapshots und Reconcile-Signale überschreiben sie nicht; ein erfolgreiches Subscribe- oder Subscription-Message-Update, das den Zustand bestätigt, verbraucht sie unabhängig von der Reihenfolge zwischen `transition_at` und `source_event_at`. Eine abgelaufene Basis bleibt bis zur Auswertung aller wartenden Abo-Events erhalten, deren Twitch-Ereigniszeit innerhalb ihrer Gnadenfrist liegt; Aufbewahrung und Fristprüfung verwenden den Twitch-Ereigniszeitstempel, nie die Verarbeitungszeit. Sämtliche Wechsel-Gnadenfristen werden vom Twitch-Ereigniszeitstempel (`occurred_at`/`source_event_at`) gemessen, nie vom Empfangszeitpunkt `received_at`; das gilt auch, wenn `sub_transition` vorhanden ist. Snapshot-, End- und Resub-Übergänge verwenden diesen gemeinsamen Mechanismus; eine spätere Subscribe-Auswertung sieht damit den vorherigen Wert, auch wenn der Snapshot das erste Übergangssignal war. Migration 10 speichert außerdem die Absicht, die zusätzlichen EventSub-Typen abzugleichen, dauerhaft in `kv`; sie wird erst gelöscht, nachdem das Scheduling samt nächstem Alarm erfolgreich geschrieben wurde, sodass ein Neustart die Arbeit erneut einplant.
+
+   **Stale Baseline:** Jede bekannte Revocation oder jeder Fehlschlag eines erforderlichen EventSub-Typs markiert die Baseline als veraltet. Erforderliche Abdeckung ist die tatsächliche Menge aktivierter EventSub-Abos der benötigten Typen (`channel.subscribe`, `channel.subscription.end`, `channel.subscription.message` und `channel.chat.notification`, soweit erforderlich), nicht bloß die Nützlichkeit konfigurierter Regeln. Regeländerungen, Reconcile-Ergebnisse, Revocation und Reaktivierung verwenden dieselbe Abdeckungsprüfung; fehlende Pflichttypen markieren die Baseline als veraltet, und die Wiederherstellung der vollständigen erforderlichen Menge löst den bestehenden Coverage-Resume-Pfad aus. Die Invalidierung behandelt aktive `sub_state`-Zeilen bis zum neuen Snapshot als beendet, verwirft den Snapshot-Cursor und `done_at` und erhöht `generation`. `sub_state` sowie End-/Resub-Abstimmungen tragen diese Generation; nur Zustand aus der aktuellen Generation gilt als Upgrade-Vorstufe. So kann ein echtes Subscribe nach der Invalidierung sofort einen frischen Zustand aufbauen, während alte Zeilen auch nach Ende des Neuaufbaus veraltet bleiben. Zeilen aktiver Haltebarrieren bleiben bis zur Freigabe unverändert und behalten ihre bisherige Generation; gehaltene Abo-Events speichern ihre Generation im Plan und behalten sie auch bei der Freigabe, damit sie ihre Alert-Auswertung abschließen, aber keine neue Baseline begründen. Der nächste Snapshot baut die Baseline neu auf und löscht `baseline_stale` nur nach vollständigem Lauf ohne übersprungene Nutzer. Jeder Snapshotlauf erfasst seine Generation und verwirft nach jedem asynchronen Helix-/Token-Schritt seine Antwort und Metadaten, falls inzwischen invalidiert wurde; ein alter Lauf kann damit weder Zustand schreiben noch den Weckzeitpunkt des Ersatzlaufs überschreiben. Alte End-/Resub-Abstimmungen werden nach einer gegebenenfalls aktiven Nutzerbarriere ebenfalls verworfen und können keine Zeile wiederherstellen. Übersprungene Nutzer bleiben beim Abwesenheitslauf ausgenommen: aktive Haltebarrieren sowie End- und Resub-Meldungen der aktuellen Generation innerhalb der Wechsel-Gnadenfrist bewahren den bisherigen Zustand bis zur Freigabe beziehungsweise zum Ende der Frist; danach wird ein neuer Snapshot geplant. Ein Snapshot-Tier-/Quellenwechsel erhält wie oben beschrieben die alte Vergleichsbasis über dieselbe Gnadenfrist; nach Ablauf gilt nur der neue Snapshotzustand. Dieses Verhalten ändert weder die Haltefrist noch die Sofortauswertung ohne Upgrade-Bedingung, lässt Platzhalter allein keinen Halter erzeugen, erzeugt keine Alarmschleife und verliert keinen Alert.
+
+   **Hinweise sind monotone Evidenz:** Bei widersprüchlicher Konversionsart gilt `expliziter Chat-Hinweis` (`gift_paid_upgrade`/`prime_paid_upgrade`) > `webhook-abgeleiteter Zustand` (`sub_state`) > `Snapshot-Inferenz`. Ein späterer Chat-Hinweis darf fehlende Felder wie Dauer oder Konversionsart ergänzen, aber bekannte Werte nicht durch Standardwerte ersetzen. Eine generische bezahlte Resub-Meldung klärt bei einer vorherigen Stufe 1 nicht, ob die gespeicherte Quelle Prime oder bezahlt war; die Konversionsart bleibt für entsprechende Regeln bis zu spezifischer Evidenz oder zum ursprünglichen 3-s-Termin offen. Ein nach der Resub-Meldung eintreffender Prime-Hinweis bleibt als Quellevidenz am Reconcile-Kandidaten erhalten, bis dieser abgeglichen ist. Ein `gift_paid_upgrade`-/`prime_paid_upgrade`-Hinweis ohne Dauer hält eine dauerabhängige Regel bis zum Eintreffen der Dauer oder bis zum ursprünglichen 3-s-Termin. Wird eine Dauerregel erst bei Freigabe lokal anwendbar, bleibt die Auswertung mit unbekannter Dauer offen; ein vorhandener Hinweistermin bleibt bestehen, andernfalls startet dort ein neuer 3-s-Termin. Beim Timeout wird eine unbekannte Dauer auf einen Monat abgeschlossen; eine zuvor bekannte Vorauszahlung bleibt erhalten. Der abschließende Timeout und die FIFO-Freigabe verwenden die bestehende `nextWake()`-Planung, erzeugen keine Alarmschleife und verlieren keinen Alert.
 
 ---
 
@@ -1098,7 +1172,7 @@ Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalte
 |---|---|
 | alle | `{name}` (Anzeigename des Actors; leer bei blocked/anonym/ohne Actor), `{event}` (deutsche Phrase, siehe unten), `{channel}` (Kanal-Anzeigename) |
 | `channel.raid` | `{viewers}`, `{category}` (Kategorie des Raiders, aus Get Channel; leer, wenn unbekannt) |
-| `channel.subscribe` | `{tier}` ("Stufe 1/2/3") |
+| `channel.subscribe` | `{tier}` ("Stufe 1/2/3"), `{previous_tier}` ("Stufe 1/2/3"), `{upgrade_kind}` ("Höhere Stufe"/"Prime zu bezahlt"/"Geschenk zu bezahlt"), `{duration_months}` |
 | `channel.subscription.gift` | `{amount}` (`total`), `{tier}`, `{total_gifted}` (`cumulative_total`) |
 | `channel.subscription.message` | `{tier}`, `{months}` (`cumulative_months`), `{streak}`, `{message}` |
 | `channel.cheer` | `{amount}` (`bits`), `{message}` |
@@ -1108,6 +1182,8 @@ Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalte
 | `channel.hype_train.*` | `{level}`, `{total}`, `{goal}`, `{progress}` (`goal`/`progress` leer bei `end`) |
 | `channel.chat.message` | `{command}`, `{args}`, `{message}` |
 | `alertwerk.follow_wave` | `{count}` (ignorierte Follows der Welle) |
+
+Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempel, sind sie leer. Die Chat-Meldung wird nur dann bis zum Hold-Limit abgewartet, wenn eine der vier neuen Upgrade-Bedingungen genutzt wird. Eine bereits beim Ingest vorhandene frische Meldung kann auch ohne solche Regel zugeordnet werden; ohne Upgrade-Regel wird auf eine später eintreffende Meldung nicht gewartet.
 
 **Zuschauertext** sind `{message}` und `{args}` (und ihre Quellfelder); sie gelten auch dann als Zuschauertext, wenn `read_user_text=false`: dann entfallen sie aus dem **gesprochenen** Text, werden aber in der Anzeige weiterhin als reiner Text gezeigt (7.3). `{name}` und `{category}` sind Fremdtext und unterliegen derselben Richtlinie, sobald sie gesprochen werden.
 
@@ -1340,6 +1416,8 @@ Jedes aktive Channel-DO verwaltet nur seine EventSub-Abos. Der Worker prüft nac
 | `channel.raid` (1) | `to_broadcaster_user_id` | keiner |
 | `channel.follow` (2) | `broadcaster_user_id`, `moderator_user_id` = Broadcaster | `moderator:read:followers` |
 | `channel.subscribe`, `.subscription.gift`, `.subscription.message` (1) | `broadcaster_user_id` | `channel:read:subscriptions` |
+| `channel.subscription.end` (1) | `broadcaster_user_id` | `channel:read:subscriptions` |
+| `channel.chat.notification` (1) | `broadcaster_user_id`, `user_id` = autorisiertes Broadcaster-Konto | `user:read:chat` und `user:bot` |
 | `channel.cheer`, `channel.bits.use` (1) | `broadcaster_user_id` | `bits:read` |
 | `channel.channel_points_custom_reward_redemption.add` (1) | `broadcaster_user_id` | `channel:read:redemptions` |
 | `channel.shoutout.create`, `.receive` (1) | `broadcaster_user_id` und `moderator_user_id` | `moderator:read:shoutouts` |
@@ -1347,7 +1425,7 @@ Jedes aktive Channel-DO verwaltet nur seine EventSub-Abos. Der Worker prüft nac
 | `channel.chat.message` (1) | `broadcaster_user_id`, `user_id` = autorisiertes Broadcaster-Konto | `user:read:chat` und `user:bot` |
 | `stream.online`, `stream.offline` (1) | `broadcaster_user_id` | keiner |
 
-Abos verwenden das App-Token und PUBLIC_BASE_URL/eventsub. Das Channel-DO reconciled Abos für seine Broadcaster-ID und entfernt ausschließlich IDs aus seinem eventsub_state. Revocation wird dem betroffenen Channel-DO gemeldet; widerrufene Benutzer-Autorisierung erhöht die Benutzer-Epoche im Directory und macht vorhandene Sessions ungültig. Das Chat-Abo bleibt standardmäßig aus und darf nach D15 nur auf zwei Kanälen aktiviert sein. Die Tabellenwerte und Zusatzscopes in 10.3 bestimmen die Abo- und Aktionsberechtigungen.
+Abos verwenden das App-Token und PUBLIC_BASE_URL/eventsub. `channel.subscription.end` und `channel.chat.notification` werden genau dann zusätzlich angelegt, wenn `channel.subscribe` nützlich ist. Nach Migration 10 stößt ein aktivierter, nicht gesperrter Bestandskanal den bestehenden EventSub-Abgleich für diese Typen an. Das Channel-DO reconciled Abos für seine Broadcaster-ID und entfernt ausschließlich IDs aus seinem eventsub_state. Revocation wird dem betroffenen Channel-DO gemeldet; widerrufene Benutzer-Autorisierung erhöht die Benutzer-Epoche im Directory und macht vorhandene Sessions ungültig. Das Chat-Abo bleibt standardmäßig aus und darf nach D15 nur auf zwei Kanälen aktiviert sein. Die Tabellenwerte und Zusatzscopes in 10.3 bestimmen die Abo- und Aktionsberechtigungen.
 
 ---
 
@@ -1420,7 +1498,8 @@ D15 begrenzt diesen Worker auf höchstens drei aktive Kanäle; höchstens zwei a
 | Subrequests je Request/Aufruf | 50; sechs gleichzeitige ausgehende Verbindungen | Tick-Kette je Alert höchstens ca. 10 (Token, Users, Channel, Claude, TTS, R2, Topfi (Status + POST je Versuch), Chat, Webhook); der Tick begrenzt Fan-out (2.3 Regel 10) und überträgt Überschuss an den nächsten Alarm |
 | DO CPU | 30 s aktive CPU je Aufruf (Standard) | getrennt vom 10-ms-Worker-Limit und von der 8-s-Kettendeadline; Tick bleibt weit darunter |
 | Durable-Object-Requests | 100.000/Tag | je Webhook 1 + Tick + WS-Nachrichten (eingehende WS-Nachrichten 20:1 gewichtet) |
-| DO SQLite Schreibzeilen | 100.000/Tag; 5 Mio. Lesezeilen/Tag; 5 GB gesamt; 13.000 GB-s/Tag | **Schreibbudget**: je Nicht-Chat-Event ca. 20–40 geschriebene Zeilen inkl. Index-Updates und Statusübergänge (`seen_id`, `event`, Cooldown, `stat`, `recent`, `raider`/`sub_seen`, Übergänge queued/playing/done) und Aufräumlöschungen; das entspricht grob 2.500–5.000 Events/Tag. Chat ohne passende Regel: 0. Messung je Eventart ist Pflicht (Test `write-budget`, 12) |
+| DO SQLite Schreibzeilen | 100.000/Tag; 5 Mio. Lesezeilen/Tag; 5 GB gesamt; 13.000 GB-s/Tag | **Schreibbudget**: je Nicht-Chat-Event ca. 20–40 geschriebene Zeilen inkl. Index-Updates und Statusübergänge (`seen_id`, `event`, Cooldown, `stat`, `recent`, `raider`/`sub_seen`, Übergänge queued/playing/done) und Aufräumlöschungen; Abo-Events ergänzen höchstens wenige Zustands-/Hinweiszeilen; ein irrelevanter Chat-Hinweis schreibt 0 Zeilen. Der Helix-Abgleich liest höchstens drei Seiten je Tick, also bis zu 300 Abos je Tick, und schreibt pro Snapshot-Seite einmal je gültiger Nutzerzeile. Das entspricht grob 2.500–5.000 Events/Tag. Chat ohne passende Regel: 0. Messung je Eventart ist Pflicht (Test `write-budget`, 12) |
+| Zusätzliche EventSub-Abos | keine separate EventSub-Kostenbelastung | Pro aktivem Subscribe-Kanal kommen `channel.subscription.end` und `channel.chat.notification` hinzu; beide sind nur aktiv, wenn `channel.subscribe` nützlich ist. |
 | R2 | 10 GB, 1 Mio. Klasse-A, 10 Mio. Klasse-B je Monat (Standard-Speicher) | Medien <= 50 MB je Datei; je Kanal höchstens 100 eigene Medien und insgesamt 500 MB; TTS-Clips (Lifecycle 7 Tage auf `tts/`). **R2 muss im Konto abonniert/eingerichtet sein; die Freimenge hat Überschreitungskosten** (Abschnitt 14) |
 | Workers Assets | frei | Einstellungsseite, Overlay |
 
@@ -1454,6 +1533,8 @@ Das App-Token wird im DO gecacht (`kv.app_token`, mit Puffer 60 s vor Ablauf ern
 ---
 
 ## 12 Tests
+
+Zusätzlich zu den unten aufgeführten allgemeinen Tests deckt `tests/worker/sub-upgrade.test.ts` Abo-Upgrades ab: Stufe 1→3 in allen vier Event-Reihenfolgen mit event- und snapshotgespeistem Vorzustand; Prime→Stufe 3 mit `prime_paid_upgrade`, Helix-/Eventzustand und gewöhnlicher Resub-Meldung; Geschenk→bezahlt; neues Prime-Abo; mehrere Vorauszahlungsmonate; fehlende Meldung mit Hold-Timeout; sofortiger Pfad ohne Upgrade-Regel; doppelte Subscribe-, End- und Chat-Zustellungen; End ohne Subscribe, unbekannter Nutzer und abgelaufene Wechsel-Gnadenfrist; fehlender Token/Scope; Snapshot-Paging, Abschluss, Teilfehler, neuere Eventdaten und Broadcaster-Filter; irrelevante/anonyme Chat-Meldungen; Alarm ohne Schleife und Schreibbudget. RTL-Tests prüfen die vier Bedingungen, Enum-Werte, „Upgrade“-Vorlage und Platzhalter-Chips; Event-Log-Tests prüfen Upgrade-Status und zugeordnete/fehlende Chat-Meldungen. Die Beispielszenarien verwenden ausschließlich anonyme Fixture-IDs und Namen.
 
 Stack wie in Chatwerk: vitest mit `@cloudflare/vitest-pool-workers` bzw. `@cloudflare/vitest-plugin` (`tests/worker/*.test.ts`), Playwright für E2E, kein Twitch-Mock-Server, injizierter Fetcher. Fixtures: `tests/fixtures/eventsub/<typ>.json` (Platzhalterwerte, kurze IDs), eine Datei je Typ **und Version**, unabhängig aus der Twitch-Referenz gewonnen (nicht aus dem Katalog abgeleitet), plus Varianten (anonymer Gift, Resub mit leerem Text, Bits mit Emotes).
 

@@ -62,6 +62,10 @@ export const CONTEXT_FIELDS: FieldDescriptor[] = [
   context("command", "Befehl", "text", "local", operatorsByType.text, undefined, "Häufig"),
   context("command_args", "Befehlsargumente", "text"),
   context("first_sub", "Erster Sub", "bool"),
+  context("upgrade", "Ist ein Upgrade", "bool", "remote"),
+  context("upgrade_kind", "Upgrade-Art", "enum", "remote", ["eq", "in"], ["tier", "prime", "gift"]),
+  context("previous_tier", "Vorherige Stufe", "enum", "remote", ["eq", "in"], ["1000", "2000", "3000"]),
+  context("duration_months", "Monate im Voraus", "int", "remote", ["gte", "lte", "eq", "between"]),
   context("account_age_days", "Kontoalter in Tagen", "int", "remote", ["gte", "lte", "between", "eq"]),
   context("event_rate", "Events pro Minute", "int", "local", ["gte"]),
   context("combo", "Ereigniskombination", "int", "local", ["gte"]),
@@ -219,6 +223,9 @@ export function fieldsForEvent(eventType: EventType): FieldDescriptor[] {
   const hasMessage = ["channel.chat.message", "channel.cheer", "channel.subscription.message", "channel.bits.use",
     "channel.channel_points_custom_reward_redemption.add"].includes(eventType);
   const contexts = CONTEXT_FIELDS.filter((descriptor) => {
+    if (["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"].includes(descriptor.field)) {
+      return eventType === "channel.subscribe";
+    }
     if (descriptor.field === "ctx.message") return hasMessage;
     if (descriptor.field === "ctx.command" || descriptor.field === "ctx.command_args") return eventType === "channel.chat.message";
     if (descriptor.field === "ctx.first_sub") return eventType === "channel.subscribe" ||
