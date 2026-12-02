@@ -10,6 +10,7 @@ import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
+import { topfiWidgetStatusLabel, type TopfiWidgetStatus } from "./topfi-status";
 
 interface AlertOverviewProps {
   store: EditorStore;
@@ -225,7 +226,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
 
 interface TopfiTileProps {
   savedSceneSize: CanvasSize;
-  widgetStatus: "checking" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured";
+  widgetStatus: TopfiWidgetStatus;
   previewUrl?: string;
   subtitles: boolean;
   onOpenScene: () => void;
@@ -252,10 +253,7 @@ function TopfiTile({ savedSceneSize, widgetStatus, previewUrl, subtitles, onOpen
       </div></div>
       <div className="alert-tile-body"><p className="alert-used-by topfi-tile-description">
         <span className="topfi-tile-tagline">Feste Box · in der Szene platzierbar</span>
-        <span className="topfi-tile-hint">{widgetStatus === "ready" ? "Widget bereit" : widgetStatus === "busy"
-          ? "Topfi ausgelastet" : widgetStatus === "disconnected" ? "Topfi ist nicht verbunden"
-          : widgetStatus === "unconfigured" ? "Topfi ist nicht eingerichtet"
-            : widgetStatus === "unavailable" ? "Status nicht abrufbar" : "Verbindung wird geprüft …"}</span>
+        <span className="topfi-tile-hint">{topfiWidgetStatusLabel(widgetStatus)}</span>
         <a href="#topfi" onClick={(event) => { event.preventDefault(); onOpenSettings(); }}>Einstellungen</a>
       </p></div>
     </div>

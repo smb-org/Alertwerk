@@ -1,7 +1,8 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleAction, type RuleCondition } from "../../shared/types";
+import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleAction,
+  type RuleCondition } from "../../shared/types";
 import type { FieldDescriptor } from "../../shared/catalog";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
@@ -9,6 +10,7 @@ import { actionLabels, catalog, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { Icon } from "../editor/AlertOverview";
 
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 interface AlertChoice { id: number; name: string }
@@ -207,16 +209,24 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   function addAlwaysAction(): void {
-    updateDraft({ always_actions: [...draft.always_actions, { type: "alert", alert_id: alerts[0]?.id ?? 0 }] });
+    const hasPlayback = draft.always_actions.some(isPlaybackAction) ||
+      draft.choices.some((choice) => choice.actions.some(isPlaybackAction));
+    updateDraft({ always_actions: [...draft.always_actions, hasPlayback
+      ? { type: "ignore", count_as: null } : { type: "alert", alert_id: alerts[0]?.id ?? 0 }] });
   }
 
   function addChoice(): void {
-    updateDraft({ choices: [...draft.choices, { weight_pct: 0, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] }] });
+    const hasAlwaysPlayback = draft.always_actions.some(isPlaybackAction);
+    updateDraft({ choices: [...draft.choices, { weight_pct: 0, actions: [hasAlwaysPlayback
+      ? { type: "ignore", count_as: null } : { type: "alert", alert_id: alerts[0]?.id ?? 0 }] }] });
   }
 
   function addChoiceAction(choiceIndex: number): void {
+    const choice = draft.choices[choiceIndex]!;
+    const hasPlayback = draft.always_actions.some(isPlaybackAction) || choice.actions.some(isPlaybackAction);
     updateChoice(choiceIndex, {
-      actions: [...draft.choices[choiceIndex]!.actions, { type: "alert", alert_id: alerts[0]?.id ?? 0 }]
+      actions: [...choice.actions, hasPlayback ? { type: "ignore", count_as: null }
+        : { type: "alert", alert_id: alerts[0]?.id ?? 0 }]
     });
   }
 
@@ -491,6 +501,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 action={toActionDraft(action)}
                 alerts={alerts}
                 eventType={eventType}
+                playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
+                hasPlaybackAction={draft.always_actions.some((candidate, at) => at !== index && isPlaybackAction(candidate)) ||
+                  draft.choices.some((choice) => choice.actions.some(isPlaybackAction))}
                 onChange={(next) => updateAction("always_actions", index, next)}
                 onRemove={() => updateDraft({ always_actions: draft.always_actions.filter((_, at) => at !== index) })}
               />)}
@@ -500,24 +513,42 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
           <div className="rule-section">
             <h3>Varianten</h3>
             <div className="choice-list" data-choices>
-              {draft.choices.map((choice, choiceIndex) => <div className="choice-row" data-choice-row
+              {draft.choices.map((choice, choiceIndex) => <div className="choice-row choice-card" data-choice-row data-choice-card
                 key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
-                <input type="number" min="0" max="100" className="mono" aria-label="Varianten-Gewicht in Prozent"
-                  data-choice-weight value={choice.weight_pct}
-                  onChange={(event) => updateChoice(choiceIndex, { weight_pct: Number(event.currentTarget.value) })} />
-                <div className="action-row-editor" data-choice-actions>
-                  {choice.actions.map((action, actionIndex) => <ActionEditor
-                    key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex + ":action:" + actionIndex}
-                    action={toActionDraft(action)}
-                    alerts={alerts}
-                    eventType={eventType}
-                    onChange={(next) => updateAction("choices", actionIndex, next, choiceIndex)}
-                    onRemove={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_, at) => at !== actionIndex) })}
-                  />)}
+                <div className="choice-card-header" data-choice-header>
+                  <strong data-choice-title>{"Variante " + String(choiceIndex + 1)}</strong>
+                  <label className="choice-weight" data-choice-weight-group>
+                    <span>Gewicht</span>
+                    <span className="choice-weight-control">
+                      <input type="number" min="0" max="100" className="mono" aria-label="Gewicht in Prozent"
+                        data-choice-weight value={choice.weight_pct}
+                        onChange={(event) => updateChoice(choiceIndex, { weight_pct: Number(event.currentTarget.value) })} />
+                      <span aria-hidden="true">%</span>
+                    </span>
+                  </label>
+                  <button type="button" className="choice-card-remove" aria-label={`Variante ${String(choiceIndex + 1)} entfernen`}
+                    title={`Variante ${String(choiceIndex + 1)} entfernen`}
+                    onClick={() => updateDraft({ choices: draft.choices.filter((_, at) => at !== choiceIndex) })}>
+                    <Icon name="remove" />
+                  </button>
                 </div>
-                <button type="button" className="btn-quiet" data-add-action onClick={() => addChoiceAction(choiceIndex)}>+ Aktion</button>
-                <button type="button" aria-label="Variante entfernen"
-                  onClick={() => updateDraft({ choices: draft.choices.filter((_, at) => at !== choiceIndex) })}>×</button>
+                <div className="choice-card-body" data-choice-body>
+                  <div className="action-list choice-actions" data-choice-actions>
+                    {choice.actions.map((action, actionIndex) => <ActionEditor
+                      key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex + ":action:" + actionIndex}
+                      action={toActionDraft(action)}
+                      alerts={alerts}
+                      eventType={eventType}
+                      playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
+                      hasPlaybackAction={draft.always_actions.some(isPlaybackAction) ||
+                        choice.actions.some((candidate, at) => at !== actionIndex && isPlaybackAction(candidate))}
+                      onChange={(next) => updateAction("choices", actionIndex, next, choiceIndex)}
+                      onRemove={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_, at) => at !== actionIndex) })}
+                    />)}
+                  </div>
+                  <button type="button" className="btn-quiet choice-add-action" data-add-action
+                    onClick={() => addChoiceAction(choiceIndex)}>+ Aktion</button>
+                </div>
               </div>)}
             </div>
             <div className="weight-status" data-weight-status data-empty={String(draft.choices.length === 0)}
@@ -712,10 +743,12 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
   </div>;
 }
 
-function ActionEditor({ action, alerts, eventType, onChange, onRemove }: {
+function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackConflictTitle, onChange, onRemove }: {
   action: ActionDraft;
   alerts: AlertChoice[];
   eventType: EventType;
+  hasPlaybackAction: boolean;
+  playbackConflictTitle: string;
   onChange: (action: ActionDraft) => void;
   onRemove: () => void;
 }) {
@@ -741,36 +774,40 @@ function ActionEditor({ action, alerts, eventType, onChange, onRemove }: {
     onChange({ ...action, [name]: value });
   }
 
-  return <div className="action-chip" data-action-row data-unchanged={String(unchanged)}>
-    <select aria-label="Aktion" value={type} onChange={(event) => replaceType(event.currentTarget.value)}>
-      {choices.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-      {!supported && <option value={type} disabled={type === "topfi"}>{actionLabels[type] ?? "Aktion"}</option>}
-    </select>
-    <span className="action-config">
-      {(type === "alert" || type === "topfi") && <select aria-label="Alert" data-action-alert
-        value={String(type === "topfi" ? action.fallback_alert_id ?? "" : action.alert_id ?? "")}
-        onChange={(event) => setField(type === "topfi" ? "fallback_alert_id" : "alert_id", Number(event.currentTarget.value))}>
-        <option value="">Alert wählen</option>
-        {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
-      </select>}
-      {type === "chat_reply" && <input data-action-text placeholder={action.mode === "claude" ? "KI-Antwort-Prompt" : "Chat-Antwort"}
-        value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")}
-        onChange={(event) => setField(action.mode === "claude" ? "prompt" : "text", event.currentTarget.value)} />}
-      {type === "obs_scene" && <input data-action-scene placeholder="Szenenname" value={String(action.scene ?? "")}
-        onChange={(event) => setField("scene", event.currentTarget.value)} />}
-      {type === "counter" && <>
-        <input data-action-counter placeholder="Zählername" value={String(action.counter ?? "")}
-          onChange={(event) => setField("counter", event.currentTarget.value)} />
-        <input data-action-delta aria-label="Änderung oder {amount}" type="text" placeholder="Änderung oder {amount}"
-          value={String(action.delta ?? 1)} onChange={(event) => {
-            const value = event.currentTarget.value.trim();
-            setField("delta", value === "{amount}" ? value : value === "" ? 0 : Number(value));
-          }} />
-      </>}
-      {type === "webhook" && <span className="muted">Webhook-Ziel bleibt gespeichert</span>}
-      {type === "ignore" && <span className="muted">Keine weitere Aktion</span>}
-    </span>
-    <button type="button" aria-label="Aktion entfernen" onClick={onRemove}>×</button>
+  return <div className="action-editor-item" data-action-editor-item>
+    <div className="action-chip" data-action-row data-unchanged={String(unchanged)}>
+      <select aria-label="Aktion" value={type} onChange={(event) => replaceType(event.currentTarget.value)}>
+        {choices.map(([value, label]) => {
+          const blocked = hasPlaybackAction && value === "alert";
+          return <option value={value} key={value} disabled={blocked} title={blocked ? playbackConflictTitle : undefined}>{label}</option>;
+        })}
+        {!supported && <option value={type} disabled={type === "topfi"}>{actionLabels[type] ?? "Aktion"}</option>}
+      </select>
+      <span className="action-config">
+        {(type === "alert" || type === "topfi") && <select aria-label="Alert" data-action-alert
+          value={String(type === "topfi" ? action.fallback_alert_id ?? "" : action.alert_id ?? "")}
+          onChange={(event) => setField(type === "topfi" ? "fallback_alert_id" : "alert_id", Number(event.currentTarget.value))}>
+          <option value="">Alert wählen</option>
+          {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
+        </select>}
+        {type === "chat_reply" && <input data-action-text placeholder={action.mode === "claude" ? "KI-Antwort-Prompt" : "Chat-Antwort"}
+          value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")}
+          onChange={(event) => setField(action.mode === "claude" ? "prompt" : "text", event.currentTarget.value)} />}
+        {type === "obs_scene" && <input data-action-scene placeholder="Szenenname" value={String(action.scene ?? "")}
+          onChange={(event) => setField("scene", event.currentTarget.value)} />}
+        {type === "counter" && <>
+          <input data-action-counter placeholder="Zählername" value={String(action.counter ?? "")}
+            onChange={(event) => setField("counter", event.currentTarget.value)} />
+          <input data-action-delta aria-label="Änderung oder {amount}" type="text" placeholder="Änderung oder {amount}"
+            value={String(action.delta ?? 1)} onChange={(event) => {
+              const value = event.currentTarget.value.trim();
+              setField("delta", value === "{amount}" ? value : value === "" ? 0 : Number(value));
+            }} />
+        </>}
+        {type === "webhook" && <span className="muted">Webhook-Ziel bleibt gespeichert</span>}
+      </span>
+      <button type="button" aria-label="Aktion entfernen" onClick={onRemove}>×</button>
+    </div>
   </div>;
 }
 
@@ -951,6 +988,10 @@ function toActionDraft(action: RuleAction): ActionDraft {
 
 function toRuleAction(action: ActionDraft): RuleAction {
   return action as unknown as RuleAction;
+}
+
+function isPlaybackAction(action: { type: string }): boolean {
+  return action.type === "alert" || action.type === "topfi";
 }
 
 function isRule(value: unknown): value is Rule {
