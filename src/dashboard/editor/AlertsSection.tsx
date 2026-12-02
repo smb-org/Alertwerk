@@ -11,6 +11,7 @@ import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
+import { mapTopfiWidgetStatus, type TopfiStatusResponse } from "./topfi-status";
 import type { SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
@@ -35,12 +36,6 @@ interface TopfiResponse {
   preview_media_id: number | null;
   embed: { x: number; foot: number; size: number; subtitles: boolean };
   scene_place: ScenePlace;
-}
-interface TopfiStatusResponse {
-  ready: boolean;
-  reason?: "busy" | "no_widget" | "budget_exhausted" | null;
-  busy?: boolean;
-  budget?: { available: boolean };
 }
 interface AlertSaveVariables {
   id: number | null;
@@ -807,11 +802,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       sceneBackground={sceneBackground} backgroundPending={backgroundPending}
       topfiSubtitles={topfiQuery.data?.embed?.subtitles ?? true}
       topfiPreviewUrl={topfiPreviewUrl}
-      topfiWidgetStatus={topfiStatusQuery.isPending ? "checking"
-        : topfiStatusQuery.error instanceof ApiError && topfiStatusQuery.error.code === "topfi_not_configured" ? "unconfigured"
-          : topfiStatusQuery.isError ? "unavailable" : topfiStatusQuery.data?.ready === true ? "ready"
-          : topfiStatusQuery.data?.reason === "busy" || topfiStatusQuery.data?.reason === "budget_exhausted" ||
-            topfiStatusQuery.data?.busy === true || topfiStatusQuery.data?.budget?.available === false ? "busy" : "disconnected"}
+      topfiWidgetStatus={mapTopfiWidgetStatus(topfiStatusQuery)}
       onOpenTopfiSettings={onOpenTopfiSettings}
       onOpenScene={onOpenScene}
       onOpenSceneAlert={(alert) => { if (canOpenAlerts() && open(alert)) onOpenAlerts(); }}

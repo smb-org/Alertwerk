@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { act, cleanup, fireEvent } from "@testing-library/react";
+import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
@@ -168,6 +168,103 @@ describe("rules page editor", () => {
     ]);
     expect(body?.always_actions).toEqual([{ type: "ignore", count_as: null }]);
     expect(window.document.querySelector('#rule-form button[type="submit"]')).toBeNull();
+  });
+
+  it("labels variant weights and keeps variant actions together in the shared action style", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
+
+    const variantList = window.document.querySelector("[data-choices]")!;
+    const variantRow = variantList.querySelector("[data-choice-row]")!;
+    expect(variantRow).toHaveClass("choice-card");
+    expect(variantRow.querySelector("[data-choice-title]")).toHaveTextContent("Variante 1");
+    const header = variantRow.querySelector("[data-choice-header]")!;
+    const weight = header.querySelector("[data-choice-weight]") as unknown as HTMLInputElement;
+    expect(weight.closest("label")).toHaveTextContent("Gewicht");
+    expect(weight.closest("label")).toHaveTextContent("%");
+    expect(weight.closest("label")).toHaveAttribute("data-choice-weight-group");
+    expect(within(header as HTMLElement).getByRole("spinbutton", { name: "Gewicht in Prozent" })).toBe(weight);
+    expect(within(header as HTMLElement).getByText("Gewicht", { exact: true })).toBeVisible();
+    expect(header.querySelector("[aria-label='Variante 1 entfernen'] svg")).toBeTruthy();
+    expect(header.querySelector("[aria-label='Variante 1 entfernen']")).toHaveClass("choice-card-remove");
+
+    const alwaysActions = window.document.querySelector("[data-always-actions]")!;
+    const variantActions = variantRow.querySelector("[data-choice-actions]")!;
+    expect(alwaysActions).toHaveClass("action-list");
+    expect(variantActions).toHaveClass("action-list");
+    expect(variantActions.parentElement).toHaveAttribute("data-choice-body");
+    expect(variantActions.querySelector("[data-action-row]")).not.toBeNull();
+    expect(variantActions.firstElementChild).toHaveAttribute("data-action-editor-item");
+    expect(variantActions.firstElementChild?.firstElementChild).toHaveAttribute("data-action-row");
+    expect(variantActions.nextElementSibling).toHaveAttribute("data-add-action");
+    expect(variantActions.nextElementSibling).toHaveTextContent("+ Aktion");
+    expect(variantRow.querySelector("[aria-label='Variante entfernen']")).toBeNull();
+    expect(alwaysActions).not.toHaveTextContent("Keine weitere Aktion");
+
+    const weightStatus = window.document.querySelector("[data-weight-status]")!;
+    expect(variantList.nextElementSibling).toBe(weightStatus);
+    expect(weightStatus.nextElementSibling).toBe(window.document.querySelector("[data-add-choice]"));
+  });
+
+  it("describes the playback limit when an always action conflicts with a variant", async () => {
+    const rule = {
+      ...roundTripRule,
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }]
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const blockedPlaybackOption = within(window.document.querySelector("[data-always-actions]")!).getByRole("option", { name: "Alert abspielen" });
+    expect(blockedPlaybackOption).toBeDisabled();
+    expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+  });
+
+  it("describes the playback limit when a variant action conflicts with an always action", async () => {
+    const rule = {
+      ...roundTripRule,
+      always_actions: [{ type: "alert", alert_id: 3 }],
+      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }]
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const blockedPlaybackOption = within(window.document.querySelector("[data-choice-actions]")!).getByRole("option", { name: "Alert abspielen" });
+    expect(blockedPlaybackOption).toBeDisabled();
+    expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+  });
+
+  it("renders Ignorieren as an action row without extra config copy", async () => {
+    const ignoreRule = { ...roundTripRule, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [ignoreRule] });
+    });
+    const window = mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    expect(window.document.querySelector("[data-choice-row] [aria-label='Aktion']")).toHaveValue("ignore");
+    expect(window.document.querySelector("[data-choice-actions]")).not.toHaveTextContent("Keine weitere Aktion");
+    expect(window.document.querySelector("[data-choice-actions] [data-action-alert]")).toBeNull();
   });
 
   it("keeps the selected operator and round-trips fields the form does not expose", async () => {

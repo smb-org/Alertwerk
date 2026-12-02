@@ -484,6 +484,132 @@ test("captures rules loading without moving the new-rule editor", async ({ page 
   }
 });
 
+test("captures the three-variant rule editor at desktop and phone sizes", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const response = await page.context().request.post("/__test/session", {
+    headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
+  });
+  const body = await response.text();
+  expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
+  const cookie = response.headers()["set-cookie"]?.split(";", 1)[0];
+  expect(cookie).toBeTruthy();
+  await page.context().addCookies([{
+    name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
+  }]);
+  const session = JSON.parse(body) as E2ESession;
+  const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
+  await page.goto(settingsUrl);
+  await captureSettingsState(page);
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
+
+  const seeded = await page.evaluate(async () => {
+    const alertsResponse = await fetch("/api/c/4567/alerts");
+    const { alerts } = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    const alertId = alerts[0]?.id;
+    if (!alertId) throw new Error("The variant screenshot needs an alert to select.");
+    const ruleResponse = await fetch("/api/c/4567/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        event_type: "channel.subscribe", name: "Drei gewichtete Varianten", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        tts_user_text: null, always_actions: [{ type: "counter", counter: "chat_gesamt", delta: 1 }],
+        choices: [
+          { weight_pct: 30, actions: [
+            { type: "alert", alert_id: alertId }, { type: "counter", counter: "sub_30", delta: 1 }
+          ] },
+          { weight_pct: 50, actions: [
+            { type: "alert", alert_id: alertId }, { type: "counter", counter: "sub_50", delta: 1 }
+          ] },
+          { weight_pct: 20, actions: [{ type: "ignore", count_as: null }] }
+        ], expected_revision: 0
+      })
+    });
+    return { status: ruleResponse.status, rule: await ruleResponse.json() as { id?: number } };
+  });
+  expect(seeded.status).toBe(201);
+  expect(seeded.rule.id).toBeTruthy();
+
+  await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+  await page.locator('[data-rule-tabs] [data-event="channel.subscribe"]').click();
+  const rule = page.locator(`#rules [data-rule-id="${String(seeded.rule.id)}"]`);
+  await expect(rule).toBeVisible();
+  await rule.locator(".rule-info").click();
+  await expect(page.locator("[data-choice-row]")).toHaveCount(3);
+  await expect(page.locator("[data-choice-row]").first().locator("[data-action-row]")).toHaveCount(2);
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
+    await page.setViewportSize(viewport);
+    await page.locator("[data-choices]").evaluate((element, width) => {
+      if (width === 360) {
+        const navBottom = document.querySelector(".side-nav")?.getBoundingClientRect().bottom ?? 0;
+        const targetTop = navBottom + 32;
+        const currentTop = element.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: Math.max(0, currentTop - targetTop), behavior: "instant" });
+        return;
+      }
+      element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    }, viewport.width);
+    await page.evaluate(() => {
+      const toast = document.querySelector<HTMLElement>("[data-toast]");
+      if (toast) toast.hidden = true;
+    });
+    const dimensions = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
+    expect(dimensions.scroll, `variant editor at ${viewport.width}px`).toBeLessThanOrEqual(dimensions.viewport);
+    const firstVariant = page.locator("[data-choice-row]").first();
+    const title = await firstVariant.locator("[data-choice-title]").boundingBox();
+    const weight = await firstVariant.locator("[data-choice-weight-group]").boundingBox();
+    const action = await firstVariant.locator("[data-action-row]").first().boundingBox();
+    const actionType = await firstVariant.locator("[data-action-row]").first().locator('[aria-label="Aktion"]').boundingBox();
+    const actionRemove = await firstVariant.locator("[data-action-row]").first().getByRole("button", { name: "Aktion entfernen" }).boundingBox();
+    const actionConfig = await firstVariant.locator("[data-action-row]").first().locator(".action-config").boundingBox();
+    const addAction = await firstVariant.locator("[data-add-action]").boundingBox();
+    const remove = await firstVariant.getByRole("button", { name: "Variante 1 entfernen" }).boundingBox();
+    const row = await firstVariant.boundingBox();
+    expect(title).not.toBeNull();
+    expect(weight).not.toBeNull();
+    expect(action).not.toBeNull();
+    expect(actionType).not.toBeNull();
+    expect(actionRemove).not.toBeNull();
+    expect(actionConfig).not.toBeNull();
+    expect(addAction).not.toBeNull();
+    expect(remove).not.toBeNull();
+    expect(row).not.toBeNull();
+    if (viewport.width === 360) {
+      expect(Math.abs((title!.y + title!.height / 2) - (remove!.y + remove!.height / 2)),
+        "mobile variant trash aligns with the title").toBeLessThanOrEqual(1);
+      expect(weight!.y, "mobile weight sits below the variant title").toBeGreaterThan(title!.y);
+      expect(actionType!.y, "mobile action trash stays beside its type select").toBe(actionRemove!.y);
+      expect(Math.abs(actionType!.x + actionType!.width + 8 - actionRemove!.x),
+        "mobile action type fills the first line before its remove button").toBeLessThanOrEqual(1);
+      expect(actionConfig!.y, "mobile action configuration sits below the first line").toBeGreaterThan(actionType!.y);
+      expect(Math.abs(actionConfig!.x - actionType!.x), "mobile action configuration uses the full row width")
+        .toBeLessThanOrEqual(1);
+      expect(Math.abs(actionConfig!.width - (row!.width - 26)), "mobile action configuration spans the card content width")
+        .toBeLessThanOrEqual(1);
+      expect(Math.abs(remove!.x + remove!.width - (row!.x + row!.width - 12)), "mobile remove button sits at the card's right edge")
+        .toBeLessThanOrEqual(1);
+    } else {
+      expect(Math.abs((title!.y + title!.height / 2) - (weight!.y + weight!.height / 2)),
+        "desktop title and weight share the card header row").toBeLessThanOrEqual(2);
+      expect(Math.abs((title!.y + title!.height / 2) - (remove!.y + remove!.height / 2)),
+        "desktop trash stays at the right of the card header").toBeLessThanOrEqual(1);
+      expect(action!.y, "desktop actions sit below the card header").toBeGreaterThan(title!.y);
+      expect(actionType!.y, "desktop action controls share a row").toBe(actionRemove!.y);
+      expect(actionType!.y, "desktop action configuration shares the row").toBe(actionConfig!.y);
+      expect(addAction!.y, "desktop add-action stays after the action list").toBeGreaterThan(action!.y);
+      expect(remove!.x + remove!.width, "desktop variant trash stays at the card's right edge")
+        .toBeLessThanOrEqual(row!.x + row!.width - 12);
+      expect(actionRemove!.x - (actionConfig!.x + actionConfig!.width), "desktop remove stays after the config fields")
+        .toBeLessThanOrEqual(14);
+    }
+    await page.mouse.move(0, 0);
+    await captureAndCompare(page, output, `settings-rules-variants-${viewport.width}x${viewport.height}.png`);
+  }
+});
+
 test("captures the unauthenticated login screen at phone and desktop sizes", async ({ page }) => {
   const output = resolve(".gstack/tmp/shots");
   await mkdir(output, { recursive: true });
