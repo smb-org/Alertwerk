@@ -52,6 +52,13 @@ export const operatorLabels: Record<string, string> = {
   nin: "ist keiner von", contains: "enthält", in_list: "ist in Liste", not_in_list: "ist nicht in Liste"
 };
 
+export const enumValueLabels: Record<string, string> = {
+  tier: "Höhere Stufe", prime: "Prime zu bezahlt", gift: "Geschenk zu bezahlt",
+  "1000": "Stufe 1", "2000": "Stufe 2", "3000": "Stufe 3"
+};
+
 export const catalog: Record<EventType, FieldDescriptor[]> = Object.fromEntries(EVENT_TYPES.map((type) => [
-  type, fieldsForEvent(type).filter((field) => field.source !== "remote")
+  type, fieldsForEvent(type).filter((field) => field.source !== "remote" ||
+    type === "channel.subscribe" && ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"]
+      .includes(field.field))
 ])) as Record<EventType, FieldDescriptor[]>;

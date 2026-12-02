@@ -47,6 +47,7 @@ interface ChannelTestStub {
   setBlocklistedUserForTest(userId: string, blocked: boolean): Promise<void>;
   advanceDueTransitionsForTest(now: number): Promise<void>;
   prepareSchema8ForTest(): Promise<void>;
+  prepareSchema9ForTest(): Promise<void>;
   processQueuedAlertForTest(now?: number): Promise<void>;
   deleteAlertForTest(alertId: number): Promise<void>;
   storeUserToken(channelId: string, token: {
@@ -67,6 +68,7 @@ interface ChannelTestStub {
   eventSubTypes(): Promise<string[]>;
   chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
   eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
+  migrationAuxEventSubReconcilePendingForTest(): Promise<boolean>;
   queueEventSubReconcileForTest(): Promise<void>;
   setEventSubRetryForTest(attempt: number, delayMs: number): Promise<void>;
   forgetEventSubLeaseOwnerForTest(): Promise<void>;
@@ -93,7 +95,7 @@ interface ChannelTestStub {
     eventColumns: string[];
     ruleColumns: string[];
   }>;
-  runMigrationsForTest(): Promise<void>;
+  runMigrationsForTest(scheduleAuxReconcile?: boolean): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
@@ -120,6 +122,11 @@ interface ChannelTestStub {
   eventStatuses(seqs: number[]): Promise<string[]>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   rowCountsForTest(): Promise<Record<string, number>>;
+  seenSequencesForTest(): Promise<Array<{ message_id: string; arrival_seq: number }>>;
+  migration10SeenBackfillPlanForTest(): Promise<string[]>;
+  subStateForTest(): Promise<Array<{ user_id: string; tier: string; source: string; ended_at: number | null }>>;
+  setSubStateForTest(rows: Array<{ user_id: string; tier: "1000" | "2000" | "3000";
+    source: "paid" | "gift" | "prime"; ended_at: number | null; updated_at: number }>): Promise<void>;
   totalSqlRowsWrittenForTest(): Promise<number>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
   updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
@@ -529,7 +536,7 @@ describe("ChannelObject schema and seed", () => {
       tier: "1000", total: 3, cumulative_total: 3, is_anonymous: false
     });
     await instance.ingest("channel.subscribe", "1", "gift-recipient-fixture", Date.now(), {
-      ...broadcaster, user_id: "fixture-recipient", user_login: "fixture_recipient", user_name: "Fixture Recipient",
+      ...broadcaster, user_id: "6021", user_login: "fixture_recipient", user_name: "Fixture Recipient",
       tier: "1000", is_gift: true
     });
 
@@ -539,6 +546,9 @@ describe("ChannelObject schema and seed", () => {
     const recipient = await instance.eventByMessageIdForTest("gift-recipient-fixture");
     expect(recipient).toMatchObject({ status: "ignored", event_type: "channel.subscribe" });
     expect(JSON.parse(String(recipient?.render))).toMatchObject({ fx: [{ type: "system", reason: "gift_recipient" }] });
+    await expect(instance.subStateForTest()).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: "6021", tier: "1000", source: "gift", ended_at: null })
+    ]));
     expect(await instance.statsForTest()).toEqual(expect.arrayContaining([
       { session_id: 0, event_type: "channel.subscription.gift", n: 1, amount: 3 },
       { session_id: 0, event_type: "channel.subscribe", n: 1, amount: 1 }
@@ -765,6 +775,50 @@ describe("ChannelObject schema and seed", () => {
     expect(updated.status).toBe(200);
     expect(await instance.eventSubTypes()).toContain("channel.follow");
     expect(await instance.eventSubTypes()).toContain("stream.online");
+  });
+
+  it("adds auxiliary EventSub subscriptions exactly when channel.subscribe is useful", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
+      "channel.subscribe", "channel.subscription.end", "channel.chat.notification"
+    ]));
+
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const rules = await response.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    await instance.setLegacyRuleActionsForTest(fallback.id, [{ type: "ignore", count_as: null }]);
+    expect(await instance.eventSubTypes()).not.toContain("channel.subscription.end");
+    expect(await instance.eventSubTypes()).not.toContain("channel.chat.notification");
+
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
+    await instance.setLegacyRuleActionsForTest(fallback.id, [{ type: "alert", alert_id: alerts.alerts[0]!.id }]);
+    expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
+      "channel.subscription.end", "channel.chat.notification"
+    ]));
+  });
+
+  it("keeps subscription-message state source only for an active same-tier resub", async () => {
+    const channelId = syntheticChannelId();
+    const userId = "7444";
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setSubStateForTest([{ user_id: userId, tier: "1000", source: "prime",
+      ended_at: null, updated_at: Date.now() }]);
+    const message = (tier: "1000" | "3000") => ({ ...fixtureFor("channel.subscription.message", {
+      broadcasterId: channelId, actorId: userId
+    }), tier });
+
+    await instance.ingest("channel.subscription.message", "1", "fixture-prime-resub", Date.now(), message("1000"));
+    await expect(instance.subStateForTest()).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: userId, tier: "1000", source: "prime", ended_at: null })
+    ]));
+    await instance.ingest("channel.subscription.message", "1", "fixture-tier-change-resub", Date.now(), message("3000"));
+    await expect(instance.subStateForTest()).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: userId, tier: "3000", source: "paid", ended_at: null })
+    ]));
   });
 
   it("does not admit chat for a silent fallback with only a zero-weight alert choice", async () => {
@@ -2175,13 +2229,17 @@ describe("ChannelObject schema and seed", () => {
 
     expect(snapshot.tables).toEqual([
       "alert", "cooldown", "counter", "event", "kv", "list_member", "media", "media_upload_reservation", "raider", "recent", "rule",
-      "seen_id", "session", "stat", "sub_merge", "sub_seen", "user_cache", "user_list"
+      "seen_id", "session", "stat", "sub_end_reconcile", "sub_merge", "sub_message_reconcile", "sub_notice", "sub_seen", "sub_state",
+      "sub_transition",
+      "user_cache", "user_list"
     ]);
     expect(snapshot.indexes).toEqual([
       "alert_record_identity", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
-      "list_record_identity", "recent_type_at", "rule_one_fallback", "rule_record_identity", "rule_type_pos"
+      "list_record_identity", "recent_type_at", "rule_one_fallback", "rule_record_identity", "rule_type_pos",
+      "sub_end_reconcile_due", "sub_message_reconcile_due", "sub_state_ended"
     ]);
     expect(snapshot.indexDefinitions.event_one_holder).toContain("WHERE deadline_at IS NOT NULL");
+    expect(snapshot.indexDefinitions.sub_state_ended).toContain("WHERE ended_at IS NOT NULL");
   });
 
   it("matches the spec columns for event and rule", async () => {
@@ -2204,7 +2262,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("9");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
 
     let version = 7;
     let columnAdds = 0;
@@ -2226,6 +2284,79 @@ describe("ChannelObject schema and seed", () => {
     expect([...columns]).toEqual(["seq", "retry_metadata"]);
   });
 
+  it("backfills trimmed seen IDs in deterministic order with one set-based pass", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const now = Date.now();
+    const first = await instance.insertFixtureEvents({ count: 1, status: "done", receivedAt: now,
+      seen: true, seenAt: now + 200 });
+    const second = await instance.insertFixtureEvents({ count: 1, status: "done", receivedAt: now,
+      seen: true, seenAt: now + 100 });
+    const third = await instance.insertFixtureEvents({ count: 1, status: "done", receivedAt: now,
+      seen: true, seenAt: now + 100 });
+    const retained = await instance.insertFixtureEvents({ count: 500, status: "done", receivedAt: now,
+      seen: true, seenAt: now });
+    expect([first.rejected, second.rejected, third.rejected, retained.rejected]).toEqual([false, false, false, false]);
+
+    await instance.trim(now + 1_000);
+    expect(await instance.rowCountsForTest()).toMatchObject({ event: 500, seen_id: 503 });
+    await instance.prepareSchema9ForTest();
+    await instance.runMigrationsForTest(false);
+
+    const seenRows = await instance.seenSequencesForTest();
+    const sequenceByMessageId = new Map(seenRows.map((row) => [row.message_id, row.arrival_seq]));
+    const maxRetainedSequence = retained.seqs.at(-1)!;
+    expect([first.seqs[0], second.seqs[0], third.seqs[0]].map((seq) => sequenceByMessageId.get(`fixture-${String(seq)}`)))
+      .toEqual([maxRetainedSequence + 3, maxRetainedSequence + 1, maxRetainedSequence + 2]);
+    expect(retained.seqs.map((seq) => sequenceByMessageId.get(`fixture-${String(seq)}`))).toEqual(retained.seqs);
+    expect(seenRows.filter((row) => [first.seqs[0], second.seqs[0], third.seqs[0]]
+      .some((seq) => row.message_id === `fixture-${String(seq)}`))).toEqual([
+      { message_id: `fixture-${String(second.seqs[0])}`, arrival_seq: maxRetainedSequence + 1 },
+      { message_id: `fixture-${String(third.seqs[0])}`, arrival_seq: maxRetainedSequence + 2 },
+      { message_id: `fixture-${String(first.seqs[0])}`, arrival_seq: maxRetainedSequence + 3 }
+    ]);
+
+    const plan = (await instance.migration10SeenBackfillPlanForTest()).join("\n");
+    expect(plan).not.toContain("CORRELATED");
+    expect(plan).not.toContain("SCAN prior");
+    expect(plan.match(/SCAN seen_id/g)).toHaveLength(1);
+  });
+
+  it("migrates version nine rows to subscription state tables without changing event data", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.ingest("channel.follow", "2", "schema-nine-event", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "fixture-viewer" }), { isTest: true });
+    const before = await instance.eventByMessageIdForTest("schema-nine-event");
+    await instance.prepareSchema9ForTest();
+    await instance.runMigrationsForTest();
+
+    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
+    expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
+      "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
+    ]));
+    await expect(instance.eventByMessageIdForTest("schema-nine-event")).resolves.toEqual(before);
+    await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({ attempt: 0, reason: "aux_types" });
+  });
+
+  it("retries migration ten auxiliary EventSub reconcile after an interrupted initialization", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.setEventSubRetryForTest(0, 60_000);
+    await instance.prepareSchema9ForTest();
+
+    await instance.runMigrationsForTest(false);
+
+    await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({ reason: "fixture" });
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(true);
+    await instance.runMigrationsForTest();
+    await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({ attempt: 0, reason: "aux_types" });
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
+  });
+
   it("migrates version eight rows while leaving their transition time unknown", async () => {
     const channelId = syntheticTwitchId();
     const instance = channel(channelId);
@@ -2238,7 +2369,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("9");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -2248,7 +2379,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("9");
+    expect(snapshot.schemaVersion).toBe("10");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES

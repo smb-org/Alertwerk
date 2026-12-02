@@ -35,6 +35,7 @@ export interface SubscriptionState {
   ids: string[];
   observedIds?: string[];
   secretVersions?: Record<string, string>;
+  enabledTypesById?: Record<string, string>;
 }
 
 export interface SubscriptionDefinition {
@@ -56,8 +57,10 @@ export const EVENTSUB_DEFINITIONS: readonly SubscriptionDefinition[] = [
   { type: "channel.raid", version: "1", condition: (id) => ({ to_broadcaster_user_id: id }) },
   { type: "channel.follow", version: "2", condition: (id) => ({ broadcaster_user_id: id, moderator_user_id: id }) },
   { type: "channel.subscribe", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.subscription.end", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "channel.subscription.gift", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "channel.subscription.message", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
+  { type: "channel.chat.notification", version: "1", condition: (id) => ({ broadcaster_user_id: id, user_id: id }) },
   { type: "channel.cheer", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   { type: "channel.bits.use", version: "1", condition: (id) => ({ broadcaster_user_id: id }) },
   {
@@ -184,6 +187,17 @@ export async function getSubscriptions(accessToken: string, clientId: string, br
   return helixData(userFilteredPath("/subscriptions", broadcasterId, userIds), accessToken, clientId, fetcher, "user");
 }
 
+export async function getSubscriptionsPage(accessToken: string, clientId: string, broadcasterId: string,
+  after: string | null, fetcher: TwitchFetch = fetch): Promise<{ data: unknown[]; cursor: string | null }> {
+  const params = new URLSearchParams({ broadcaster_id: broadcasterId, first: "100" });
+  if (after) params.set("after", after);
+  const body = await helixJson(`/subscriptions?${params}`, accessToken, clientId, fetcher, [200], "GET", undefined,
+    "user");
+  if (!isRecord(body) || !Array.isArray(body.data)) throw new Error("invalid_helix_response");
+  const pagination = isRecord(body.pagination) ? body.pagination : {};
+  return { data: body.data, cursor: typeof pagination.cursor === "string" ? pagination.cursor : null };
+}
+
 export async function getChannelFollowers(accessToken: string, clientId: string, broadcasterId: string, userIds: string[],
   fetcher: TwitchFetch = fetch): Promise<unknown[]> {
   if (userIds.length !== 1) throw new TypeError("invalid_user_filter");
@@ -264,7 +278,8 @@ export async function reconcileEventSubSubscriptions(input: {
   onCreateRejected?: (intent: EventSubCreateIntent) => Promise<void> | void;
   onCreatePersisted?: (intent: EventSubCreateIntent, subscriptionId: string) => Promise<void> | void;
   fetcher?: TwitchFetch;
-}): Promise<{ state: SubscriptionState; created: number; removed: number; failedTypes: string[] }> {
+}): Promise<{ state: SubscriptionState; created: number; removed: number; failedTypes: string[];
+  pendingTypes: string[] }> {
   const fetcher = input.fetcher ?? fetch;
   const assertCurrent = async (): Promise<void> => {
     if (input.isCurrent && !await input.isCurrent()) throw new Error("eventsub_reconcile_superseded");
@@ -295,24 +310,49 @@ export async function reconcileEventSubSubscriptions(input: {
       else retainedObserved.add(item.id);
     }
   }
+  const available = [...current];
+  const createdEnabledTypes = new Map<string, string>();
+  const createdPendingTypes = new Set<string>();
+  const enabledTypesByIdForAvailable = (): Record<string, string> => {
+    const enabledTypesById: Record<string, string> = {};
+    for (const item of available) {
+      if (item.status !== "enabled") continue;
+      const expected = desired.find((candidate) => matching(item, candidate));
+      if (expected) enabledTypesById[item.id] = item.type;
+    }
+    for (const [id, type] of createdEnabledTypes) enabledTypesById[id] = type;
+    return enabledTypesById;
+  };
   const save = async (): Promise<void> => {
     await assertCurrent();
+    const enabledTypesById = enabledTypesByIdForAvailable();
     const state = {
       ids: [...retained],
       ...(retainedObserved.size > 0 ? { observedIds: [...retainedObserved] } : {}),
-      ...(secretVersions.size > 0 ? { secretVersions: Object.fromEntries(secretVersions) } : {})
+      ...(secretVersions.size > 0 ? { secretVersions: Object.fromEntries(secretVersions) } : {}),
+      ...(Object.keys(enabledTypesById).length > 0 ? { enabledTypesById } : {})
     };
     const persisted = await input.persistState?.(state);
     if (persisted === false) throw new Error("eventsub_reconcile_superseded");
   };
+  const currentEnabledTypesById = enabledTypesByIdForAvailable();
+  const previousEnabledTypesById = input.state.enabledTypesById ?? {};
+  const enabledTypesChanged = Object.keys(currentEnabledTypesById).length !==
+    Object.keys(previousEnabledTypesById).length || Object.entries(currentEnabledTypesById).some(([id, type]) =>
+      previousEnabledTypesById[id] !== type);
   if (retained.size !== own.size || [...own].some((id) => !retained.has(id)) ||
-      retainedObserved.size !== observed.size || [...observed].some((id) => !retainedObserved.has(id))) {
+      retainedObserved.size !== observed.size || [...observed].some((id) => !retainedObserved.has(id)) ||
+      enabledTypesChanged) {
     await save();
   }
   const removedIds = current.filter((item) => own.has(item.id) && (
     !desired.some((expected) => matching(item, expected)) || secretVersions.get(item.id) !== secretVersion
   )).map((item) => item.id);
   let removed = 0;
+  for (const item of current) if (removedIds.includes(item.id)) {
+    const index = available.indexOf(item);
+    if (index >= 0) available.splice(index, 1);
+  }
   for (const id of removedIds) {
     const existing = current.find((item) => item.id === id);
     if (existing && (existing.status === "enabled" ||
@@ -324,7 +364,6 @@ export async function reconcileEventSubSubscriptions(input: {
     secretVersions.delete(id);
     await save();
   }
-  const available = current.filter((item) => !removedIds.includes(item.id));
   let created = 0;
   const failedTypes: string[] = [];
   for (const expected of desired) {
@@ -394,6 +433,8 @@ export async function reconcileEventSubSubscriptions(input: {
     }
     retained.add(inserted.id);
     secretVersions.set(inserted.id, secretVersion);
+    if (inserted.status === "enabled") createdEnabledTypes.set(inserted.id, expected.type);
+    if (inserted.status === "webhook_callback_verification_pending") createdPendingTypes.add(expected.type);
     try {
       await save();
       await input.onCreatePersisted?.(createIntent, inserted.id);
@@ -405,15 +446,32 @@ export async function reconcileEventSubSubscriptions(input: {
     }
     created += 1;
   }
+  const pendingTypes = new Set(createdPendingTypes);
+  for (const item of available) {
+    if (item.status !== "webhook_callback_verification_pending") continue;
+    const expected = desired.find((candidate) => matching(item, candidate));
+    if (expected) pendingTypes.add(expected.type);
+  }
   return {
     state: {
       ids: [...retained],
       ...(retainedObserved.size > 0 ? { observedIds: [...retainedObserved] } : {}),
-      ...(secretVersions.size > 0 ? { secretVersions: Object.fromEntries(secretVersions) } : {})
+      ...(secretVersions.size > 0 ? { secretVersions: Object.fromEntries(secretVersions) } : {}),
+      ...(() => {
+        const enabledTypesById: Record<string, string> = {};
+        for (const item of available) {
+          if (item.status !== "enabled") continue;
+          const expected = desired.find((candidate) => matching(item, candidate));
+          if (expected) enabledTypesById[item.id] = item.type;
+        }
+        for (const [id, type] of createdEnabledTypes) enabledTypesById[id] = type;
+        return Object.keys(enabledTypesById).length > 0 ? { enabledTypesById } : {};
+      })()
     },
     created,
     removed,
-    failedTypes
+    failedTypes,
+    pendingTypes: desired.filter((item) => pendingTypes.has(item.type)).map((item) => item.type)
   };
 }
 

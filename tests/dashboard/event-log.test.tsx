@@ -206,6 +206,61 @@ describe("Event-Log", () => {
     expect(detail.textContent).not.toContain("0. Mara willkommen heißen");
   });
 
+  it("shows the subscription-upgrade result, months, and notice status in event details", async () => {
+    const cases = [
+      { stamp: { v: 1, upgrade: true, kind: "tier", previous_tier: "1000",
+        duration_months: 3, known: true, notice: "matched" }, expected: "Stufe 1 → Stufe 3 · 3 Monate im Voraus · Vorzustand bekannt · Chat-Meldung zugeordnet" },
+      { stamp: { v: 1, upgrade: true, kind: "gift", previous_tier: "1000",
+        duration_months: 1, known: true, notice: "timeout" }, expected: "Geschenk → Stufe 3 · Vorzustand bekannt · keine Chat-Meldung (Zeitlimit)" },
+      { stamp: { v: 1, upgrade: false, kind: "none", previous_tier: null,
+        duration_months: 1, known: true, notice: "none" }, expected: "Kein Upgrade · Vorzustand bekannt · nicht abgewartet" },
+      { stamp: { v: 1, upgrade: false, kind: "none", previous_tier: null,
+        duration_months: 1, known: false, notice: "none" }, expected: "Kein Upgrade · Vorzustand unbekannt · nicht abgewartet" },
+      { stamp: { v: 1, upgrade: true, kind: "prime", previous_tier: "1000",
+        duration_months: 3, known: false, notice: "matched" }, expected: "Prime → Stufe 3 · 3 Monate im Voraus · Vorzustand unbekannt · Chat-Meldung zugeordnet" }
+    ];
+    for (const [index, scenario] of cases.entries()) {
+      const seq = 120 + index;
+      const row = { ...event, seq, message_id: `fixture-sub-upgrade-${seq}`, user_name: "Fixture Viewer",
+        type: "channel.subscribe", summary: "subscription upgrade" };
+      const { view } = eventLog((call) => {
+        if (call.url.pathname.endsWith("/events")) return Response.json({ events: [row], next_before: null });
+        if (call.url.pathname.endsWith(`/events/${seq}`)) return Response.json({ event: { ...row,
+          version: "1", payload: { broadcaster_user_id: "fixture-channel", user_id: "fixture-viewer",
+            tier: "3000", is_gift: false, alertwerk_sub: scenario.stamp }, blocked: false },
+        trace: { reason: "matched", rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+        return Response.json({});
+      });
+      await waitFor(() => expect(document.querySelector(`[data-event-seq="${seq}"]`)).toBeInTheDocument());
+      fireEvent.click(document.querySelector<HTMLButtonElement>(`[data-event-seq="${seq}"]`)!);
+      await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent)
+        .toContain(scenario.expected));
+      expect(document.querySelector("[data-event-log-detail] dt")).toHaveTextContent("Quelle / Version");
+      expect([...document.querySelectorAll("[data-event-log-detail] dt")].map((label) => label.textContent))
+        .toContain("Abo-Wechsel");
+      view.unmount();
+    }
+  });
+
+  it("shows prior-state knowledge and chat match status independently", async () => {
+    const row = { ...event, seq: 128, message_id: "fixture-unknown-prior-matched", user_name: "Fixture Viewer",
+      type: "channel.subscribe", summary: "subscription upgrade" };
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [row], next_before: null });
+      if (call.url.pathname.endsWith("/events/128")) return Response.json({ event: { ...row,
+        version: "1", payload: { broadcaster_user_id: "fixture-channel", user_id: "fixture-viewer",
+          tier: "3000", is_gift: false, alertwerk_sub: { v: 1, upgrade: true, kind: "prime",
+            previous_tier: "1000", duration_months: 3, known: false, notice: "matched" } }, blocked: false },
+      trace: { reason: "matched", rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="128"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="128"]')!);
+
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent)
+      .toContain("Vorzustand unbekannt · Chat-Meldung zugeordnet"));
+  });
+
   it("clears selected details on refresh and ignores a stale detail response", async () => {
     let finishDetail!: (response: Response) => void;
     const detailResponse = new Promise<Response>((resolve) => { finishDetail = resolve; });

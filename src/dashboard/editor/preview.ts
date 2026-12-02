@@ -34,7 +34,7 @@ export const eventLabels: Record<string, string> = {
 const placeholdersByEvent: Record<string, string[]> = {
   "channel.raid": ["name", "event", "channel", "viewers", "category", "ai"],
   "channel.follow": ["name", "event", "channel", "ai"],
-  "channel.subscribe": ["name", "event", "channel", "tier", "ai"],
+  "channel.subscribe": ["name", "event", "channel", "tier", "previous_tier", "upgrade_kind", "duration_months", "ai"],
   "channel.subscription.gift": ["name", "event", "channel", "amount", "tier", "total_gifted", "ai"],
   "channel.subscription.message": ["name", "event", "channel", "tier", "months", "streak", "message", "ai"],
   "channel.cheer": ["name", "event", "channel", "amount", "message", "ai"],
@@ -52,7 +52,8 @@ const placeholdersByEvent: Record<string, string[]> = {
 
 const examples: Record<string, string> = {
   name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
-  tier: "Stufe 1", amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
+  tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "3",
+  amount: "100", total_gifted: "250", months: "6", streak: "3", message: "Hallo zusammen!",
   type: "Power-up", reward: "Hydrate", cost: "500", level: "3", total: "1200", goal: "1600",
   progress: "75", command: "!hallo", args: "an alle", count: "12",
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."

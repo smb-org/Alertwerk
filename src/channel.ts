@@ -13,10 +13,11 @@ import {
 } from "./shared/types";
 import { resolveScene, validateComposition } from "./shared/compose";
 import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from "./shared/catalog";
-import { parseEvent, parsePersistedEvent, getChatBadgeRoles, getEventActor as parseEventActor, type ParsedEvent } from "./events";
+import { applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, getChatBadgeRoles,
+  getEventActor as parseEventActor, type ParsedEvent, type SubUpgradeInfo } from "./events";
 import {
   boundDecisionTrace, evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision,
-  type DecisionTrace, type EvalEnv
+  matchesLocal, type DecisionTrace, type EvalEnv
 } from "./rules";
 import { fixtureFor } from "./fixtures";
 import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
@@ -35,15 +36,17 @@ import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope
 import {
   createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
   getChannelInfo, getChannels, getStreams, getModerators, getVips, getSubscriptions, getChannelFollowers, refreshUserToken, sendChatMessage,
+  getSubscriptionsPage,
   deleteEventSubSubscription, listEventSubSubscriptions, reconcileEventSubSubscriptions, isValidEventSubSecret,
   subscriptionMatches, validateUserToken, OAUTH_REQUIRED_SCOPES, type EventSubCreateIntent, type SubscriptionState,
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
+const SUB_MERGE_WINDOW_MS = 60_000;
 const RECENT_TTL_MS = 24 * 60 * 60_000;
 const PENDING_EVAL_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -62,6 +65,65 @@ const TOKEN_REVALIDATION_INTERVAL_MS = 60 * 60_000;
 const LIVE_STATE_REFRESH_MS = 10 * 60_000;
 const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
+export const SUB_NOTICE_HOLD_MS = 3_000;
+export const SUB_NOTICE_TTL_MS = 60_000;
+export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
+export const SUB_STATE_ENDED_TTL_MS = 60 * 60_000;
+export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
+export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
+export const SUB_SNAPSHOT_PAGES_PER_TICK = 3;
+const SUB_UPGRADE_FIELDS = ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"] as const;
+const SUBSCRIPTION_COVERAGE_TYPES = new Set([
+  "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
+]);
+const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
+const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
+  SELECT seen_id.message_id, event.seq AS event_seq,
+    SUM(CASE WHEN event.seq IS NULL THEN 1 ELSE 0 END) OVER (
+      ORDER BY seen_id.seen_at, seen_id.message_id
+      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS orphan_rank
+  FROM seen_id
+  LEFT JOIN event ON event.message_id = seen_id.message_id
+), max_event_seq AS (
+  SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event
+)
+UPDATE seen_id
+SET arrival_seq = COALESCE(assigned.event_seq, max_event_seq.max_seq + assigned.orphan_rank)
+FROM assigned CROSS JOIN max_event_seq
+WHERE seen_id.message_id = assigned.message_id`;
+const PENDING_EVAL_WAKE_SQL = `MAX(
+  COALESCE(json_extract(event.plan, '$.notice_received_at'), json_extract(event.plan, '$.hold_until'), 0),
+  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
+    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.cooldown_blocked_seq')), 0),
+  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
+    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.merge_blocked_seq')), 0),
+  COALESCE((WITH RECURSIVE deferred_predecessors(seq, wake_at) AS (
+    SELECT predecessor.seq,
+      COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+        json_extract(predecessor.plan, '$.hold_until'), 0)
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.defer_until_seq')
+      AND predecessor.seq < event.seq AND predecessor.status = 'pending_eval'
+    UNION ALL
+    SELECT parent.seq,
+      COALESCE(json_extract(parent.plan, '$.notice_received_at'), json_extract(parent.plan, '$.hold_until'), 0)
+    FROM deferred_predecessors
+    JOIN event AS child ON child.seq = deferred_predecessors.seq
+    JOIN event AS parent ON parent.seq = json_extract(child.plan, '$.defer_until_seq')
+    WHERE parent.seq < child.seq AND parent.status = 'pending_eval'
+  ) SELECT MAX(wake_at) FROM deferred_predecessors), 0),
+  COALESCE((SELECT MAX(blocking.next_at) FROM sub_end_reconcile AS target
+    JOIN sub_end_reconcile AS blocking ON blocking.user_id = target.user_id AND blocking.seq <= target.seq
+    WHERE target.seq = json_extract(event.plan, '$.defer_until_end_seq')
+      AND target.defer_until_seq IS NOT NULL), 0)
+)`;
 export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
 const EVENTSUB_LEASE_DRAIN_MS = 10_000;
 const SOCKET_ROLES = ["overlay", "stage", "goal"] as const;
@@ -309,6 +371,72 @@ const MIGRATIONS: readonly SchemaMigration[] = [
             THEN json_object('reason', json_extract(NEW.render, '$.reason')) ELSE '{}' END
         )) WHERE seq = NEW.seq;
       END`
+  ] },
+  { version: 10, statements: [
+    "ALTER TABLE seen_id ADD COLUMN arrival_seq INTEGER NOT NULL DEFAULT 0",
+    MIGRATION10_SEEN_ID_BACKFILL_SQL,
+    `CREATE TABLE sub_state (
+      user_id TEXT PRIMARY KEY,
+      login TEXT,
+      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+      source TEXT NOT NULL CHECK (source IN ('paid','gift','prime')),
+      ended_at INTEGER,
+      ended_event_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      source_event_at INTEGER NOT NULL,
+      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
+    ) WITHOUT ROWID`,
+    "CREATE INDEX sub_state_ended ON sub_state(ended_at) WHERE ended_at IS NOT NULL",
+    `CREATE TABLE sub_notice (
+      user_id TEXT NOT NULL,
+      tier_key TEXT NOT NULL CHECK (tier_key IN ('1000','2000','3000','gift','unknown')),
+      kind TEXT NOT NULL CHECK (kind IN ('sub','prime','gift')),
+      is_prime INTEGER NOT NULL DEFAULT 0,
+      duration_months INTEGER,
+      received_at INTEGER NOT NULL,
+      arrival_seq INTEGER NOT NULL,
+      tier TEXT CHECK (tier IS NULL OR tier IN ('1000','2000','3000')),
+      PRIMARY KEY (user_id, tier_key)
+    ) WITHOUT ROWID`,
+    `CREATE TABLE sub_end_reconcile (
+      seq INTEGER PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      message_id TEXT NOT NULL UNIQUE,
+      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+      is_gift INTEGER NOT NULL CHECK (is_gift IN (0,1)),
+      received_at INTEGER NOT NULL,
+      next_at INTEGER NOT NULL,
+      source_event_at INTEGER NOT NULL,
+      defer_until_seq INTEGER,
+      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
+    )`,
+    "CREATE INDEX sub_end_reconcile_due ON sub_end_reconcile(next_at, received_at, seq)",
+    `CREATE TABLE sub_message_reconcile (
+      user_id TEXT PRIMARY KEY,
+      login TEXT,
+      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
+      is_gift INTEGER CHECK (is_gift IS NULL OR is_gift IN (0,1)),
+      is_prime INTEGER NOT NULL DEFAULT 0 CHECK (is_prime IN (0,1)),
+      received_at INTEGER NOT NULL,
+      next_at INTEGER NOT NULL,
+      source_event_at INTEGER NOT NULL,
+      arrival_seq INTEGER NOT NULL,
+      defer_until_seq INTEGER,
+      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
+    ) WITHOUT ROWID`,
+    "CREATE INDEX sub_message_reconcile_due ON sub_message_reconcile(next_at, received_at)",
+    `CREATE TABLE sub_transition (
+      user_id TEXT PRIMARY KEY,
+      previous_tier TEXT NOT NULL CHECK (previous_tier IN ('1000','2000','3000')),
+      previous_source TEXT NOT NULL CHECK (previous_source IN ('paid','gift','prime')),
+      transition_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
+    ) WITHOUT ROWID`,
+    `INSERT OR IGNORE INTO kv (key, value)
+      SELECT 'sub_arrival_seq', CAST(MAX(COALESCE((SELECT MAX(seq) FROM event), 0),
+        COALESCE((SELECT MAX(arrival_seq) FROM seen_id), 0)) AS TEXT)`,
+    `INSERT OR IGNORE INTO kv (key, value) VALUES ('${MIGRATION10_AUX_RECONCILE_KEY}', 'true')`
   ] }
 ];
 
@@ -442,6 +570,31 @@ interface TickFetchBudget {
   connectionWaiters: Array<() => void>;
 }
 
+interface SubSnapshotState {
+  generation?: number;
+  baseline_stale?: boolean;
+  run_at?: number;
+  cursor?: string | null;
+  next_at?: number;
+  done_at?: number;
+  deferrals?: number;
+  held_users?: string[];
+}
+
+type SubscriptionTier = "1000" | "2000" | "3000";
+
+interface SubscriptionNotice {
+  kind: "sub" | "prime" | "gift";
+  is_prime: boolean;
+  duration_months: number | null;
+  tier: SubscriptionTier | null;
+}
+
+interface CachedSubscriptionNoticeEvidence {
+  notice: SubscriptionNotice;
+  consumed: Array<{ tier_key: string; received_at: number }>;
+}
+
 type RoleSource = "vip" | "mod" | "sub" | "follower";
 
 interface RuleSqlRow extends Record<string, string | number | null> {
@@ -542,10 +695,13 @@ export function eventSubGenerationsMatch(expectedRetry: number, expectedReconcil
 }
 
 export function removeEventSubIds(state: SubscriptionState, removed: ReadonlySet<string>): SubscriptionState {
+  const enabledTypesById = Object.fromEntries(Object.entries(state.enabledTypesById ?? {})
+    .filter(([id]) => !removed.has(id)));
   return {
     ids: state.ids.filter((id) => !removed.has(id)),
     observedIds: (state.observedIds ?? []).filter((id) => !removed.has(id)),
-    secretVersions: Object.fromEntries(Object.entries(state.secretVersions ?? {}).filter(([id]) => !removed.has(id)))
+    secretVersions: Object.fromEntries(Object.entries(state.secretVersions ?? {}).filter(([id]) => !removed.has(id))),
+    ...(Object.keys(enabledTypesById).length > 0 ? { enabledTypesById } : {})
   };
 }
 
@@ -588,6 +744,7 @@ export class ChannelObject extends DurableObject<Env> {
   private userTokenPromiseFetcher: typeof fetch | null = null;
   private userRefreshPromise: Promise<UserToken> | null = null;
   private userRefreshPromiseFetcher: typeof fetch | null = null;
+  private subSnapshotTask: Promise<void> | null = null;
   private eventSubReconcileOwner: EventSubLeaseRecord & { persistent: boolean; released: Promise<void>;
     resolve: () => void } | null = null;
   private overlayMediaTokenWrites = 0;
@@ -625,6 +782,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.invalidateRuleCache();
       const channelId = this.readKv("channel_id");
       if (channelId) await this.refreshOverlayMediaToken(channelId);
+      if (channelId && this.isActivated() && !this.isSuspended()) await this.schedulePendingAuxEventSubReconcile();
       await this.nextWake();
     });
   }
@@ -1035,9 +1193,7 @@ export class ChannelObject extends DurableObject<Env> {
       if (queued >= queueMax) return { error: "replay_queue_full" as const };
       currentRate.push(now);
       this.writeKv("event_replay_rate", JSON.stringify(currentRate));
-      const next = this.ctx.storage.sql.exec<{ seq: number }>(
-        "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
-      ).one().seq;
+      const next = this.nextArrivalSequence();
       this.ctx.storage.sql.exec(
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
           received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
@@ -1097,9 +1253,49 @@ export class ChannelObject extends DurableObject<Env> {
         if (row.event_type === "alertwerk.follow_wave") useful.add("channel.follow");
       }
     }
+    if (useful.has("channel.subscribe")) {
+      useful.add("channel.subscription.end");
+      useful.add("channel.chat.notification");
+    }
     return EVENTSUB_DEFINITIONS.filter((definition) => useful.has(definition.type))
       .sort((left, right) => Number(!left.type.startsWith("stream.")) - Number(!right.type.startsWith("stream.")))
       .map((definition) => definition.type);
+  }
+
+  private requiredSubscriptionCoverageTypes(types = this.eventSubTypes()): string[] {
+    return types.filter((type) => SUBSCRIPTION_COVERAGE_TYPES.has(type));
+  }
+
+  private subscriptionCoverageIsComplete(requiredTypes: readonly string[],
+    state = this.getEventSubState()): boolean {
+    const enabledTypes = new Set(Object.values(state.enabledTypesById ?? {}));
+    return requiredTypes.length > 0 && requiredTypes.every((type) => enabledTypes.has(type));
+  }
+
+  private applySubscriptionCoverageChange<T>(now: number, update: () => T,
+    options: { forceStale?: boolean; interruptedTypes?: readonly string[] } = {}): T {
+    let invalidate = false;
+    const result = this.ctx.storage.transactionSync(() => {
+      const requiredBefore = this.requiredSubscriptionCoverageTypes();
+      const coveredBefore = this.subscriptionCoverageIsComplete(requiredBefore);
+      const value = update();
+      const requiredAfter = this.requiredSubscriptionCoverageTypes();
+      const coveredAfter = this.subscriptionCoverageIsComplete(requiredAfter);
+      const requirementsAdded = requiredBefore.length === 0 && requiredAfter.length > 0;
+      const requirementsExpanded = requiredAfter.some((type) => !requiredBefore.includes(type));
+      const expandedWithoutCoverage = requirementsExpanded && requiredAfter.length > 0 && !coveredAfter;
+      const coverageInterrupted = coveredBefore && requiredAfter.length > 0 && !coveredAfter;
+      const coverageResumed = !coveredBefore && coveredAfter;
+      const requiredFailure = (options.interruptedTypes ?? []).some((type) => requiredAfter.includes(type));
+      invalidate = requirementsAdded || expandedWithoutCoverage || coverageInterrupted || coverageResumed ||
+        requiredFailure || options.forceStale === true && requiredAfter.length > 0;
+      if (invalidate) {
+        this.invalidateSubSnapshotBaselineInTransaction(now);
+      }
+      return value;
+    });
+    if (invalidate) this.ctx.waitUntil(this.nextWake());
+    return result;
   }
 
   chatRuleState(): { enabled: boolean; revision: number } {
@@ -1139,7 +1335,7 @@ export class ChannelObject extends DurableObject<Env> {
     const fallbackPosition = this.ctx.storage.sql.exec<{ position: number }>(
       "SELECT position FROM rule WHERE event_type = ? AND is_fallback = 1", eventType
     ).toArray()[0]?.position ?? count;
-    const id = this.ctx.storage.transactionSync(() => {
+    const id = this.applySubscriptionCoverageChange(now, () => {
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
         eventType, fallbackPosition);
@@ -1183,18 +1379,19 @@ export class ChannelObject extends DurableObject<Env> {
     if (referenceError) return apiValidation([referenceError]);
     const beforeTypes = this.eventSubTypes().join("\0");
     const nextRevision = row.revision + 1;
-    this.ctx.storage.sql.exec(
-      `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
-         priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
-         revision = ?
-       WHERE id = ? AND revision = ? AND record_id = ?`,
-      row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
-      typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
-      value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
-      ruleNeedsRemote(row.event_type as EventType, conditions) ? 1 : 0,
-      value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, Date.now(), nextRevision,
-      id, row.revision, row.record_id
-    );
+    const now = Date.now();
+    this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
+        `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
+           priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
+           revision = ?
+         WHERE id = ? AND revision = ? AND record_id = ?`,
+        row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
+        typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
+        value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
+        ruleNeedsRemote(row.event_type as EventType, conditions) ? 1 : 0,
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
+        id, row.revision, row.record_id
+      ));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes().join("\0");
     if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
@@ -1214,7 +1411,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
     const beforeTypes = this.eventSubTypes().join("\0");
-    this.ctx.storage.transactionSync(() => {
+    this.applySubscriptionCoverageChange(Date.now(), () => {
       this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
       this.ctx.storage.sql.exec(
@@ -1291,9 +1488,13 @@ export class ChannelObject extends DurableObject<Env> {
     if (value.event !== undefined && !isRecord(value.event)) return apiValidation([{ field: "event", code: "object_required" }]);
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
-    const rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(type, {
+    let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(type, {
       broadcasterId: channelId, actorId: "preview-user", message: "Preview"
     }), isRecord(value.fields) ? value.fields : {});
+    if (type === "channel.subscribe") {
+      rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
+        isRecord(value.fields) ? value.fields : {}) };
+    }
     const parsed = parseEvent(type, EVENT_VERSIONS[type], rawEvent);
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
     const forceChoice = value.force_choice;
@@ -2055,7 +2256,10 @@ export class ChannelObject extends DurableObject<Env> {
         let tokenCheckCompleted = false;
         try { await this.getUserAccessToken(fetcher, budget); tokenCheckCompleted = true; }
         catch { /* Scheduled work stays independent of Twitch auth. */ }
-        await Promise.allSettled([this.retryEventSubReconcile(Date.now(), fetcher), this.refreshLiveState(Date.now(), fetcher)]);
+        await Promise.allSettled([this.retryEventSubReconcile(Date.now(), fetcher),
+          this.refreshLiveState(Date.now(), fetcher),
+          this.processSubscriptionEndReconciliations(Date.now(), fetcher, budget),
+          this.processSubscriptionMessageReconciliations(Date.now(), fetcher, budget)]);
         const validatedAt = Number(this.readKv("user_token_validated_at")) || 0;
         const cleanupAt = tokenCheckCompleted && validatedAt > 0
           ? Math.max(Date.now(), validatedAt + TOKEN_REVALIDATION_INTERVAL_MS)
@@ -2068,6 +2272,7 @@ export class ChannelObject extends DurableObject<Env> {
         Promise.resolve().then(() => this.processQueuedAlert(Date.now(), actionDeadlineAt, fetcher)),
         Promise.resolve().then(maintenance)
       ]);
+      this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
     } finally {
       await this.nextWake(Date.now());
     }
@@ -2259,7 +2464,28 @@ export class ChannelObject extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_message_reconcile");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_transition");
+      this.ctx.storage.sql.exec("ALTER TABLE seen_id DROP COLUMN arrival_seq");
+      this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = 'sub_arrival_seq'");
       this.writeKv("schema_version", "8");
+    });
+  }
+
+  async prepareSchema9ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_message_reconcile");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_transition");
+      this.ctx.storage.sql.exec("ALTER TABLE seen_id DROP COLUMN arrival_seq");
+      this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = 'sub_arrival_seq'");
+      this.writeKv("schema_version", "9");
     });
   }
 
@@ -2268,6 +2494,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (this.isSuspended()) return false;
     const current = this.readKv("channel_id");
     if (current && current !== channelId) throw new Error("channel_id_mismatch");
+    const wasReactivated = current !== null && !this.isActivated();
     const wasActive = this.isActivated();
     this.writeKv("channel_id", channelId);
     if (!wasActive) this.writeKv("channel_active", "false");
@@ -2277,7 +2504,8 @@ export class ChannelObject extends DurableObject<Env> {
         await this.getUserAccessToken();
       } catch { return false; }
     }
-    this.writeKv("channel_active", "true");
+    this.applySubscriptionCoverageChange(Date.now(), () => this.writeKv("channel_active", "true"),
+      { forceStale: wasReactivated });
     if (this.readKv("link_gen") === null) {
       this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0, stage: 0 } satisfies LinkGenerations));
     }
@@ -2318,10 +2546,14 @@ export class ChannelObject extends DurableObject<Env> {
     const lease = await this.acquireEventSubReconcileLease();
     if (!lease) throw new Error("eventsub_reconcile_busy");
     try {
+      const resumedAt = Date.now();
+      const resumesSignalCoverage = this.isSuspended();
       const admin = this.readAdminConfig();
       admin.suspended = false;
-      this.writeKv("admin", JSON.stringify(admin));
-      this.writeKv("suspension_cleanup_pending", "null");
+      this.applySubscriptionCoverageChange(resumedAt, () => {
+        this.writeKv("admin", JSON.stringify(admin));
+        this.writeKv("suspension_cleanup_pending", "null");
+      }, { forceStale: resumesSignalCoverage });
       this.scheduleEventSubReconcile("resume");
       await this.nextWake();
     } finally { await lease.release(); }
@@ -2535,10 +2767,17 @@ export class ChannelObject extends DurableObject<Env> {
       ? Object.fromEntries(Object.entries(value.secretVersions).filter(([id, version]) => ids.includes(id) &&
         typeof version === "string" && /^[0-9a-f]{64}$/u.test(version))) as Record<string, string>
       : {};
+    const knownIds = new Set([...ids, ...observedIds]);
+    const knownTypes = new Set(EVENTSUB_DEFINITIONS.map((definition) => definition.type));
+    const enabledTypesById = isRecord(value) && isRecord(value.enabledTypesById)
+      ? Object.fromEntries(Object.entries(value.enabledTypesById).filter(([id, type]) =>
+        knownIds.has(id) && typeof type === "string" && knownTypes.has(type))) as Record<string, string>
+      : {};
     return {
       ids,
       ...(observedIds.length > 0 ? { observedIds } : {}),
-      ...(Object.keys(secretVersions).length > 0 ? { secretVersions } : {})
+      ...(Object.keys(secretVersions).length > 0 ? { secretVersions } : {}),
+      ...(Object.keys(enabledTypesById).length > 0 ? { enabledTypesById } : {})
     };
   }
 
@@ -2714,7 +2953,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   persistEventSubState(generation: number, state: SubscriptionState): boolean {
     if (!this.isEventSubReconcileCurrent(generation)) return false;
-    this.writeEventSubState(state);
+    this.applySubscriptionCoverageChange(Date.now(), () => this.writeEventSubState(state));
     return true;
   }
 
@@ -2785,10 +3024,17 @@ export class ChannelObject extends DurableObject<Env> {
       ? Object.fromEntries(Object.entries(state.secretVersions).filter(([id, version]) => ids.includes(id) &&
         typeof version === "string" && /^[0-9a-f]{64}$/u.test(version))) as Record<string, string>
       : {};
+    const knownIds = new Set([...ids, ...observedIds]);
+    const knownTypes = new Set(EVENTSUB_DEFINITIONS.map((definition) => definition.type));
+    const enabledTypesById = isRecord(state.enabledTypesById)
+      ? Object.fromEntries(Object.entries(state.enabledTypesById).filter(([id, type]) =>
+        knownIds.has(id) && typeof type === "string" && knownTypes.has(type)))
+      : {};
     this.writeKv("eventsub_state", JSON.stringify({
       ids,
       ...(observedIds.length > 0 ? { observedIds } : {}),
-      ...(Object.keys(secretVersions).length > 0 ? { secretVersions } : {})
+      ...(Object.keys(secretVersions).length > 0 ? { secretVersions } : {}),
+      ...(Object.keys(enabledTypesById).length > 0 ? { enabledTypesById } : {})
     }));
   }
 
@@ -2807,13 +3053,17 @@ export class ChannelObject extends DurableObject<Env> {
     const current = this.getEventSubState();
     if (!(current.ids.includes(subscriptionId) || current.observedIds?.includes(subscriptionId)) ||
         !this.eventSubConditionIsCurrent(type, version, condition)) return "ignored";
-    this.setEventSubState({
-      ids: current.ids.filter((id) => id !== subscriptionId),
-      observedIds: (current.observedIds ?? []).filter((id) => id !== subscriptionId),
-      secretVersions: Object.fromEntries(Object.entries(current.secretVersions ?? {}).filter(([id]) =>
-        id !== subscriptionId))
-    });
-    this.writeKv("eventsub_revocation", JSON.stringify({ type, version, condition, status, at: Date.now() }));
+    this.applySubscriptionCoverageChange(Date.now(), () => {
+      this.setEventSubState({
+        ids: current.ids.filter((id) => id !== subscriptionId),
+        observedIds: (current.observedIds ?? []).filter((id) => id !== subscriptionId),
+        secretVersions: Object.fromEntries(Object.entries(current.secretVersions ?? {}).filter(([id]) =>
+          id !== subscriptionId)),
+        enabledTypesById: Object.fromEntries(Object.entries(current.enabledTypesById ?? {})
+          .filter(([id]) => id !== subscriptionId))
+      });
+      this.writeKv("eventsub_revocation", JSON.stringify({ type, version, condition, status, at: Date.now() }));
+    }, { interruptedTypes: [type] });
     if (status === "authorization_revoked" || status === "user_removed") {
       this.writeKv("pending_epoch_invalidation", JSON.stringify({ operationId }));
       this.writeKv("user_token_generation", String(readGeneration(this.readKv("user_token_generation")) + 1));
@@ -3020,6 +3270,9 @@ export class ChannelObject extends DurableObject<Env> {
     event: unknown,
     opts: unknown = {}
   ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
+    if (type === "channel.subscription.end" || type === "channel.chat.notification") {
+      return this.ingestSubSignal(type, version, messageId, firstDeliveryTs, event, opts);
+    }
     if (!isEventType(type) || version !== EVENT_VERSIONS[type] || typeof messageId !== "string" ||
         messageId.length === 0 || messageId.length > 256 || !Number.isSafeInteger(firstDeliveryTs) ||
         (firstDeliveryTs as number) <= 0 || !isRecord(event) || !isRecord(opts)) return "invalid_input";
@@ -3051,6 +3304,9 @@ export class ChannelObject extends DurableObject<Env> {
     if (channelId && isEventSubType(type) && targetId !== channelId) return "invalid_input";
     const now = Date.now();
     const isTest = opts.isTest === true;
+    const subscriptionBaselineGeneration = !isTest &&
+      (type === "channel.subscribe" || type === "channel.subscription.message")
+      ? this.subSnapshotGeneration() : undefined;
     const isStreamStatus = type === "stream.online" || type === "stream.offline";
     if (!isTest && this.ctx.storage.sql.exec<{ message_id: string }>(
       "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
@@ -3063,12 +3319,62 @@ export class ChannelObject extends DurableObject<Env> {
       ...(isRecord(opts.fields) ? { fields: opts.fields } : {})
     };
     const actor = getEventActor(event, type);
+    let eventForParse = event;
+    let consumedSubNotice: { userId: string; tierKey: string; receivedAt: number;
+      exactTierReceivedAt?: number } | null = null;
+    let subscribeNotice: SubscriptionNotice | null = null;
+    if (type === "channel.subscribe") {
+      eventForParse = { ...event };
+      delete eventForParse.alertwerk_sub;
+      if (isTest) {
+        const testStamp = subscriptionUpgradeTestStamp(isRecord(inputOptions.fields) ? inputOptions.fields : {});
+        eventForParse = { ...eventForParse, alertwerk_sub: testStamp };
+      } else if (!isTest && event.is_gift === false && actor.id && isTwitchId(actor.id)) {
+        const snapshot = this.readSubSnapshot();
+        const prev = this.subscriptionComparisonBaseline(actor.id, firstDeliveryTs as number, now,
+          subscriptionBaselineGeneration!);
+        let subStamp = detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at));
+      const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
+          duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
+          `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice
+           WHERE user_id = ? AND tier_key IN (?, 'gift') AND received_at > ? AND received_at <= ?
+           ORDER BY CASE WHEN kind IN ('prime','gift') THEN 0 ELSE 1 END,
+             CASE WHEN tier_key = ? THEN 0 ELSE 1 END, received_at DESC LIMIT 1`,
+          actor.id, String(event.tier), now - SUB_NOTICE_TTL_MS, now, String(event.tier)
+        ).toArray()[0];
+        let mergedExactTierNotice: { received_at: number; duration_months: number } | null = null;
+        if (storedNotice?.tier_key === "gift" && storedNotice.kind === "gift") {
+          const exactTierNotice = this.ctx.storage.sql.exec<{ received_at: number; duration_months: number | null }>(
+            `SELECT received_at, duration_months FROM sub_notice
+             WHERE user_id = ? AND tier_key = ? AND kind = 'sub' AND received_at > ? AND received_at <= ?
+             ORDER BY received_at DESC LIMIT 1`,
+            actor.id, String(event.tier), now - SUB_NOTICE_TTL_MS, now
+          ).toArray()[0];
+          if (exactTierNotice && Number.isSafeInteger(exactTierNotice.duration_months) &&
+              (exactTierNotice.duration_months as number) > 0) {
+            mergedExactTierNotice = { received_at: exactTierNotice.received_at,
+              duration_months: exactTierNotice.duration_months as number };
+          }
+        }
+        if (storedNotice && storedNotice.received_at > now - SUB_NOTICE_TTL_MS &&
+            subscriptionNoticeMatchesTier(storedNotice, event.tier)) {
+          subscribeNotice = { kind: storedNotice.kind, is_prime: storedNotice.is_prime === 1,
+            duration_months: mergedExactTierNotice?.duration_months ?? storedNotice.duration_months,
+            tier: storedNotice.tier };
+          consumedSubNotice = { userId: actor.id, tierKey: storedNotice.tier_key,
+            receivedAt: storedNotice.received_at,
+            ...(mergedExactTierNotice ? { exactTierReceivedAt: mergedExactTierNotice.received_at } : {}) };
+          subStamp = applySubNotice(subStamp, subscribeNotice);
+        }
+        eventForParse = { ...eventForParse, alertwerk_sub: subStamp };
+      }
+    }
     if (!isTest && type === "channel.chat.message" && !this.hasEnabledChatRule()) return "silent";
     if (!isTest && type === "channel.chat.message" && this.rememberChatDelivery(messageId, now)) return "duplicate";
-    const parsedResult = parseEvent(type, version, event);
+    const parsedResult = parseEvent(type, version, eventForParse);
     if (!parsedResult.ok) {
       if (!isTest && type === "channel.chat.message" && !this.consumeChatActionCapacity(now)) return "silent";
-      this.recordMalformedEvent(type, version, messageId, firstDeliveryTs as number, event, parsedResult.field,
+      this.recordMalformedEvent(type, version, messageId, firstDeliveryTs as number, eventForParse, parsedResult.field,
         isTest, inputOptions, actor);
       await this.nextWake(now);
       return "invalid_input";
@@ -3080,6 +3386,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (!isTest && type === "channel.follow") await this.completeFollowWave(now);
     let outcome: string = "accepted";
     let shouldTrackChat = false;
+    let arrivalSeq = 0;
     let mergeSubscription: { actorId: string; messageId: string } | null = null;
     try { this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec<{ message_id: string }>(
@@ -3088,20 +3395,80 @@ export class ChannelObject extends DurableObject<Env> {
         outcome = "duplicate";
         return;
       }
+      if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
       if (!isTest && isStreamStatus) this.recordStreamStatus(type, event, now, firstDeliveryTs as number);
       const followReason = !isTest && type === "channel.follow" ? this.recordFollowWave(now, actor.id) : null;
-      const systemReason = isTest || isStreamStatus ? null : this.systemFilter(type, event, actor, now) ?? followReason;
-      if (!isTest && !isStreamStatus && type !== "channel.follow" && type !== "channel.chat.message" && !systemReason) {
-        this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)", type, actor.id, now);
+      const mergeBlocker = !isTest && (type === "channel.subscribe" || type === "channel.subscription.message")
+        ? this.pendingSubscriptionMerge(actor.id, now, arrivalSeq) : null;
+      const deferredEndSeq = !isTest && (type === "channel.subscribe" || type === "channel.subscription.message")
+        ? this.pendingSubscriptionEndSeq(actor.id, arrivalSeq) : null;
+      let deferUntilSeq = mergeBlocker?.seq ?? null;
+      let deferredBySubscribe = mergeBlocker !== null || deferredEndSeq !== null;
+      const systemReason = isTest || isStreamStatus || deferredBySubscribe ? null : this.systemFilter(
+        type, eventForParse, actor, now, mergeBlocker?.messageId) ?? followReason;
+      let recentRowId: number | null = null;
+      if (!isTest && !isStreamStatus && type !== "channel.follow" && type !== "channel.chat.message" &&
+          !systemReason && !deferredBySubscribe) {
+        this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)",
+          type, actor.id, now);
+        recentRowId = this.ctx.storage.sql.exec<{ id: number }>(
+          "SELECT last_insert_rowid() AS id"
+        ).one().id;
       }
       let decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      if (!isTest && type === "channel.subscribe" && decision &&
+          ["needs", "match", "cooldown"].includes(decision.kind)) {
+        const stamp = isRecord(eventForParse.alertwerk_sub) ? eventForParse.alertwerk_sub : null;
+        if (stamp && stamp.duration_known !== true) {
+          const snapshot = decision.kind === "needs" ? decision.snapshot
+            : decision.kind === "match" ? decision.plan.ctx : decision.kind === "cooldown" ? decision.snapshot
+              : this.captureContext(parsedEvent, actor, blocked, now, false, this.readRules(type));
+          const beforeRuleId = decision.kind === "match" || decision.kind === "cooldown"
+            ? decision.rule.id : undefined;
+          if (this.subscriptionDurationRuleAppliesLocally(parsedEvent, snapshot, now, beforeRuleId)) {
+            const pendingTrace = structuredClone(decision.trace);
+            if (beforeRuleId !== undefined) {
+              const selectedTrace = pendingTrace.rules.find((rule) => rule.id === beforeRuleId);
+              if (selectedTrace) selectedTrace.outcome = "pending";
+            }
+            pendingTrace.reason = "pending_eval";
+            decision = { kind: "needs", fields: [...new Set([...(decision.kind === "needs" ? decision.fields : []),
+              "ctx.duration_months"])], snapshot, trace: pendingTrace };
+          }
+        }
+      }
+      if (deferredBySubscribe && decision && decision.kind !== "needs") {
+        const snapshot = decision.kind === "match" ? decision.plan.ctx
+          : decision.kind === "cooldown" ? decision.snapshot
+            : this.captureContext(parsedEvent, actor, blocked, now, false, this.readRules(type));
+        const pendingTrace = structuredClone(decision.trace);
+        if (decision.kind === "match" || decision.kind === "cooldown") {
+          const selectedRuleId = decision.rule.id;
+          const selectedTrace = pendingTrace.rules.find((rule) => rule.id === selectedRuleId);
+          if (selectedTrace) selectedTrace.outcome = "pending";
+        }
+        pendingTrace.reason = "pending_eval";
+        decision = { kind: "needs", fields: [], snapshot, trace: pendingTrace };
+      }
       let trace = decision?.trace ?? { v: 1 as const, checked_at: now, blocked, rules: [],
         reason: systemReason ?? (isStreamStatus ? type : blocked ? "blocked" : "no_rule") };
       if (systemReason) trace.reason = systemReason;
-      const cooldownScope = decision?.kind === "match" ? decision.cooldownWrite?.key
-        : decision?.kind === "cooldown" ? decision.scopeKey : undefined;
-      if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownScope &&
-          this.hasEarlierPendingCooldownEvent(type, cooldownScope)) {
+      let cooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
+      let heldCooldownPredecessor: { seq: number; received_at: number; plan: string | null } | null = null;
+      const cooldownScopes = decision?.kind === "match" ? decision.cooldownWrite?.key ? [decision.cooldownWrite.key] : []
+        : decision?.kind === "cooldown" ? [decision.scopeKey]
+          : decision?.kind === "needs" ? this.pendingDecisionCooldownScopes(decision, parsedEvent, actor, now) : [];
+      for (const cooldownScope of cooldownScopes) {
+        const predecessor = this.earlierPendingCooldownEvent(type, cooldownScope);
+        if (predecessor && (!cooldownPredecessor || predecessor.seq < cooldownPredecessor.seq)) {
+          cooldownPredecessor = predecessor;
+        }
+        const heldPredecessor = this.latestPendingCooldownHoldEvent(type, cooldownScope);
+        if (heldPredecessor && (!heldCooldownPredecessor || heldPredecessor.seq > heldCooldownPredecessor.seq)) {
+          heldCooldownPredecessor = heldPredecessor;
+        }
+      }
+      if (decision && (decision.kind === "match" || decision.kind === "cooldown") && cooldownPredecessor) {
         const selectedRule = decision.rule;
         const pendingTrace = structuredClone(decision.trace);
         const selectedTrace = pendingTrace.rules.find((rule) => rule.id === selectedRule.id);
@@ -3113,6 +3480,18 @@ export class ChannelObject extends DurableObject<Env> {
             field.source === "remote"))
           .map((condition) => condition.field), snapshot: decision.kind === "match"
             ? decision.plan.ctx : decision.snapshot, trace: pendingTrace };
+      }
+      if (!deferredBySubscribe && heldCooldownPredecessor) {
+        deferUntilSeq = heldCooldownPredecessor.seq;
+        deferredBySubscribe = true;
+      }
+      const deferredNoticeBarrier = !isTest && deferredBySubscribe && type === "channel.subscribe" && actor.id
+        ? this.pendingSubFamilyBarrier(actor.id, true, arrivalSeq) : null;
+      const subscribeNoticeHoldRequired = !isTest && type === "channel.subscribe" && decision?.kind === "needs" &&
+        this.subscriptionNoticeHoldRequired(parsedEvent, eventForParse.alertwerk_sub, decision.snapshot, now);
+      const subscribeNoticeHold = !deferredBySubscribe && subscribeNoticeHoldRequired;
+      if ((deferredBySubscribe || subscribeNoticeHold) && recentRowId !== null) {
+        this.ctx.storage.sql.exec("DELETE FROM recent WHERE rowid = ?", recentRowId);
       }
       if (decision?.kind === "silent" && type === "channel.chat.message") {
         shouldTrackChat = true;
@@ -3139,10 +3518,37 @@ export class ChannelObject extends DurableObject<Env> {
         outcome = "silent";
         return;
       }
+      if (arrivalSeq === 0) arrivalSeq = this.nextArrivalSequence();
       if (!isTest && type === "channel.chat.message" && decision) shouldTrackChat = true;
-      const seq = this.ctx.storage.sql.exec<{ seq: number }>(
-        "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
-      ).one().seq;
+      if (!isTest && !deferredBySubscribe && !subscribeNoticeHold && type === "channel.subscribe" &&
+          actor.id && isTwitchId(actor.id)) {
+      this.writeSubscribeState(actor.id, eventForParse, subscribeNotice, now, firstDeliveryTs as number,
+        subscriptionBaselineGeneration);
+        if (consumedSubNotice) this.ctx.storage.sql.exec(
+          "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, consumedSubNotice.tierKey, consumedSubNotice.receivedAt);
+        if (consumedSubNotice?.exactTierReceivedAt !== undefined) this.ctx.storage.sql.exec(
+          "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, String(event.tier), consumedSubNotice.exactTierReceivedAt);
+      } else if (!isTest && subscribeNoticeHold && consumedSubNotice) {
+        this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, consumedSubNotice.tierKey, consumedSubNotice.receivedAt);
+        if (consumedSubNotice.exactTierReceivedAt !== undefined) this.ctx.storage.sql.exec(
+          "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, String(event.tier), consumedSubNotice.exactTierReceivedAt);
+      } else if (!isTest && deferredBySubscribe && type === "channel.subscribe" &&
+          mergeBlocker === null && deferredEndSeq === null && consumedSubNotice) {
+        this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, consumedSubNotice.tierKey, consumedSubNotice.receivedAt);
+        if (consumedSubNotice.exactTierReceivedAt !== undefined) this.ctx.storage.sql.exec(
+          "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+          consumedSubNotice.userId, String(event.tier), consumedSubNotice.exactTierReceivedAt);
+      } else if (!isTest && !deferredBySubscribe && type === "channel.subscription.message" &&
+          actor.id && isTwitchId(actor.id)) {
+        this.writeSubscriptionMessageState(actor.id, event, now, firstDeliveryTs as number,
+          arrivalSeq, subscriptionBaselineGeneration);
+      }
+      const seq = arrivalSeq;
       const nowRow = now;
       let status: EventStatus = "ignored";
       let ruleId: number | null = null;
@@ -3161,7 +3567,45 @@ export class ChannelObject extends DurableObject<Env> {
         trace = decision.trace;
         status = "pending_eval";
         plan = { ctx: decision.snapshot, pending_fields: decision.fields };
-        if (!isTest && (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
+        if (subscribeNoticeHoldRequired) plan.notice_hold_required = true;
+        if (subscriptionBaselineGeneration !== undefined) {
+          plan.sub_baseline_generation = subscriptionBaselineGeneration;
+        }
+        if (deferUntilSeq !== null) {
+          this.addEventBarrier(plan, "defer_until_seq", seq, deferUntilSeq);
+        }
+        if (deferredEndSeq !== null) this.addEventBarrier(plan, "defer_until_end_seq", seq, deferredEndSeq);
+        if (deferredBySubscribe) plan.deferred_by_subscribe = true;
+        if (deferredBySubscribe && (type === "channel.subscribe" || type === "channel.subscription.message")) {
+          plan.sub_family_barrier = true;
+        }
+        if (mergeBlocker) this.addEventBarrier(plan, "merge_blocked_seq", seq, mergeBlocker.seq);
+        if (deferredNoticeBarrier && subscribeNoticeHoldRequired) {
+          const noticeDeadline = deferredNoticeBarrier.wake_at > now
+            ? deferredNoticeBarrier.wake_at : now + SUB_NOTICE_HOLD_MS;
+          plan.notice_deadline_at = noticeDeadline;
+          plan.hold_until = noticeDeadline;
+        }
+        if (subscribeNoticeHold) {
+          const noticeDeadline = now + SUB_NOTICE_HOLD_MS;
+          plan.notice_deadline_at = noticeDeadline;
+          plan.hold_until = noticeDeadline;
+          plan.sub_family_barrier = true;
+          plan.deferred_by_subscribe = true;
+          plan.self_subscribe_hold = true;
+        }
+        if (cooldownPredecessor) {
+          const predecessorPlan = parseJson(cooldownPredecessor.plan);
+          const predecessorNoticeAt = isRecord(predecessorPlan) && Number.isSafeInteger(predecessorPlan.notice_received_at)
+            ? predecessorPlan.notice_received_at as number : null;
+          const predecessorHoldAt = isRecord(predecessorPlan) && Number.isSafeInteger(predecessorPlan.hold_until)
+            ? predecessorPlan.hold_until as number : null;
+          const predecessorWake = Math.max(now, predecessorNoticeAt ?? predecessorHoldAt ?? now);
+          this.addEventBarrier(plan, "cooldown_blocked_seq", seq, cooldownPredecessor.seq);
+          plan.cooldown_blocked_until = predecessorWake;
+        }
+        if (!isTest && !deferredBySubscribe && !subscribeNoticeHold &&
+            (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
           mergeSubscription = { actorId: actor.id, messageId };
         }
       } else if (decision.kind === "cooldown") {
@@ -3194,13 +3638,26 @@ export class ChannelObject extends DurableObject<Env> {
           ruleId: decision.cooldownWrite.ruleId, scopeKey: decision.cooldownWrite.key,
           untilMs: decision.cooldownWrite.untilMs
         });
-        if (!isTest && (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id &&
+        if (!isTest && !deferredBySubscribe &&
+            (type === "channel.subscribe" || type === "channel.subscription.message") && actor.id &&
             actions.some((action) => action.type !== "ignore")) mergeSubscription = { actorId: actor.id, messageId };
       }
-      if (!isTest && !isStreamStatus && (!systemReason || systemReason === "gift_recipient" || systemReason === "follow_wave")) {
-        this.bumpBasicHistory(type, actor, event, now);
+      if (!isTest && !isStreamStatus && !deferredBySubscribe && !subscribeNoticeHold &&
+          (!systemReason || systemReason === "gift_recipient" || systemReason === "follow_wave")) {
+        this.bumpBasicHistory(type, actor, eventForParse, now);
       }
-      const payload = JSON.stringify(event);
+      let persistedEvent = eventForParse;
+      if (!isTest && deferredBySubscribe && type === "channel.subscribe" &&
+          (mergeBlocker !== null || deferredEndSeq !== null)) {
+        persistedEvent = { ...eventForParse };
+        delete persistedEvent.alertwerk_sub;
+        delete persistedEvent.alertwerk_sub_notice;
+      } else if (deferredBySubscribe && type === "channel.subscribe" && subscribeNotice) {
+        persistedEvent = { ...eventForParse, alertwerk_sub_notice: subscribeNotice };
+      } else if (subscribeNoticeHold && subscribeNotice) {
+        persistedEvent = { ...eventForParse, alertwerk_sub_notice: subscribeNotice };
+      }
+      const payload = JSON.stringify(persistedEvent);
       const savedTrace = boundDecisionTrace(trace);
       this.ctx.storage.sql.exec(
         `INSERT INTO event (seq, message_id, event_type, event_version, user_id, user_login, user_name,
@@ -3217,7 +3674,8 @@ export class ChannelObject extends DurableObject<Env> {
         this.shouldFailNextIngestAfterEventForTest = false;
         throw new Error("fixture_ingest_rollback");
       }
-      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, now);
+      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
+        messageId, now, seq);
       if (status === "queued") this.enforceQueueLimit(seq, priority, now);
       const acceptedStatus = this.ctx.storage.sql.exec<{ status: string }>(
         "SELECT status FROM event WHERE seq = ?", seq
@@ -3245,15 +3703,646 @@ export class ChannelObject extends DurableObject<Env> {
     return outcome as "duplicate" | "accepted" | "silent";
   }
 
+  private async ingestSubSignal(type: "channel.subscription.end" | "channel.chat.notification", version: unknown,
+    messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts: unknown):
+    Promise<"invalid_input" | "suspended" | "duplicate" | "silent" | "unsubscribed"> {
+    if (version !== "1" || typeof messageId !== "string" || messageId.length === 0 || messageId.length > 256 ||
+        !Number.isSafeInteger(firstDeliveryTs) || (firstDeliveryTs as number) <= 0 || !isRecord(event) ||
+        !isRecord(opts) || Object.keys(opts).some((key) => key !== "eventSub") || !isRecord(opts.eventSub) ||
+        typeof opts.eventSub.subscriptionId !== "string" || !isRecord(opts.eventSub.condition)) return "invalid_input";
+    if (this.isSuspended()) return "suspended";
+    const channelId = this.readKv("channel_id");
+    const metadata = opts.eventSub as { subscriptionId: string; condition: Record<string, unknown> };
+    if (!this.isActivated() || !channelId || event.broadcaster_user_id !== channelId ||
+        !eventSubConditionMatches(type, channelId, metadata.condition) ||
+        !this.hasEventSub(metadata.subscriptionId, type, version, metadata.condition)) return "unsubscribed";
+
+    let userId: string;
+    let noticeKind: "sub" | "prime" | "gift" | null = null;
+    let isPrime = false;
+    let isGiftedResub = false;
+    let durationMonths: number | null = null;
+    let noticeTier: SubscriptionTier | null = null;
+    if (type === "channel.subscription.end") {
+      if (!isTwitchId(event.user_id) || !["1000", "2000", "3000"].includes(String(event.tier)) ||
+          typeof event.is_gift !== "boolean") return "invalid_input";
+      userId = event.user_id;
+    } else {
+      const noticeType = event.notice_type;
+      if (![
+        "sub", "resub", "prime_paid_upgrade", "gift_paid_upgrade"
+      ].includes(String(noticeType)) || event.chatter_is_anonymous === true || !isTwitchId(event.chatter_user_id)) {
+        return "silent";
+      }
+      userId = event.chatter_user_id;
+      noticeKind = noticeType === "prime_paid_upgrade" ? "prime"
+        : noticeType === "gift_paid_upgrade" ? "gift" : "sub";
+      const noticeKey = String(noticeType);
+      const details = isRecord(event[noticeKey]) ? event[noticeKey] as Record<string, unknown> : null;
+      isPrime = details?.is_prime === true;
+      isGiftedResub = noticeType === "resub" && details?.is_gift === true;
+      durationMonths = (noticeType === "sub" || noticeType === "resub") &&
+        Number.isSafeInteger(details?.duration_months) && (details?.duration_months as number) > 0
+        ? details?.duration_months as number : null;
+      noticeTier = isSubscriptionTier(details?.sub_tier) ? details.sub_tier : null;
+    }
+
+    const now = Date.now();
+    const outcome = this.ctx.storage.transactionSync((): "duplicate" | "silent" => {
+      if (this.ctx.storage.sql.exec<{ message_id: string }>(
+        "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
+      ).toArray().length > 0) {
+        return "duplicate";
+      }
+      const arrivalSeq = this.nextArrivalSequence();
+      if (type === "channel.subscription.end") {
+        const heldBarrier = this.pendingSubscriptionMerge(userId, now, arrivalSeq);
+        if (heldBarrier) {
+          this.queueSubscriptionEndReconciliation(userId, String(event.tier) as SubscriptionTier,
+            event.is_gift === true, now, firstDeliveryTs as number, messageId, arrivalSeq, heldBarrier.seq);
+        } else {
+          const current = this.ctx.storage.sql.exec<{ tier: string; source: string; ended_at: number | null;
+            updated_at: number; source_event_at: number; baseline_generation: number }>(
+            "SELECT tier, source, ended_at, updated_at, source_event_at, baseline_generation " +
+              "FROM sub_state WHERE user_id = ?", userId
+          ).toArray()[0];
+          const baselineGeneration = this.subSnapshotGeneration();
+          const matchesEnd = current && current.baseline_generation === baselineGeneration &&
+            current.source_event_at <= (firstDeliveryTs as number) &&
+            current.ended_at === null && current.tier === event.tier &&
+            (current.source === "gift") === event.is_gift;
+          const recentPurchase = matchesEnd ? this.ctx.storage.sql.exec<{ found: number }>(
+            `SELECT 1 AS found FROM event WHERE event_type = 'channel.subscribe' AND is_test = 0 AND user_id = ?
+             AND occurred_at > ? AND occurred_at <= ? LIMIT 1`, userId,
+            firstDeliveryTs as number, (firstDeliveryTs as number) + SUB_SWITCH_GRACE_MS
+          ).toArray().length > 0 : false;
+          const snapshot = this.readSubSnapshot();
+          const recentSnapshot = matchesEnd && Number.isSafeInteger(snapshot.done_at) &&
+            snapshot.done_at! > (firstDeliveryTs as number) - SUB_SWITCH_GRACE_MS &&
+            snapshot.done_at! <= (firstDeliveryTs as number) + SUB_SWITCH_GRACE_MS &&
+            snapshot.done_at! > current.source_event_at;
+          if (matchesEnd && current) this.recordSubTransition(userId, current.tier, current.source,
+            firstDeliveryTs as number,
+            current.baseline_generation);
+          if (!current || current.baseline_generation !== baselineGeneration ||
+              matchesEnd && (current.updated_at <= now - SUB_SWITCH_GRACE_MS || recentPurchase || recentSnapshot)) {
+            this.queueSubscriptionEndReconciliation(userId, String(event.tier) as SubscriptionTier,
+              event.is_gift === true, now, firstDeliveryTs as number, messageId, arrivalSeq);
+          } else if (matchesEnd) {
+            this.ctx.storage.sql.exec(
+              `UPDATE sub_state SET ended_at = ?, ended_event_at = ?, updated_at = ?, source_event_at = ?
+               WHERE user_id = ? AND ended_at IS NULL AND tier = ? AND (source = 'gift') = ?
+                 AND baseline_generation = ?`,
+              now, firstDeliveryTs, now, firstDeliveryTs, userId, event.tier, event.is_gift ? 1 : 0,
+              baselineGeneration
+            );
+          }
+        }
+      } else if (!isGiftedResub) {
+        this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE user_id = ? AND received_at < ?",
+          userId, now - SUB_NOTICE_TTL_MS);
+        const tierKey = subscriptionNoticeTierKey(noticeTier, noticeKind!);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO sub_notice (user_id, tier_key, kind, is_prime, duration_months, received_at, arrival_seq, tier)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, tier_key) DO UPDATE SET
+             kind = CASE WHEN sub_notice.tier IS NOT excluded.tier THEN excluded.kind
+               WHEN excluded.kind IN ('prime','gift') THEN excluded.kind ELSE sub_notice.kind END,
+             is_prime = CASE WHEN sub_notice.tier IS NOT excluded.tier THEN excluded.is_prime
+               WHEN sub_notice.is_prime = 1 OR excluded.is_prime = 1 THEN 1 ELSE 0 END,
+             duration_months = CASE WHEN sub_notice.tier IS NOT excluded.tier THEN excluded.duration_months
+               ELSE COALESCE(excluded.duration_months, sub_notice.duration_months) END,
+             received_at = excluded.received_at, arrival_seq = excluded.arrival_seq,
+             tier = COALESCE(excluded.tier, sub_notice.tier)`,
+          userId, tierKey, noticeKind, isPrime ? 1 : 0, durationMonths, now, arrivalSeq, noticeTier
+        );
+        if (noticeKind === "sub" && isPrime && noticeTier === "1000") {
+          this.ctx.storage.sql.exec(
+            `UPDATE sub_state SET source = 'prime', updated_at = MAX(updated_at, ?),
+               source_event_at = MAX(source_event_at, ?)
+             WHERE user_id = ? AND tier = '1000' AND source = 'paid' AND ended_at IS NULL
+               AND baseline_generation = ?
+               AND NOT EXISTS (SELECT 1 FROM sub_end_reconcile WHERE user_id = ? AND defer_until_seq IS NULL
+                 AND baseline_generation = ? AND tier = '1000' AND is_gift = 0 AND source_event_at > ?)
+               AND (? >= source_event_at OR EXISTS (
+                 SELECT 1 FROM event WHERE event_type = 'channel.subscribe' AND user_id = ?
+                   AND occurred_at = sub_state.source_event_at AND received_at >= ? AND received_at <= ?
+                   AND json_extract(payload, '$.tier') = '1000'))
+               AND NOT EXISTS (SELECT 1 FROM event AS held WHERE held.status = 'pending_eval'
+                 AND held.is_test = 0 AND held.user_id = ?
+                 AND held.event_type IN ('channel.subscribe','channel.subscription.message')
+                 AND json_extract(held.plan, '$.sub_family_barrier') = 1)`,
+            now, firstDeliveryTs as number, userId, this.subSnapshotGeneration(), userId,
+            this.subSnapshotGeneration(), firstDeliveryTs as number,
+            firstDeliveryTs as number, userId, now - SUB_NOTICE_HOLD_MS, now, userId
+          );
+          this.ctx.storage.sql.exec(
+            `UPDATE sub_message_reconcile SET is_prime = 1
+             WHERE user_id = ? AND baseline_generation = ? AND tier = '1000'
+               AND received_at > ? AND received_at <= ?`,
+            userId, this.subSnapshotGeneration(), now - SUB_NOTICE_TTL_MS, now
+          );
+        }
+        const notice: SubscriptionNotice = { kind: noticeKind!, is_prime: isPrime,
+          duration_months: durationMonths, tier: noticeTier };
+        const pending = this.ctx.storage.sql.exec<{ seq: number; event_type: string; event_version: string;
+          payload: string; plan: string | null }>(
+          `SELECT seq, event_type, event_version, payload, plan FROM event
+           WHERE status = 'pending_eval' AND event_type = 'channel.subscribe' AND user_id = ? ORDER BY seq`, userId
+        ).toArray();
+        for (const row of pending) {
+          const payload = parseJson(row.payload);
+          const stamp = isRecord(payload) && isRecord(payload.alertwerk_sub) ? payload.alertwerk_sub : null;
+          const planValue = parseJson(row.plan);
+          const plan = isRecord(planValue) ? planValue : {};
+          const deadlineAt = subscriptionNoticeDeadline(plan);
+          if (!isRecord(payload) || !stamp || !["none", "matched"].includes(String(stamp.notice)) ||
+              !subscriptionNoticeMatchesTier(notice, payload.tier) ||
+              deadlineAt === null || now > deadlineAt) continue;
+          let matchedNotice = notice;
+          let consumedExactTierReceivedAt: number | null = null;
+          if (notice.kind === "gift" && notice.tier === null && isSubscriptionTier(payload.tier)) {
+            const exactTierNotice = this.ctx.storage.sql.exec<{ received_at: number; duration_months: number | null }>(
+              `SELECT received_at, duration_months FROM sub_notice
+               WHERE user_id = ? AND tier_key = ? AND kind = 'sub' AND received_at > ? AND received_at <= ?
+                 AND (? IS NULL OR received_at <= ?)
+               ORDER BY received_at DESC LIMIT 1`,
+              userId, payload.tier, now - SUB_NOTICE_TTL_MS, now, deadlineAt, deadlineAt
+            ).toArray()[0];
+            consumedExactTierReceivedAt = exactTierNotice?.received_at ?? null;
+            if (exactTierNotice && Number.isSafeInteger(exactTierNotice.duration_months) &&
+                (exactTierNotice.duration_months as number) > 0) {
+              matchedNotice = { ...notice, duration_months: exactTierNotice.duration_months };
+            }
+          }
+          const priorStamp = stamp as unknown as SubUpgradeInfo;
+          if (matchedNotice.kind === "sub" && !matchedNotice.is_prime && priorStamp.notice === "matched" &&
+              (priorStamp.kind === "prime" || priorStamp.kind === "gift")) {
+            matchedNotice = { ...matchedNotice, kind: priorStamp.kind, is_prime: false,
+              duration_months: matchedNotice.duration_months ??
+                (priorStamp.duration_known === true ? priorStamp.duration_months : null) };
+          } else if (matchedNotice.kind === "gift" && matchedNotice.duration_months === null &&
+              priorStamp.notice === "matched") {
+            matchedNotice = { ...matchedNotice, duration_months: priorStamp.duration_known === true
+              ? priorStamp.duration_months : null };
+          } else if (matchedNotice.kind === "prime" && matchedNotice.duration_months === null &&
+              priorStamp.notice === "matched") {
+            matchedNotice = { ...matchedNotice, duration_months: priorStamp.duration_known === true
+              ? priorStamp.duration_months : null };
+          }
+          const updatedStamp = applySubNotice(priorStamp, matchedNotice);
+          const partialConversionNotice = updatedStamp.partial_conversion === true;
+          const parsedPending = parsePersistedEvent(row.event_type as EventType, row.event_version, payload);
+          const pendingSnapshot = isRecord(plan.ctx) ? plan.ctx as CtxSnapshot : { blocked: false };
+          const waitsForConversionKind = updatedStamp.conversion_kind_pending === true && parsedPending.ok &&
+            this.subscriptionUpgradeRuleAppliesLocally(parsedPending.event, pendingSnapshot, now, ["ctx.upgrade_kind"]);
+          const waitsForDurationEvidence = updatedStamp.duration_known !== true &&
+            (Array.isArray(plan.pending_fields) && plan.pending_fields.includes("ctx.duration_months") ||
+              parsedPending.ok && this.subscriptionDurationRuleAppliesLocally(parsedPending.event,
+                pendingSnapshot, now));
+          const nextPendingFields = waitsForDurationEvidence
+            ? [...new Set([...(Array.isArray(plan.pending_fields) ? plan.pending_fields : []), "ctx.duration_months"])]
+            : plan.pending_fields;
+          const updatedPayload = { ...payload, alertwerk_sub: updatedStamp,
+            alertwerk_sub_notice: { kind: matchedNotice.kind, is_prime: matchedNotice.is_prime,
+              duration_months: updatedStamp.duration_known === true ? updatedStamp.duration_months : null,
+              tier: matchedNotice.tier } };
+          const nextPlan = partialConversionNotice || waitsForConversionKind || waitsForDurationEvidence
+            ? { ...plan, pending_fields: nextPendingFields }
+            : { ...plan, notice_received_at: Number.isSafeInteger(plan.notice_received_at)
+              ? plan.notice_received_at as number : now };
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET payload = ?, plan = ? WHERE seq = ? AND status = 'pending_eval'",
+            JSON.stringify(updatedPayload), JSON.stringify(nextPlan), row.seq
+          );
+          this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+            userId, subscriptionNoticeTierKey(noticeTier, noticeKind!), now);
+          if (consumedExactTierReceivedAt !== null) this.ctx.storage.sql.exec(
+            "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+            userId, payload.tier, consumedExactTierReceivedAt
+          );
+          break;
+        }
+      }
+      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
+        messageId, now, arrivalSeq);
+      return "silent";
+    });
+    if (outcome !== "duplicate") await this.nextWake(now);
+    return outcome;
+  }
+
+  private writeSubscribeState(userId: string, event: Record<string, unknown>,
+    notice: SubscriptionNotice | null,
+    now: number, eventAt: number, baselineGeneration = this.subSnapshotGeneration()): void {
+    const tier = String(event.tier);
+    if (!["1000", "2000", "3000"].includes(tier)) return;
+    const isGift = event.is_gift === true ? 1 : 0;
+    const newerEnd = this.ctx.storage.sql.exec<{ source_event_at: number }>(
+      `SELECT source_event_at FROM sub_end_reconcile
+       WHERE user_id = ? AND defer_until_seq IS NULL AND baseline_generation = ?
+         AND source_event_at > ? AND tier = ? AND is_gift = ?`,
+      userId, baselineGeneration, eventAt, tier, isGift
+    ).toArray()[0];
+    if (newerEnd) return;
+    const newerMessage = this.ctx.storage.sql.exec<{ tier: string; source_event_at: number }>(
+      "SELECT tier, source_event_at FROM sub_message_reconcile WHERE user_id = ? AND baseline_generation = ?",
+      userId, baselineGeneration
+    ).toArray()[0];
+    if (newerMessage && newerMessage.tier !== tier && newerMessage.source_event_at > eventAt) return;
+    const source = event.is_gift === true ? "gift" : notice?.kind === "sub" && notice.is_prime ? "prime" : "paid";
+    const result = this.ctx.storage.sql.exec(
+      `INSERT INTO sub_state
+       (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, tier = excluded.tier, source = excluded.source,
+         ended_at = NULL, ended_event_at = NULL, updated_at = excluded.updated_at,
+         source_event_at = excluded.source_event_at, baseline_generation = excluded.baseline_generation
+       WHERE sub_state.updated_at <= ? AND sub_state.source_event_at <= excluded.source_event_at
+         AND sub_state.baseline_generation <= excluded.baseline_generation`,
+      userId, typeof event.user_login === "string" ? event.user_login : null, tier, source, now, eventAt,
+      baselineGeneration, now
+    );
+    if (result.rowsWritten > 0) this.ctx.storage.sql.exec(
+      "DELETE FROM sub_end_reconcile WHERE user_id = ? AND baseline_generation <= ? " +
+        "AND source_event_at <= ? AND defer_until_seq IS NULL",
+      userId, baselineGeneration, eventAt
+    );
+    if (result.rowsWritten > 0) this.ctx.storage.sql.exec(
+      "DELETE FROM sub_message_reconcile WHERE user_id = ? AND baseline_generation <= ? " +
+        "AND (source_event_at <= ? OR tier = ?)",
+      userId, baselineGeneration, eventAt, tier
+    );
+    if (result.rowsWritten > 0) this.consumeSubTransition(userId, baselineGeneration);
+  }
+
+  private consumeSubTransition(userId: string, baselineGeneration: number): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM sub_transition WHERE user_id = ? AND baseline_generation = ?",
+      userId, baselineGeneration
+    );
+  }
+
+  private detectSubscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
+    now: number, notice: SubscriptionNotice | null, baselineGeneration: number,
+    preserveFifoBaseline: boolean): SubUpgradeInfo {
+    const snapshot = this.readSubSnapshot();
+    const storedStamp = isRecord(event.alertwerk_sub) ? event.alertwerk_sub as unknown as SubUpgradeInfo : null;
+    if (baselineGeneration !== this.subSnapshotGeneration() && !preserveFifoBaseline) {
+      const staleBaselineStamp = storedStamp ?? detectSubUpgrade(null, String(event.tier), false);
+      return notice ? applySubNotice(staleBaselineStamp, notice) : staleBaselineStamp;
+    }
+    const prev = preserveFifoBaseline && storedStamp
+      ? null : this.subscriptionComparisonBaseline(userId, eventAt, now, baselineGeneration);
+    const stamp = preserveFifoBaseline && storedStamp
+      ? { ...storedStamp }
+      : detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at));
+    if (notice) return applySubNotice(stamp, notice);
+    const priorStamp = isRecord(event.alertwerk_sub) ? event.alertwerk_sub : null;
+    if (priorStamp?.notice === "timeout") {
+      const timedOut = applySubNotice(stamp, null);
+      if (priorStamp.duration_known === true && Number.isSafeInteger(priorStamp.duration_months)) {
+        timedOut.duration_months = priorStamp.duration_months as number;
+      }
+      return timedOut;
+    }
+    return stamp;
+  }
+
+  private queueSubscriptionEndReconciliation(userId: string, tier: SubscriptionTier, isGift: boolean,
+    receivedAt: number, sourceEventAt: number, messageId: string, arrivalSeq: number,
+    deferUntilSeq: number | null = null): void {
+    let validBarrierSeq: number | null = null;
+    if (deferUntilSeq !== null) {
+      this.attachArrivalBarrier(arrivalSeq, deferUntilSeq, () => { validBarrierSeq = deferUntilSeq; });
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO sub_end_reconcile
+       (seq, user_id, message_id, tier, is_gift, received_at, next_at, source_event_at, defer_until_seq,
+        baseline_generation)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      arrivalSeq, userId, messageId, tier, isGift ? 1 : 0, receivedAt, receivedAt, sourceEventAt, validBarrierSeq,
+      this.subSnapshotGeneration()
+    );
+  }
+
+  private releaseDeferredSubscriptionEnds(seq: number, now: number): void {
+    this.ctx.storage.sql.exec(
+      "UPDATE sub_end_reconcile SET defer_until_seq = NULL, next_at = ? WHERE defer_until_seq = ?",
+      now, seq
+    );
+    const userId = this.ctx.storage.sql.exec<{ user_id: string | null }>(
+      "SELECT user_id FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.user_id;
+    if (userId) this.ctx.storage.sql.exec(
+      "UPDATE sub_message_reconcile SET defer_until_seq = NULL, next_at = ? WHERE user_id = ? AND defer_until_seq = ?",
+      now, userId, seq
+    );
+  }
+
+  private pendingSubFamilyBarrier(userId: string, newest = false, beforeSeq?: number):
+    { seq: number; received_at: number; wake_at: number } | null {
+    return this.ctx.storage.sql.exec<{ seq: number; received_at: number; wake_at: number }>(
+      `SELECT seq, received_at, ${PENDING_EVAL_WAKE_SQL} AS wake_at FROM event
+       WHERE status = 'pending_eval' AND is_test = 0 AND user_id = ?
+         AND event_type IN ('channel.subscribe','channel.subscription.message')
+         AND json_extract(plan, '$.sub_family_barrier') = 1 AND (? IS NULL OR seq < ?)
+       ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT 1`, userId, beforeSeq ?? null, beforeSeq ?? null
+    ).toArray()[0] ?? null;
+  }
+
+  private clearResolvedSubscriptionNotices(userId: string, tier: unknown, seq: number, deadlineAt: number): void {
+    const pending = this.ctx.storage.sql.exec<{ payload: string }>(
+      `SELECT payload FROM event WHERE status = 'pending_eval' AND event_type = 'channel.subscribe'
+       AND user_id = ? AND seq <> ?`, userId, seq
+    ).toArray();
+    const sameTierPending = pending.some((row) => {
+      const payload = parseJson(row.payload);
+      return isRecord(payload) && payload.tier === tier;
+    });
+    const anyTierPending = pending.some((row) => {
+      const payload = parseJson(row.payload);
+      return isRecord(payload) && isSubscriptionTier(payload.tier);
+    });
+    if (!sameTierPending && isSubscriptionTier(tier)) {
+      this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at <= ?",
+        userId, tier, deadlineAt);
+    }
+    if (!anyTierPending) this.ctx.storage.sql.exec(
+      "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = 'gift' AND received_at <= ?", userId, deadlineAt
+    );
+  }
+
+  private cachedSubscriptionNotice(userId: string, tier: unknown, now: number,
+    deadlineAt: number | null): CachedSubscriptionNoticeEvidence | null {
+    if (!isSubscriptionTier(tier)) return null;
+    const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
+      duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
+      `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice
+       WHERE user_id = ? AND tier_key IN (?, 'gift') AND received_at > ? AND received_at <= ?
+         AND (? IS NULL OR received_at <= ?)
+       ORDER BY CASE WHEN kind IN ('prime','gift') THEN 0 ELSE 1 END,
+         CASE WHEN tier_key = ? THEN 0 ELSE 1 END, received_at DESC LIMIT 1`,
+      userId, tier, now - SUB_NOTICE_TTL_MS, now, deadlineAt, deadlineAt, tier
+    ).toArray()[0];
+    if (!storedNotice || !subscriptionNoticeMatchesTier(storedNotice, tier)) return null;
+    let notice: SubscriptionNotice = { kind: storedNotice.kind, is_prime: storedNotice.is_prime === 1,
+      duration_months: storedNotice.duration_months, tier: storedNotice.tier };
+    const consumed = [{ tier_key: storedNotice.tier_key, received_at: storedNotice.received_at }];
+    if (notice.kind === "gift" && notice.tier === null) {
+      const exactTierNotice = this.ctx.storage.sql.exec<{ duration_months: number | null; received_at: number }>(
+        `SELECT duration_months, received_at FROM sub_notice
+         WHERE user_id = ? AND tier_key = ? AND kind = 'sub' AND received_at > ? AND received_at <= ?
+           AND (? IS NULL OR received_at <= ?)
+         ORDER BY received_at DESC LIMIT 1`, userId, tier, now - SUB_NOTICE_TTL_MS, now,
+        deadlineAt, deadlineAt
+      ).toArray()[0];
+      if (exactTierNotice) {
+        consumed.push({ tier_key: tier, received_at: exactTierNotice.received_at });
+        if (Number.isSafeInteger(exactTierNotice.duration_months) &&
+            (exactTierNotice.duration_months as number) > 0) {
+          notice = { ...notice, duration_months: exactTierNotice.duration_months };
+        }
+      }
+    }
+    return { notice, consumed };
+  }
+
+  private writeSubscriptionMessageState(userId: string, event: Record<string, unknown>, now: number,
+    eventAt: number, arrivalSeq: number, baselineGeneration = this.subSnapshotGeneration()): void {
+    const tier = String(event.tier);
+    if (!["1000", "2000", "3000"].includes(tier)) return;
+    const previous = this.ctx.storage.sql.exec<{ tier: string; source: string; ended_at: number | null;
+      ended_event_at: number | null; login: string | null; source_event_at: number;
+      baseline_generation: number }>(
+      "SELECT tier, source, ended_at, ended_event_at, login, source_event_at, baseline_generation " +
+        "FROM sub_state WHERE user_id = ?", userId
+    ).toArray()[0];
+    if (previous && previous.baseline_generation === baselineGeneration && eventAt < previous.source_event_at) return;
+    const newerEnd = this.ctx.storage.sql.exec<{ source_event_at: number }>(
+      `SELECT source_event_at FROM sub_end_reconcile
+       WHERE user_id = ? AND defer_until_seq IS NULL AND baseline_generation = ?
+         AND tier = ? AND source_event_at > ?`,
+      userId, baselineGeneration, tier, eventAt
+    ).toArray()[0];
+    if (newerEnd) return;
+    if (previous && previous.baseline_generation === baselineGeneration && previous.ended_at === null) {
+      this.recordSubTransition(userId, previous.tier, previous.source, eventAt, baselineGeneration);
+    }
+    const primeNotice = this.ctx.storage.sql.exec<{ received_at: number }>(
+      `SELECT received_at FROM sub_notice WHERE user_id = ? AND tier_key = ? AND kind = 'sub' AND is_prime = 1
+       AND received_at > ? AND received_at <= ? ORDER BY received_at DESC LIMIT 1`,
+      userId, tier, now - SUB_NOTICE_TTL_MS, now
+    ).toArray()[0];
+    if ((previous && (previous.tier === tier || this.hasEnabledSubUpgradeRule() ||
+        this.hasEnabledSubUpgradePlaceholder())) ||
+        (!previous && typeof event.is_gift !== "boolean" && !primeNotice)) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO sub_message_reconcile
+         (user_id, login, tier, is_gift, is_prime, received_at, next_at, source_event_at, arrival_seq,
+          baseline_generation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, tier = excluded.tier,
+           is_gift = excluded.is_gift,
+           is_prime = CASE WHEN sub_message_reconcile.baseline_generation <> excluded.baseline_generation OR
+             sub_message_reconcile.source_event_at < excluded.source_event_at
+             THEN excluded.is_prime ELSE MAX(sub_message_reconcile.is_prime, excluded.is_prime) END,
+           received_at = excluded.received_at,
+           next_at = excluded.next_at, source_event_at = excluded.source_event_at,
+           arrival_seq = excluded.arrival_seq, defer_until_seq = NULL,
+           baseline_generation = excluded.baseline_generation
+         WHERE (sub_message_reconcile.source_event_at < excluded.source_event_at OR
+           (sub_message_reconcile.source_event_at = excluded.source_event_at AND
+             sub_message_reconcile.received_at <= excluded.received_at))
+           AND sub_message_reconcile.baseline_generation <= excluded.baseline_generation`,
+        userId, typeof event.user_login === "string" ? event.user_login : previous?.login ?? null, tier,
+        typeof event.is_gift === "boolean" ? (event.is_gift ? 1 : 0) : null,
+        primeNotice ? 1 : 0, now, eventAt + SUB_SWITCH_GRACE_MS, eventAt, arrivalSeq, baselineGeneration
+      );
+      return;
+    }
+    const login = typeof event.user_login === "string" ? event.user_login : null;
+    const source = primeNotice ? "prime"
+      : previous && previous.baseline_generation === baselineGeneration &&
+        previous.tier === tier && previous.ended_at === null ? previous.source : "paid";
+    const result = this.ctx.storage.sql.exec(
+      `INSERT INTO sub_state
+       (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET login = COALESCE(excluded.login, sub_state.login),
+         tier = excluded.tier, source = excluded.source, ended_at = NULL, ended_event_at = NULL,
+         updated_at = excluded.updated_at,
+         source_event_at = excluded.source_event_at, baseline_generation = excluded.baseline_generation
+       WHERE sub_state.source_event_at <= excluded.source_event_at
+         AND sub_state.baseline_generation <= excluded.baseline_generation`,
+      userId, login, tier, source, now, eventAt, baselineGeneration
+    );
+    if (result.rowsWritten > 0) this.ctx.storage.sql.exec(
+      "DELETE FROM sub_end_reconcile WHERE user_id = ? AND baseline_generation <= ? " +
+        "AND source_event_at <= ? AND defer_until_seq IS NULL",
+      userId, baselineGeneration, eventAt
+    );
+    if (result.rowsWritten > 0) this.ctx.storage.sql.exec(
+      "DELETE FROM sub_message_reconcile WHERE user_id = ? AND baseline_generation <= ? AND source_event_at <= ?",
+      userId, baselineGeneration, eventAt
+    );
+    if (result.rowsWritten > 0) this.consumeSubTransition(userId, baselineGeneration);
+  }
+
+  private async processSubscriptionMessageReconciliations(now: number, fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<void> {
+    const candidates = this.ctx.storage.sql.exec<{ user_id: string; login: string | null; tier: SubscriptionTier;
+      is_gift: number | null; received_at: number; source_event_at: number; arrival_seq: number;
+      baseline_generation: number }>(
+      `SELECT user_id, login, tier, is_gift, received_at, source_event_at, arrival_seq, baseline_generation
+       FROM sub_message_reconcile
+       WHERE next_at <= ? ORDER BY next_at, received_at LIMIT ?`, now, PENDING_EVAL_LIMIT
+    ).toArray();
+    const pending: typeof candidates = [];
+    this.ctx.storage.transactionSync(() => {
+      for (const row of candidates) {
+        const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.arrival_seq);
+        if (barrier) {
+          this.attachArrivalBarrier(row.arrival_seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_message_reconcile SET defer_until_seq = ?, next_at = ? WHERE user_id = ? AND received_at = ? AND source_event_at = ?",
+            barrier.seq, Math.max(now + SUB_NOTICE_HOLD_MS, barrier.wake_at), row.user_id, row.received_at,
+            row.source_event_at
+          ));
+          continue;
+        }
+        if (row.baseline_generation !== this.subSnapshotGeneration()) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM sub_message_reconcile WHERE user_id = ? AND received_at = ? AND source_event_at = ? AND baseline_generation = ?",
+            row.user_id, row.received_at, row.source_event_at, row.baseline_generation
+          );
+          continue;
+        }
+        pending.push(row);
+      }
+    });
+    if (pending.length === 0) return;
+    const retry = (rows = pending): void => {
+      this.ctx.storage.transactionSync(() => {
+        for (const row of rows) {
+          const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.arrival_seq);
+          if (barrier) this.attachArrivalBarrier(row.arrival_seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_message_reconcile SET defer_until_seq = ?, next_at = ? WHERE user_id = ? AND received_at = ? AND source_event_at = ?",
+            barrier.seq, Math.max(now + SUB_NOTICE_HOLD_MS, barrier.wake_at), row.user_id, row.received_at,
+            row.source_event_at
+          ));
+          else if (row.baseline_generation !== this.subSnapshotGeneration()) this.ctx.storage.sql.exec(
+            "DELETE FROM sub_message_reconcile WHERE user_id = ? AND received_at = ? AND source_event_at = ? AND baseline_generation = ?",
+            row.user_id, row.received_at, row.source_event_at, row.baseline_generation
+          );
+          else this.ctx.storage.sql.exec(
+            "UPDATE sub_message_reconcile SET next_at = ? WHERE user_id = ? AND received_at = ? AND source_event_at = ? AND baseline_generation = ?",
+            now + SUB_SNAPSHOT_RETRY_MS, row.user_id, row.received_at, row.source_event_at,
+            row.baseline_generation
+          );
+        }
+      });
+    };
+    const channelId = this.readKv("channel_id");
+    if (!channelId || !this.env.TWITCH_CLIENT_ID) {
+      retry();
+      return;
+    }
+    const storedToken = await this.readUserToken(channelId);
+    if (!storedToken || !storedToken.scopes.includes("channel:read:subscriptions")) {
+      retry();
+      return;
+    }
+    let activeSubscriptions: unknown[];
+    try {
+      const userIds = pending.map((row) => row.user_id);
+      activeSubscriptions = await this.withUserAccessToken((token) => getSubscriptions(
+        token, this.env.TWITCH_CLIENT_ID!, channelId, userIds, fetcher), fetcher, budget);
+    } catch {
+      retry();
+      return;
+    }
+    const subscriptions = asRecords(activeSubscriptions);
+    const invalidRows = pending.filter((row) => subscriptions.some((subscription) =>
+      subscription.user_id === row.user_id &&
+      (!isSubscriptionTier(subscription.tier) || typeof subscription.is_gift !== "boolean")));
+    if (invalidRows.length > 0) retry(invalidRows);
+    const invalidUserIds = new Set(invalidRows.map((row) => row.user_id));
+    this.ctx.storage.transactionSync(() => {
+      for (const row of pending) {
+        if (invalidUserIds.has(row.user_id)) continue;
+        const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.arrival_seq);
+        if (barrier) {
+          this.attachArrivalBarrier(row.arrival_seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_message_reconcile SET defer_until_seq = ?, next_at = ? WHERE user_id = ? AND received_at = ? AND source_event_at = ?",
+            barrier.seq, Math.max(now + SUB_NOTICE_HOLD_MS, barrier.wake_at), row.user_id, row.received_at,
+            row.source_event_at
+          ));
+          continue;
+        }
+        if (row.baseline_generation !== this.subSnapshotGeneration()) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM sub_message_reconcile WHERE user_id = ? AND received_at = ? AND source_event_at = ? AND baseline_generation = ?",
+            row.user_id, row.received_at, row.source_event_at, row.baseline_generation
+          );
+          continue;
+        }
+        const currentPending = this.ctx.storage.sql.exec<{ received_at: number; source_event_at: number;
+          is_prime: number; baseline_generation: number }>(
+          "SELECT received_at, source_event_at, is_prime, baseline_generation FROM sub_message_reconcile " +
+            "WHERE user_id = ? AND next_at <= ?",
+          row.user_id, now
+        ).toArray()[0];
+        if (currentPending?.received_at !== row.received_at || currentPending.source_event_at !== row.source_event_at) continue;
+        if (currentPending.baseline_generation !== row.baseline_generation) continue;
+        const active = subscriptions.find((subscription) => subscription.user_id === row.user_id);
+        if (active && isSubscriptionTier(active.tier) && typeof active.is_gift === "boolean") {
+          const current = this.ctx.storage.sql.exec<{ source: string; baseline_generation: number }>(
+            "SELECT source, baseline_generation FROM sub_state WHERE user_id = ?", row.user_id
+          ).toArray()[0];
+          const source = active.is_gift ? "gift"
+            : (currentPending.is_prime === 1 ||
+              current?.baseline_generation === row.baseline_generation && current.source === "prime") &&
+              active.tier === "1000"
+              ? "prime" : "paid";
+          const updatedState = this.ctx.storage.sql.exec(
+            `INSERT INTO sub_state
+             (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+             VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
+             ON CONFLICT(user_id) DO UPDATE SET login = COALESCE(excluded.login, sub_state.login),
+               tier = excluded.tier, source = excluded.source, ended_at = NULL, ended_event_at = NULL,
+               updated_at = excluded.updated_at, source_event_at = sub_state.source_event_at,
+               baseline_generation = excluded.baseline_generation
+             WHERE sub_state.updated_at <= ? AND (sub_state.source_event_at <= ? OR
+               sub_state.ended_at IS NOT NULL OR sub_state.tier <> excluded.tier)
+               AND sub_state.baseline_generation <= excluded.baseline_generation`,
+            row.user_id, typeof active.user_login === "string" ? active.user_login : row.login, active.tier,
+            source, now, row.baseline_generation, row.received_at, row.source_event_at
+          );
+          if (updatedState.rowsWritten > 0) this.consumeSubTransition(row.user_id, row.baseline_generation);
+        } else {
+          this.ctx.storage.sql.exec(
+            `UPDATE sub_state SET ended_at = ?, ended_event_at = NULL, updated_at = ?
+             WHERE user_id = ? AND ended_at IS NULL AND updated_at <= ? AND source_event_at <= ?
+               AND baseline_generation = ?`,
+            now, now, row.user_id, row.received_at, row.source_event_at, row.baseline_generation
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "DELETE FROM sub_message_reconcile WHERE user_id = ? AND received_at = ? AND source_event_at = ? " +
+            "AND baseline_generation = ?",
+          row.user_id, row.received_at, row.source_event_at, row.baseline_generation
+        );
+      }
+    });
+  }
+
   private recordMalformedEvent(type: EventType, version: string, messageId: string, occurredAt: number,
     event: Record<string, unknown>, field: string, isTest: boolean, options: Record<string, unknown>, actor: EventActor): void {
     this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec<{ message_id: string }>(
         "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
       ).toArray().length > 0) return;
-      const seq = this.ctx.storage.sql.exec<{ seq: number }>(
-        "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event"
-      ).one().seq;
+      const seq = this.nextArrivalSequence();
       const now = Date.now();
       const blocked = this.isBlockedActor(actor);
       const trace: DecisionTrace = { v: 1, checked_at: now, blocked, rules: [], reason: "malformed_event" };
@@ -3266,7 +4355,8 @@ export class ChannelObject extends DurableObject<Env> {
         JSON.stringify({ fx: [{ type: "system", reason: "malformed_event", field }] }), JSON.stringify(trace),
         JSON.stringify([{ status: "failed", phase: null, at: now, reason: "malformed_event" }])
       );
-      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)", messageId, Date.now());
+      this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
+        messageId, Date.now(), seq);
     });
   }
 
@@ -3283,6 +4373,25 @@ export class ChannelObject extends DurableObject<Env> {
     this.requireTestMode();
     return this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE message_id = ?", messageId)
       .toArray()[0] ?? null;
+  }
+
+  async stripSubscriptionNoticeDeadlineForTest(messageId: string): Promise<void> {
+    this.requireTestMode();
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ? AND status = 'pending_eval'", messageId
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!row || !isRecord(plan)) throw new TypeError("invalid_pending_notice_fixture");
+    delete plan.notice_deadline_at;
+    this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ?", JSON.stringify(plan), row.seq);
+  }
+
+  async setSubNoticeReceivedAtForTest(userId: string, tierKey: string, receivedAt: number): Promise<void> {
+    this.requireTestMode();
+    if (!isTwitchId(userId) || !["1000", "2000", "3000", "gift", "unknown"].includes(tierKey) ||
+        !Number.isSafeInteger(receivedAt)) throw new TypeError("invalid_sub_notice_fixture");
+    this.ctx.storage.sql.exec("UPDATE sub_notice SET received_at = ? WHERE user_id = ? AND tier_key = ?",
+      receivedAt, userId, tierKey);
   }
 
   async validateStoredUserTokenForTest(accessToken: string, generation: number): Promise<void> {
@@ -3529,6 +4638,12 @@ export class ChannelObject extends DurableObject<Env> {
     return this.ctx.storage.getAlarm();
   }
 
+  async nextWakeForTest(now: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(now)) throw new TypeError("invalid_alarm_time_fixture");
+    await this.nextWake(now);
+  }
+
   async deleteAlarmForTest(): Promise<void> {
     this.requireTestMode();
     await this.ctx.storage.deleteAlarm();
@@ -3662,9 +4777,99 @@ export class ChannelObject extends DurableObject<Env> {
     };
   }
 
-  async runMigrationsForTest(): Promise<void> {
+  async runMigrationsForTest(scheduleAuxReconcile = true): Promise<void> {
     this.requireTestMode();
     this.runMigrations();
+    const channelId = this.readKv("channel_id");
+    if (scheduleAuxReconcile && channelId && this.isActivated() && !this.isSuspended()) {
+      await this.schedulePendingAuxEventSubReconcile();
+    }
+  }
+
+  async setSubStateForTest(rows: Array<{ user_id: string; login?: string | null; tier: "1000" | "2000" | "3000";
+    source: "paid" | "gift" | "prime"; ended_at?: number | null; updated_at: number; source_event_at?: number }>): Promise<void> {
+    this.requireTestMode();
+    if (!Array.isArray(rows) || !rows.every((row) => isRecord(row) && isTwitchId(row.user_id) &&
+        ["1000", "2000", "3000"].includes(row.tier) && ["paid", "gift", "prime"].includes(row.source) &&
+        (row.ended_at === undefined || row.ended_at === null || Number.isSafeInteger(row.ended_at)) &&
+        Number.isSafeInteger(row.updated_at) &&
+        (row.source_event_at === undefined || Number.isSafeInteger(row.source_event_at)))) {
+      throw new TypeError("invalid_sub_state_fixture");
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM sub_state");
+      this.ctx.storage.sql.exec("DELETE FROM sub_transition");
+      for (const row of rows) this.ctx.storage.sql.exec(
+        `INSERT INTO sub_state (user_id, login, tier, source, ended_at, updated_at, source_event_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        row.user_id, typeof row.login === "string" ? row.login : null, row.tier, row.source,
+        row.ended_at ?? null, row.updated_at, row.source_event_at ?? row.updated_at
+      );
+    });
+  }
+
+  async setSubMergeForTest(userId: string, firstReceivedAt: number, messageId: string): Promise<void> {
+    this.requireTestMode();
+    if (!isTwitchId(userId) || !Number.isSafeInteger(firstReceivedAt) || typeof messageId !== "string" ||
+        messageId.length < 1 || messageId.length > 128) throw new TypeError("invalid_sub_merge_fixture");
+    this.ctx.storage.sql.exec(
+      `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at,
+        message_id = excluded.message_id`, userId, firstReceivedAt, messageId
+    );
+  }
+
+  async subStateForTest(): Promise<Array<{ user_id: string; login: string | null; tier: string; source: string;
+    ended_at: number | null; updated_at: number; source_event_at: number }>> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<{ user_id: string; login: string | null; tier: string; source: string;
+      ended_at: number | null; updated_at: number; source_event_at: number }>(
+      "SELECT user_id, login, tier, source, ended_at, updated_at, source_event_at FROM sub_state ORDER BY user_id"
+    ).toArray();
+  }
+
+  async subSnapshotForTest(): Promise<Record<string, unknown> | null> {
+    this.requireTestMode();
+    const snapshot = parseJson(this.readKv("sub_snapshot"));
+    return isRecord(snapshot) ? snapshot : null;
+  }
+
+  async refreshSubSnapshotForTest(now = Date.now(), deadlineAt = now + 8_000): Promise<void> {
+    this.requireTestMode();
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt, activeConnections: 0, connectionWaiters: [] };
+    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    await this.refreshSubSnapshot(now, fetcher, budget, true);
+    this.lastTickRequestCount = budget.requestCount;
+  }
+
+  async processSubscriptionEndReconciliationsForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: now + 8_000,
+      activeConnections: 0, connectionWaiters: [] };
+    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    await this.processSubscriptionEndReconciliations(now, fetcher, budget);
+    this.lastTickRequestCount = budget.requestCount;
+  }
+
+  async processSubscriptionMessageReconciliationsForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: now + 8_000,
+      activeConnections: 0, connectionWaiters: [] };
+    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    await this.processSubscriptionMessageReconciliations(now, fetcher, budget);
+    this.lastTickRequestCount = budget.requestCount;
+  }
+
+  async scheduleSubSnapshotForTest(now = Date.now(), deadlineAt = now + 8_000): Promise<void> {
+    this.requireTestMode();
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt, activeConnections: 0, connectionWaiters: [] };
+    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    this.scheduleSubSnapshotRefresh(now, fetcher, budget, true);
+  }
+
+  async waitForSubSnapshotForTest(): Promise<void> {
+    this.requireTestMode();
+    await this.subSnapshotTask;
   }
 
   async setConfigForTest(patch: Record<string, unknown>): Promise<void> {
@@ -3694,10 +4899,78 @@ export class ChannelObject extends DurableObject<Env> {
 
   async rowCountsForTest(): Promise<Record<string, number>> {
     this.requireTestMode();
-    const tables = ["event", "seen_id", "recent", "stat", "cooldown", "sub_seen", "sub_merge", "raider", "list_member"];
+    const tables = ["event", "seen_id", "recent", "stat", "cooldown", "sub_seen", "sub_merge",
+      "sub_message_reconcile", "sub_state",
+      "sub_notice", "sub_transition", "raider", "list_member"];
     return Object.fromEntries(tables.map((table) => [table, this.ctx.storage.sql.exec<{ count: number }>(
       `SELECT COUNT(*) AS count FROM ${table}`
     ).one().count]));
+  }
+
+  async seenSequencesForTest(): Promise<Array<{ message_id: string; arrival_seq: number }>> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<{ message_id: string; arrival_seq: number }>(
+      "SELECT message_id, arrival_seq FROM seen_id ORDER BY seen_at, message_id"
+    ).toArray();
+  }
+
+  async migration10SeenBackfillPlanForTest(): Promise<string[]> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${MIGRATION10_SEEN_ID_BACKFILL_SQL}`
+    ).toArray().map((row) => row.detail);
+  }
+
+  async barrierEdgesForTest(): Promise<Array<{ dependentSeq: number; predecessorSeq: number }>> {
+    this.requireTestMode();
+    const edges: Array<{ dependentSeq: number; predecessorSeq: number }> = [];
+    const events = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE plan IS NOT NULL"
+    ).toArray();
+    for (const event of events) {
+      const plan = parseJson(event.plan);
+      if (!isRecord(plan)) continue;
+      for (const key of ["defer_until_seq", "merge_blocked_seq", "cooldown_blocked_seq",
+        "defer_until_end_seq"]) {
+        if (Number.isSafeInteger(plan[key])) {
+          edges.push({ dependentSeq: event.seq, predecessorSeq: plan[key] as number });
+        }
+      }
+    }
+    const endReconciliations = this.ctx.storage.sql.exec<{ seq: number; defer_until_seq: number | null }>(
+      "SELECT seq, defer_until_seq FROM sub_end_reconcile WHERE defer_until_seq IS NOT NULL"
+    ).toArray();
+    for (const reconciliation of endReconciliations) {
+      edges.push({ dependentSeq: reconciliation.seq, predecessorSeq: reconciliation.defer_until_seq! });
+    }
+    const messageReconciliations = this.ctx.storage.sql.exec<{ arrival_seq: number; defer_until_seq: number | null }>(
+      "SELECT arrival_seq, defer_until_seq FROM sub_message_reconcile WHERE defer_until_seq IS NOT NULL"
+    ).toArray();
+    for (const reconciliation of messageReconciliations) {
+      edges.push({ dependentSeq: reconciliation.arrival_seq, predecessorSeq: reconciliation.defer_until_seq! });
+    }
+    return edges;
+  }
+
+  async arrivalSequencesForTest(): Promise<{ seen: number[]; events: number[]; reconciliations: number[];
+    invalidEventReferences: number }> {
+    this.requireTestMode();
+    const seenRows = this.ctx.storage.sql.exec<{ arrival_seq: number }>(
+      "SELECT arrival_seq FROM seen_id"
+    ).toArray();
+    const eventRows = this.ctx.storage.sql.exec<{ seq: number }>("SELECT seq FROM event").toArray();
+    const reconcileRows = this.ctx.storage.sql.exec<{ seq: number }>(
+      `SELECT seq FROM sub_end_reconcile UNION ALL
+       SELECT arrival_seq AS seq FROM sub_message_reconcile UNION ALL
+       SELECT arrival_seq AS seq FROM sub_notice`
+    ).toArray();
+    const invalidEventReferences = this.ctx.storage.sql.exec<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM seen_id
+       JOIN event ON event.message_id = seen_id.message_id
+       WHERE seen_id.arrival_seq <> event.seq`
+    ).one().count;
+    return { seen: seenRows.map((row) => row.arrival_seq), events: eventRows.map((row) => row.seq),
+      reconciliations: reconcileRows.map((row) => row.seq), invalidEventReferences };
   }
 
   async totalSqlRowsWrittenForTest(): Promise<number> {
@@ -3709,6 +4982,11 @@ export class ChannelObject extends DurableObject<Env> {
     this.requireTestMode();
     const retry = parseJson(this.readKv("eventsub_reconcile_retry"));
     return isRecord(retry) ? retry : null;
+  }
+
+  async migrationAuxEventSubReconcilePendingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.readKv(MIGRATION10_AUX_RECONCILE_KEY) === "true";
   }
 
   async setEventSubRetryForTest(attempt: number, delayMs: number): Promise<void> {
@@ -3742,9 +5020,7 @@ export class ChannelObject extends DurableObject<Env> {
     try {
       this.ctx.storage.transactionSync(() => {
         for (let index = 0; index < options.count; index += 1) {
-          const nextSeq = this.ctx.storage.sql.exec<{ next_seq: number }>(
-            "SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM event"
-          ).toArray()[0]?.next_seq ?? 1;
+          const nextSeq = this.nextArrivalSequence();
           const messageId = `fixture-${nextSeq}`;
           this.ctx.storage.sql.exec(
           `INSERT INTO event (seq, message_id, event_type, event_version, received_at, occurred_at, status, phase,
@@ -3754,8 +5030,10 @@ export class ChannelObject extends DurableObject<Env> {
             options.startedSeen ? 1 : 0, options.deadlineAt ?? null, options.nextTryAt ?? null,
             options.fxPending ? 1 : 0, options.fxDueAt ?? null, options.priority ?? 0
           );
-          if (options.seen) this.ctx.storage.sql.exec("INSERT INTO seen_id (message_id, seen_at) VALUES (?, ?)",
-            messageId, options.seenAt ?? options.receivedAt ?? Date.now());
+          if (options.seen) this.ctx.storage.sql.exec(
+            "INSERT INTO seen_id (message_id, seen_at, arrival_seq) VALUES (?, ?, ?)",
+            messageId, options.seenAt ?? options.receivedAt ?? Date.now(), nextSeq
+          );
           seqs.push(nextSeq);
         }
       });
@@ -3765,7 +5043,7 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
-  private runMigrations(): void {
+  private runMigrations(): boolean {
     const kvExists = this.ctx.storage.sql.exec<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'"
     ).toArray().length > 0;
@@ -3773,12 +5051,15 @@ export class ChannelObject extends DurableObject<Env> {
     if (!Number.isSafeInteger(storedVersion) || storedVersion < 0 || storedVersion > SCHEMA_VERSION) {
       throw new Error("invalid_schema_version");
     }
+    let versionTenApplied = false;
     runVersionedMigrations(storedVersion, MIGRATIONS, (migration) => {
       this.ctx.storage.transactionSync(() => {
         for (const statement of migration.statements) this.ctx.storage.sql.exec(statement);
         this.writeKv("schema_version", String(migration.version));
       });
+      if (migration.version === 10) versionTenApplied = true;
     });
+    return versionTenApplied;
   }
 
   private seedMedia(now: number, imageBytes: number, soundBytes: number): void {
@@ -3846,6 +5127,479 @@ export class ChannelObject extends DurableObject<Env> {
     return bytes.byteLength;
   }
 
+  private readSubSnapshot(): SubSnapshotState {
+    const state = parseJson(this.readKv("sub_snapshot"));
+    return isRecord(state) ? state as SubSnapshotState : {};
+  }
+
+  private writeSubSnapshot(state: SubSnapshotState): void {
+    this.writeKv("sub_snapshot", JSON.stringify(state));
+  }
+
+  private invalidateSubSnapshotBaseline(now: number): void {
+    this.ctx.storage.transactionSync(() => this.invalidateSubSnapshotBaselineInTransaction(now));
+  }
+
+  private invalidateSubSnapshotBaselineInTransaction(now: number): void {
+    const state = this.readSubSnapshot();
+    const generation = Number.isSafeInteger(state.generation) && state.generation! >= 0
+      ? state.generation! + 1 : 1;
+    this.ctx.storage.sql.exec(
+      `UPDATE sub_state SET ended_at = ?, ended_event_at = NULL, updated_at = ?
+       WHERE ended_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM event AS held WHERE held.user_id = sub_state.user_id
+           AND held.status = 'pending_eval' AND held.is_test = 0
+           AND held.event_type IN ('channel.subscribe','channel.subscription.message')
+           AND json_extract(held.plan, '$.sub_family_barrier') = 1)`,
+      now - SUB_SWITCH_GRACE_MS - 1, now
+    );
+    this.writeSubSnapshot({ generation, baseline_stale: true, next_at: now + 2 });
+  }
+
+  private subSnapshotGeneration(): number {
+    const generation = this.readSubSnapshot().generation;
+    return Number.isSafeInteger(generation) && generation! >= 0 ? generation! : 0;
+  }
+
+  private subscriptionBaselineGenerationForPlan(plan: unknown): number {
+    const storedPlan = typeof plan === "string" ? parseJson(plan) : plan;
+    const generation = isRecord(storedPlan) ? storedPlan.sub_baseline_generation : undefined;
+    return Number.isSafeInteger(generation) && (generation as number) >= 0
+      ? generation as number : 0;
+  }
+
+  private recordSubTransition(userId: string, tier: string, source: string, transitionAt: number,
+    baselineGeneration: number): void {
+    if (!isSubscriptionTier(tier) || !["paid", "gift", "prime"].includes(source)) return;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO sub_transition
+       (user_id, previous_tier, previous_source, transition_at, expires_at, baseline_generation)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET previous_tier = excluded.previous_tier,
+         previous_source = excluded.previous_source, transition_at = excluded.transition_at,
+         expires_at = excluded.expires_at, baseline_generation = excluded.baseline_generation
+       WHERE sub_transition.baseline_generation <> excluded.baseline_generation
+         OR sub_transition.expires_at <= excluded.transition_at`,
+      userId, tier, source, transitionAt, transitionAt + SUB_SWITCH_GRACE_MS, baselineGeneration
+    );
+  }
+
+  private subscriptionComparisonBaseline(userId: string, eventAt: number, now: number,
+    baselineGeneration: number): { tier: SubscriptionTier; source: string; active: boolean } | null {
+    const current = this.ctx.storage.sql.exec<{ tier: string; source: string; ended_at: number | null;
+      ended_event_at: number | null; baseline_generation: number }>(
+      "SELECT tier, source, ended_at, ended_event_at, baseline_generation FROM sub_state WHERE user_id = ?", userId
+    ).toArray()[0];
+    if (!current || current.baseline_generation !== baselineGeneration || !isSubscriptionTier(current.tier)) return null;
+    const transition = this.ctx.storage.sql.exec<{ previous_tier: SubscriptionTier; previous_source: string;
+      expires_at: number }>(
+      `SELECT previous_tier, previous_source, expires_at FROM sub_transition
+       WHERE user_id = ? AND baseline_generation = ? AND expires_at > ?`,
+      userId, baselineGeneration, eventAt
+    ).toArray()[0];
+    const tier = transition?.previous_tier ?? current.tier as SubscriptionTier;
+    const source = transition?.previous_source ?? current.source;
+    const endingPrior = this.ctx.storage.sql.exec<{ tier: string; is_gift: number; source_event_at: number }>(
+      `SELECT tier, is_gift, source_event_at FROM sub_end_reconcile
+       WHERE user_id = ? AND defer_until_seq IS NULL AND baseline_generation = ? AND source_event_at < ?`,
+      userId, baselineGeneration, eventAt
+    ).toArray()[0];
+    const priorEndedBeforePurchase = endingPrior?.tier === tier &&
+      (endingPrior.is_gift === 1) === (source === "gift") &&
+      eventAt - endingPrior.source_event_at > SUB_SWITCH_GRACE_MS;
+    const active = !priorEndedBeforePurchase && (current.ended_event_at !== null
+      ? eventAt - current.ended_event_at <= SUB_SWITCH_GRACE_MS
+      : transition !== undefined || current.ended_at === null || current.ended_at > now - SUB_SWITCH_GRACE_MS);
+    return { tier, source, active };
+  }
+
+  private subSnapshotNextAt(now: number): number | null {
+    if (this.appTokenOnly || this.env.TEST_MODE === "1" || !this.isActivated() || this.isSuspended()) return null;
+    const state = this.readSubSnapshot();
+    if (Number.isSafeInteger(state.run_at)) return Number.isSafeInteger(state.next_at) ? state.next_at! : now;
+    if (Number.isSafeInteger(state.next_at)) return state.next_at!;
+    if (Number.isSafeInteger(state.done_at)) return state.done_at! + SUB_SNAPSHOT_INTERVAL_MS;
+    return now;
+  }
+
+  private async refreshSubSnapshot(now: number, fetcher: typeof fetch, budget?: TickFetchBudget,
+    forceInTest = false): Promise<void> {
+    const channelId = this.readKv("channel_id");
+    if (!channelId || this.appTokenOnly || this.env.TEST_MODE === "1" && !forceInTest ||
+        !this.isActivated() || this.isSuspended()) return;
+    const state = this.readSubSnapshot();
+    const generation = Number.isSafeInteger(state.generation) && state.generation! >= 0 ? state.generation! : 0;
+    const generationField = generation > 0 ? { generation } : {};
+    const baselineIsStale = state.baseline_stale === true;
+    const baselineStaleField = baselineIsStale ? { baseline_stale: true } : {};
+    if (Number.isSafeInteger(state.next_at) && state.next_at! > now) return;
+    if (!Number.isSafeInteger(state.run_at) && Number.isSafeInteger(state.done_at) &&
+        state.done_at! + SUB_SNAPSHOT_INTERVAL_MS > now && !Number.isSafeInteger(state.next_at)) return;
+
+    const doneAt = Number.isSafeInteger(state.done_at) ? state.done_at : undefined;
+    const storedToken = await this.readUserToken(channelId);
+    if (this.subSnapshotGeneration() !== generation) return;
+    if (!storedToken) {
+      this.writeSubSnapshot({ ...generationField, ...baselineStaleField,
+        ...(doneAt === undefined ? {} : { done_at: doneAt }),
+        next_at: now + SUB_SNAPSHOT_RETRY_MS });
+      return;
+    }
+    if (!storedToken.scopes.includes("channel:read:subscriptions")) {
+      this.writeSubSnapshot({ ...generationField, ...baselineStaleField,
+        ...(doneAt === undefined ? {} : { done_at: doneAt }),
+        next_at: now + 24 * 60 * 60_000 });
+      return;
+    }
+    if (!this.env.TWITCH_CLIENT_ID) {
+      this.writeSubSnapshot({ ...generationField, ...baselineStaleField,
+        ...(doneAt === undefined ? {} : { done_at: doneAt }),
+        next_at: now + SUB_SNAPSHOT_RETRY_MS });
+      return;
+    }
+
+    const runAt = Number.isSafeInteger(state.run_at) ? state.run_at! : now;
+    let cursor = Number.isSafeInteger(state.run_at) && typeof state.cursor === "string" ? state.cursor : null;
+    let deferrals = Number.isSafeInteger(state.deferrals) && state.deferrals! > 0 ? state.deferrals! : 0;
+    const heldSubscriptionUsers = new Set<string>(Number.isSafeInteger(state.run_at) && Array.isArray(state.held_users)
+      ? state.held_users.filter(isTwitchId) : []);
+    const runningState = (): SubSnapshotState => ({ ...generationField, ...baselineStaleField,
+      ...(doneAt === undefined ? {} : { done_at: doneAt }),
+      run_at: runAt, cursor, next_at: now, ...(deferrals > 0 ? { deferrals } : {}),
+      ...(heldSubscriptionUsers.size > 0 ? { held_users: [...heldSubscriptionUsers] } : {}) });
+    const deferSnapshot = (): void => {
+      deferrals += 1;
+      const delay = deferrals >= 3 ? SUB_SNAPSHOT_RETRY_MS : 1_000;
+      this.writeSubSnapshot({ ...runningState(), next_at: now + delay });
+    };
+    this.writeSubSnapshot(runningState());
+    try {
+      for (let pageIndex = 0; pageIndex < SUB_SNAPSHOT_PAGES_PER_TICK; pageIndex += 1) {
+        if (budget && budget.deadlineAt - Date.now() < 2_500) {
+          deferSnapshot();
+          return;
+        }
+        let deferredByBudget = false;
+        const page = await this.withUserAccessToken((token) => {
+          if (budget && budget.deadlineAt - Date.now() < 2_500) {
+            deferredByBudget = true;
+            throw new Error("sub_snapshot_budget_deferred");
+          }
+          return getSubscriptionsPage(token, this.env.TWITCH_CLIENT_ID!, channelId, cursor, fetcher);
+        }, fetcher, budget);
+        if (this.subSnapshotGeneration() !== generation) return;
+        const protectSubscriptionTransitions = this.hasEnabledSubUpgradeRule() ||
+          this.hasEnabledSubUpgradePlaceholder();
+        const transitionNow = Date.now();
+        if (deferredByBudget) {
+          deferSnapshot();
+          return;
+        }
+        this.ctx.storage.transactionSync(() => {
+          for (const value of page.data) {
+            if (!isRecord(value) || !isTwitchId(value.user_id) || !isSubscriptionTier(value.tier) ||
+                typeof value.is_gift !== "boolean") throw new Error("invalid_subscription_snapshot_entry");
+            if (value.user_id === channelId) continue;
+            if (this.pendingSubFamilyBarrier(value.user_id)) {
+              heldSubscriptionUsers.add(value.user_id);
+              continue;
+            }
+            const transition = protectSubscriptionTransitions && this.ctx.storage.sql.exec<{ user_id: string }>(
+              `SELECT current.user_id FROM sub_state AS current
+               WHERE current.user_id = ? AND current.baseline_generation = ?
+                 AND (current.tier <> ? OR (current.source = 'gift') <> ?)
+                 AND (
+                   (current.ended_event_at IS NOT NULL AND current.ended_event_at + ? > ?)
+                   OR EXISTS (SELECT 1 FROM sub_end_reconcile AS pending
+                     WHERE pending.user_id = current.user_id AND pending.defer_until_seq IS NULL
+                       AND pending.baseline_generation = current.baseline_generation
+                       AND pending.source_event_at + ? > ? AND current.tier = pending.tier
+                       AND (current.source = 'gift') = pending.is_gift)
+                   OR EXISTS (SELECT 1 FROM sub_message_reconcile AS pending
+                     WHERE pending.user_id = current.user_id
+                       AND pending.baseline_generation = current.baseline_generation
+                       AND pending.source_event_at + ? > ?)
+                 )
+               LIMIT 1`, value.user_id, generation, String(value.tier), value.is_gift ? 1 : 0,
+              SUB_SWITCH_GRACE_MS, transitionNow, SUB_SWITCH_GRACE_MS, transitionNow,
+              SUB_SWITCH_GRACE_MS, transitionNow
+            ).toArray()[0];
+            if (transition) {
+              heldSubscriptionUsers.add(value.user_id);
+              continue;
+            }
+            const newerEnd = this.ctx.storage.sql.exec<{ source_event_at: number }>(
+              `SELECT source_event_at FROM sub_end_reconcile
+               WHERE user_id = ? AND baseline_generation = ? AND tier = ? AND is_gift = ?
+                 AND source_event_at > ?`,
+              value.user_id, generation, value.tier, value.is_gift ? 1 : 0, runAt
+            ).toArray()[0];
+            if (newerEnd) continue;
+            const previous = this.ctx.storage.sql.exec<{ tier: string; source: string; ended_at: number | null;
+              updated_at: number; source_event_at: number; baseline_generation: number }>(
+              `SELECT tier, source, ended_at, updated_at, source_event_at, baseline_generation
+               FROM sub_state WHERE user_id = ?`, value.user_id
+            ).toArray()[0];
+            const snapshotSource = value.is_gift ? "gift"
+              : previous?.source === "prime" && value.tier === "1000" &&
+                previous.baseline_generation === generation ? "prime" : "paid";
+            if (previous && previous.ended_at === null && previous.baseline_generation === generation &&
+                previous.updated_at < runAt && previous.source_event_at < runAt &&
+                (previous.tier !== value.tier || previous.source !== snapshotSource)) {
+              this.recordSubTransition(value.user_id, previous.tier, previous.source, transitionNow, generation);
+            }
+            this.ctx.storage.sql.exec(
+              `INSERT INTO sub_state
+               (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+               VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
+               ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, tier = excluded.tier,
+                 source = CASE WHEN excluded.source = 'gift' THEN 'gift'
+                   WHEN sub_state.source = 'prime' AND excluded.tier = '1000'
+                     AND sub_state.baseline_generation = excluded.baseline_generation THEN 'prime' ELSE 'paid' END,
+                 ended_at = NULL, ended_event_at = NULL, updated_at = excluded.updated_at,
+                 source_event_at = sub_state.source_event_at, baseline_generation = excluded.baseline_generation
+               WHERE sub_state.updated_at < excluded.updated_at
+                 AND sub_state.source_event_at < excluded.updated_at
+                 AND sub_state.baseline_generation <= excluded.baseline_generation`,
+              value.user_id, typeof value.user_login === "string" ? value.user_login : null, value.tier,
+              value.is_gift ? "gift" : "paid", runAt, generation
+            );
+          }
+        });
+        cursor = page.cursor;
+        deferrals = 0;
+        if (!cursor) {
+          this.ctx.storage.transactionSync(() => {
+            const heldExisting = this.ctx.storage.sql.exec<{ user_id: string }>(
+              `SELECT DISTINCT held.user_id FROM event AS held JOIN sub_state ON sub_state.user_id = held.user_id
+               WHERE held.status = 'pending_eval' AND held.is_test = 0
+                 AND held.event_type IN ('channel.subscribe','channel.subscription.message')
+                 AND json_extract(held.plan, '$.sub_family_barrier') = 1`
+            ).toArray();
+            for (const row of heldExisting) heldSubscriptionUsers.add(row.user_id);
+            if (protectSubscriptionTransitions) {
+              const transitionUsers = this.ctx.storage.sql.exec<{ user_id: string }>(
+                `SELECT current.user_id FROM sub_state AS current
+                 WHERE current.baseline_generation = ?
+                   AND ((current.ended_event_at IS NOT NULL AND current.ended_event_at + ? > ?)
+                   OR EXISTS (SELECT 1 FROM sub_end_reconcile AS pending
+                     WHERE pending.user_id = current.user_id AND pending.defer_until_seq IS NULL
+                       AND pending.baseline_generation = current.baseline_generation
+                       AND pending.source_event_at + ? > ? AND current.tier = pending.tier
+                       AND (current.source = 'gift') = pending.is_gift)
+                   OR EXISTS (SELECT 1 FROM sub_message_reconcile AS pending
+                     WHERE pending.user_id = current.user_id
+                       AND pending.baseline_generation = current.baseline_generation
+                       AND pending.source_event_at + ? > ?))`,
+                generation, SUB_SWITCH_GRACE_MS, transitionNow, SUB_SWITCH_GRACE_MS, transitionNow,
+                SUB_SWITCH_GRACE_MS, transitionNow
+              ).toArray();
+              for (const row of transitionUsers) heldSubscriptionUsers.add(row.user_id);
+            }
+            this.ctx.storage.sql.exec(
+            `UPDATE sub_state SET ended_at = ?, ended_event_at = NULL, updated_at = ?
+               WHERE ended_at IS NULL AND updated_at < ? AND source_event_at < ?
+                 AND baseline_generation <= ?
+               AND NOT EXISTS (SELECT 1 FROM json_each(?) AS skipped WHERE skipped.value = sub_state.user_id)
+                 AND NOT EXISTS (SELECT 1 FROM event AS held WHERE held.user_id = sub_state.user_id
+                   AND held.status = 'pending_eval' AND held.is_test = 0
+                   AND held.event_type IN ('channel.subscribe','channel.subscription.message')
+                   AND json_extract(held.plan, '$.sub_family_barrier') = 1)`,
+            runAt, runAt, runAt, runAt, generation, JSON.stringify([...heldSubscriptionUsers])
+            );
+          });
+          this.writeSubSnapshot({ ...generationField,
+            ...(baselineIsStale && heldSubscriptionUsers.size > 0 ? baselineStaleField : {}), done_at: now,
+            ...(heldSubscriptionUsers.size > 0 ? { next_at: now + SUB_SNAPSHOT_RETRY_MS } : {}) });
+          return;
+        }
+        this.writeSubSnapshot({ ...runningState(), cursor, next_at: now + 1_000 });
+      }
+      this.writeSubSnapshot({ ...runningState(), cursor, next_at: now + 1_000 });
+    } catch (error) {
+      if (this.subSnapshotGeneration() !== generation) return;
+      if (error instanceof Error && (error.message === "sub_snapshot_budget_deferred" ||
+          error.message === "tick_deadline_exceeded")) {
+        deferSnapshot();
+        return;
+      }
+      this.writeSubSnapshot({ ...generationField, ...baselineStaleField,
+        ...(doneAt === undefined ? {} : { done_at: doneAt }),
+        next_at: now + SUB_SNAPSHOT_RETRY_MS });
+    }
+  }
+
+  private async processSubscriptionEndReconciliations(now: number, fetcher: typeof fetch,
+    budget?: TickFetchBudget): Promise<void> {
+    const candidates = this.ctx.storage.sql.exec<{ seq: number; user_id: string; tier: SubscriptionTier; is_gift: number;
+      received_at: number; next_at: number; source_event_at: number; baseline_generation: number }>(
+      `SELECT seq, user_id, tier, is_gift, received_at, next_at, source_event_at, baseline_generation
+       FROM sub_end_reconcile
+       WHERE defer_until_seq IS NULL AND next_at <= ?
+         AND NOT EXISTS (SELECT 1 FROM sub_end_reconcile AS earlier
+           WHERE earlier.user_id = sub_end_reconcile.user_id AND earlier.seq < sub_end_reconcile.seq)
+       ORDER BY next_at, received_at, seq LIMIT ?`,
+      now, PENDING_EVAL_LIMIT
+    ).toArray();
+    const pending: typeof candidates = [];
+    this.ctx.storage.transactionSync(() => {
+      for (const row of candidates) {
+        const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.seq);
+        if (barrier) {
+          this.attachArrivalBarrier(row.seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_end_reconcile SET defer_until_seq = ?, next_at = ? WHERE seq = ? AND defer_until_seq IS NULL",
+            barrier.seq, Math.max(now, barrier.wake_at), row.seq
+          ));
+          continue;
+        }
+        if (row.baseline_generation !== this.subSnapshotGeneration()) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM sub_end_reconcile WHERE seq = ? AND baseline_generation = ?",
+            row.seq, row.baseline_generation
+          );
+          continue;
+        }
+        pending.push(row);
+      }
+    });
+    if (pending.length === 0) return;
+    const retry = (rows = pending): void => {
+      this.ctx.storage.transactionSync(() => {
+        for (const row of rows) {
+          const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.seq);
+          if (barrier) this.attachArrivalBarrier(row.seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_end_reconcile SET defer_until_seq = ?, next_at = ? WHERE seq = ? AND defer_until_seq IS NULL",
+            barrier.seq, Math.max(now, barrier.wake_at), row.seq
+          ));
+          else if (row.baseline_generation !== this.subSnapshotGeneration()) this.ctx.storage.sql.exec(
+            "DELETE FROM sub_end_reconcile WHERE seq = ? AND baseline_generation = ?",
+            row.seq, row.baseline_generation
+          );
+          else this.ctx.storage.sql.exec(
+            "UPDATE sub_end_reconcile SET next_at = ? WHERE seq = ? AND baseline_generation = ?",
+            now + SUB_SNAPSHOT_RETRY_MS, row.seq, row.baseline_generation
+          );
+        }
+      });
+    };
+    const channelId = this.readKv("channel_id");
+    if (!channelId || !this.env.TWITCH_CLIENT_ID) {
+      retry();
+      return;
+    }
+    const storedToken = await this.readUserToken(channelId);
+    if (!storedToken || !storedToken.scopes.includes("channel:read:subscriptions")) {
+      retry();
+      return;
+    }
+    let activeSubscriptions: unknown[];
+    try {
+      const userIds = [...new Set(pending.map((row) => row.user_id))];
+      activeSubscriptions = await this.withUserAccessToken((token) => getSubscriptions(token,
+        this.env.TWITCH_CLIENT_ID!, channelId, userIds, fetcher), fetcher, budget);
+    } catch {
+      retry();
+      return;
+    }
+    const subscriptions = asRecords(activeSubscriptions);
+    const invalidRows = pending.filter((row) => subscriptions.some((subscription) =>
+      subscription.user_id === row.user_id &&
+      (!isSubscriptionTier(subscription.tier) || typeof subscription.is_gift !== "boolean")));
+    if (invalidRows.length > 0) retry(invalidRows);
+    const invalidUserIds = new Set(invalidRows.map((row) => row.user_id));
+    this.ctx.storage.transactionSync(() => {
+      for (const row of pending) {
+        if (invalidUserIds.has(row.user_id)) continue;
+        const barrier = this.pendingSubFamilyBarrier(row.user_id, false, row.seq);
+        if (barrier) {
+          this.attachArrivalBarrier(row.seq, barrier.seq, () => this.ctx.storage.sql.exec(
+            "UPDATE sub_end_reconcile SET defer_until_seq = ?, next_at = ? WHERE seq = ? AND defer_until_seq IS NULL",
+            barrier.seq, Math.max(now, barrier.wake_at), row.seq
+          ));
+          continue;
+        }
+        if (row.baseline_generation !== this.subSnapshotGeneration()) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM sub_end_reconcile WHERE seq = ? AND baseline_generation = ?",
+            row.seq, row.baseline_generation
+          );
+          continue;
+        }
+        const currentPending = this.ctx.storage.sql.exec<{ seq: number; received_at: number;
+          source_event_at: number; baseline_generation: number }>(
+          `SELECT seq, received_at, source_event_at, baseline_generation FROM sub_end_reconcile WHERE user_id = ?
+           AND defer_until_seq IS NULL ORDER BY seq LIMIT 1`,
+          row.user_id
+        ).toArray()[0];
+        if (currentPending?.seq !== row.seq || currentPending.baseline_generation !== row.baseline_generation ||
+            row.next_at > now) continue;
+        const active = subscriptions.find((subscription) => subscription.user_id === row.user_id);
+        if (active && isSubscriptionTier(active.tier) && typeof active.is_gift === "boolean") {
+          if ((this.hasEnabledSubUpgradeRule() || this.hasEnabledSubUpgradePlaceholder()) &&
+              (active.tier !== row.tier || (active.is_gift ? 1 : 0) !== row.is_gift) &&
+              now < row.source_event_at + SUB_SWITCH_GRACE_MS) {
+            this.ctx.storage.sql.exec(
+              "UPDATE sub_end_reconcile SET next_at = ? WHERE seq = ?",
+              row.source_event_at + SUB_SWITCH_GRACE_MS, row.seq
+            );
+            continue;
+          }
+          const current = this.ctx.storage.sql.exec<{ source: string; baseline_generation: number }>(
+            "SELECT source, baseline_generation FROM sub_state WHERE user_id = ?", row.user_id
+          ).toArray()[0];
+          const source = active.is_gift ? "gift"
+            : current?.baseline_generation === row.baseline_generation &&
+              current.source === "prime" && active.tier === "1000" ? "prime" : "paid";
+          this.ctx.storage.sql.exec(
+            `INSERT INTO sub_state
+             (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+             VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
+             ON CONFLICT(user_id) DO UPDATE SET login = COALESCE(excluded.login, sub_state.login),
+             tier = excluded.tier, source = excluded.source, ended_at = NULL, ended_event_at = NULL,
+             updated_at = excluded.updated_at,
+             source_event_at = sub_state.source_event_at, baseline_generation = excluded.baseline_generation
+             WHERE sub_state.updated_at <= ? AND sub_state.source_event_at <= ?
+               AND sub_state.baseline_generation <= excluded.baseline_generation`,
+            row.user_id, typeof active.user_login === "string" ? active.user_login : null, active.tier, source, now,
+            row.baseline_generation, row.received_at, row.source_event_at
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO sub_state
+             (user_id, login, tier, source, ended_at, ended_event_at, updated_at, source_event_at, baseline_generation)
+             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET ended_at = excluded.ended_at,
+               ended_event_at = excluded.ended_event_at, updated_at = excluded.updated_at,
+               source_event_at = excluded.source_event_at, baseline_generation = excluded.baseline_generation
+             WHERE sub_state.baseline_generation < excluded.baseline_generation OR
+               (sub_state.baseline_generation = excluded.baseline_generation AND
+                 sub_state.tier = excluded.tier AND (sub_state.source = 'gift') = ?
+                 AND sub_state.source_event_at <= excluded.source_event_at)`,
+            row.user_id, row.tier, row.is_gift === 1 ? "gift" : "paid", row.received_at,
+            row.source_event_at, now, row.source_event_at, row.baseline_generation, row.is_gift
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "DELETE FROM sub_end_reconcile WHERE seq = ?", row.seq);
+      }
+    });
+  }
+
+  private scheduleSubSnapshotRefresh(now: number, fetcher: typeof fetch, budget: TickFetchBudget,
+    forceInTest = false): void {
+    if (this.subSnapshotTask) return;
+    const snapshotAt = this.subSnapshotNextAt(now);
+    if (!forceInTest && (snapshotAt === null || snapshotAt > now)) return;
+    const task = this.refreshSubSnapshot(now, fetcher, budget, forceInTest)
+      .catch(() => undefined)
+      .finally(async () => {
+        if (this.subSnapshotTask === task) this.subSnapshotTask = null;
+        await this.nextWake();
+      });
+    this.subSnapshotTask = task;
+    this.ctx.waitUntil(task);
+  }
+
   private async nextWake(now = Date.now()): Promise<void> {
     if (this.isSuspended()) {
       if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(now + EVENTSUB_RECONCILE_DELAYS[0]!);
@@ -3855,18 +5609,34 @@ export class ChannelObject extends DurableObject<Env> {
     }
     const holder = this.readStageHolder();
     const queue = this.queuedWork();
-    const pending = this.ctx.storage.sql.exec<{ at: number }>(
+    const pendingDue = this.ctx.storage.sql.exec<{ at: number | null }>(
+      `SELECT MIN(${PENDING_EVAL_WAKE_SQL}) AS at FROM event WHERE status = 'pending_eval'`
+    ).toArray()[0]?.at;
+    const pendingExpiry = this.ctx.storage.sql.exec<{ at: number | null }>(
       "SELECT MIN(received_at + ?) AS at FROM event WHERE status = 'pending_eval'", PENDING_EVAL_TTL_MS
+    ).toArray()[0]?.at;
+    const subscriptionEndAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      `SELECT MIN(next_at) AS at FROM sub_end_reconcile
+       WHERE defer_until_seq IS NULL AND NOT EXISTS (SELECT 1 FROM sub_end_reconcile AS earlier
+         WHERE earlier.user_id = sub_end_reconcile.user_id AND earlier.seq < sub_end_reconcile.seq)`
+    ).toArray()[0]?.at;
+    const subscriptionMessageAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      "SELECT MIN(next_at) AS at FROM sub_message_reconcile"
     ).toArray()[0]?.at;
     const channelState = parseJson(this.readKv("channel_state"));
     const fetchedAt = isRecord(channelState) && Number.isSafeInteger(channelState.fetched_at)
       ? channelState.fetched_at as number : null;
     const stateRefreshAt = Math.max(fetchedAt === null ? now + CLEANUP_INTERVAL_MS : fetchedAt + LIVE_STATE_REFRESH_MS,
       Number(this.readKv("channel_state_refresh_retry_at")) || 0);
+    const snapshotAt = this.subSnapshotTask ? null : this.subSnapshotNextAt(now);
     const cleanupAt = Math.min(Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS,
-      typeof pending === "number" ? pending : Number.POSITIVE_INFINITY, stateRefreshAt);
+      typeof pendingExpiry === "number" ? pendingExpiry : Number.POSITIVE_INFINITY,
+      typeof pendingDue === "number" && pendingDue > now ? pendingDue : Number.POSITIVE_INFINITY,
+      snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt);
     const reconcile = parseJson(this.readKv("eventsub_reconcile_retry"));
     const retryAt = [
+      typeof subscriptionEndAt === "number" ? subscriptionEndAt : Number.POSITIVE_INFINITY,
+      typeof subscriptionMessageAt === "number" ? subscriptionMessageAt : Number.POSITIVE_INFINITY,
       this.isActivated() && isRecord(reconcile) && Number.isSafeInteger(reconcile.nextAt)
         ? reconcile.nextAt as number : Number.POSITIVE_INFINITY,
       this.eventSubReconcileOwner?.expiresAt ?? Number.POSITIVE_INFINITY,
@@ -3882,7 +5652,7 @@ export class ChannelObject extends DurableObject<Env> {
     const next = computeNextAlarm(now, {
       holderDeadline: holder?.deadline_at,
       followWaveEnd: this.followWaveEndAt(),
-      hasPendingEval: typeof pending === "number" && !pendingEvalAlarmSuppressed,
+      hasPendingEval: typeof pendingDue === "number" && pendingDue <= now && !pendingEvalAlarmSuppressed,
       queued: queue,
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
@@ -3921,14 +5691,21 @@ export class ChannelObject extends DurableObject<Env> {
     return this.readKv("suspension_cleanup_pending") === "true";
   }
 
-  private scheduleEventSubReconcile(reason: string): void {
+  private async schedulePendingAuxEventSubReconcile(): Promise<void> {
+    if (this.readKv(MIGRATION10_AUX_RECONCILE_KEY) !== "true" || !this.isActivated() || this.isSuspended()) return;
+    if (!this.scheduleEventSubReconcile("aux_types")) return;
+    await this.nextWake();
+    this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = ? AND value = 'true'", MIGRATION10_AUX_RECONCILE_KEY);
+  }
+
+  private scheduleEventSubReconcile(reason: string): boolean {
     const current = parseJson(this.readKv("eventsub_reconcile_retry"));
     const attempt = isRecord(current) && Number.isSafeInteger(current.attempt)
       ? Math.max(0, Math.min(EVENTSUB_RECONCILE_DELAYS.length, current.attempt as number)) : 0;
     if (attempt >= EVENTSUB_RECONCILE_DELAYS.length) {
       this.writeKv("eventsub_reconcile_retry", "null");
       this.setEventSubSyncStatus({ status: "failed", updatedAt: Date.now() });
-      return;
+      return false;
     }
     const generation = readGeneration(this.readKv("eventsub_retry_generation")) + 1;
     this.writeKv("eventsub_retry_generation", String(generation));
@@ -3940,6 +5717,7 @@ export class ChannelObject extends DurableObject<Env> {
       reason: reason.slice(0, 64), generation
     }));
     this.setEventSubSyncStatus({ status: "retrying", updatedAt: Date.now() });
+    return true;
   }
 
   private async retryEventSubReconcile(now: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
@@ -4056,6 +5834,7 @@ export class ChannelObject extends DurableObject<Env> {
       }, fetcher);
       if (readGeneration(this.readKv("eventsub_retry_generation")) !== retryGeneration ||
           !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
+      if (!this.persistEventSubState(activeReconciliation.generation, result.state)) return;
       const failedTypes = [...result.failedTypes, ...(chatCapacityMissing ? ["channel.chat.message"] : [])];
       if (!chatCapacityMissing && (chatState.enabled || chatSlotCommitted)) {
         const slotSynced = await this.syncReconciledChatSlot(chatState);
@@ -4065,11 +5844,19 @@ export class ChannelObject extends DurableObject<Env> {
             !this.isEventSubReconcileCurrent(activeReconciliation.generation)) return;
         if (!slotSynced) failedTypes.push("channel.chat.message");
       }
+      this.applySubscriptionCoverageChange(Date.now(), () => undefined, { interruptedTypes: failedTypes });
       if (failedTypes.length > 0) {
         this.scheduleEventSubReconcile("partial_create");
         const exhausted = this.readKv("eventsub_reconcile_retry") === "null";
         this.setEventSubSyncStatus({ status: exhausted ? "failed" : "partial", updatedAt: Date.now(),
           created: result.created, removed: result.removed, failedTypes,
+          subscriptionCount: result.state.ids.length });
+        completed = true;
+      } else if (result.pendingTypes.length > 0) {
+        const exhausted = attempt + 1 >= EVENTSUB_RECONCILE_DELAYS.length;
+        if (exhausted) this.writeKv("eventsub_reconcile_retry", "null");
+        this.setEventSubSyncStatus({ status: exhausted ? "partial" : "retrying", updatedAt: Date.now(),
+          created: result.created, removed: result.removed, pendingTypes: result.pendingTypes,
           subscriptionCount: result.state.ids.length });
         completed = true;
       } else {
@@ -4166,24 +5953,24 @@ export class ChannelObject extends DurableObject<Env> {
   private trimRows(now: number): number {
     let removed = 0;
     this.ctx.storage.transactionSync(() => {
-      const expiringSubscriptions = this.ctx.storage.sql.exec<{ message_id: string }>(
-        `SELECT message_id FROM event WHERE status = 'pending_eval' AND received_at <= ? AND event_type IN
-         ('channel.subscribe', 'channel.subscription.message')`, now - PENDING_EVAL_TTL_MS
-      ).toArray();
       const pendingExpired = this.ctx.storage.sql.exec<EventSqlRow>(
-        "SELECT * FROM event WHERE status = 'pending_eval' AND received_at <= ?", now - PENDING_EVAL_TTL_MS
+        "SELECT * FROM event WHERE status = 'pending_eval' AND received_at <= ? ORDER BY seq", now - PENDING_EVAL_TTL_MS
       ).toArray();
       for (const row of pendingExpired) {
+        if (!this.applyExpiredSubscriptionEvidence(row, now)) continue;
         const trace = parseJson(row.trace);
         if (isRecord(trace)) trace.reason = "pending_eval_expired";
-        this.ctx.storage.sql.exec(
+        const expired = this.ctx.storage.sql.exec(
           "UPDATE event SET status = 'expired', plan = NULL, render = ?, trace = ? WHERE seq = ? AND status = 'pending_eval'",
           JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }],
             reason: "remote_eval_expired", at: now }), JSON.stringify(reboundStoredDecisionTrace(trace)), row.seq
         );
-      }
-      for (const { message_id } of expiringSubscriptions) {
-        this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", message_id);
+        if (expired.rowsWritten > 0) {
+          this.releaseDeferredSubscriptionEnds(row.seq, now);
+          if (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") {
+            this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", row.message_id);
+          }
+        }
       }
       removed = this.ctx.storage.sql.exec(
         `DELETE FROM event
@@ -4202,6 +5989,20 @@ export class ChannelObject extends DurableObject<Env> {
       ).rowsWritten;
       this.ctx.storage.sql.exec("DELETE FROM seen_id WHERE seen_at < ?", now - SEEN_ID_TTL_MS);
       this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE first_received_at < ?", now - SUB_MERGE_TTL_MS);
+      this.ctx.storage.sql.exec("DELETE FROM sub_state WHERE ended_at IS NOT NULL AND ended_at < ?",
+        now - SUB_STATE_ENDED_TTL_MS);
+      this.ctx.storage.sql.exec(
+        `DELETE FROM sub_transition
+         WHERE (expires_at <= ? OR baseline_generation <> ?)
+           AND NOT EXISTS (SELECT 1 FROM event AS held
+             WHERE held.user_id = sub_transition.user_id AND held.status = 'pending_eval'
+               AND held.is_test = 0
+               AND held.event_type IN ('channel.subscribe','channel.subscription.message')
+               AND held.occurred_at < sub_transition.expires_at
+               AND CAST(json_extract(held.plan, '$.sub_baseline_generation') AS INTEGER) =
+                 sub_transition.baseline_generation)`,
+        now, this.subSnapshotGeneration());
+      this.ctx.storage.sql.exec("DELETE FROM sub_notice WHERE received_at < ?", now - SUB_NOTICE_TTL_MS);
       this.ctx.storage.sql.exec("DELETE FROM recent WHERE at_ms < ?", now - RECENT_TTL_MS);
       this.ctx.storage.sql.exec(
         "DELETE FROM recent WHERE rowid IN (SELECT rowid FROM recent ORDER BY at_ms DESC LIMIT -1 OFFSET 5000)"
@@ -4221,12 +6022,90 @@ export class ChannelObject extends DurableObject<Env> {
   private async processPendingEvaluations(now: number, fetcher: typeof fetch = this.fetcher,
     budget?: TickFetchBudget): Promise<void> {
     const rows = this.ctx.storage.sql.exec<EventSqlRow>(
-      "SELECT * FROM event WHERE status = 'pending_eval' ORDER BY seq LIMIT ?", PENDING_EVAL_LIMIT
+      `SELECT * FROM event WHERE status = 'pending_eval'
+       AND ${PENDING_EVAL_WAKE_SQL} <= ?
+       ORDER BY seq LIMIT ?`, now, PENDING_EVAL_LIMIT
     ).toArray();
     if (rows.length === 0) return;
     const works: PendingEvalWork[] = [];
     for (const row of rows) {
       try {
+        if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id) {
+          const payload = parseJson(row.payload);
+          const stamped = isRecord(payload) && isRecord(payload.alertwerk_sub) ? payload.alertwerk_sub : null;
+          const planValue = parseJson(row.plan);
+          const pendingPlan = isRecord(planValue) ? planValue : {};
+          const waitsForDeferredRelease = pendingPlan.deferred_by_subscribe === true;
+          const noticeDeadline = subscriptionNoticeDeadline(pendingPlan);
+          const waitsForDurationEvidence = Array.isArray(pendingPlan.pending_fields) &&
+            pendingPlan.pending_fields.includes("ctx.duration_months");
+          const partialNoticeExpired = (stamped?.partial_conversion === true ||
+            stamped?.conversion_kind_pending === true) && noticeDeadline !== null &&
+            noticeDeadline <= now;
+          const durationNoticeExpired = waitsForDurationEvidence && stamped !== null &&
+            stamped.duration_known !== true &&
+            noticeDeadline !== null &&
+            noticeDeadline <= now;
+          const noticeEvidenceExpired = partialNoticeExpired || durationNoticeExpired;
+          if (!waitsForDeferredRelease && isRecord(payload) && stamped &&
+              (stamped.notice === "none" || noticeEvidenceExpired) &&
+              ["none", "tier", "prime", "gift"].includes(String(stamped.kind)) &&
+              ["1000", "2000", "3000", null].includes(stamped.previous_tier as string | null) &&
+              typeof stamped.upgrade === "boolean" && typeof stamped.known === "boolean" &&
+              Number.isSafeInteger(stamped.duration_months)) {
+            const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
+              duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
+              `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice
+               WHERE user_id = ? AND tier_key IN (?, 'gift') AND received_at > ? AND received_at <= ?
+                 AND (? IS NULL OR received_at <= ?)
+               ORDER BY CASE WHEN kind IN ('prime','gift') THEN 0 ELSE 1 END,
+                 CASE WHEN tier_key = ? THEN 0 ELSE 1 END, received_at DESC LIMIT 1`,
+              row.user_id, String(payload.tier), now - SUB_NOTICE_TTL_MS, now,
+              noticeDeadline, noticeDeadline, String(payload.tier)
+            ).toArray()[0];
+            let notice: SubscriptionNotice | null = !noticeEvidenceExpired && storedNotice &&
+                storedNotice.received_at > now - SUB_NOTICE_TTL_MS &&
+                storedNotice.received_at <= now &&
+                (noticeDeadline === null || storedNotice.received_at <= noticeDeadline) &&
+                subscriptionNoticeMatchesTier(storedNotice, payload.tier)
+              ? { kind: storedNotice.kind, is_prime: storedNotice.is_prime === 1,
+                  duration_months: storedNotice.duration_months, tier: storedNotice.tier }
+              : null;
+            const consumedNotices = notice && storedNotice
+              ? [{ tier_key: storedNotice.tier_key, received_at: storedNotice.received_at }]
+              : [];
+            if (notice?.kind === "gift" && notice.tier === null && isSubscriptionTier(payload.tier)) {
+              const exactTierNotice = this.ctx.storage.sql.exec<{ received_at: number; duration_months: number | null }>(
+                `SELECT received_at, duration_months FROM sub_notice
+                 WHERE user_id = ? AND tier_key = ? AND kind = 'sub' AND received_at > ? AND received_at <= ?
+                   AND (? IS NULL OR received_at <= ?)
+                 ORDER BY received_at DESC LIMIT 1`,
+                row.user_id, payload.tier, now - SUB_NOTICE_TTL_MS, now, noticeDeadline, noticeDeadline
+              ).toArray()[0];
+              if (exactTierNotice) {
+                consumedNotices.push({ tier_key: payload.tier, received_at: exactTierNotice.received_at });
+                if (Number.isSafeInteger(exactTierNotice.duration_months) &&
+                    (exactTierNotice.duration_months as number) > 0) {
+                  notice = { ...notice, duration_months: exactTierNotice.duration_months };
+                }
+              }
+            }
+            const finalized = applySubNotice(stamped as unknown as SubUpgradeInfo, notice);
+            const updatedPayload = { ...payload, alertwerk_sub: finalized };
+            this.ctx.storage.transactionSync(() => {
+              const updated = this.ctx.storage.sql.exec(
+                "UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+                JSON.stringify(updatedPayload), row.seq, row.plan);
+              if (updated.rowsWritten > 0) for (const consumed of consumedNotices) this.ctx.storage.sql.exec(
+                "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+                row.user_id!, consumed.tier_key, consumed.received_at);
+              if (updated.rowsWritten > 0 && noticeEvidenceExpired && isSubscriptionTier(payload.tier)) {
+                this.clearResolvedSubscriptionNotices(row.user_id!, payload.tier, row.seq, noticeDeadline!);
+              }
+            });
+            row.payload = JSON.stringify(updatedPayload);
+          }
+        }
         const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
         const plan = parseJson(row.plan);
         if (!parsed.ok || !isRecord(plan)) {
@@ -4253,8 +6132,20 @@ export class ChannelObject extends DurableObject<Env> {
           remote: (rule) => this.remoteConditionValues(rule, parsed.event, now, row.is_test === 1, new Set(), {},
             undefined, isRecord(options.fields) ? options.fields : {})
         };
+        const deferredSeq = isRecord(plan) && Number.isSafeInteger(plan.defer_until_seq)
+          ? plan.defer_until_seq as number
+          : isRecord(plan) && Number.isSafeInteger(plan.merge_blocked_seq) ? plan.merge_blocked_seq as number : null;
+        const deferredEndSeq = isRecord(plan) && Number.isSafeInteger(plan.defer_until_end_seq)
+          ? plan.defer_until_end_seq as number : null;
+        const deferredPredecessor = deferredSeq === null ? null : this.ctx.storage.sql.exec<{ status: string }>(
+          "SELECT status FROM event WHERE seq = ?", deferredSeq
+        ).toArray()[0];
+        const deferredEnd = deferredEndSeq === null ? null : this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM sub_end_reconcile WHERE seq = ? AND defer_until_seq IS NOT NULL", deferredEndSeq
+        ).toArray()[0];
         works.push({ row, planJson: row.plan, event: parsed.event, snapshot, options, rules,
-          fields: remoteFieldsForEvaluation(parsed.event, rules, snapshot, env) });
+          fields: deferredPredecessor?.status === "pending_eval" || deferredEnd
+            ? [] : remoteFieldsForEvaluation(parsed.event, rules, snapshot, env) });
       } catch {
         this.failPendingEvaluation(row.seq, row.plan, "remote_eval_failed", Date.now());
       }
@@ -4404,7 +6295,7 @@ export class ChannelObject extends DurableObject<Env> {
       }
     }));
 
-    const resolvedAt = Date.now();
+    const resolvedAt = Math.max(now, Date.now());
     const deferredSeqs = new Set(tasks.filter((task) => task.deferred).flatMap((task) => task.seqs));
     for (const task of tasks) {
       if (task.deferred) continue;
@@ -4496,19 +6387,24 @@ export class ChannelObject extends DurableObject<Env> {
       "SELECT trace FROM event WHERE seq = ?", seq
     ).toArray()[0]?.trace ?? null);
     if (isRecord(currentTrace)) currentTrace.reason = reason;
-    this.ctx.storage.sql.exec(
+    const result = this.ctx.storage.sql.exec(
       `UPDATE event SET status = 'failed', plan = NULL, fx_pending = 0, render = ?, trace = ?
        WHERE seq = ? AND status = 'pending_eval' AND plan IS ?`,
       JSON.stringify({ fx: [{ type: "system", reason }], reason, at: now }),
       JSON.stringify(reboundStoredDecisionTrace(currentTrace)), seq, plan
     );
+    if (result.rowsWritten > 0) this.releaseDeferredSubscriptionEnds(seq, now);
   }
 
   private pendingEvalIsCurrent(work: PendingEvalWork): boolean {
     const current = this.ctx.storage.sql.exec<{ status: string; plan: string | null }>(
       "SELECT status, plan FROM event WHERE seq = ?", work.row.seq
     ).toArray()[0];
-    return current?.status === "pending_eval" && current.plan === work.planJson;
+    const currentPayload = this.ctx.storage.sql.exec<{ payload: string }>(
+      "SELECT payload FROM event WHERE seq = ?", work.row.seq
+    ).toArray()[0]?.payload;
+    return current?.status === "pending_eval" && current.plan === work.planJson &&
+      currentPayload === work.row.payload;
   }
 
   private cacheAccountAgeUsers(userIds: string[], users: unknown[], now: number): void {
@@ -4564,13 +6460,16 @@ export class ChannelObject extends DurableObject<Env> {
     if (!row || row.status !== "pending_eval" || row.plan !== work.planJson) return;
     if (row.received_at + PENDING_EVAL_TTL_MS <= now) {
       this.ctx.storage.transactionSync(() => {
+        if (!this.applyExpiredSubscriptionEvidence(row, now)) return;
         const trace = parseJson(row.trace);
         if (isRecord(trace)) trace.reason = "pending_eval_expired";
-        this.ctx.storage.sql.exec(
+        const expired = this.ctx.storage.sql.exec(
           "UPDATE event SET status = 'expired', plan = NULL, render = ?, trace = ? WHERE seq = ? AND status = 'pending_eval'",
           JSON.stringify({ fx: [{ type: "system", reason: "remote_eval_expired" }], reason: "remote_eval_expired", at: now }),
           JSON.stringify(reboundStoredDecisionTrace(trace)), row.seq);
-        if (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") {
+        if (expired.rowsWritten > 0) this.releaseDeferredSubscriptionEnds(row.seq, now);
+        if (expired.rowsWritten > 0 && (row.event_type === "channel.subscribe" ||
+            row.event_type === "channel.subscription.message")) {
           this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", row.message_id);
         }
       });
@@ -4578,11 +6477,206 @@ export class ChannelObject extends DurableObject<Env> {
     }
     const actor = work.event.actor ?? { id: row.user_id, login: row.user_login, name: row.user_name };
     const encounteredFailures = new Set<string>();
-    const decision = this.evaluateEvent(work.event, actor, row.blocked === 1, now, work.options,
-      work.snapshot, true, failures, overrides, encounteredFailures, work.rules);
+    let decision: Decision;
+    const storedPlan = parseJson(row.plan);
+    const deferredSeq = isRecord(storedPlan) && Number.isSafeInteger(storedPlan.defer_until_seq)
+      ? storedPlan.defer_until_seq as number
+      : isRecord(storedPlan) && Number.isSafeInteger(storedPlan.merge_blocked_seq)
+        ? storedPlan.merge_blocked_seq as number : null;
+    const deferredEndSeq = isRecord(storedPlan) && Number.isSafeInteger(storedPlan.defer_until_end_seq)
+      ? storedPlan.defer_until_end_seq as number : null;
+    if (isRecord(storedPlan) && storedPlan.deferred_by_subscribe === true &&
+        (deferredSeq !== null || deferredEndSeq !== null || storedPlan.self_subscribe_hold === true)) {
+      let releaseState: "waiting" | "ignored" | "ready" | "needs" = "waiting";
+      let releasedDecision: Decision | null = null;
+      this.ctx.storage.transactionSync(() => {
+        const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq)
+          .toArray()[0];
+        if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
+            current.payload !== work.row.payload) return;
+        const predecessor = deferredSeq === null ? null : this.ctx.storage.sql.exec<{ status: string }>(
+          "SELECT status FROM event WHERE seq = ?", deferredSeq
+        ).toArray()[0];
+        const pendingEnd = deferredEndSeq === null ? null : this.ctx.storage.sql.exec<{ seq: number }>(
+          "SELECT seq FROM sub_end_reconcile WHERE seq = ? AND defer_until_seq IS NOT NULL", deferredEndSeq
+        ).toArray()[0];
+        if (predecessor?.status === "pending_eval" || pendingEnd) return;
+
+        const eventPayload = parseJson(current.payload);
+        const rawEvent = isRecord(eventPayload) ? eventPayload : {};
+        const isSubscribe = current.event_type === "channel.subscribe";
+        const isSubscriptionMessage = current.event_type === "channel.subscription.message";
+        const eventBaselineGeneration = this.subscriptionBaselineGenerationForPlan(storedPlan);
+        let releasedNotice: SubscriptionNotice | null = null;
+        let releasedNoticeDeadline: number | null = null;
+        let consumedCachedNotice: CachedSubscriptionNoticeEvidence["consumed"] = [];
+        if (current.is_test !== 1 && current.user_id && isSubscribe) {
+          const value = rawEvent.alertwerk_sub_notice;
+          let notice: SubscriptionNotice | null = isRecord(value) && ["sub", "prime", "gift"].includes(String(value.kind)) &&
+              typeof value.is_prime === "boolean" &&
+              (value.duration_months === null || Number.isSafeInteger(value.duration_months))
+            ? { kind: value.kind as SubscriptionNotice["kind"], is_prime: value.is_prime,
+                duration_months: value.duration_months as number | null,
+                tier: isSubscriptionTier(value.tier) ? value.tier : null }
+            : null;
+          const noticeDeadline = subscriptionNoticeDeadline(isRecord(storedPlan) ? storedPlan : {});
+          releasedNoticeDeadline = noticeDeadline;
+          const cachedEvidence = this.cachedSubscriptionNotice(current.user_id, rawEvent.tier, now, noticeDeadline);
+          if (cachedEvidence) {
+            const cachedNotice = cachedEvidence.notice;
+            consumedCachedNotice = cachedEvidence.consumed;
+            notice = notice ? {
+              kind: notice.kind === "prime" || notice.kind === "gift" ? notice.kind
+                : cachedNotice.kind === "prime" || cachedNotice.kind === "gift" ? cachedNotice.kind : notice.kind,
+              is_prime: notice.is_prime || cachedNotice.is_prime,
+              duration_months: cachedNotice.duration_months ?? notice.duration_months,
+              tier: cachedNotice.tier ?? notice.tier
+            } : cachedNotice;
+            rawEvent.alertwerk_sub_notice = { kind: notice.kind, is_prime: notice.is_prime,
+              duration_months: notice.duration_months, tier: notice.tier };
+          }
+          releasedNotice = notice;
+          let refreshedStamp = this.detectSubscribeStampAtRelease(current.user_id, rawEvent,
+            current.occurred_at, now, notice, eventBaselineGeneration,
+            isRecord(storedPlan) && storedPlan.sub_family_barrier === true);
+          if (noticeDeadline !== null && noticeDeadline <= now &&
+              (refreshedStamp.notice === "none" || refreshedStamp.partial_conversion === true ||
+                refreshedStamp.conversion_kind_pending === true ||
+                refreshedStamp.duration_known !== true && Array.isArray(storedPlan.pending_fields) &&
+                  storedPlan.pending_fields.includes("ctx.duration_months"))) {
+            const priorStamp = isRecord(rawEvent.alertwerk_sub) ? rawEvent.alertwerk_sub : null;
+            refreshedStamp = applySubNotice(refreshedStamp, null);
+            if (priorStamp?.duration_known === true && Number.isSafeInteger(priorStamp.duration_months)) {
+              refreshedStamp.duration_months = priorStamp.duration_months as number;
+            }
+          }
+          rawEvent.alertwerk_sub = refreshedStamp;
+          const updatedPayload = JSON.stringify(rawEvent);
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+            updatedPayload, current.seq, current.plan
+          );
+          for (const consumed of consumedCachedNotice) this.ctx.storage.sql.exec(
+            "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+            current.user_id, consumed.tier_key, consumed.received_at
+          );
+          current.payload = updatedPayload;
+          const reparsed = parsePersistedEvent(current.event_type, current.event_version, rawEvent);
+          if (reparsed.ok) work.event = reparsed.event;
+          this.writeSubscribeState(current.user_id, rawEvent, notice, now, current.occurred_at,
+            eventBaselineGeneration);
+        } else if (current.is_test !== 1 && current.user_id && isSubscriptionMessage) {
+          this.writeSubscriptionMessageState(current.user_id, rawEvent, now, current.occurred_at,
+            current.seq, eventBaselineGeneration);
+        }
+
+        const systemReason = isSubscribe || isSubscriptionMessage
+          ? this.systemFilter(current.event_type as EventType, rawEvent, actor, current.received_at) : null;
+        if (systemReason) {
+          const trace = parseJson(current.trace);
+          if (isRecord(trace)) trace.reason = systemReason;
+          if (current.is_test !== 1 && systemReason === "gift_recipient") {
+            this.bumpBasicHistory(current.event_type as EventType, actor, rawEvent, now);
+          }
+          const ignored = this.ctx.storage.sql.exec(
+            `UPDATE event SET status = 'ignored', rule_id = NULL, choice_index = NULL, priority = 0,
+              fx_pending = 0, plan = NULL, render = ?, trace = ?
+             WHERE seq = ? AND status = 'pending_eval' AND plan IS ?`,
+            JSON.stringify({ fx: [{ type: "system", reason: systemReason }] }),
+            JSON.stringify(reboundStoredDecisionTrace(trace)), current.seq, current.plan
+          );
+          if (ignored.rowsWritten > 0) {
+            this.releaseDeferredSubscriptionEnds(current.seq, now);
+            if (isSubscribe && current.is_test !== 1 && current.user_id && releasedNotice) {
+              this.clearResolvedSubscriptionNotices(current.user_id, rawEvent.tier, current.seq,
+                releasedNoticeDeadline ?? now);
+            }
+          }
+          releaseState = "ignored";
+          return;
+        }
+
+        if (current.is_test !== 1 && current.event_type !== "stream.online" &&
+            current.event_type !== "stream.offline" && current.event_type !== "channel.follow" &&
+            current.event_type !== "channel.chat.message") {
+          this.ctx.storage.sql.exec("INSERT INTO recent (event_type, user_id, at_ms) VALUES (?, ?, ?)",
+            current.event_type, actor.id, now);
+        }
+        const snapshot = this.captureContext(work.event, actor, current.blocked === 1, now,
+          current.is_test === 1, work.rules);
+        const noticeDeadline = subscriptionNoticeDeadline(isRecord(storedPlan) ? storedPlan : {});
+        const requiresNoticeHold = storedPlan.notice_hold_required === true ||
+          isSubscribe && this.subscriptionNoticeHoldRequired(work.event, rawEvent.alertwerk_sub, snapshot, now);
+        const noticeEvidenceStillPending = isSubscribe &&
+          this.subscriptionNoticeHoldRequired(work.event, rawEvent.alertwerk_sub, snapshot, now);
+        const mustEstablishNoticeHold = requiresNoticeHold && noticeEvidenceStillPending && noticeDeadline === null;
+        const allowRemote = work.fields.length > 0 && !mustEstablishNoticeHold;
+        releasedDecision = this.evaluateEvent(work.event, actor, current.blocked === 1, now, work.options,
+          snapshot, allowRemote, mustEstablishNoticeHold ? new Set() : failures, overrides,
+          encounteredFailures, work.rules);
+        if (current.is_test !== 1 && isSubscribe &&
+            ["needs", "match", "cooldown"].includes(releasedDecision.kind)) {
+          const stamp = isRecord(rawEvent.alertwerk_sub) ? rawEvent.alertwerk_sub : null;
+          const beforeRuleId = releasedDecision.kind === "match" || releasedDecision.kind === "cooldown"
+            ? releasedDecision.rule.id : undefined;
+          if (stamp && stamp.duration_known !== true && this.subscriptionDurationRuleAppliesLocally(
+              work.event, snapshot, now, beforeRuleId)) {
+            const pendingTrace = structuredClone(releasedDecision.trace);
+            if (beforeRuleId !== undefined) {
+              const selectedTrace = pendingTrace.rules.find((rule) => rule.id === beforeRuleId);
+              if (selectedTrace) selectedTrace.outcome = "pending";
+            }
+            pendingTrace.reason = "pending_eval";
+            releasedDecision = { kind: "needs", fields: [...new Set([...(releasedDecision.kind === "needs"
+              ? releasedDecision.fields : []), "ctx.duration_months"])], snapshot, trace: pendingTrace };
+          }
+        }
+        if (current.is_test !== 1 && current.event_type !== "stream.online" &&
+            current.event_type !== "stream.offline") {
+          this.bumpBasicHistory(current.event_type as EventType, actor, rawEvent, now);
+        }
+
+        const releasedPlan: Record<string, unknown> = { ...storedPlan, ctx: snapshot,
+          pending_fields: releasedDecision.kind === "needs" ? releasedDecision.fields : [] };
+        if (isSubscribe && requiresNoticeHold) releasedPlan.notice_hold_required = true;
+        delete releasedPlan.defer_until_seq;
+        delete releasedPlan.defer_until_end_seq;
+        delete releasedPlan.deferred_by_subscribe;
+        delete releasedPlan.self_subscribe_hold;
+        delete releasedPlan.merge_blocked_seq;
+        delete releasedPlan.cooldown_blocked_seq;
+        delete releasedPlan.cooldown_blocked_until;
+        if (isSubscribe || isSubscriptionMessage) releasedPlan.sub_family_barrier = true;
+        else delete releasedPlan.sub_family_barrier;
+        if (isSubscribe && releasedDecision.kind === "needs") {
+          if (this.subscriptionNoticeHoldRequired(work.event, rawEvent.alertwerk_sub, snapshot, now)) {
+            const noticeDeadline = subscriptionNoticeDeadline(releasedPlan) ?? now + SUB_NOTICE_HOLD_MS;
+            releasedPlan.notice_deadline_at = noticeDeadline;
+            releasedPlan.hold_until = noticeDeadline;
+            delete releasedPlan.notice_received_at;
+          }
+        }
+        const releasedPlanJson = JSON.stringify(releasedPlan);
+        this.ctx.storage.sql.exec(
+          "UPDATE event SET plan = ?, trace = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+          releasedPlanJson, JSON.stringify(boundDecisionTrace(releasedDecision.trace)), current.seq, current.plan
+        );
+        row.plan = releasedPlanJson;
+        work.planJson = releasedPlanJson;
+        work.snapshot = snapshot;
+        work.row.payload = current.payload;
+        releaseState = releasedDecision.kind === "needs" ? "needs" : "ready";
+      });
+      if ((releaseState as string) !== "ready" || !releasedDecision) return;
+      decision = releasedDecision;
+    } else {
+      decision = this.evaluateEvent(work.event, actor, row.blocked === 1, now, work.options,
+        work.snapshot, true, failures, overrides, encounteredFailures, work.rules);
+    }
     this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
-      if (!current || current.status !== "pending_eval" || current.plan !== work.planJson) return;
+      if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
+          current.payload !== work.row.payload) return;
       if (decision.kind === "match" || decision.kind === "cooldown") {
         const selectedRule = this.ctx.storage.sql.exec<{ record_id: string }>(
           "SELECT record_id FROM rule WHERE id = ?", decision.rule.id
@@ -4591,8 +6685,19 @@ export class ChannelObject extends DurableObject<Env> {
       }
       const cooldownScope = decision.kind === "match" ? decision.cooldownWrite?.key
         : decision.kind === "cooldown" ? decision.scopeKey : undefined;
-      if (cooldownScope && this.hasEarlierPendingCooldownEventBefore(current.event_type as EventType,
-        cooldownScope, current.seq)) return;
+      const cooldownPredecessor = cooldownScope
+        ? this.earlierPendingCooldownEventBefore(current.event_type as EventType, cooldownScope, current.seq)
+        : null;
+      if (cooldownPredecessor) {
+        const storedPlan = parseJson(current.plan);
+        const plan = isRecord(storedPlan) ? storedPlan : {};
+        if (!this.addEventBarrier(plan, "cooldown_blocked_seq", current.seq, cooldownPredecessor.seq)) return;
+        this.ctx.storage.sql.exec(
+          "UPDATE event SET plan = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+          JSON.stringify(plan), current.seq, current.plan
+        );
+        return;
+      }
       if (row.event_type === "channel.chat.message" && decision.kind === "silent") {
         this.ctx.storage.sql.exec("DELETE FROM event WHERE seq = ? AND status = 'pending_eval' AND plan = ?",
           row.seq, work.planJson);
@@ -4647,10 +6752,34 @@ export class ChannelObject extends DurableObject<Env> {
         Array.isArray(render.fx) && render.fx.length === 0 ? null : JSON.stringify(render),
         JSON.stringify(boundDecisionTrace(trace)), row.seq
       );
+      const payload = parseJson(current.payload);
+      if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
+          isRecord(payload.alertwerk_sub) && payload.alertwerk_sub.notice === "matched" &&
+          isRecord(payload.alertwerk_sub_notice) && payload.alertwerk_sub_notice.is_prime === true) {
+        const noticeValue = payload.alertwerk_sub_notice;
+        const kind = noticeValue.kind === "prime" || noticeValue.kind === "gift" ? noticeValue.kind : "sub";
+        const durationMonths = Number.isSafeInteger(noticeValue.duration_months)
+          ? noticeValue.duration_months as number : null;
+        this.writeSubscribeState(row.user_id, payload, { kind, is_prime: true, duration_months: durationMonths,
+          tier: isSubscriptionTier(noticeValue.tier) ? noticeValue.tier : null }, now, row.occurred_at,
+          this.subscriptionBaselineGenerationForPlan(current.plan));
+      }
+      if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload)) {
+        const stamp = isRecord(payload.alertwerk_sub) ? payload.alertwerk_sub : null;
+        const storedPlan = parseJson(current.plan);
+        const deadlineAt = isRecord(storedPlan) ? subscriptionNoticeDeadline(storedPlan) : null;
+        const noticeReceivedAt = isRecord(storedPlan) && Number.isSafeInteger(storedPlan.notice_received_at)
+          ? storedPlan.notice_received_at as number : null;
+        if (stamp?.notice === "matched" && (deadlineAt !== null || noticeReceivedAt !== null)) {
+          this.clearResolvedSubscriptionNotices(row.user_id, payload.tier, row.seq,
+            deadlineAt ?? noticeReceivedAt!);
+        }
+      }
       if (status === "queued") this.enforceQueueLimit(row.seq, priority, now);
       const finalStatus = this.ctx.storage.sql.exec<{ status: string }>(
         "SELECT status FROM event WHERE seq = ?", row.seq
       ).toArray()[0]?.status;
+      if (finalStatus && finalStatus !== "pending_eval") this.releaseDeferredSubscriptionEnds(row.seq, now);
       if (!current.is_test && (row.event_type === "channel.subscribe" || row.event_type === "channel.subscription.message") &&
           row.user_id) {
         const hasOutput = decision.kind === "match" && decision.plan.actions.some((action) => action.type !== "ignore");
@@ -4658,13 +6787,78 @@ export class ChannelObject extends DurableObject<Env> {
           this.ctx.storage.sql.exec(
             `INSERT INTO sub_merge (user_id, first_received_at, message_id) VALUES (?, ?, ?)
              ON CONFLICT(user_id) DO UPDATE SET first_received_at = excluded.first_received_at,
-              message_id = excluded.message_id WHERE sub_merge.message_id = excluded.message_id`,
-            row.user_id, row.received_at, row.message_id
+              message_id = excluded.message_id WHERE sub_merge.message_id = excluded.message_id
+                OR sub_merge.first_received_at <= excluded.first_received_at - ?`,
+            row.user_id, row.received_at, row.message_id, SUB_MERGE_WINDOW_MS
           );
         } else this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE user_id = ? AND message_id = ?",
           row.user_id, row.message_id);
       }
     });
+  }
+
+  private applyExpiredSubscriptionEvidence(row: EventSqlRow, now: number): boolean {
+    if (row.is_test === 1 || (row.event_type !== "channel.subscribe" &&
+        row.event_type !== "channel.subscription.message") || !row.user_id) return true;
+    const storedPlanValue = parseJson(row.plan);
+    if (!isRecord(storedPlanValue)) return true;
+    const storedPlan = storedPlanValue;
+    const held = storedPlan.deferred_by_subscribe === true || storedPlan.notice_hold_required === true ||
+      Number.isSafeInteger(storedPlan.notice_deadline_at);
+    if (!held) return true;
+
+    const deferredSeq = Number.isSafeInteger(storedPlan.defer_until_seq) ? storedPlan.defer_until_seq as number
+      : Number.isSafeInteger(storedPlan.merge_blocked_seq) ? storedPlan.merge_blocked_seq as number : null;
+    const predecessor = deferredSeq === null ? null : this.ctx.storage.sql.exec<{ status: string }>(
+      "SELECT status FROM event WHERE seq = ?", deferredSeq
+    ).toArray()[0];
+    const deferredEndSeq = Number.isSafeInteger(storedPlan.defer_until_end_seq)
+      ? storedPlan.defer_until_end_seq as number : null;
+    const pendingEnd = deferredEndSeq === null ? null : this.ctx.storage.sql.exec<{ seq: number }>(
+      "SELECT seq FROM sub_end_reconcile WHERE seq = ? AND defer_until_seq IS NOT NULL", deferredEndSeq
+    ).toArray()[0];
+    if (predecessor?.status === "pending_eval" || pendingEnd) return false;
+
+    const payloadValue = parseJson(row.payload);
+    if (!isRecord(payloadValue)) return true;
+    const payload = payloadValue;
+    const baselineGeneration = this.subscriptionBaselineGenerationForPlan(storedPlan);
+    if (row.event_type === "channel.subscribe") {
+      let notice: SubscriptionNotice | null = null;
+      const embeddedNotice = payload.alertwerk_sub_notice;
+      if (isRecord(embeddedNotice) && ["sub", "prime", "gift"].includes(String(embeddedNotice.kind)) &&
+          typeof embeddedNotice.is_prime === "boolean" &&
+          (embeddedNotice.duration_months === null || Number.isSafeInteger(embeddedNotice.duration_months))) {
+        notice = { kind: embeddedNotice.kind as SubscriptionNotice["kind"],
+          is_prime: embeddedNotice.is_prime, duration_months: embeddedNotice.duration_months as number | null,
+          tier: isSubscriptionTier(embeddedNotice.tier) ? embeddedNotice.tier : null };
+      }
+      const noticeDeadline = subscriptionNoticeDeadline(storedPlan);
+      const cached = this.cachedSubscriptionNotice(row.user_id, payload.tier, now, noticeDeadline);
+      if (cached) {
+        notice = notice ? {
+          kind: notice.kind === "prime" || notice.kind === "gift" ? notice.kind
+            : cached.notice.kind === "prime" || cached.notice.kind === "gift" ? cached.notice.kind : notice.kind,
+          is_prime: notice.is_prime || cached.notice.is_prime,
+          duration_months: cached.notice.duration_months ?? notice.duration_months,
+          tier: cached.notice.tier ?? notice.tier
+        } : cached.notice;
+        payload.alertwerk_sub_notice = { kind: notice.kind, is_prime: notice.is_prime,
+          duration_months: notice.duration_months, tier: notice.tier };
+      }
+      payload.alertwerk_sub = this.detectSubscribeStampAtRelease(row.user_id, payload, row.occurred_at,
+        now, notice, baselineGeneration, storedPlan.sub_family_barrier === true);
+      this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
+        JSON.stringify(payload), row.seq);
+      this.writeSubscribeState(row.user_id, payload, notice, now, row.occurred_at, baselineGeneration);
+      for (const consumed of cached?.consumed ?? []) this.ctx.storage.sql.exec(
+        "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
+        row.user_id, consumed.tier_key, consumed.received_at
+      );
+    } else {
+      this.writeSubscriptionMessageState(row.user_id, payload, now, row.occurred_at, row.seq, baselineGeneration);
+    }
+    return true;
   }
 
   private readStageHolder(): StageHolderRow | null {
@@ -4675,6 +6869,28 @@ export class ChannelObject extends DurableObject<Env> {
 
   private readKv(key: string): string | null {
     return this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
+  }
+
+  private nextArrivalSequence(): number {
+    const currentValue = Number(this.readKv("sub_arrival_seq"));
+    const current = Number.isSafeInteger(currentValue) && currentValue >= 0 ? currentValue : 0;
+    const next = current + 1;
+    if (!Number.isSafeInteger(next)) throw new RangeError("sub_arrival_sequence_exhausted");
+    this.writeKv("sub_arrival_seq", String(next));
+    return next;
+  }
+
+  private attachArrivalBarrier(dependentSeq: number, predecessorSeq: number,
+    attach: () => void): boolean {
+    if (!Number.isSafeInteger(dependentSeq) || !Number.isSafeInteger(predecessorSeq) ||
+        predecessorSeq >= dependentSeq) return false;
+    attach();
+    return true;
+  }
+
+  private addEventBarrier(plan: Record<string, unknown>, field: string, dependentSeq: number,
+    predecessorSeq: number): boolean {
+    return this.attachArrivalBarrier(dependentSeq, predecessorSeq, () => { plan[field] = predecessorSeq; });
   }
 
   private eventSubConditionIsCurrent(type: string, version: string, condition: Record<string, unknown>): boolean {
@@ -5962,7 +8178,8 @@ export class ChannelObject extends DurableObject<Env> {
     return names.some((name) => matchesBlockTerms(name, blockTerms));
   }
 
-  private systemFilter(type: EventType, event: Record<string, unknown>, actor: EventActor, now: number): string | null {
+  private systemFilter(type: EventType, event: Record<string, unknown>, actor: EventActor, receivedAt: number,
+    pendingMergeMessageId?: string): string | null {
     if (type === "channel.subscribe" && event.is_gift === true) return "gift_recipient";
     if (type === "channel.subscription.gift") {
       const config = parseJson(this.readKv("config"));
@@ -5973,9 +8190,46 @@ export class ChannelObject extends DurableObject<Env> {
       const prior = this.ctx.storage.sql.exec<{ first_received_at: number; message_id: string }>(
         "SELECT first_received_at, message_id FROM sub_merge WHERE user_id = ?", actor.id
       ).toArray()[0];
-      if (prior && now - prior.first_received_at < 60_000) return "merged_user";
+      if (prior && receivedAt - prior.first_received_at < SUB_MERGE_WINDOW_MS) {
+        const blockerStillPending = pendingMergeMessageId !== undefined && this.ctx.storage.sql.exec<{ found: number }>(
+          "SELECT 1 AS found FROM event WHERE message_id = ? AND status = 'pending_eval'", pendingMergeMessageId
+        ).toArray().length > 0;
+        if (blockerStillPending || prior.message_id === pendingMergeMessageId) return null;
+        return "merged_user";
+      }
     }
     return null;
+  }
+
+  private pendingSubscriptionMerge(userId: string | null, now: number, beforeSeq: number):
+    { seq: number; messageId: string } | null {
+    if (!userId) return null;
+    const barrier = this.ctx.storage.sql.exec<{ seq: number; message_id: string }>(
+      `SELECT seq, message_id FROM event WHERE status = 'pending_eval' AND user_id = ?
+       AND event_type IN ('channel.subscribe','channel.subscription.message')
+       AND json_extract(plan, '$.sub_family_barrier') = 1 AND seq < ? ORDER BY seq DESC LIMIT 1`,
+      userId, beforeSeq
+    ).toArray()[0];
+    if (barrier) return { seq: barrier.seq, messageId: barrier.message_id };
+    const prior = this.ctx.storage.sql.exec<{ first_received_at: number; message_id: string }>(
+      "SELECT first_received_at, message_id FROM sub_merge WHERE user_id = ?", userId
+    ).toArray()[0];
+    if (!prior || now - prior.first_received_at >= SUB_MERGE_WINDOW_MS) return null;
+    const first = this.ctx.storage.sql.exec<{ seq: number; status: string; event_type: string; plan: string | null }>(
+      "SELECT seq, status, event_type, plan FROM event WHERE message_id = ? AND seq < ?", prior.message_id, beforeSeq
+    ).toArray()[0];
+    const plan = parseJson(first?.plan ?? null);
+    return first && first.status === "pending_eval" && first.event_type === "channel.subscribe" &&
+      isRecord(plan) && Number.isSafeInteger(plan.hold_until)
+      ? { seq: first.seq, messageId: prior.message_id } : null;
+  }
+
+  private pendingSubscriptionEndSeq(userId: string | null, beforeSeq: number): number | null {
+    if (!userId) return null;
+    return this.ctx.storage.sql.exec<{ seq: number }>(
+      `SELECT seq FROM sub_end_reconcile WHERE user_id = ? AND defer_until_seq IS NOT NULL
+       AND seq < ? ORDER BY seq DESC LIMIT 1`, userId, beforeSeq
+    ).toArray()[0]?.seq ?? null;
   }
 
   private writeChannelLiveState(value: { live: boolean; session_id: number | null; fetched_at: number }): void {
@@ -6168,39 +8422,176 @@ export class ChannelObject extends DurableObject<Env> {
     );
   }
 
-  private hasEarlierPendingCooldownEvent(eventType: EventType, scopeKey: string): boolean {
+  private earlierPendingCooldownEvent(eventType: EventType, scopeKey: string):
+    { seq: number; received_at: number; plan: string | null } | null {
     const row = scopeKey === "rule"
-      ? this.ctx.storage.sql.exec<{ seq: number }>(
-        "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? ORDER BY seq LIMIT 1", eventType
+      ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? ORDER BY seq LIMIT 1", eventType
       ).toArray()[0]
       : scopeKey === "anon"
-        ? this.ctx.storage.sql.exec<{ seq: number }>(
-          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL ORDER BY seq LIMIT 1",
+        ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL ORDER BY seq LIMIT 1",
           eventType
         ).toArray()[0]
-        : this.ctx.storage.sql.exec<{ seq: number }>(
-          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? ORDER BY seq LIMIT 1",
+        : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? ORDER BY seq LIMIT 1",
           eventType, scopeKey
         ).toArray()[0];
-    return row !== undefined;
+    return row ?? null;
   }
 
-  private hasEarlierPendingCooldownEventBefore(eventType: EventType, scopeKey: string, seq: number): boolean {
+  private latestPendingCooldownHoldEvent(eventType: EventType, scopeKey: string):
+    { seq: number; received_at: number; plan: string | null } | null {
+    const holdFilter = `(json_extract(plan, '$.sub_family_barrier') = 1 OR
+      json_extract(plan, '$.deferred_by_subscribe') = 1)`;
     const row = scopeKey === "rule"
-      ? this.ctx.storage.sql.exec<{ seq: number }>(
-        "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND seq < ? ORDER BY seq LIMIT 1",
+      ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+        `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
+         AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType
+      ).toArray()[0]
+      : scopeKey === "anon"
+        ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
+           AND user_id IS NULL AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType
+        ).toArray()[0]
+        : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
+           AND user_id = ? AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType, scopeKey
+        ).toArray()[0];
+    return row ?? null;
+  }
+
+  private pendingDecisionCooldownScopes(decision: Decision, event: ParsedEvent, actor: EventActor,
+    now: number): string[] {
+    if (decision.kind !== "needs") return [];
+    const pendingRuleId = decision.trace.rules.find((entry) => entry.outcome === "pending")?.id;
+    if (!pendingRuleId) return [];
+    const rules = this.readRules(event.type).filter((rule) => rule.enabled)
+      .sort((left, right) => left.position - right.position || left.id - right.id);
+    const pendingIndex = rules.findIndex((rule) => rule.id === pendingRuleId);
+    if (pendingIndex < 0) return [];
+    const snapshot = decision.snapshot;
+    const env: EvalEnv = {
+      now,
+      rulesFor: (type) => type === event.type ? rules : [],
+      random: () => 0,
+      snapshot: () => snapshot,
+      inBlocklist: (userId) => this.isBlocklistedId(userId),
+      nameHitsTerms: (candidate) => this.nameHitsBlockTerms(candidate),
+      listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0,
+      cooldownUntil: () => 0,
+      comboWindow: (minutes) => snapshot.combo?.by_minutes?.[String(minutes)],
+      remote: () => ({ state: "failed", fields: [] })
+    };
+    return rules.slice(pendingIndex).filter((rule) => rule.cooldown_s > 0 &&
+      matchesLocal(rule.conditions.all, event, snapshot, env)).map((rule) =>
+      rule.cooldown_scope === "user" ? actor.id ?? "anon" : "rule");
+  }
+
+  private earlierPendingCooldownEventBefore(eventType: EventType, scopeKey: string, seq: number):
+    { seq: number; received_at: number; plan: string | null } | null {
+    const row = scopeKey === "rule"
+      ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND seq < ? ORDER BY seq LIMIT 1",
         eventType, seq
       ).toArray()[0]
       : scopeKey === "anon"
-        ? this.ctx.storage.sql.exec<{ seq: number }>(
-          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL AND seq < ? ORDER BY seq LIMIT 1",
+        ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL AND seq < ? ORDER BY seq LIMIT 1",
           eventType, seq
         ).toArray()[0]
-        : this.ctx.storage.sql.exec<{ seq: number }>(
-          "SELECT seq FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? AND seq < ? ORDER BY seq LIMIT 1",
+        : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? AND seq < ? ORDER BY seq LIMIT 1",
           eventType, scopeKey, seq
         ).toArray()[0];
-    return row !== undefined;
+    return row ?? null;
+  }
+
+  private subscriptionUpgradeRuleAppliesLocally(event: ParsedEvent, snapshot: CtxSnapshot, now: number,
+    fields: readonly string[] = SUB_UPGRADE_FIELDS): boolean {
+    const rules = this.readRules("channel.subscribe");
+    const env: EvalEnv = {
+      now,
+      rulesFor: (type) => type === "channel.subscribe" ? rules : [],
+      random: () => 0,
+      snapshot: () => snapshot,
+      inBlocklist: (userId) => this.isBlocklistedId(userId),
+      nameHitsTerms: (actor) => this.nameHitsBlockTerms(actor),
+      listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0,
+      cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
+        "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
+      ).toArray()[0]?.until_ms ?? 0,
+      remote: () => ({ state: "failed", fields: [] })
+    };
+    return rules.some((rule) => rule.enabled &&
+      rule.conditions.all.some((condition) => fields.includes(condition.field)) &&
+      matchesLocal(rule.conditions.all, event, snapshot, env));
+  }
+
+  private subscriptionNoticeHoldRequired(event: ParsedEvent, stampValue: unknown, snapshot: CtxSnapshot, now: number,
+    beforeRuleId?: number): boolean {
+    const stamp = isRecord(stampValue) ? stampValue : null;
+    if (!stamp) return false;
+    const waitsForDurationEvidence = stamp.duration_known !== true &&
+      this.subscriptionDurationRuleAppliesLocally(event, snapshot, now, beforeRuleId);
+    const waitsForConversionKind = stamp.conversion_kind_pending === true &&
+      this.subscriptionUpgradeRuleAppliesLocally(event, snapshot, now, ["ctx.upgrade_kind"]);
+    const waitsForUpgradeRule = waitsForDurationEvidence ||
+      this.subscriptionUpgradeRuleAppliesLocally(event, snapshot, now);
+    return (stamp.notice === "none" || stamp.partial_conversion === true || waitsForConversionKind ||
+      waitsForDurationEvidence) && waitsForUpgradeRule;
+  }
+
+  private subscriptionDurationRuleAppliesLocally(event: ParsedEvent, snapshot: CtxSnapshot, now: number,
+    beforeRuleId?: number): boolean {
+    const rules = this.readRules("channel.subscribe");
+    const beforeIndex = beforeRuleId === undefined ? rules.length : rules.findIndex((rule) => rule.id === beforeRuleId);
+    const env: EvalEnv = {
+      now,
+      rulesFor: (type) => type === "channel.subscribe" ? rules : [],
+      random: () => 0,
+      snapshot: () => snapshot,
+      inBlocklist: (userId) => this.isBlocklistedId(userId),
+      nameHitsTerms: (actor) => this.nameHitsBlockTerms(actor),
+      listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+        "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+      ).toArray().length > 0,
+      cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
+        "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
+      ).toArray()[0]?.until_ms ?? 0,
+      remote: () => ({ state: "failed", fields: [] })
+    };
+    return rules.some((rule, index) => index < beforeIndex && rule.enabled &&
+      rule.conditions.all.some((condition) => condition.field === "ctx.duration_months") &&
+      matchesLocal(rule.conditions.all.filter((condition) => condition.field !== "ctx.duration_months"), event, snapshot, env));
+  }
+
+  private hasEnabledSubUpgradeRule(): boolean {
+    return this.readRules("channel.subscribe").some((rule) => rule.enabled &&
+      rule.conditions.all.some((condition) => (SUB_UPGRADE_FIELDS as readonly string[]).includes(condition.field)));
+  }
+
+  private hasEnabledSubUpgradePlaceholder(): boolean {
+    const containsUpgradePlaceholder = (value: unknown): boolean => {
+      if (typeof value === "string") return /\{(?:previous_tier|upgrade_kind)\}/.test(value);
+      if (Array.isArray(value)) return value.some(containsUpgradePlaceholder);
+      return isRecord(value) && Object.values(value).some(containsUpgradePlaceholder);
+    };
+    return this.readRules("channel.subscribe").some((rule) => {
+      if (!rule.enabled) return false;
+      const actions = [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)];
+      if (containsUpgradePlaceholder(rule.text_override) || actions.some(containsUpgradePlaceholder)) return true;
+      const alertIds = new Set(actions.flatMap((action) => action.type === "alert" ? [action.alert_id]
+        : action.type === "topfi" ? [action.fallback_alert_id] : []));
+      return [...alertIds].some((id) => {
+        const row = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", id).toArray()[0];
+        return row !== undefined && containsUpgradePlaceholder(parseJson(row.doc));
+      });
+    });
   }
 
   private evaluateEvent(event: ParsedEvent, actor: EventActor, blocked: boolean, now: number,
@@ -6280,6 +8671,25 @@ export class ChannelObject extends DurableObject<Env> {
       }
       if (Object.hasOwn(overrides, field)) {
         values[field] = overrides[field];
+        continue;
+      }
+      if ((SUB_UPGRADE_FIELDS as readonly string[]).includes(field)) {
+        const stamp = isRecord(event.raw.alertwerk_sub) ? event.raw.alertwerk_sub : null;
+        const partialConversionNotice = stamp?.partial_conversion === true;
+        const conversionKindPending = stamp?.conversion_kind_pending === true && field === "ctx.upgrade_kind";
+        if (isTest) {
+          values[field] = stamp ? subscriptionUpgradeTestValue(stamp, field)
+            : Object.hasOwn(fixtureValues, field) ? fixtureValues[field] : remoteFixtureValue(field);
+        } else if (stamp && stamp.notice !== "none" &&
+            (!partialConversionNotice || field === "ctx.duration_months") &&
+            !conversionKindPending &&
+            (field !== "ctx.duration_months" || stamp.duration_known === true)) {
+          values[field] = field === "ctx.upgrade" ? stamp.upgrade
+            : field === "ctx.upgrade_kind" ? stamp.kind
+              : field === "ctx.previous_tier" ? stamp.previous_tier : stamp.duration_months;
+        } else {
+          missing.push(field);
+        }
         continue;
       }
       if (isTest) {
@@ -6683,11 +9093,43 @@ function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> 
 }
 
 function remoteFixtureValue(field: string): unknown {
+  if (field === "ctx.upgrade") return true;
+  if (field === "ctx.upgrade_kind") return "tier";
+  if (field === "ctx.previous_tier") return "1000";
+  if (field === "ctx.duration_months") return 1;
   if (field === "ctx.account_age_days") return 30;
   if (field === "ctx.role") return ["vip", "mod", "sub", "follower"];
   if (field === "ctx.category_id") return "fixture-category";
   if (field === "ctx.category_name") return "Fixture category";
   if (field === "ctx.same_game") return true;
+  return null;
+}
+
+function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
+  const kindValue = fields["ctx.upgrade_kind"];
+  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
+      kindValue === "none" ? kindValue : "tier";
+  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
+  const upgrade = explicitUpgrade ?? kind !== "none";
+  if (!upgrade) kind = "none";
+  else if (kind === "none") kind = "tier";
+  const previousTier = upgrade
+    ? Object.hasOwn(fields, "ctx.previous_tier")
+      ? isSubscriptionTier(fields["ctx.previous_tier"]) ? fields["ctx.previous_tier"] : null
+      : "1000"
+    : null;
+  const durationValue = fields["ctx.duration_months"];
+  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
+    ? durationValue as number : 1;
+  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
+    known: true, notice: "matched" };
+}
+
+function subscriptionUpgradeTestValue(stamp: Record<string, unknown>, field: string): unknown {
+  if (field === "ctx.upgrade") return stamp.upgrade;
+  if (field === "ctx.upgrade_kind") return stamp.kind;
+  if (field === "ctx.previous_tier") return stamp.previous_tier;
+  if (field === "ctx.duration_months") return stamp.duration_months;
   return null;
 }
 
@@ -6739,6 +9181,25 @@ function send(socket: WebSocket, value: unknown): void {
 
 function addCandidate(values: number[], value: number | null | undefined): void {
   if (typeof value === "number" && Number.isFinite(value)) values.push(value);
+}
+
+function isSubscriptionTier(value: unknown): value is SubscriptionTier {
+  return value === "1000" || value === "2000" || value === "3000";
+}
+
+function subscriptionNoticeMatchesTier(notice: Pick<SubscriptionNotice, "kind" | "tier">,
+  tier: unknown): boolean {
+  return isSubscriptionTier(tier) && (notice.tier === tier || notice.tier === null && notice.kind === "gift");
+}
+
+function subscriptionNoticeTierKey(tier: SubscriptionTier | null, kind: SubscriptionNotice["kind"]): string {
+  return tier ?? (kind === "gift" ? "gift" : "unknown");
+}
+
+function subscriptionNoticeDeadline(plan: Record<string, unknown>): number | null {
+  if (Number.isSafeInteger(plan.notice_deadline_at)) return plan.notice_deadline_at as number;
+  if (Number.isSafeInteger(plan.cooldown_blocked_seq)) return null;
+  return Number.isSafeInteger(plan.hold_until) ? plan.hold_until as number : null;
 }
 
 function parseJson(value: string | null): unknown | null {

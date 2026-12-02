@@ -45,6 +45,25 @@ describe("Alert-Text und Sprechtext", () => {
     expect((app.latestAlert.doc as { tts: { text?: string } }).tts.text).toBeUndefined();
   });
 
+  it("shows subscription-upgrade variable chips and previews their German sample values", async () => {
+    renderSceneSection();
+    fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    fireEvent.change(document.querySelector("[data-preview-type]")!, { target: { value: "channel.subscribe" } });
+
+    const chips = [...document.querySelectorAll<HTMLButtonElement>("[data-alert-text-chips] button")]
+      .map((button) => button.getAttribute("aria-label"));
+    expect(chips).toEqual(expect.arrayContaining(["{previous_tier}", "{upgrade_kind}", "{duration_months}"]));
+    const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
+    fireEvent.change(text, { target: { value: "{previous_tier} · {upgrade_kind} · {duration_months}" } });
+    expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Stufe 1 · Höhere Stufe · 3");
+
+    fireEvent.click(document.querySelector<HTMLInputElement>('[data-property="tts.enabled"]')!);
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-tts-text-chips] button")]
+      .map((button) => button.getAttribute("aria-label"))).toEqual(expect.arrayContaining([
+      "{previous_tier}", "{upgrade_kind}", "{duration_months}"
+    ]));
+  });
+
   it("keeps speech-only TTS available when an alert has no main text layer", async () => {
     const alert = sceneAlert();
     const main = alert.doc.layers[0];

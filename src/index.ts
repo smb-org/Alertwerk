@@ -611,6 +611,9 @@ async function reconcileChannelSubscriptions(input: {
         if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
           throw new Error("eventsub_reconcile_superseded");
         }
+        if (!await input.channel.persistEventSubState(reconciliation.generation, result.state)) {
+          throw new Error("eventsub_reconcile_superseded");
+        }
         const failedTypes = [...result.failedTypes, ...(!chatSlotAvailable && chatState.enabled
           ? ["channel.chat.message"] : [])];
         const chatSlotSynced = chatState.enabled && !chatSlotAvailable ? false
@@ -619,7 +622,9 @@ async function reconcileChannelSubscriptions(input: {
         if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
           throw new Error("eventsub_reconcile_superseded");
         }
-        if (failedTypes.length > 0) await input.channel.scheduleEventSubPartialRetry();
+        if (failedTypes.length > 0 || result.pendingTypes.length > 0) {
+          await input.channel.scheduleEventSubPartialRetry();
+        }
         completed = true;
         return { created: result.created, removed: result.removed, subscriptionCount: result.state.ids.length,
           failedTypes, chatState, chatSlotAvailable, chatSlotSynced, generation: reconciliation.generation };

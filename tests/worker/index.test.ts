@@ -45,6 +45,8 @@ interface ChannelFixtureRpc {
   setSuspended(suspended: boolean): Promise<void>;
   eventSubTypes(): Promise<string[]>;
   chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
+  getEventSubState(): Promise<{ ids: string[]; enabledTypesById?: Record<string, string> }>;
+  eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
   setEventSubState(state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<void>;
   rowCountsForTest(): Promise<Record<string, number>>;
   ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown,
@@ -588,12 +590,58 @@ describe("multichannel Worker routes", () => {
     }), env);
 
     expect(reconciled.status).toBe(200);
-    expect(await reconciled.json()).toMatchObject({ ok: true, created: 13, subscriptionCount: 13 });
+    expect(await reconciled.json()).toMatchObject({ ok: true, created: 15, subscriptionCount: 15 });
     expect(await listed.json()).toMatchObject({
-      subscriptions: { ids: Array.from({ length: 13 }, (_, index) => `fixture-sub-${index + 1}`) },
+      subscriptions: { ids: Array.from({ length: 15 }, (_, index) => `fixture-sub-${index + 1}`) },
       sync: { status: "ok" }
     });
     expect(managerAttempt.status).toBe(403);
+  });
+
+  it("refreshes persisted EventSub coverage after verification-pending subscriptions are enabled", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const channelStub = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const remote = new Map<string, Record<string, unknown>>();
+    let sequence = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname.endsWith("/oauth2/token")) {
+        return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "GET") {
+        return Response.json({ data: [...remote.values()] });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "POST") {
+        sequence += 1;
+        const requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const item = { id: `pending-sub-${sequence}`, ...requestBody,
+          status: "webhook_callback_verification_pending" };
+        remote.set(String(item.id), item);
+        return Response.json({ data: [item] }, { status: 202 });
+      }
+      if (url.pathname.endsWith("/eventsub/subscriptions") && method === "DELETE") {
+        remote.delete(url.searchParams.get("id") ?? "");
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected_eventsub_request:${method}:${url.pathname}`);
+    }));
+    const reconcile = () => handleRequest(sessionRequest(`/api/c/${channelId}/subscriptions/reconcile`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+
+    const first = await reconcile();
+    expect(first.status).toBe(200);
+    expect(await channelStub.getEventSubState()).toMatchObject({ ids: expect.arrayContaining(["pending-sub-1"]) });
+    expect(await channelStub.eventSubRetryForTest()).toMatchObject({ reason: "partial_create", attempt: 0 });
+
+    for (const [id, subscription] of remote) remote.set(id, { ...subscription, status: "enabled" });
+    const second = await reconcile();
+
+    expect(second.status).toBe(200);
+    expect(Object.values((await channelStub.getEventSubState()).enabledTypesById ?? {}))
+      .toContain("channel.subscribe");
   });
 
   it("does not make Twitch subscription changes for an invited channel", async () => {

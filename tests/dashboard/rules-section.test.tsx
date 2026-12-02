@@ -630,6 +630,60 @@ describe("rules page editor", () => {
     fireEvent.click(sub);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')?.getAttribute("aria-pressed")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Erster Sub"]') as unknown as HTMLButtonElement).disabled).toBe(false);
+    expect((window.document.querySelector('[data-template-kind="Upgrade"]') as unknown as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows the German subscription-upgrade conditions and their enum values", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+      ?.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("#add-condition") as HTMLButtonElement);
+
+    const field = window.document.querySelector("#conditions [aria-label='Feld']") as unknown as HTMLSelectElement;
+    const labels = [...field.options].map((option) => option.textContent);
+    expect(labels).toEqual(expect.arrayContaining([
+      "Ist ein Upgrade", "Upgrade-Art", "Vorherige Stufe", "Monate im Voraus"
+    ]));
+
+    fireEvent.change(field, { target: { value: "ctx.upgrade_kind" } });
+    let value = window.document.querySelector("#conditions [aria-label='Wert']") as unknown as HTMLSelectElement;
+    expect([...value.options].map((option) => option.textContent)).toEqual([
+      "Höhere Stufe", "Prime zu bezahlt", "Geschenk zu bezahlt"
+    ]);
+    fireEvent.change(field, { target: { value: "ctx.previous_tier" } });
+    value = window.document.querySelector("#conditions [aria-label='Wert']") as unknown as HTMLSelectElement;
+    expect([...value.options].map((option) => option.textContent)).toEqual(["Stufe 1", "Stufe 2", "Stufe 3"]);
+    fireEvent.change(field, { target: { value: "ctx.duration_months" } });
+    expect(window.document.querySelector("#conditions [aria-label='Wert']")).toHaveAttribute("type", "number");
+  });
+
+  it("adds the Upgrade template only for channel.subscribe", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect((window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+      ?.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement);
+
+    expect(window.document.querySelector("#conditions [aria-label='Feld']")).toHaveValue("ctx.upgrade");
+    expect(window.document.querySelector("#conditions [aria-label='Operator']")).toHaveValue("eq");
+    expect(window.document.querySelector("#conditions [aria-label='Wert']")).toHaveValue("true");
   });
 
   it("keeps a saved no-action variant empty when only the rule name changes", async () => {
@@ -871,6 +925,62 @@ describe("rules page editor", () => {
     fireEvent.click(zeroSend);
     await vi.waitFor(() => expect(zeroRequests).toHaveLength(1));
     expect((zeroRequests[0]!.fields as { viewers: number }).viewers).toBe(0);
+  });
+
+  it("sends synthetic upgrade fields when testing a saved subscription rule", async () => {
+    const primeRule = { ...roundTripRule, event_type: "channel.subscribe", enabled: true,
+      conditions: { v: 1, all: [
+        { field: "ctx.upgrade_kind", op: "eq", value: "prime" },
+        { field: "ctx.previous_tier", op: "eq", value: "1000" }
+      ] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [primeRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+      ?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscribe");
+    expect(submitted!.fields).toMatchObject({ "ctx.upgrade": true, "ctx.upgrade_kind": "prime",
+      "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
+  });
+
+  it("sends consistent fields when testing a non-upgrade subscription rule", async () => {
+    const nonUpgradeRule = { ...roundTripRule, event_type: "channel.subscribe", enabled: true,
+      conditions: { v: 1, all: [{ field: "ctx.upgrade", op: "eq", value: false }] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [nonUpgradeRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+      ?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.fields).toMatchObject({ "ctx.upgrade": false, "ctx.upgrade_kind": "none",
+      "ctx.previous_tier": null, "ctx.duration_months": 1 });
   });
 
   it("keeps counter amount mode visible and preserves it when another counter field changes", async () => {

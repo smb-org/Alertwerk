@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { hmacHex } from "../../src/crypto";
-import { channelIdForEvent, eventSubConditionMatches, verifyEventSubMessage } from "../../src/twitch";
+import { channelIdForEvent, eventSubConditionMatches, EVENTSUB_DEFINITIONS, verifyEventSubMessage } from "../../src/twitch";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 
 const secret = "eventsub-test-secret-which-is-long-enough";
@@ -53,6 +53,49 @@ describe("EventSub webhook verification", () => {
     for (const type of ["channel.channel_points_custom_reward_redemption.add", "stream.online", "stream.offline"]) {
       expect(eventSubConditionMatches(type, "42", { broadcaster_user_id: "42" })).toBe(true);
       expect(eventSubConditionMatches(type, "42", { broadcaster_user_id: "99" })).toBe(false);
+    }
+  });
+
+  it("routes subscription end and chat notification through their broadcaster conditions", async () => {
+    const cases = [
+      { type: "channel.subscription.end", version: "1", condition: { broadcaster_user_id: "71" },
+        event: { broadcaster_user_id: "71", user_id: "72" } },
+      { type: "channel.chat.notification", version: "1", condition: {
+        broadcaster_user_id: "71", user_id: "71"
+      }, event: { broadcaster_user_id: "71", chatter_user_id: "72" } }
+    ];
+
+    for (const fixture of cases) {
+      const raw = new TextEncoder().encode(JSON.stringify({ subscription: {
+        id: "fixture-subscription", type: fixture.type, version: fixture.version, status: "enabled",
+        condition: fixture.condition, transport: { method: "webhook", callback: "https://alertwerk.test/eventsub" }
+      }, event: fixture.event }));
+      const signed = await signedHeaders(raw);
+      signed.set("Twitch-Eventsub-Message-Type", "notification");
+      signed.set("Twitch-Eventsub-Subscription-Type", fixture.type);
+      signed.set("Twitch-Eventsub-Subscription-Version", fixture.version);
+      const ingest = vi.fn(async () => "silent");
+      const env = {
+        EVENTSUB_SECRET: secret,
+        PUBLIC_BASE_URL: "https://alertwerk.test",
+        DIRECTORY: { getByName: () => { throw new Error("auxiliary signal must not call Directory"); } },
+        CHANNEL: { getByName: (id: string) => {
+          expect(id).toBe("71");
+          return { ingest };
+        } }
+      } as unknown as WorkerEnvironment;
+
+      const response = await handleRequest(new Request("https://alertwerk.test/eventsub", {
+        method: "POST", headers: signed, body: raw
+      }), env);
+
+      expect(response.status).toBe(204);
+      expect(ingest).toHaveBeenCalledWith(fixture.type, fixture.version,
+        signed.get("Twitch-Eventsub-Message-Id"), Date.parse(signed.get("Twitch-Eventsub-Message-Timestamp")!),
+        fixture.event, { eventSub: { subscriptionId: "fixture-subscription", condition: fixture.condition } });
+      const definition = EVENTSUB_DEFINITIONS.find((item) => item.type === fixture.type);
+      expect(definition?.condition("71")).toEqual(fixture.condition);
+      expect(eventSubConditionMatches(fixture.type, "71", fixture.condition)).toBe(true);
     }
   });
 
