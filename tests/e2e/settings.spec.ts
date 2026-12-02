@@ -1,8 +1,18 @@
 import { Buffer } from "node:buffer";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { channelPickerPath, settingsPath, type E2ESession } from "./session";
 
 let e2eSession: E2ESession;
+
+interface SettingsState {
+  config: { config: Record<string, unknown>; block_terms: string[]; revision: number };
+  voice: string;
+  lists: Array<{ id: number }>;
+  rules: Array<{ id: number; record_id: string; revision: number }>;
+  media: Array<{ id: number }>;
+}
+
+const settingsStateByPage = new WeakMap<Page, SettingsState>();
 
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
@@ -18,11 +28,89 @@ test.beforeEach(async ({ page }) => {
   e2eSession = data;
   await page.goto(settingsPath(data));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+  const state = await page.evaluate(async () => {
+    const responses = await Promise.all([
+      fetch("/api/c/4567/config"), fetch("/api/c/4567/voices"), fetch("/api/c/4567/lists"),
+      fetch("/api/c/4567/rules"), fetch("/api/c/4567/media")
+    ]);
+    for (const response of responses) if (!response.ok) throw new Error(`Could not capture settings state: ${response.status}`);
+    const [config, voice, lists, rules, media] = await Promise.all(responses.map((response) => response.json())) as [
+      SettingsState["config"], { voice: string }, { lists: SettingsState["lists"] },
+      { rules: SettingsState["rules"] }, { media: SettingsState["media"] }
+    ];
+    return { config, voice: voice.voice, lists: lists.lists, rules: rules.rules, media: media.media };
+  });
+  settingsStateByPage.set(page, state);
+});
+
+test.afterEach(async ({ page }) => {
+  const baseline = settingsStateByPage.get(page);
+  if (!baseline || page.isClosed() || !new URL(page.url()).pathname.startsWith("/settings/")) return;
+  settingsStateByPage.delete(page);
+  await page.evaluate(async (baseline) => {
+    const checked = async (response: Response): Promise<void> => {
+      if (!response.ok) throw new Error(`Could not restore settings state: ${response.status} ${await response.text()}`);
+    };
+    const responses = await Promise.all([
+      fetch("/api/c/4567/config"), fetch("/api/c/4567/voices"), fetch("/api/c/4567/lists"),
+      fetch("/api/c/4567/rules"), fetch("/api/c/4567/media")
+    ]);
+    for (const response of responses) await checked(response);
+    const [config, voice, lists, rules, media] = await Promise.all(responses.map((response) => response.json())) as [
+      SettingsState["config"], { voice: string }, { lists: Array<{ id: number; record_id: string; revision: number }> },
+      { rules: SettingsState["rules"] }, { media: Array<{ id: number }> }
+    ];
+    const baselineRuleIds = new Set(baseline.rules.map((rule) => rule.id));
+    for (const rule of rules.rules) {
+      if (baselineRuleIds.has(rule.id)) continue;
+      const response = await fetch(`/api/c/4567/rules/${String(rule.id)}`, {
+        method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id })
+      });
+      await checked(response);
+    }
+    const baselineListIds = new Set(baseline.lists.map((list) => list.id));
+    for (const list of lists.lists) {
+      if (baselineListIds.has(list.id)) continue;
+      const response = await fetch(`/api/c/4567/lists/${String(list.id)}`, {
+        method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: list.revision, expected_record_id: list.record_id })
+      });
+      await checked(response);
+    }
+    const baselineMediaIds = new Set(baseline.media.map((item) => item.id));
+    for (const item of media.media) {
+      if (baselineMediaIds.has(item.id)) continue;
+      const response = await fetch(`/api/c/4567/media/${String(item.id)}`, {
+        method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+      });
+      await checked(response);
+    }
+
+    const baselineBackground = baseline.config.config.scene_bg ?? { kind: "checker" };
+    const currentBackground = config.config.scene_bg ?? { kind: "checker" };
+    if (JSON.stringify(config.config.alert_box) !== JSON.stringify(baseline.config.config.alert_box) ||
+        JSON.stringify(currentBackground) !== JSON.stringify(baselineBackground) ||
+        JSON.stringify(config.block_terms) !== JSON.stringify(baseline.config.block_terms)) {
+      const response = await fetch("/api/c/4567/config", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: config.revision, alert_box: baseline.config.config.alert_box,
+          scene_bg: baselineBackground, block_terms: baseline.config.block_terms })
+      });
+      await checked(response);
+    }
+    if (voice.voice !== baseline.voice) {
+      const response = await fetch("/api/c/4567/voices", {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ voice: baseline.voice })
+      });
+      await checked(response);
+    }
+  }, baseline);
 });
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
   const sectionTabs = page.getByRole("tablist", { name: "Einstellungsbereiche" }).getByRole("tab");
-  await expect(sectionTabs).toHaveCount(8);
+  await expect(sectionTabs).toHaveCount(9);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 
@@ -52,9 +140,10 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await expect(page.locator("[data-upload-progress]")).toBeHidden();
 
   await page.getByRole("tab", { name: "Listen" }).click();
-  await page.locator("[data-list-name]").fill("E2E Crew");
+  const listName = `E2E Crew ${Math.random().toString(36).slice(2, 8)}`;
+  await page.locator("[data-list-name]").fill(listName);
   await page.locator("[data-list-create]").click();
-  await expect(page.locator("[data-list-items]")).toContainText("E2E Crew");
+  await expect(page.locator("[data-list-items]")).toContainText(listName);
   await expect(page.locator("[data-member-items]")).toContainText("Keine passenden Mitglieder");
   await expect(savebar).toBeVisible();
   const saveAfterList = await savebar.boundingBox();
@@ -62,6 +151,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
 
   await page.getByRole("tab", { name: "Alerts" }).click();
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+  await page.getByRole("tab", { name: "Szene" }).click();
   const pageScrollBeforePreset = await page.evaluate(() => window.scrollY);
   await expect(page.locator('[data-add-layer="image"]')).toBeEnabled();
   const initialWidth = Number(await page.locator("[data-box-width]").inputValue());
@@ -72,7 +162,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   const customHeight = initialHeight === 4096 ? initialHeight - 1 : initialHeight + 1;
   await page.locator("[data-box-preset]").selectOption("9:16");
   expect(await page.evaluate(() => window.scrollY)).toBe(pageScrollBeforePreset);
-  await expect(page.locator("[data-obs-size]")).toHaveText("1080 × 1920 px");
+  await expect(page.locator("[data-obs-size]")).toHaveText("1080 × 1920");
   await expect(page.locator("[data-page-save]")).toBeEnabled();
   await page.locator("[data-page-discard]").click();
   await expect(page.locator("[data-box-preset]")).toHaveValue(initialPreset);
@@ -88,7 +178,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await page.locator("[data-box-width]").fill(String(customWidth));
   await page.locator("[data-box-height]").fill(String(customHeight));
   await page.locator("[data-box-height]").press("Tab");
-  await expect(page.locator("[data-obs-size]")).toHaveText(`${customWidth} × ${customHeight} px`);
+  await expect(page.locator("[data-obs-size]")).toHaveText(`${customWidth} × ${customHeight}`);
   await expect(page.locator("[data-page-save]")).toBeEnabled();
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");

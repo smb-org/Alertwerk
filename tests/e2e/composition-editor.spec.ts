@@ -1,6 +1,85 @@
 import { expect, test, type Page } from "@playwright/test";
 import { settingsPath, type E2ESession } from "./session";
 
+interface CompositionApiAlert {
+  id: number;
+  record_id: string;
+  revision: number;
+  name: string;
+  doc: Record<string, unknown>;
+}
+interface CompositionApiRule { id: number; record_id: string; revision: number }
+interface CompositionApiState { alerts: CompositionApiAlert[]; rules: CompositionApiRule[] }
+
+const compositionStateByPage = new WeakMap<Page, CompositionApiState>();
+
+async function captureCompositionState(page: Page): Promise<void> {
+  const state = await page.evaluate(async () => {
+    const [alertsResponse, rulesResponse] = await Promise.all([
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules")
+    ]);
+    if (!alertsResponse.ok || !rulesResponse.ok) throw new Error("Could not capture composition test state.");
+    const [alerts, rules] = await Promise.all([alertsResponse.json(), rulesResponse.json()]) as [
+      { alerts: CompositionApiAlert[] }, { rules: CompositionApiRule[] }
+    ];
+    return { alerts: alerts.alerts, rules: rules.rules };
+  });
+  compositionStateByPage.set(page, state);
+}
+
+async function restoreCompositionState(page: Page): Promise<void> {
+  const baseline = compositionStateByPage.get(page);
+  if (!baseline || page.isClosed() || !new URL(page.url()).pathname.startsWith("/settings/")) return;
+  compositionStateByPage.delete(page);
+  await page.evaluate(async (state) => {
+    const checked = async (response: Response): Promise<void> => {
+      if (!response.ok) throw new Error(`Could not restore composition test state: ${response.status} ${await response.text()}`);
+    };
+    const [alertsResponse, rulesResponse] = await Promise.all([
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules")
+    ]);
+    await checked(alertsResponse);
+    await checked(rulesResponse);
+    const [alerts, rules] = await Promise.all([alertsResponse.json(), rulesResponse.json()]) as [
+      { alerts: CompositionApiAlert[] }, { rules: CompositionApiRule[] }
+    ];
+    const originalRules = new Set(state.rules.map((rule) => rule.id));
+    for (const rule of rules.rules) {
+      if (originalRules.has(rule.id)) continue;
+      await checked(await fetch(`/api/c/4567/rules/${String(rule.id)}`, {
+        method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id })
+      }));
+    }
+    for (const alert of alerts.alerts) {
+      const original = state.alerts.find((item) => item.id === alert.id);
+      if (original) {
+        if (alert.name === original.name && JSON.stringify(alert.doc) === JSON.stringify(original.doc)) continue;
+        await checked(await fetch(`/api/c/4567/alerts/${String(alert.id)}`, {
+          method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: original.name, doc: original.doc, expected_revision: alert.revision,
+            expected_record_id: alert.record_id })
+        }));
+      } else {
+        let response!: Response;
+        for (let attempt = 0; attempt < 30; attempt++) {
+          response = await fetch(`/api/c/4567/alerts/${String(alert.id)}`, {
+            method: "DELETE", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ expected_revision: alert.revision, expected_record_id: alert.record_id })
+          });
+          if (response.status !== 409 || (await response.clone().json() as { error?: string }).error !== "in_use") break;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        await checked(response);
+      }
+    }
+  }, baseline);
+}
+
+function uniqueName(prefix: string): string {
+  return `${prefix} ${Date.now().toString(36)} ${Math.random().toString(36).slice(2, 7)}`;
+}
+
 async function ensureLayerMenu(page: Page): Promise<void> {
   const details = page.locator(".layer-add-menu details");
   if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
@@ -55,11 +134,14 @@ test.beforeEach(async ({ page }) => {
   }]);
   const data = JSON.parse(body) as E2ESession;
   await page.goto(settingsPath(data));
+  await captureCompositionState(page);
   await page.getByRole("tab", { name: "Alerts" }).click();
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
   await page.locator("[data-alert-open]").first().click();
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
 });
+
+test.afterEach(async ({ page }) => restoreCompositionState(page));
 
 test("short phones can scroll to composition properties while the save bar stays available", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 600 });
@@ -232,7 +314,7 @@ test("avatar and circle resize handles preserve their canvas-pixel aspect ratio"
 
 test("multi-step history, property focus, local validation, arrow movement, and locked layers work", async ({ page }) => {
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill("History regression");
+  await page.locator("[data-alert-name]").fill(uniqueName("History regression"));
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   for (const type of ["text", "shape", "avatar"]) await addLayer(page, type);
   const count = () => page.locator("[data-layer-list] .layer-row").count();
@@ -293,7 +375,7 @@ test("multi-step history, property focus, local validation, arrow movement, and 
 
 test("duplicate main text is rejected before save and editor-only visibility or lock is not dirty", async ({ page }) => {
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill("Main text validation");
+  await page.locator("[data-alert-name]").fill(uniqueName("Main text validation"));
   await addLayer(page, "text");
   await page.locator('[data-properties] [data-property="role-main"]').check();
   await addLayer(page, "text");
@@ -379,7 +461,7 @@ test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geom
 test("edits made while an alert save is pending remain dirty in the editor", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill("Pending save");
+  await page.locator("[data-alert-name]").fill(uniqueName("Pending save"));
   await addLayer(page, "text");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
@@ -391,7 +473,7 @@ test("edits made while an alert save is pending remain dirty in the editor", asy
     }
     await route.continue();
   });
-  await page.locator("[data-alert-name]").fill("Submitted name");
+  await page.locator("[data-alert-name]").fill(uniqueName("Submitted name"));
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("Speichere");
   await property("text").fill("Edited during request");
@@ -404,7 +486,7 @@ test("edits made while an alert save is pending remain dirty in the editor", asy
 test("editor preview and live overlay render the saved composition with matching rectangles", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   await createAlert(page);
-  await page.locator("[data-alert-name]").fill("Renderer parity");
+  await page.locator("[data-alert-name]").fill(uniqueName("Renderer parity"));
   await addLayer(page, "shape");
   await addLayer(page, "text");
   await property("text").fill("Parity marker");
@@ -414,10 +496,11 @@ test("editor preview and live overlay render the saved composition with matching
   await page.locator("[data-alert-back]").click();
   await page.getByRole("tab", { name: "Regeln" }).click();
   const alertId = Number(await page.locator("[data-alert-list] [data-alert-id]").first().getAttribute("data-alert-id"));
-  const setup = await page.evaluate(async ({ targetAlertId }) => {
+  const ruleName = uniqueName("Renderer parity rule");
+  const setup = await page.evaluate(async ({ targetAlertId, ruleName }) => {
     const ruleResponse = await fetch("/api/c/4567/rules", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "alertwerk.test", name: "Renderer parity rule", enabled: true, priority: 0,
+      body: JSON.stringify({ event_type: "alertwerk.test", name: ruleName, enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "alert", alert_id: targetAlertId }], choices: [], expected_revision: 0 })
     });
@@ -425,7 +508,7 @@ test("editor preview and live overlay render the saved composition with matching
     const linksResponse = await fetch("/api/c/4567/links");
     const links = await linksResponse.json() as { links?: { overlay?: string }; error?: string };
     return { rule, overlay: links.links?.overlay ?? null, ruleStatus: ruleResponse.status };
-  }, { targetAlertId: alertId });
+  }, { targetAlertId: alertId, ruleName });
   expect(setup.ruleStatus).toBe(201);
   expect(setup.rule.id).toBeGreaterThan(0);
   expect(setup.overlay).toBeTruthy();

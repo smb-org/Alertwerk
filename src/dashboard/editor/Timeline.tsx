@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { overlayTiming } from "../../stage";
+import type { CanvasSize } from "../../shared/types";
 import { resolveEditorScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
@@ -8,17 +9,17 @@ import type { EditorStore } from "./store";
 interface TimelineProps {
   store: EditorStore;
   media: readonly EditorMedia[];
+  savedSceneSize: CanvasSize;
 }
 
-export function Timeline({ store, media }: TimelineProps) {
+export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
-  const box = useEditor(store, (snapshot) => snapshot.box);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
   const milliseconds = store.getTimeSnapshot();
-  const scene = useMemo(() => doc ? resolveEditorScene(doc, media, box, preview.type, preview.state) : null,
-    [box, doc, media, preview.state, preview.type]);
+  const scene = useMemo(() => doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state) : null,
+    [doc, media, preview.state, preview.type, savedSceneSize]);
   const visibleMs = scene?.visible_ms ?? 0;
   const scaleMs = Math.max(1, visibleMs);
   const soundDuration = doc?.sound_media_id === null ? 0 : media.find((item) => item.id === doc?.sound_media_id)?.duration_ms ?? 0;

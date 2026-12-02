@@ -26,13 +26,13 @@ export function SceneBackgroundControl({ value, media, disabled = false, onChang
       <option value="checker">Schachbrett</option><option value="black">Schwarz</option>
       <option value="white">Weiß</option><option value="image">Bild aus Medien</option>
     </select></label>
-    <label className="scene-bg-image">Bild aus Medien<select data-scene-bg-image value={kind === "image" ? String(value.media_id) : ""}
-      disabled={disabled || kind !== "image"} onChange={(event) => {
+    {kind === "image" && <label className="scene-bg-image">Bild aus Medien<select data-scene-bg-image value={String(value.media_id)}
+      disabled={disabled} onChange={(event) => {
         const mediaId = Number(event.currentTarget.value);
         if (Number.isSafeInteger(mediaId) && images.some((item) => item.id === mediaId)) onChange({ kind: "image", media_id: mediaId });
       }}>
-      <option value="">Bild auswählen</option>{images.map((image) => <option key={image.id} value={String(image.id)}>{image.name}</option>)}
-    </select></label>
+      {images.map((image) => <option key={image.id} value={String(image.id)}>{image.name}</option>)}
+    </select></label>}
   </div>;
 }
 

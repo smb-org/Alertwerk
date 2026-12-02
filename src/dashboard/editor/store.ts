@@ -35,6 +35,7 @@ export interface EditorSnapshot {
   lockedLayers: ReadonlySet<string>;
   invalidLayerIds: ReadonlySet<string>;
   configConflict: boolean;
+  configConflictRevision: number | null;
   editorConflict: boolean;
   editorOpen: boolean;
   overlayUrl: string;
@@ -67,13 +68,13 @@ export interface EditorStore {
     setName: (name: string, history?: "push" | "debounced" | "none") => void;
     setSelectedLayer: (id: string | null) => void;
     setBox: (box: Partial<EditorBoxState>) => void;
-    setBoxSaved: (box: Partial<EditorBoxState>) => void;
+    setBoxSaved: (box: Partial<EditorBoxState>, options?: { preserveConflict?: boolean }) => void;
     acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
     setZoom: (zoom: string) => void;
     setPreview: (preview: Partial<EditorSnapshot["preview"]>) => void;
     setPreviewTime: (milliseconds: number) => void;
     setOverlayUrl: (url: string) => void;
-    setConflict: (kind: "box" | "editor", visible: boolean) => void;
+    setConflict: (kind: "box" | "editor", visible: boolean, revision?: number) => void;
     setEditorOpen: (open: boolean) => void;
     setInvalidLayer: (id: string, invalid: boolean) => void;
     toggleHiddenLayer: (id: string) => void;
@@ -277,17 +278,19 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     },
     setSelectedLayer(id) { update({ selectedLayerId: id }); },
     setBox(box) { update({ box: { ...state.box, ...box } }); },
-    setBoxSaved(box) {
+    setBoxSaved(box, options = {}) {
       const next = { ...state.box, ...box };
       next.savedW = next.w;
       next.savedH = next.h;
       next.savedPreset = next.preset;
-      update({ box: next, configConflict: false });
+      const preserveConflict = options.preserveConflict ?? false;
+      update({ box: next, configConflict: preserveConflict,
+        configConflictRevision: preserveConflict ? state.configConflictRevision : null });
     },
     acknowledgeBoxSaved(submitted, metadata) {
       const next = { ...state.box, savedW: submitted.w, savedH: submitted.h, savedPreset: submitted.preset,
         revision: metadata.revision, blockTerms: [...metadata.blockTerms] };
-      state = { ...state, box: next, configConflict: false };
+      state = { ...state, box: next, configConflict: false, configConflictRevision: null };
       state.dirty = isDirty(state);
       state.boxDirty = isBoxDirty(next);
       publish();
@@ -299,7 +302,13 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       for (const listener of timeListeners) listener();
     },
     setOverlayUrl(overlayUrl) { update({ overlayUrl }); },
-    setConflict(kind, visible) { update(kind === "box" ? { configConflict: visible } : { editorConflict: visible }); },
+    setConflict(kind, visible, revision) {
+      if (kind === "box") {
+        const conflictRevision = visible ? revision === undefined ? state.configConflictRevision
+          : Math.max(state.configConflictRevision ?? 0, revision) : null;
+        update({ configConflict: visible, configConflictRevision: conflictRevision });
+      } else update({ editorConflict: visible });
+    },
     setEditorOpen(open) { update({ editorOpen: open }); },
     setInvalidLayer(id, invalid) {
       const invalidLayerIds = new Set(state.invalidLayerIds);
@@ -374,7 +383,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     box, boxDirty: false, zoom: "100",
     preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid" },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
-    configConflict: false, editorConflict: false, editorOpen: false, overlayUrl: ""
+    configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
   };
   state.dirty = isDirty(state);
   state.boxDirty = isBoxDirty(box);

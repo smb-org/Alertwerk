@@ -68,7 +68,7 @@ export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTest
     lastAlertText = `${label} · ${time}`;
   }
 
-  return <aside className="section-aside" data-settings-aside hidden={activeSection === "alerts" || activeSection === "event-log"}>
+  return <aside className="section-aside" data-settings-aside hidden={activeSection === "alerts" || activeSection === "scene" || activeSection === "event-log"}>
     <details open={detailsOpen} onToggle={(event) => {
       const open = event.currentTarget.open;
       setDetailsOpen((current) => current === open ? current : open);

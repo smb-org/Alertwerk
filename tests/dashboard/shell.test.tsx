@@ -36,7 +36,37 @@ function SaveBarHarness() {
 }
 
 describe("settings shell", () => {
-  it("keeps all eight panels mounted and changes the active tab", async () => {
+  function stubSettingsApiWithAlert(): void {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] });
+      if (path.endsWith("/alerts")) return Response.json({ alerts: [{ id: 41, record_id: "scene-alert", name: "Raid", revision: 1,
+        doc: { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+          tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+          duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, layers: [],
+          frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } } }] });
+      if (path.endsWith("/media")) return Response.json({ media: [] });
+      if (path.endsWith("/config")) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } },
+        block_terms: [], revision: 1 });
+      if (path.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+      if (path.endsWith("/links")) return Response.json({ links: {} });
+      if (path.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      if (path.endsWith("/topfi/status")) return Response.json({ ready: false });
+      if (path.endsWith("/topfi")) return Response.json({ enabled: false, embed: {}, scene_place: {
+        scene: { w: 1920, h: 1080 }, x: 64, y: 28, sw: 27
+      } });
+      if (path.endsWith("/status")) return Response.json({ configured: {}, unconfigured: [],
+        overlay_socket: { connected: false, count: 0 }, queue_size: 0 });
+      if (path.endsWith("/lists")) return Response.json({ lists: [] });
+      if (path.endsWith("/subscriptions")) return Response.json({ subscriptions: { ids: [] } });
+      return Response.json({});
+    }));
+  }
+
+  it("keeps all nine panels mounted and changes the active tab", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "https://alertwerk.test").pathname;
       if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
@@ -62,12 +92,17 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
-    expect(within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab")).toHaveLength(8);
-    for (const section of ["rules", "alerts", "lists", "media", "voice", "topfi", "connection", "event-log"]) {
+    const tabs = within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab");
+    expect(tabs).toHaveLength(9);
+    const sectionIds = tabs.map((tab) => tab.getAttribute("data-section"));
+    expect(sectionIds.indexOf("scene")).toBe(sectionIds.indexOf("alerts") + 1);
+    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("data-section", "scene");
+    for (const section of ["rules", "alerts", "scene", "lists", "media", "voice", "topfi", "connection", "event-log"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
     expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
 
     fireEvent.click(screen.getByRole("tab", { name: "Event-Log" }));
@@ -76,6 +111,62 @@ describe("settings shell", () => {
     expect(document.querySelector('[data-panel="event-log"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
     expect(screen.getByText("Event-Log", { selector: "[data-current-section]" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+    expect(document.querySelector('[data-panel="alerts"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
+    const topfiLink = await screen.findByRole("link", { name: "Einstellungen" });
+    fireEvent.click(topfiLink);
+    expect(screen.getByRole("tab", { name: "Topfi" })).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector('[data-panel="topfi"]')).not.toHaveAttribute("hidden");
+  });
+
+  it("opens a scene alert in the Alerts tab with its full-height editor layout", async () => {
+    stubSettingsApiWithAlert();
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
+
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
+    expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
+  }, 20_000);
+
+  it("keeps Szene active when opening an alert is cancelled for unsaved scene changes", async () => {
+    stubSettingsApiWithAlert();
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await screen.findByLabelText("Raid X %");
+    fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+
+    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
+
+    expect(confirm).toHaveBeenCalledWith("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "false");
+    expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");
+    expect(document.body).not.toHaveAttribute("data-editor-open", "true");
+  });
+
+  it("stops editor preview playback when leaving the Alerts tab", async () => {
+    stubSettingsApiWithAlert();
+    renderDashboard(<SettingsPage channelId="1234" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Alerts" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    const play = await screen.findByRole("button", { name: "Abspielen" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Schleife" }));
+    fireEvent.click(play);
+    expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Stoppen");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+
+    await waitFor(() => expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Abspielen"));
+    expect(document.body).not.toHaveAttribute("data-editor-open", "true");
+    expect(document.querySelector("[data-editor-workspace]")).toHaveAttribute("hidden");
   });
 
   it("shows the login screen when the session API returns 401", async () => {

@@ -26,34 +26,56 @@ export interface CropFrameResult {
   clamped: boolean;
 }
 
+export interface DetailedCropFrameResult extends CropFrameResult {
+  clampedFields: CropClampField[];
+}
+
+export type CropClampField = "frame" | "text-size" | "text-stroke" | "text-shadow-blur" | "text-shadow-offset" |
+  "text-background" | "shape-border" | "shape-glow" | "avatar-ring";
+
 export function cropFrameToContent(doc: AlertDocument, sceneSize: CanvasSize): CropFrameResult {
-  if (doc.layers.length === 0) return { doc, clamped: false };
+  const result = cropFrameToContentDetailed(doc, sceneSize);
+  return { doc: result.doc, clamped: result.clamped };
+}
+
+export function cropFrameToContentDetailed(doc: AlertDocument, sceneSize: CanvasSize): DetailedCropFrameResult {
+  if (doc.layers.length === 0) return { doc, clamped: false, clampedFields: [] };
+  const current = doc.frame ?? { w: sceneSize.w, h: sceneSize.h, x: 0, y: 0, sw: 100 };
   let bx = 100;
   let by = 100;
   let right = 0;
   let bottom = 0;
   for (const layer of doc.layers) {
-    const leftEdge = Math.max(0, Math.min(100, layer.x));
-    const topEdge = Math.max(0, Math.min(100, layer.y));
-    const rightEdge = Math.max(0, Math.min(100, layer.x + layer.w));
-    const bottomEdge = Math.max(0, Math.min(100, layer.y + layer.h));
+    let overflowX = 0;
+    let overflowY = 0;
+    if (layer.type === "shape" && layer.glow) {
+      const blur = current.h * layer.glow.blur_pct / 100;
+      const spread = current.h * layer.glow.spread_pct / 100;
+      const overflow = spread + blur * 3;
+      overflowX = overflow / current.w * 100;
+      overflowY = overflow / current.h * 100;
+    }
+    const leftEdge = Math.max(0, Math.min(100, layer.x - overflowX));
+    const topEdge = Math.max(0, Math.min(100, layer.y - overflowY));
+    const rightEdge = Math.max(0, Math.min(100, layer.x + layer.w + overflowX));
+    const bottomEdge = Math.max(0, Math.min(100, layer.y + layer.h + overflowY));
     bx = Math.min(bx, leftEdge);
     by = Math.min(by, topEdge);
     right = Math.max(right, rightEdge);
     bottom = Math.max(bottom, bottomEdge);
   }
-  if (right - bx < 1 || bottom - by < 1) return { doc, clamped: false };
-  const current = doc.frame ?? { w: sceneSize.w, h: sceneSize.h, x: 0, y: 0, sw: 100 };
+  if (right - bx < 1 || bottom - by < 1) return { doc, clamped: false, clampedFields: [] };
   const currentHeightPct = current.sw * (sceneSize.w / sceneSize.h) * (current.h / current.w);
   const horizontal = constrainedCropAxis(bx, right, current.w, current.x, current.sw, doc.layers, "x", "w");
   const vertical = constrainedCropAxis(by, bottom, current.h, current.y, currentHeightPct,
     doc.layers, "y", "h");
-  if (!horizontal || !vertical) return { doc, clamped: true };
+  if (!horizontal || !vertical) return { doc, clamped: true,
+    clampedFields: ["frame", ...(doc.layers.some((layer) => layer.type === "shape" && layer.glow) ? ["shape-glow" as const] : [])] };
   bx = horizontal.start;
   by = vertical.start;
   const bw = horizontal.length;
   const bh = vertical.length;
-  if (bw < 1 || bh < 1) return { doc, clamped: false };
+  if (bw < 1 || bh < 1) return { doc, clamped: false, clampedFields: [] };
 
   const next = structuredClone(doc);
   next.frame = {
@@ -64,10 +86,15 @@ export function cropFrameToContent(doc: AlertDocument, sceneSize: CanvasSize): C
     sw: current.sw * bw / 100
   };
   let clamped = horizontal.adjusted || vertical.adjusted;
-  const scale = (value: number, factor: number, minimum: number, maximum: number): number => {
+  const clampedFields = new Set<CropClampField>();
+  if (clamped) clampedFields.add("frame");
+  const scale = (value: number, factor: number, minimum: number, maximum: number, field: CropClampField): number => {
     const scaled = value * factor;
     const bounded = Math.max(minimum, Math.min(maximum, scaled));
-    if (bounded !== scaled) clamped = true;
+    if (bounded !== scaled) {
+      clamped = true;
+      clampedFields.add(field);
+    }
     return bounded;
   };
   const heightScale = 100 / bh;
@@ -80,7 +107,7 @@ export function cropFrameToContent(doc: AlertDocument, sceneSize: CanvasSize): C
     scaleLayerValues(layer, heightScale, widthScale, scale);
     return layer;
   });
-  return { doc: next, clamped };
+  return { doc: next, clamped, clampedFields: [...clampedFields] };
 }
 
 function constrainedCropAxis(start: number, end: number, frameSize: number, framePosition: number,
@@ -115,27 +142,27 @@ function constrainedCropAxis(start: number, end: number, frameSize: number, fram
 }
 
 function scaleLayerValues(layer: CompositionLayer, heightScale: number, widthScale: number,
-  scale: (value: number, factor: number, minimum: number, maximum: number) => number): void {
+  scale: (value: number, factor: number, minimum: number, maximum: number, field: CropClampField) => number): void {
   if (layer.type === "text") {
-    layer.size_pct = scale(layer.size_pct, heightScale, 1, 50);
-    if (layer.stroke) layer.stroke.width_pct = scale(layer.stroke.width_pct, heightScale, 0, 10);
+    layer.size_pct = scale(layer.size_pct, heightScale, 1, 50, "text-size");
+    if (layer.stroke) layer.stroke.width_pct = scale(layer.stroke.width_pct, heightScale, 0, 10, "text-stroke");
     if (layer.shadow) {
-      layer.shadow.blur_pct = scale(layer.shadow.blur_pct, heightScale, 0, 20);
-      layer.shadow.dx_pct = scale(layer.shadow.dx_pct, widthScale, -20, 20);
-      layer.shadow.dy_pct = scale(layer.shadow.dy_pct, heightScale, -20, 20);
+      layer.shadow.blur_pct = scale(layer.shadow.blur_pct, heightScale, 0, 20, "text-shadow-blur");
+      layer.shadow.dx_pct = scale(layer.shadow.dx_pct, widthScale, -20, 20, "text-shadow-offset");
+      layer.shadow.dy_pct = scale(layer.shadow.dy_pct, heightScale, -20, 20, "text-shadow-offset");
     }
     if (layer.bg) {
-      layer.bg.radius_pct = scale(layer.bg.radius_pct, heightScale, 0, 50);
-      layer.bg.pad_pct = scale(layer.bg.pad_pct, heightScale, 0, 50);
+      layer.bg.radius_pct = scale(layer.bg.radius_pct, heightScale, 0, 50, "text-background");
+      layer.bg.pad_pct = scale(layer.bg.pad_pct, heightScale, 0, 50, "text-background");
     }
   } else if (layer.type === "shape") {
-    if (layer.border) layer.border.width_pct = scale(layer.border.width_pct, heightScale, 0.1, 10);
+    if (layer.border) layer.border.width_pct = scale(layer.border.width_pct, heightScale, 0.1, 10, "shape-border");
     if (layer.glow) {
-      layer.glow.blur_pct = scale(layer.glow.blur_pct, heightScale, 0, 10);
-      layer.glow.spread_pct = scale(layer.glow.spread_pct, heightScale, 0, 5);
+      layer.glow.blur_pct = scale(layer.glow.blur_pct, heightScale, 0, 10, "shape-glow");
+      layer.glow.spread_pct = scale(layer.glow.spread_pct, heightScale, 0, 5, "shape-glow");
     }
   } else if (layer.type === "avatar" && layer.ring) {
-    layer.ring.width_pct = scale(layer.ring.width_pct, heightScale, 0.1, 5);
+    layer.ring.width_pct = scale(layer.ring.width_pct, heightScale, 0.1, 5, "avatar-ring");
   }
 }
 

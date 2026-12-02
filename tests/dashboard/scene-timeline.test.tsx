@@ -14,7 +14,7 @@ describe("Zeitleisten-Abspielkopf", () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callbacks.push(callback); return callbacks.length; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     const store = createEditorStore({ doc: sceneAlert().doc });
-    renderDashboard(<Timeline store={store} media={[]} />);
+    renderDashboard(<Timeline store={store} media={[]} savedSceneSize={{ w: 1920, h: 1080 }} />);
     const playhead = document.querySelector<HTMLElement>("[data-timeline-playhead]")!;
     const trackColumn = document.querySelector<HTMLElement>(".timeline-track-column")!;
     expect(playhead.parentElement?.classList.contains("timeline-markers")).toBe(true);

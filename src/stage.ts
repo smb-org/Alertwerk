@@ -192,15 +192,24 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
     } else if (layer.type === "speaking") {
       element.classList.add("aw-speaking");
       element.style.visibility = clock.ttsActive ? "visible" : "hidden";
+      Object.assign(element.style, { display: "flex", alignItems: "center", justifyContent: "center", gap: "7%" });
       const speaking = layer.speaking;
       element.style.color = speaking?.color ?? "#fff";
       if (speaking?.style === "bars") {
         for (let index = 0; index < 4; index += 1) {
           const bar = doc.createElement("i");
-          bar.style.background = speaking.color;
+          Object.assign(bar.style, { display: "block", width: "12%", height: "38%", borderRadius: "999px",
+            background: speaking.color });
           element.appendChild(bar);
         }
-      } else element.classList.add(speaking?.style === "ring" ? "ring" : "pulse");
+      } else {
+        const style = speaking?.style === "ring" ? "ring" : "pulse";
+        const effectScale = canvasHeight / scene.canvas.h;
+        element.classList.add(style);
+        element.style.border = `${String(5 * effectScale)}px solid currentColor`;
+        element.style.borderRadius = "50%";
+        if (style === "ring") element.style.boxShadow = `0 0 ${String(18 * effectScale)}px currentColor`;
+      }
     } else if (layer.type === "shape") {
       if (layer.shape === "circle") element.style.borderRadius = "50%";
       else if (layer.shape === "pill") element.style.borderRadius = "9999px";

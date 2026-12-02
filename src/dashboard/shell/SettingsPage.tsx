@@ -19,9 +19,10 @@ import { ListsSection } from "../sections/ListsSection";
 import { MediaSection } from "../sections/MediaSection";
 import { EventLogSection } from "../event-log/EventLogSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
+import type { SceneTarget } from "../editor/SceneView";
 
 const sections = [
-  ["rules", "Regeln"], ["alerts", "Alerts"], ["lists", "Listen"], ["media", "Medien"],
+  ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["media", "Medien"],
   ["voice", "Stimme"], ["topfi", "Topfi"], ["connection", "Verbindung und Status"], ["event-log", "Event-Log"]
 ] as const;
 
@@ -46,6 +47,7 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 
 export function SettingsPage({ channelId }: { channelId: string }) {
   const [activeSection, setActiveSection] = useState("rules");
+  const [selectedSceneTarget, setSelectedSceneTarget] = useState<SceneTarget | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
   const updateRulePreviewCaption = useCallback((caption: string | null) => setRulePreviewCaption(caption), []);
@@ -57,7 +59,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   useEffect(() => {
     document.body.dataset.activeSection = activeSection;
-    document.body.dataset.editorOpen = "false";
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!hasDirtyDrafts(getDraftSnapshot())) return;
       event.preventDefault();
@@ -67,9 +68,10 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     return () => {
       window.removeEventListener("beforeunload", beforeUnload);
       delete document.body.dataset.activeSection;
-      delete document.body.dataset.editorOpen;
     };
   }, [activeSection]);
+
+  useEffect(() => () => { delete document.body.dataset.editorOpen; }, []);
 
   useEventSubResult(channelId);
 
@@ -82,9 +84,19 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   </main>;
   if (!channel || channel.status !== "active") return <NotFound />;
 
+  function canLeaveActiveSection(name: string): boolean {
+    const activeDraft = getDraftSnapshot().get(activeSection);
+    if ((activeSection === "alerts" || activeSection === "scene") && name !== activeSection && activeDraft?.dirty) {
+      const message = activeSection === "scene"
+        ? "In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?"
+        : "Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?";
+      return window.confirm(message);
+    }
+    return true;
+  }
+
   function selectSection(name: string, focus = false): void {
-    if (activeSection === "alerts" && name !== "alerts" && getDraftSnapshot().get("alerts")?.dirty &&
-        !window.confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?")) return;
+    if (!canLeaveActiveSection(name)) return;
     setActiveSection(name);
     if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
   }
@@ -97,7 +109,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     media: <MediaSection channelId={channelId} active={activeSection === "media"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
       onPreviewCaption={updateRulePreviewCaption} />,
-    alerts: <AlertsSection channelId={channelId} active={activeSection === "alerts"} />
   };
 
   return <>
@@ -142,17 +153,27 @@ export function SettingsPage({ channelId }: { channelId: string }) {
         <main className="workspace-main">
           <div className="section-layout" data-active-panel={activeSection}>
             <div className="sections">
-              {sections.map(([name, label]) => name === "event-log" ? <EventLogSection
-                key={name} channelId={channelId} active={activeSection === name}
-              /> : <section
-                key={name}
-                className="panel"
-                id={`panel-${name}`}
-                role="tabpanel"
-                aria-labelledby={`tab-${name}`}
-                data-panel={name}
-                hidden={activeSection !== name}
-              >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
+              {sections.map(([name, label]) => name === "alerts" ? <AlertsSection key={name} channelId={channelId}
+                active={activeSection === "alerts" || activeSection === "scene"}
+                editorActive={activeSection === "alerts"}
+                activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
+                selectedTarget={selectedSceneTarget}
+                onOpenScene={(target) => {
+                  if (target !== undefined) setSelectedSceneTarget(target);
+                  selectSection("scene");
+                }} canOpenAlerts={() => canLeaveActiveSection("alerts")}
+                onOpenAlerts={() => setActiveSection("alerts")}
+                onOpenTopfiSettings={() => selectSection("topfi")} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
+                  key={name} channelId={channelId} active={activeSection === name}
+                /> : <section
+                  key={name}
+                  className="panel"
+                  id={`panel-${name}`}
+                  role="tabpanel"
+                  aria-labelledby={`tab-${name}`}
+                  data-panel={name}
+                  hidden={activeSection !== name}
+                >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
             </div>
             <Aside channelId={channelId} activeSection={activeSection} rulePreviewCaption={rulePreviewCaption}
               onRuleTestMount={setRuleTestMount} />

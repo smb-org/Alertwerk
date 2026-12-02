@@ -5,31 +5,129 @@ import { settingsPath, type E2ESession } from "./session";
 
 test.skip(!process.env.CAPTURE_SETTINGS_SHOTS, "Set CAPTURE_SETTINGS_SHOTS=1 to capture layout artboards.");
 
+interface CaptureApiRule { id: number; record_id: string; revision: number }
+interface CaptureApiAlert {
+  id: number;
+  record_id: string;
+  revision: number;
+  name: string;
+  doc: Record<string, unknown>;
+}
+interface CaptureApiTopfi {
+  enabled: boolean;
+  preview_media_id: number | null;
+  embed: { subtitles: boolean };
+  scene_place: { x: number; y: number; sw: number };
+}
+interface CaptureApiState { alerts: CaptureApiAlert[]; rules: CaptureApiRule[]; topfi: CaptureApiTopfi }
+
+const captureStateByPage = new WeakMap<Page, CaptureApiState>();
+
+async function captureSettingsState(page: Page): Promise<void> {
+  const state = await page.evaluate(async () => {
+    const [alertsResponse, rulesResponse, topfiResponse] = await Promise.all([
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules"), fetch("/api/c/4567/topfi")
+    ]);
+    if (!alertsResponse.ok || !rulesResponse.ok || !topfiResponse.ok) throw new Error("Could not capture settings screenshot state.");
+    const [alerts, rules, topfi] = await Promise.all([alertsResponse.json(), rulesResponse.json(), topfiResponse.json()]) as [
+      { alerts: CaptureApiAlert[] }, { rules: CaptureApiRule[] }, CaptureApiTopfi
+    ];
+    return { alerts: alerts.alerts, rules: rules.rules, topfi };
+  });
+  captureStateByPage.set(page, state);
+}
+
+async function restoreSettingsState(page: Page): Promise<void> {
+  const baseline = captureStateByPage.get(page);
+  if (!baseline || page.isClosed() || !new URL(page.url()).pathname.startsWith("/settings/")) return;
+  captureStateByPage.delete(page);
+  await page.evaluate(async (state) => {
+    const checked = async (response: Response): Promise<void> => {
+      if (!response.ok) throw new Error(`Could not restore settings screenshot state: ${response.status} ${await response.text()}`);
+    };
+    const [alertsResponse, rulesResponse, topfiResponse] = await Promise.all([
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/rules"), fetch("/api/c/4567/topfi")
+    ]);
+    await checked(alertsResponse);
+    await checked(rulesResponse);
+    await checked(topfiResponse);
+    const [alerts, rules, topfi] = await Promise.all([alertsResponse.json(), rulesResponse.json(), topfiResponse.json()]) as [
+      { alerts: CaptureApiAlert[] }, { rules: CaptureApiRule[] }, CaptureApiTopfi
+    ];
+    const originalRules = new Set(state.rules.map((rule) => rule.id));
+    for (const rule of rules.rules) {
+      if (originalRules.has(rule.id)) continue;
+      await checked(await fetch(`/api/c/4567/rules/${String(rule.id)}`, {
+        method: "DELETE", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id })
+      }));
+    }
+    for (const alert of alerts.alerts) {
+      const original = state.alerts.find((item) => item.id === alert.id);
+      if (original) {
+        if (alert.name === original.name && JSON.stringify(alert.doc) === JSON.stringify(original.doc)) continue;
+        await checked(await fetch(`/api/c/4567/alerts/${String(alert.id)}`, {
+          method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: original.name, doc: original.doc, expected_revision: alert.revision,
+            expected_record_id: alert.record_id })
+        }));
+      } else {
+        await checked(await fetch(`/api/c/4567/alerts/${String(alert.id)}`, {
+          method: "DELETE", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ expected_revision: alert.revision, expected_record_id: alert.record_id })
+        }));
+      }
+    }
+    if (topfi.enabled !== state.topfi.enabled || topfi.preview_media_id !== state.topfi.preview_media_id ||
+        JSON.stringify(topfi.embed) !== JSON.stringify(state.topfi.embed) ||
+        JSON.stringify(topfi.scene_place) !== JSON.stringify(state.topfi.scene_place)) {
+      await checked(await fetch("/api/c/4567/topfi", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ preview_media_id: state.topfi.preview_media_id })
+      }));
+    }
+  }, baseline);
+}
+
+test.afterEach(async ({ page }) => restoreSettingsState(page));
+
 async function seedEventLogDemoEvent(page: Page): Promise<void> {
-  const alreadySeeded = await page.evaluate(async () => {
-    const response = await fetch("/api/c/4567/events?type=channel.raid&test=test&limit=100");
-    const result = await response.json() as { events?: unknown[] };
-    return (result.events?.length ?? 0) > 0;
-  });
-  if (alreadySeeded) return;
   const setup = await page.evaluate(async () => {
-    const alertsResponse = await fetch("/api/c/4567/alerts");
-    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
-    const ruleResponse = await fetch("/api/c/4567/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "channel.raid", name: "Mara willkommen heißen",
-        enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
-        cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }],
-        choices: [], expected_revision: 0 })
-    });
-    const rule = await ruleResponse.json() as { id?: number; error?: string };
-    const linksResponse = await fetch("/api/c/4567/links");
-    const links = await linksResponse.json() as { links?: { overlay?: string } };
-    return { ruleStatus: ruleResponse.status, ruleId: rule.id, overlay: links.links?.overlay };
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const [eventsResponse, rulesResponse, alertsResponse, linksResponse] = await Promise.all([
+      fetch(`/api/c/4567/events?type=channel.raid&test=test&user=Mara&from=${String(today.getTime())}&limit=100`),
+      fetch("/api/c/4567/rules"),
+      fetch("/api/c/4567/alerts"), fetch("/api/c/4567/links")
+    ]);
+    const [eventsPayload, rulesPayload, alertsPayload, linksPayload] = await Promise.all([
+      eventsResponse.json(), rulesResponse.json(), alertsResponse.json(), linksResponse.json()
+    ]) as [
+      { events?: Array<{ user_name?: string | null; replay_of?: number | null }> },
+      { rules?: Array<{ id: number; name: string }> }, { alerts?: Array<{ id: number }> },
+      { links?: { overlay?: string } }
+    ];
+    const eventSeeded = eventsPayload.events?.some((event) => event.user_name === "Mara" && event.replay_of == null) ?? false;
+    let ruleId = rulesPayload.rules?.find((rule) => rule.name === "Mara willkommen heißen")?.id;
+    let ruleStatus: number | null = null;
+    if (ruleId === undefined) {
+      const ruleResponse = await fetch("/api/c/4567/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.raid", name: "Mara willkommen heißen",
+          enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
+          cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: alertsPayload.alerts?.[0]?.id }],
+          choices: [], expected_revision: 0 })
+      });
+      const rule = await ruleResponse.json() as { id?: number };
+      ruleId = rule.id;
+      ruleStatus = ruleResponse.status;
+    }
+    return { ruleStatus, ruleId, overlay: linksPayload.links?.overlay, eventSeeded };
   });
-  expect(setup.ruleStatus).toBe(201);
+  if (setup.ruleStatus !== null) expect(setup.ruleStatus).toBe(201);
   expect(setup.ruleId).toBeTruthy();
   expect(setup.overlay).toBeTruthy();
+  if (setup.eventSeeded) return;
 
   const overlay = await page.context().newPage();
   await overlay.goto(setup.overlay!);
@@ -234,9 +332,10 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]");
     const stageWrap = document.querySelector<HTMLElement>(".scene-stage-wrap");
     const list = document.querySelector<HTMLElement>(".scene-list");
-    const boxSettings = document.querySelector<HTMLElement>("[data-box-settings-home] [data-box-settings]");
-    const background = document.querySelector<HTMLElement>(".scene-view-head [data-scene-bg-control]");
-    if (!stage || !stageWrap || !list || !boxSettings || !background) return null;
+    const savebar = document.querySelector<HTMLElement>(".savebar");
+    const boxSettings = document.querySelector<HTMLElement>('[data-panel="scene"] [data-box-settings]');
+    const background = document.querySelector<HTMLElement>('[data-panel="scene"] [data-scene-bg-control]');
+    if (!stage || !stageWrap || !list || !savebar || !boxSettings || !background) return null;
     const rect = (element: HTMLElement) => {
       const bounds = element.getBoundingClientRect();
       return { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height };
@@ -256,19 +355,22 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
     const outsideStage = frames.filter((frame) => frame.width > 0 && frame.height > 0 &&
       (frame.left < stageBounds.left - 1 || frame.top < stageBounds.top - 1 ||
         frame.right > stageBounds.right + 1 || frame.bottom > stageBounds.bottom + 1)).map((frame) => frame.label);
-    return { stageBounds, wrapBounds, listBounds, overlap, outsideStage,
+    return { stageBounds, wrapBounds, listBounds, savebarBounds: rect(savebar), overlap, outsideStage,
       boxSettingsHeight: rect(boxSettings).height, conflictSlotHeight: conflictSlot?.height ?? 0 };
   });
   expect(layout, `scene stage, list, and controls render at ${width}px`).not.toBeNull();
   expect(layout!.stageBounds.width, `scene stage has width at ${width}px`).toBeGreaterThan(0);
   expect(layout!.stageBounds.height, `scene stage has height at ${width}px`).toBeGreaterThan(0);
-  expect(layout!.stageBounds.width, `scene canvas fills its column at ${width}px`)
-    .toBeGreaterThanOrEqual(layout!.wrapBounds.width - 26);
+  expect(Math.abs((layout!.stageBounds.left + layout!.stageBounds.right) / 2 -
+    (layout!.wrapBounds.left + layout!.wrapBounds.right) / 2), `scene canvas is centered in its column at ${width}px`)
+    .toBeLessThanOrEqual(1);
   expect(layout!.stageBounds.width / layout!.stageBounds.height, `scene canvas keeps its configured ratio at ${width}px`)
     .toBeCloseTo(1920 / 1080, 2);
   expect(layout!.conflictSlotHeight, `hidden conflict space collapses at ${width}px`).toBeLessThanOrEqual(1);
   if (width >= 900) {
     expect(layout!.boxSettingsHeight, `Alert-Box card stays compact at ${width}px`).toBeLessThanOrEqual(100);
+    expect(layout!.listBounds.bottom, `scene placement panel fits above the save bar at ${width}px`)
+      .toBeLessThanOrEqual(layout!.savebarBounds.top + 1);
   }
   expect(layout!.stageBounds.left, `scene stage stays inside its card at ${width}px`).toBeGreaterThanOrEqual(layout!.wrapBounds.left - 1);
   expect(layout!.stageBounds.right, `scene stage stays inside its card at ${width}px`).toBeLessThanOrEqual(layout!.wrapBounds.right + 1);
@@ -295,6 +397,92 @@ async function captureAndCompare(page: Page, output: string, name: string): Prom
   });
   expect(buffer).toMatchSnapshot(name, { maxDiffPixelRatio: 0.002 });
 }
+
+async function captureFocusedHiddenScene(page: Page, output: string, name: string): Promise<void> {
+  const rows = page.locator('.scene-list-row[data-target-id]:not([data-target-id="topfi"])');
+  expect(await rows.count(), "the scene screenshot needs two alert placements").toBeGreaterThanOrEqual(2);
+  const focused = rows.first();
+  const hidden = rows.nth(1);
+  await focused.click();
+  await expect(focused).toHaveAttribute("aria-current", "true");
+  await hidden.getByRole("button", { name: /in der Szene ausblenden$/u }).click();
+  await expect(hidden.getByRole("button", { name: /in der Szene einblenden$/u })).toHaveAttribute("aria-pressed", "true");
+  const stage = page.locator("[data-scene-stage]");
+  await expect(stage.locator(`[data-scene-alert="${await hidden.getAttribute("data-target-id")}"]`)).toHaveCount(0);
+  await stage.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: resolve(output, name) });
+}
+test("captures rules loading without moving the new-rule editor", async ({ page }) => {
+  const response = await page.context().request.post("/__test/session", {
+    headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
+  });
+  const body = await response.text();
+  expect(response.ok(), `${response.status()}: ${body}`).toBeTruthy();
+  const cookie = response.headers()["set-cookie"]?.split(";", 1)[0];
+  expect(cookie).toBeTruthy();
+  await page.context().addCookies([{
+    name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
+    url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
+  }]);
+  const session = JSON.parse(body) as E2ESession;
+  const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
+    const capturePage = await page.context().newPage();
+    await capturePage.setViewportSize(viewport);
+    let releaseRules!: () => void;
+    const rulesGate = new Promise<void>((resolveGate) => { releaseRules = resolveGate; });
+    let signalIntercept!: () => void;
+    const intercepted = new Promise<void>((resolveIntercept) => { signalIntercept = resolveIntercept; });
+    let held = false;
+    await capturePage.route(/\/api\/c\/[^/]+\/rules(?:\?.*)?$/u, async (route) => {
+      if (route.request().method() !== "GET" || held) {
+        await route.continue();
+        return;
+      }
+      held = true;
+      signalIntercept();
+      await rulesGate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ rules: [701, 702, 703].map((id, position) => ({
+          id, record_id: `loading-${id}`, event_type: "channel.raid", position, enabled: true,
+          name: `Loading rule ${String(position + 1)}`, conditions: { v: 1, all: [] }, text_override: null,
+          cooldown_s: 0, cooldown_scope: "rule", priority: 0, is_fallback: false,
+          always_actions: [{ type: "ignore", count_as: null }], choices: [], needs_remote: false,
+          tts_user_text: null, updated_at: 0, revision: 1
+        })) })
+      });
+    });
+    await capturePage.goto(settingsUrl);
+    await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
+    await intercepted;
+    await expect(capturePage.locator(".rules-skeleton-row")).toHaveCount(3);
+    const editorTopWhileLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+    const rulesHeightWhileLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
+    await capturePage.screenshot({
+      path: resolve(output, `settings-rules-loading-${viewport.width}x${viewport.height}.png`), fullPage: true
+    });
+
+    releaseRules();
+    await expect(capturePage.locator("#rules")).toHaveAttribute("aria-busy", "false");
+    await expect(capturePage.locator("#rules [data-rule-id]")).toHaveCount(3);
+    const editorTopAfterLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+    const rulesHeightAfterLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
+    expect(Math.abs(rulesHeightAfterLoading - rulesHeightWhileLoading), `rules list height change at ${viewport.width}px`)
+      .toBeLessThanOrEqual(2);
+    expect(Math.abs(editorTopAfterLoading - editorTopWhileLoading), `new-rule editor movement at ${viewport.width}px`)
+      .toBeLessThanOrEqual(2);
+    await capturePage.screenshot({
+      path: resolve(output, `settings-rules-loaded-${viewport.width}x${viewport.height}.png`), fullPage: true
+    });
+    await capturePage.close();
+  }
+});
 
 test("captures the unauthenticated login screen at phone and desktop sizes", async ({ page }) => {
   const output = resolve(".gstack/tmp/shots");
@@ -388,6 +576,8 @@ test("captures every settings section, Event-Log list and detail, alert overview
   }]);
   const session = JSON.parse(body) as E2ESession;
   const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
+  await page.goto(settingsUrl);
+  await captureSettingsState(page);
   const output = resolve(".gstack/tmp/shots");
   await mkdir(output, { recursive: true });
 
@@ -402,7 +592,8 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await capturePage.setViewportSize(viewport);
     await capturePage.goto(settingsUrl);
     await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
-    const browserSourceUrl = capturePage.locator("[data-overlay-url]");
+    await capturePage.locator('[role="tab"][data-section="connection"]').click();
+    const browserSourceUrl = capturePage.locator('[data-panel="connection"] [data-connection-overlay-url]');
     await expect(browserSourceUrl).toHaveValue(/\/o\//u);
     await expect(capturePage.locator("[data-shell-status]")).toHaveText("Overlay getrennt");
     await expect(capturePage.locator("[data-topfi-status]")).toHaveText("Nicht konfiguriert");
@@ -413,12 +604,14 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await browserSourceUrl.evaluate((input) => {
       (input as HTMLInputElement).value = "https://overlay.example/o/demo";
     });
+    await capturePage.locator('[role="tab"][data-section="rules"]').click();
     await capturePage.evaluate(async () => { await document.fonts.ready; });
     const sections = await capturePage.locator("[role=tab][data-section]").evaluateAll((tabs) =>
       tabs.map((tab) => ({ key: tab.getAttribute("data-section"), label: tab.textContent?.trim() ?? "" }))
         .filter((item): item is { key: string; label: string } => item.key !== null));
 
-    for (const section of sections.filter((item) => item.key !== "alerts" && item.key !== "event-log")) {
+    for (const section of sections.filter((item) =>
+      item.key !== "alerts" && item.key !== "scene" && item.key !== "event-log")) {
       await capturePage.locator(`[role=tab][data-section="${section.key}"]`).click();
       await expect(capturePage.locator(`[role=tab][data-section="${section.key}"]`)).toHaveAttribute("aria-selected", "true");
       await expect(capturePage.locator('[role=tab][data-section][aria-selected="true"]')).toHaveCount(1);
@@ -499,6 +692,13 @@ test("captures every settings section, Event-Log list and detail, alert overview
       has: capturePage.getByRole("button", { name: "Raid öffnen" })
     });
     await expect(raidTile).toBeVisible();
+    const topfiTile = capturePage.locator("[data-topfi-tile]");
+    await expect(topfiTile).toBeVisible();
+    await expect(topfiTile.locator(".alert-tile-name")).toHaveText("Topfi");
+    await expect(topfiTile.locator(".topfi-tile-tagline")).toHaveText("Feste Box · in der Szene platzierbar");
+    await expect(topfiTile.locator("[data-topfi-preview-image]")).toBeVisible();
+    await topfiTile.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await expect(topfiTile).toBeInViewport();
     const alertNames = await capturePage.locator("[data-alert-list] .alert-tile-name").allTextContents();
     expect(alertNames.join(" ")).not.toMatch(/Fixture|Screenshot Event|Test 2/u);
     const raidPanel = raidTile.locator(".alert-preview-canvas .aw-layer[data-layer-id='panel']");
@@ -512,24 +712,30 @@ test("captures every settings section, Event-Log list and detail, alert overview
     expect(previewPosition, `Raid preview panel position at ${viewport.width}px`).toBeGreaterThan(0.55);
     const overviewDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(overviewDimensions.scroll, `alerts overview at ${viewport.width}px`).toBeLessThanOrEqual(overviewDimensions.viewport);
+    await expectAsideAndTileContentUnclipped(capturePage, viewport.width);
+    await capturePage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await capturePage.mouse.move(0, 0);
     await captureAndCompare(capturePage, output, `settings-alerts-overview-${viewport.width}x${viewport.height}.png`);
-    await expectAsideAndTileContentUnclipped(capturePage, viewport.width);
 
-    const sceneView = capturePage.locator('[data-alert-view="scene"]');
+    const sceneView = capturePage.locator('[role="tab"][data-section="scene"]');
     await expect(sceneView).toHaveCount(1);
     await sceneView.click();
     await expect(capturePage.locator("[data-scene-stage]")).toBeVisible();
     await capturePage.waitForTimeout(200);
     await expect(capturePage.locator("[data-scene-alert]").first()).toBeVisible();
     await expect(capturePage.locator("[data-scene-topfi]")).toBeVisible();
+    await capturePage.locator('[data-target-id="topfi"]').click();
     await expectTopfiPreviewLoaded(capturePage);
+    await capturePage.locator(".scene-list-scroll").evaluate((element) => { element.scrollTop = 0; });
     const sceneDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(sceneDimensions.scroll, `scene view at ${viewport.width}px`).toBeLessThanOrEqual(sceneDimensions.viewport);
     await expectSceneContentUnclipped(capturePage, viewport.width);
     await capturePage.mouse.move(0, 0);
-    await captureAndCompare(capturePage, output, `settings-alerts-scene-${viewport.width}x${viewport.height}.png`);
-    await capturePage.locator('[data-alert-view="tiles"]').click();
+    await captureAndCompare(capturePage, output, `settings-scene-${viewport.width}x${viewport.height}.png`);
+    if (viewport.width === 1440) {
+      await captureFocusedHiddenScene(capturePage, output, "settings-scene-focus-hidden-1440x900.png");
+    }
+    await capturePage.locator('[role="tab"][data-section="alerts"]').click();
 
     await capturePage.getByRole("button", { name: "Raid öffnen" }).click();
     await expect(capturePage.locator("[data-editor-workspace]")).toBeVisible();
@@ -592,6 +798,8 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   }]);
   const session = JSON.parse(body) as E2ESession;
   const settingsUrl = new URL(settingsPath(session), `http://localhost:${process.env.E2E_PORT ?? 22175}`).toString();
+  await page.goto(settingsUrl);
+  await captureSettingsState(page);
   const output = resolve(".gstack/tmp/shots");
   await mkdir(output, { recursive: true });
   const phonePage = await page.context().newPage();
@@ -641,27 +849,35 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
 
   await phonePage.locator('[role=tab][data-section="alerts"]').click();
   await expect(phonePage.locator('[role=tab][data-section="alerts"]')).toHaveAttribute("aria-selected", "true");
-  await expect(phonePage.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+  const phoneTopfiTile = phonePage.locator("[data-topfi-tile]");
+  await expect(phoneTopfiTile).toBeVisible();
+  await expect(phoneTopfiTile.locator(".alert-tile-name")).toHaveText("Topfi");
+  await phoneTopfiTile.scrollIntoViewIfNeeded();
+  await expect(phoneTopfiTile.locator("[data-topfi-preview-image]")).toBeVisible();
   const overviewWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(overviewWidth.scroll).toBeLessThanOrEqual(overviewWidth.viewport);
   await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
+  await phonePage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-alerts-overview-360x740.png");
-  const phoneSceneView = phonePage.locator('[data-alert-view="scene"]');
+  const phoneSceneView = phonePage.locator('[role="tab"][data-section="scene"]');
   await expect(phoneSceneView).toHaveCount(1);
   await phoneSceneView.click();
   await expect(phonePage.locator("[data-scene-stage]")).toBeVisible();
   await expect(phonePage.locator("[data-scene-alert]").first()).toBeVisible();
   await expect(phonePage.locator("[data-scene-topfi]")).toBeVisible();
+  await phonePage.locator('[data-target-id="topfi"]').click();
   await expectTopfiPreviewLoaded(phonePage);
+  await phonePage.locator(".scene-list-scroll").evaluate((element) => { element.scrollTop = 0; });
   const phoneSceneWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(phoneSceneWidth.scroll).toBeLessThanOrEqual(phoneSceneWidth.viewport);
   await expectSceneContentUnclipped(phonePage, 360);
   await phonePage.locator("[data-scene-stage]").evaluate((stage) => stage.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
   await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   await phonePage.mouse.move(0, 0);
-  await captureAndCompare(phonePage, output, "settings-alerts-scene-360x740.png");
-  await phonePage.locator('[data-alert-view="tiles"]').click();
+  await captureAndCompare(phonePage, output, "settings-scene-360x740.png");
+  await captureFocusedHiddenScene(phonePage, output, "settings-scene-focus-hidden-360x740.png");
+  await phonePage.locator('[role="tab"][data-section="alerts"]').click();
   await phonePage.getByRole("button", { name: "Raid öffnen" }).click();
   await expect(phonePage.locator("[data-editor-workspace]")).toBeVisible();
   await expect(phonePage.locator('[data-canvas] [data-layer-id="panel"]')).toBeVisible();
