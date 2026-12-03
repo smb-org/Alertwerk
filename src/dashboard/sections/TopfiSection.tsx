@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { request } from "../data/api";
+import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import type { ScenePlace } from "../../shared/types";
+import { topfiStatusLabel, useTopfiStatus } from "../editor/topfi-status";
 
 interface TopfiSettings {
   enabled: boolean;
@@ -20,10 +21,6 @@ interface TopfiSettings {
 
 interface MediaResponse {
   media: Array<{ id: number; kind: string; name: string }>;
-}
-
-interface TopfiStatus {
-  ready: boolean;
 }
 
 function normalizeTopfi(value: Partial<TopfiSettings> | undefined): TopfiSettings {
@@ -45,7 +42,7 @@ function normalizeTopfi(value: Partial<TopfiSettings> | undefined): TopfiSetting
   };
 }
 
-export function TopfiSection({ channelId }: { channelId: string }) {
+export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: string; isSuperAdmin?: boolean }) {
   const draftStart = useRef<TopfiSettings | null>(null);
   const editedFields = useRef(new Set<string>());
   const topfiQuery = useQuery({
@@ -56,11 +53,7 @@ export function TopfiSection({ channelId }: { channelId: string }) {
     queryKey: keys.media(channelId),
     queryFn: ({ signal }) => request<MediaResponse>(`/api/c/${encodeURIComponent(channelId)}/media`, { signal })
   });
-  const statusQuery = useQuery({
-    queryKey: keys.topfiStatus(channelId),
-    queryFn: ({ signal }) => request<TopfiStatus>(`/api/c/${encodeURIComponent(channelId)}/topfi/status`, { signal }),
-    retry: false
-  });
+  const statusQuery = useTopfiStatus(channelId);
   const topfiWrite = useWrite<TopfiSettings, TopfiSettings>({
     channelId,
     resource: "topfi",
@@ -106,11 +99,29 @@ export function TopfiSection({ channelId }: { channelId: string }) {
     if (draft.dirty && draftStart.current === null && topfiQuery.data) draftStart.current = structuredClone(serverValue);
   }, [draft.dirty, serverValue, topfiQuery.data]);
   const [checking, setChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState("");
+  const [checkRequestedAt, setCheckRequestedAt] = useState<number | null>(null);
+  const [secretDraft, setSecretDraft] = useState({ origin: "", apiKey: "", widgetKey: "" });
+  const [secretSaving, setSecretSaving] = useState(false);
+  const [secretMessage, setSecretMessage] = useState("");
   const settings = draft.draft;
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
-  const statusLabel = checking ? "Verbindung wird geprüft …" : statusQuery.isPending ? "Wird geprüft" : statusQuery.error
-    ? "Nicht konfiguriert" : statusQuery.data?.ready ? "Verbunden" : "Nicht konfiguriert";
-  const statusState = checking || statusQuery.isPending ? "warning" : statusQuery.data?.ready ? "ok" : "warning";
+  const statusLabel = checking ? "Verbindung wird geprüft …" : topfiStatusLabel(statusQuery.data, statusQuery.isPending);
+  const statusState = checking || statusQuery.isPending || statusQuery.data?.checking ? "warning" :
+    statusQuery.data?.configured && statusQuery.data.last === null ? "muted" :
+      statusQuery.data?.configured && statusQuery.data.last?.reason === "unavailable" ? "error" :
+        statusQuery.data?.configured && statusQuery.data.last?.ready && statusQuery.data.last.budget.available
+          ? "ok" : "warning";
+
+  useEffect(() => {
+    if (checkRequestedAt !== null && (statusQuery.data?.last?.at ?? 0) >= checkRequestedAt) {
+      const timeout = window.setTimeout(() => {
+        setCheckMessage("");
+        setCheckRequestedAt(null);
+      }, 0);
+      return () => window.clearTimeout(timeout);
+    }
+  }, [checkRequestedAt, statusQuery.data?.last?.at]);
 
   function setDraft(value: TopfiSettings, field: string): void {
     if (!draft.dirty) {
@@ -124,13 +135,51 @@ export function TopfiSection({ channelId }: { channelId: string }) {
   }
 
   function setNumber(field: "x" | "foot" | "size", value: string): void {
-    setDraft({ ...settings, enabled: false, embed: { ...settings.embed, [field]: Number(value) } }, `embed.${field}`);
+    setDraft({ ...settings, embed: { ...settings.embed, [field]: Number(value) } }, `embed.${field}`);
   }
 
   async function checkConnection(): Promise<void> {
+    if (!statusQuery.data?.configured) return;
     setChecking(true);
-    try { await statusQuery.refetch(); }
+    setCheckMessage("");
+    try {
+      const requestResult = await request<{ accepted: boolean; requested_at: number }>(
+        `/api/c/${encodeURIComponent(channelId)}/topfi/check`, { method: "POST", body: {} });
+      setCheckRequestedAt(requestResult.requested_at);
+      const startedAt = Date.now();
+      let refreshed = false;
+      while (Date.now() - startedAt < 5_000) {
+        const result = await statusQuery.refetch();
+        if ((result.data?.last?.at ?? 0) >= requestResult.requested_at) {
+          refreshed = true;
+          setCheckRequestedAt(null);
+          break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+      }
+      if (!refreshed) setCheckMessage("Die Verbindungsprüfung ist noch nicht abgeschlossen. Der angezeigte Status wurde nicht aktualisiert.");
+    }
+    catch (error) {
+      setCheckMessage(error instanceof ApiError && error.code === "rate_limited"
+        ? "Zu viele Prüfungen. Bitte warte eine Minute."
+        : `Verbindungsprüfung fehlgeschlagen: ${displayError(error)}`);
+    }
     finally { setChecking(false); }
+  }
+
+  async function saveSecrets(): Promise<void> {
+    setSecretSaving(true);
+    setSecretMessage("");
+    try {
+      await request<{ ok: true }>(`/api/c/${encodeURIComponent(channelId)}/topfi/secrets`, {
+        method: "PUT", body: secretDraft
+      });
+      setSecretDraft({ origin: "", apiKey: "", widgetKey: "" });
+      setSecretMessage("Zugangsdaten gespeichert. Sie werden nicht erneut angezeigt.");
+      await statusQuery.refetch();
+    } catch (error) {
+      setSecretMessage(error instanceof Error ? error.message : "Zugangsdaten konnten nicht gespeichert werden.");
+    } finally { setSecretSaving(false); }
   }
 
   return <>
@@ -139,19 +188,26 @@ export function TopfiSection({ channelId }: { channelId: string }) {
       <p className="panel-intro">Position und Darstellung des Topfi-Widgets festlegen.</p>
     </div>
     <div className="card">
-      <div className="card-head">
+      <div className="card-head topfi-card-head">
         <h2>Topfi</h2>
         <div className="topfi-head-actions">
-          <span className="status-chip" data-state={statusState} data-topfi-status>{statusLabel}</span>
-          <button type="button" data-topfi-check disabled={checking} onClick={() => { void checkConnection(); }}>
+          <span className="topfi-status-slot" data-topfi-status-slot role="status" aria-live="polite">
+            {checkMessage ? <span className="topfi-check-feedback" data-topfi-check-error>{checkMessage}</span>
+              : <span className="status-chip topfi-status-chip" data-state={statusState} data-topfi-status>{statusLabel}</span>}
+          </span>
+          <button type="button" data-topfi-check disabled={checking || !statusQuery.data?.configured}
+            onClick={() => { void checkConnection(); }}>
             Verbindung prüfen
           </button>
         </div>
       </div>
       <label className="property-check topfi-switch">
-        <input type="checkbox" data-topfi-enabled disabled checked={false} readOnly />
+        <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
+          disabled={topfiWrite.isPending || (!settings.enabled && statusQuery.data?.configured !== true)}
+          checked={settings.enabled} onChange={(event) => setDraft({ ...settings, enabled: event.currentTarget.checked }, "enabled")} />
         <span>Delegation aktiv</span>
-        <small>Verfügbar, sobald Topfi verbunden ist.</small>
+        <small className="topfi-stable-hint">{statusQuery.data?.configured
+          ? "Topfi wird ausschließlich über den Alarm-Worker aufgerufen." : "Zugangsdaten werden für die Delegation benötigt."}</small>
       </label>
       <div className="grid topfi-fields">
         <label>Widget-X<input type="number" min={0} max={1920} data-topfi-x value={settings.embed.x}
@@ -163,7 +219,7 @@ export function TopfiSection({ channelId }: { channelId: string }) {
       </div>
       <label className="property-check topfi-switch">
         <input type="checkbox" data-topfi-subtitles disabled={topfiWrite.isPending} checked={settings.embed.subtitles}
-          onChange={(event) => setDraft({ ...settings, enabled: false,
+          onChange={(event) => setDraft({ ...settings,
             embed: { ...settings.embed, subtitles: event.currentTarget.checked } }, "embed.subtitles")} />
         <span>Untertitel</span>
       </label>
@@ -176,7 +232,21 @@ export function TopfiSection({ channelId }: { channelId: string }) {
         </select>
         <small>Das Bild erscheint im Szeneneditor als Vorschau des Topfi-Widgets.</small>
       </label>
-      <p className="muted">Die Topfi-Zugangsdaten richtet der Betreiber ein.</p>
+      {isSuperAdmin ? <section className="topfi-secret-editor" aria-labelledby="topfi-secret-title">
+        <h3 id="topfi-secret-title">Zugangsdaten</h3>
+        <p className="muted">Nur Super-Admins können diese verschlüsselten Zugangsdaten setzen. Gespeicherte Werte sind nicht auslesbar.</p>
+        <label>Erlaubter Ursprung<input type="url" autoComplete="off" data-topfi-origin value={secretDraft.origin}
+          onChange={(event) => setSecretDraft({ ...secretDraft, origin: event.currentTarget.value })} /></label>
+        <label>API-Schlüssel<input type="password" autoComplete="new-password" data-topfi-api-key value={secretDraft.apiKey}
+          onChange={(event) => setSecretDraft({ ...secretDraft, apiKey: event.currentTarget.value })} /></label>
+        <label>Widget-Schlüssel<input type="password" autoComplete="new-password" data-topfi-widget-key value={secretDraft.widgetKey}
+          onChange={(event) => setSecretDraft({ ...secretDraft, widgetKey: event.currentTarget.value })} /></label>
+        <button type="button" data-topfi-save-secrets disabled={secretSaving || !secretDraft.origin.trim() ||
+          !secretDraft.apiKey || !secretDraft.widgetKey} onClick={() => { void saveSecrets(); }}>
+          {secretSaving ? "Wird gespeichert …" : "Zugangsdaten speichern"}
+        </button>
+        <p className="topfi-secret-message" role="status" aria-live="polite">{secretMessage}</p>
+      </section> : <p className="muted topfi-stable-hint">Die Zugangsdaten können nur von Super-Admins verwaltet werden.</p>}
     </div>
   </>;
 }

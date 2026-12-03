@@ -186,13 +186,13 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await page.getByRole("tab", { name: "Topfi" }).click();
   const delegation = page.getByRole("checkbox", { name: "Delegation aktiv" });
   await expect(delegation).toBeDisabled();
-  await expect(page.locator("[data-panel=topfi]")).toContainText("Verfügbar, sobald Topfi verbunden ist.");
+  await expect(page.locator("[data-panel=topfi]")).toContainText("Zugangsdaten werden für die Delegation benötigt.");
   const unavailableTopfi = await page.evaluate(async () => {
     const response = await fetch("/api/c/4567/topfi", { method: "PUT", headers: { "content-type": "application/json" },
       body: JSON.stringify({ enabled: true, embed: { x: 100, foot: 200, size: 300, subtitles: true } }) });
     return { status: response.status, body: await response.json() as { error: string } };
   });
-  expect(unavailableTopfi).toEqual({ status: 409, body: { error: "topfi_integration_unavailable" } });
+  expect(unavailableTopfi).toEqual({ status: 409, body: { error: "topfi_not_configured" } });
 });
 
 test("settings sections and composition editor do not cause horizontal page overflow", async ({ page }) => {

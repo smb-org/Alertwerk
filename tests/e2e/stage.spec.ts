@@ -1,0 +1,203 @@
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { renderStageHtml } from "../../src/stage";
+
+interface RelayMessage {
+  t?: string;
+  type?: string;
+  event_id?: string;
+  job_id?: string;
+  sent_to_widget?: boolean;
+}
+
+test("validates the fake widget relay and restores its expectation after reconnect", async ({ page }) => {
+  const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+  const widgetKey = `widget-${crypto.randomUUID()}`;
+  const stageToken = `stage-${crypto.randomUUID()}`;
+  const { body, contentSecurityPolicy } = renderStageHtml("https://topfi.test", widgetKey, stageToken, true, baseURL);
+  let widgetRequest = "";
+  await page.route("https://topfi.test/widget*", async (route) => {
+    widgetRequest = route.request().url();
+    await route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body>fake widget</body></html>" });
+  });
+
+  const relays: RelayMessage[] = [];
+  const sockets: WebSocketRoute[] = [];
+  let jobId: string | null = null;
+  await page.routeWebSocket(/\/ws\?r=stage(?:&|$)/u, (socket) => {
+    sockets.push(socket);
+    socket.onMessage((message) => {
+      if (typeof message !== "string") return;
+      let value: RelayMessage;
+      try { value = JSON.parse(message) as RelayMessage; } catch { return; }
+      if (value.t === "hello") {
+        socket.send(JSON.stringify({ t: "stage_expect", event_id: "event-a", job_id: jobId }));
+      } else if (value.t === "topfi_msg") {
+        relays.push(value);
+        if (value.type === "done" || value.type === "discarded" && value.sent_to_widget === false) {
+          socket.send(JSON.stringify({ t: "stage_clear" }));
+        }
+      }
+    });
+  });
+
+  await page.route(/\/__stage-fixture\?debug=1$/u, async (route) => {
+    await route.fulfill({ status: 200, contentType: "text/html", body,
+      headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } });
+  });
+  await page.goto(`${baseURL}/__stage-fixture?debug=1`);
+  const widgetFrame = page.frameLocator("#topfi");
+  await expect(widgetFrame.locator("body")).toHaveText("fake widget");
+  await expect.poll(() => sockets.length).toBe(1);
+  expect(new URL(await page.locator("#topfi").getAttribute("src") ?? "").hash)
+    .toContain(`key=${encodeURIComponent(widgetKey)}`);
+  expect(widgetRequest).not.toContain(widgetKey);
+  expect(widgetRequest).not.toContain("#");
+
+  const sendFromWidget = async (value: Record<string, unknown>): Promise<void> => {
+    await widgetFrame.locator("body").evaluate((bodyElement, message) => {
+      window.parent.postMessage(message, "*");
+      void bodyElement;
+    }, value);
+  };
+  const message = (type: string, extra: Record<string, unknown> = {}) => ({
+    source: "topfi", version: 1, type, event_id: "event-a", ...extra
+  });
+
+  await page.evaluate((value) => window.postMessage(value, "*"), message("ready"));
+  await expect(page.locator("#debug")).toContainText("rejected origin");
+
+  await page.evaluate(() => {
+    const sibling = document.createElement("iframe");
+    sibling.id = "same-origin-sibling";
+    sibling.src = "https://topfi.test/widget";
+    document.body.appendChild(sibling);
+  });
+  const siblingFrame = page.frameLocator("#same-origin-sibling");
+  await expect(siblingFrame.locator("body")).toHaveText("fake widget");
+  await siblingFrame.locator("body").evaluate((bodyElement, value) => {
+    window.parent.postMessage(value, "*");
+    void bodyElement;
+  }, message("ready"));
+  await expect(page.locator("#debug")).toContainText("rejected source");
+
+  await sendFromWidget({ source: "topfi", type: "ready" });
+  await expect(page.locator("#debug")).toContainText("rejected shape");
+  await sendFromWidget(message("discarded", { job_id: "job-a" }));
+  await expect(page.locator("#debug")).toContainText("rejected discarded");
+  await sendFromWidget(message("accepted", { event_id: "event-other", job_id: "job-other", reason: "fixture" }));
+  await expect(page.locator("#debug")).toContainText("rejected job");
+
+  await sendFromWidget(message("accepted", { job_id: "job-a" }));
+  await expect.poll(() => relays.filter((entry) => entry.type === "accepted").length).toBe(1);
+  expect(relays.at(-1)).toMatchObject({ t: "topfi_msg", type: "accepted", event_id: "event-a", job_id: "job-a" });
+
+  jobId = "job-a";
+  sockets[0]!.send(JSON.stringify({ t: "stage_expect", event_id: "event-a", job_id: jobId }));
+  await sendFromWidget(message("ready"));
+  await sendFromWidget(message("speaking", { job_id: jobId, duration_ms: 10 }));
+  await expect.poll(() => relays.filter((entry) => entry.type === "speaking").length).toBe(1);
+
+  await sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
+  await expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(2);
+  await sendFromWidget(message("done", { job_id: jobId }));
+  await expect.poll(() => relays.filter((entry) => entry.type === "done").length).toBe(1);
+  await expect(page.locator("#debug")).toContainText("stage clear");
+  await sendFromWidget(message("done", { job_id: jobId }));
+  await expect(page.locator("#debug")).toContainText("rejected job");
+  expect(relays.filter((entry) => entry.type === "done")).toHaveLength(1);
+});
+
+test("captures a Topfi rule variant and the write-only secrets panel at desktop and phone sizes", async ({ page }) => {
+  const port = process.env.E2E_PORT ?? "22175";
+  const origin = `http://localhost:${port}`;
+  const sessionResponse = await page.context().request.post("/__test/session", { headers: { origin } });
+  const body = await sessionResponse.text();
+  expect(sessionResponse.ok(), `${sessionResponse.status()}: ${body}`).toBeTruthy();
+  const cookie = sessionResponse.headers()["set-cookie"]?.split(";", 1)[0];
+  expect(cookie).toBeTruthy();
+  await page.context().addCookies([{
+    name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1), url: `https://localhost:${port}`,
+    secure: true, httpOnly: true, sameSite: "Lax"
+  }]);
+  await page.route(/\/api\/channels$/u, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ channels: [{
+      channelId: "4567", login: "e2e_channel", displayName: "E2E Channel", status: "active", role: "admin"
+    }] }) });
+  });
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`${origin}/settings/4567`);
+    await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
+    await page.locator('[data-rule-tabs] [data-event="channel.subscribe"]').click();
+    await page.locator("[data-rule-template]").click();
+    await page.locator('[data-template-kind="Topfi teilweise"]').click();
+    await expect(page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]').first())
+      .toHaveValue("topfi");
+    const fallbackAlert = page.getByRole("combobox", { name: "Ersatz-Alert" });
+    const afterBusy = page.getByRole("combobox", { name: "Wenn Topfi belegt" });
+    await expect(fallbackAlert).toBeVisible();
+    await expect(afterBusy.locator('option[value="fallback"]')).toHaveText("Lokaler Alert");
+    await expect(afterBusy).toHaveValue("fallback");
+    await expect(afterBusy.locator('option[value="retopfi"]')).toHaveText("Erneut Topfi");
+    if (viewport.width >= 1440) {
+      const actionType = await page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]')
+        .first().boundingBox();
+      const fallbackBox = await fallbackAlert.boundingBox();
+      const afterBusyBox = await afterBusy.boundingBox();
+      expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
+        ((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0)))).toBeLessThan(2);
+      expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
+        ((afterBusyBox?.y ?? 0) + (afterBusyBox?.height ?? 0)))).toBeLessThan(2);
+    } else {
+      const actionType = await page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]')
+        .first().boundingBox();
+      const fallbackBox = await fallbackAlert.boundingBox();
+      expect((fallbackBox?.y ?? 0)).toBeGreaterThan((actionType?.y ?? 0) + (actionType?.height ?? 0));
+    }
+    await expect(page.locator("[data-topfi-action-status]")).toHaveText("Nicht eingerichtet");
+    const ruleFieldsFit = await page.locator("[data-choice-actions] [data-topfi-action-field]").evaluateAll((fields) =>
+      fields.map((field) => field.scrollWidth <= field.clientWidth));
+    expect(ruleFieldsFit).toEqual([true, true]);
+    await expect(page.locator("[data-topfi-action-status]")).toHaveCSS("width", "168px");
+    await expect(page.locator("[data-rule-template-menu]")).toBeHidden();
+    await page.locator(".rule-editor").scrollIntoViewIfNeeded();
+    const rulePath = resolve(output, `topfi-rule-editor-${viewport.width}x${viewport.height}.png`);
+    if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: rulePath });
+
+    await page.locator('[role="tab"][data-section="topfi"]').click();
+    const topfiTab = page.locator('[role="tab"][data-section="topfi"]');
+    const rulesTab = page.locator('[role="tab"][data-section="rules"]');
+    await expect(topfiTab).toHaveAttribute("aria-selected", "true");
+    await expect(rulesTab).toHaveAttribute("aria-selected", "false");
+    await expect(page.locator('.side-nav [role="tab"][aria-selected="true"]')).toHaveCount(1);
+    await expect(rulesTab).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(topfiTab).toHaveCSS("background-color", "rgb(41, 44, 49)");
+    await expect(page.locator("[data-current-section]")).toHaveText("Topfi");
+    await expect(page.locator(".topfi-secret-editor")).toBeVisible();
+    await expect(page.locator("[data-topfi-origin]")).toHaveValue("");
+    await expect(page.locator("[data-topfi-api-key]")).toHaveValue("");
+    await expect(page.locator("[data-topfi-widget-key]")).toHaveValue("");
+    await expect(page.locator(".topfi-secret-editor")).toContainText("Gespeicherte Werte sind nicht auslesbar.");
+    if (viewport.width >= 1440) {
+      const heading = await page.locator("[data-panel=topfi] .card-head h2").boundingBox();
+      const status = await page.locator("[data-topfi-status]").boundingBox();
+      const check = await page.locator("[data-topfi-check]").boundingBox();
+      const slot = await page.locator("[data-topfi-status-slot]").boundingBox();
+      expect(status?.width).toBeLessThan(196);
+      expect(slot?.width).toBe(196);
+      expect(Math.abs((heading?.y ?? 0) + (heading?.height ?? 0) / 2 - (status?.y ?? 0) - (status?.height ?? 0) / 2))
+        .toBeLessThan(3);
+      expect(Math.abs((status?.y ?? 0) + (status?.height ?? 0) / 2 - (check?.y ?? 0) - (check?.height ?? 0) / 2))
+        .toBeLessThan(2);
+      await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; });
+    } else await page.locator(".topfi-secret-editor").scrollIntoViewIfNeeded();
+    const settingsPath = resolve(output, `topfi-settings-secrets-${viewport.width}x${viewport.height}.png`);
+    if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: settingsPath });
+  }
+});

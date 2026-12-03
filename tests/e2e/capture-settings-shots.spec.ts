@@ -722,7 +722,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     const browserSourceUrl = capturePage.locator('[data-panel="connection"] [data-connection-overlay-url]');
     await expect(browserSourceUrl).toHaveValue(/\/o\//u);
     await expect(capturePage.locator("[data-shell-status]")).toHaveText("Overlay getrennt");
-    await expect(capturePage.locator("[data-topfi-status]")).toHaveText("Nicht konfiguriert");
+    await expect(capturePage.locator("[data-topfi-status]")).toHaveText("Nicht eingerichtet");
     if (!eventLogDemoReady) {
       await seedEventLogDemoEvent(capturePage);
       eventLogDemoReady = true;

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleAction,
   type RuleCondition } from "../../shared/types";
 import type { FieldDescriptor } from "../../shared/catalog";
+import { TOPFI_TYPES } from "../../topfi";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
@@ -11,6 +12,7 @@ import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { Icon } from "../editor/AlertOverview";
+import { topfiStatusLabel, useTopfiStatus } from "../editor/topfi-status";
 
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 interface AlertChoice { id: number; name: string }
@@ -72,6 +74,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   const rules = rulesQuery.data?.rules ?? noRules;
   const alerts = alertsQuery.data?.alerts ?? noAlerts;
+  const topfiStatusQuery = useTopfiStatus(channelId, active);
+  const topfiLabel = topfiStatusLabel(topfiStatusQuery.data, topfiStatusQuery.isPending);
   const selectedRule = useMemo(() => {
     if (creating) return null;
     const selected = selectedRuleState?.event_type === eventType ? selectedRuleState : null;
@@ -230,11 +234,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     });
   }
 
-  function makeTemplate(kind: string): void {
-    if (kind === "Stammraider" && eventType !== "channel.raid") return;
-    if (kind === "Erster Sub" && eventType !== "channel.subscribe") return;
-    if (kind === "Upgrade" && eventType !== "channel.subscribe") return;
-    if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
+  function makeTemplate(kind: string): boolean {
+    if (kind === "Stammraider" && eventType !== "channel.raid") return false;
+    if (kind === "Erster Sub" && eventType !== "channel.subscribe") return false;
+    if (kind === "Upgrade" && eventType !== "channel.subscribe") return false;
+    if (kind === "Topfi teilweise" && eventType !== "channel.subscribe") return false;
+    if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
     const next = makeBlankRule(eventType, alerts[0]?.id ?? 0);
     next.name = kind;
     if (kind === "Bot-Schutz") {
@@ -245,6 +250,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       next.conditions.all = [{ field: "ctx.first_sub", op: "eq", value: true }];
     } else if (kind === "Upgrade") {
       next.conditions.all = [{ field: "ctx.upgrade", op: "eq", value: true }];
+    } else if (kind === "Topfi teilweise") {
+      next.always_actions = [];
+      next.choices = [
+        { weight_pct: 30, actions: [{ type: "topfi", fallback_alert_id: alerts[0]?.id ?? 0, after_busy: "fallback" }] },
+        { weight_pct: 70, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] }
+      ];
     } else {
       next.conditions.all = [{ field: "twitch.viewers", op: "gte", value: 10 }];
     }
@@ -254,6 +265,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setCreating(true);
     setDraft(next);
     setStatus("");
+    return true;
   }
 
   async function moveRule(rule: Rule, offset: -1 | 1): Promise<void> {
@@ -320,12 +332,16 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const choice = forceChoice === "" ? {} : { force_choice: Number(forceChoice) };
     clearPreview();
     try {
-      const result = await request<{ matched: boolean; conditions: Array<{ field: string; matched: boolean }>; text?: string }>(
+      const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
+        conditions: Array<{ field: string; matched: boolean }>; text?: string }>(
         api + "/rules/" + ruleId + "/preview", { method: "POST", body: choice });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId) return;
       setPreview({ conditions: result.conditions ?? [], text: result.text ?? "Keine passende Variante", matched: result.matched });
-      setStatus(result.matched ? "Regel passt auf das Testereignis." : "Mindestens eine Bedingung trifft nicht zu.");
+      setStatus(result.matched ? result.delegated_to_topfi
+        ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
+        : "Regel passt auf das Testereignis."
+        : "Mindestens eine Bedingung trifft nicht zu.");
     } catch (error) {
       if (checkGeneration === ruleCheckGeneration.current && generation === selectionGeneration.current && currentEventType === eventType) {
         setStatus(ruleError(error));
@@ -410,13 +426,19 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 if (menu) menu.hidden = !menu.hidden;
               }}>Aus Vorlage</button>
               <div className="rule-template-menu" data-rule-template-menu hidden>
-                {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade"].map((kind) => <button
+                {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade", "Topfi teilweise"].map((kind) => <button
                   key={kind}
                   type="button"
                   data-template-kind={kind}
                   disabled={(kind === "Stammraider" && eventType !== "channel.raid") ||
-                    ((kind === "Erster Sub" || kind === "Upgrade") && eventType !== "channel.subscribe")}
-                  onClick={() => makeTemplate(kind)}
+                    ((kind === "Erster Sub" || kind === "Upgrade" || kind === "Topfi teilweise") &&
+                      eventType !== "channel.subscribe")}
+                  onClick={(event) => {
+                    if (makeTemplate(kind)) {
+                      const menu = event.currentTarget.closest<HTMLElement>("[data-rule-template-menu]");
+                      if (menu) menu.hidden = true;
+                    }
+                  }}
                 >{kind}</button>)}
               </div>
             </div>
@@ -507,6 +529,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
                 hasPlaybackAction={draft.always_actions.some((candidate, at) => at !== index && isPlaybackAction(candidate)) ||
                   draft.choices.some((choice) => choice.actions.some(isPlaybackAction))}
+                topfiStatus={topfiLabel}
                 onChange={(next) => updateAction("always_actions", index, next)}
                 onRemove={() => updateDraft({ always_actions: draft.always_actions.filter((_, at) => at !== index) })}
               />)}
@@ -545,6 +568,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                       playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
                       hasPlaybackAction={draft.always_actions.some(isPlaybackAction) ||
                         choice.actions.some((candidate, at) => at !== actionIndex && isPlaybackAction(candidate))}
+                      topfiStatus={topfiLabel}
                       onChange={(next) => updateAction("choices", actionIndex, next, choiceIndex)}
                       onRemove={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_, at) => at !== actionIndex) })}
                     />)}
@@ -749,12 +773,13 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
   </div>;
 }
 
-function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackConflictTitle, onChange, onRemove }: {
+function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackConflictTitle, topfiStatus, onChange, onRemove }: {
   action: ActionDraft;
   alerts: AlertChoice[];
   eventType: EventType;
   hasPlaybackAction: boolean;
   playbackConflictTitle: string;
+  topfiStatus: string;
   onChange: (action: ActionDraft) => void;
   onRemove: () => void;
 }) {
@@ -763,6 +788,7 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
   const choices: Array<[string, string]> = [
     ["alert", "Alert abspielen"],
     ["ignore", "Ignorieren"],
+    ...(TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]) ? [["topfi", "An Topfi geben"] as [string, string]] : []),
     ...(eventType === "channel.chat.message" ? [["chat_reply", "Chat-Antwort"] as [string, string]] : [])
   ];
   const supported = choices.some(([value]) => value === type);
@@ -770,6 +796,8 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
   function replaceType(nextType: string): void {
     setUnchanged(false);
     if (nextType === "alert") onChange({ type: nextType, alert_id: alerts[0]?.id ?? 0 });
+    else if (nextType === "topfi") onChange({ type: nextType, fallback_alert_id: alerts[0]?.id ?? 0,
+      after_busy: "fallback" });
     else if (nextType === "ignore") onChange({ type: nextType, count_as: null });
     else if (nextType === "chat_reply") onChange({ type: nextType, mode: "fixed", text: "" });
     else onChange({ type: nextType });
@@ -784,18 +812,37 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
     <div className="action-chip" data-action-row data-unchanged={String(unchanged)}>
       <select aria-label="Aktion" value={type} onChange={(event) => replaceType(event.currentTarget.value)}>
         {choices.map(([value, label]) => {
-          const blocked = hasPlaybackAction && value === "alert";
+          const blocked = hasPlaybackAction && (value === "alert" || value === "topfi");
           return <option value={value} key={value} disabled={blocked} title={blocked ? playbackConflictTitle : undefined}>{label}</option>;
         })}
         {!supported && <option value={type} disabled={type === "topfi"}>{actionLabels[type] ?? "Aktion"}</option>}
       </select>
       <span className="action-config">
-        {(type === "alert" || type === "topfi") && <select aria-label="Alert" data-action-alert
-          value={String(type === "topfi" ? action.fallback_alert_id ?? "" : action.alert_id ?? "")}
-          onChange={(event) => setField(type === "topfi" ? "fallback_alert_id" : "alert_id", Number(event.currentTarget.value))}>
+        {type === "alert" && <select aria-label="Alert" data-action-alert value={String(action.alert_id ?? "")}
+          onChange={(event) => setField("alert_id", Number(event.currentTarget.value))}>
           <option value="">Alert wählen</option>
           {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
         </select>}
+        {type === "topfi" && <>
+          <label className="topfi-action-field" data-topfi-action-field>
+            <span>Ersatz-Alert</span>
+            <select aria-label="Ersatz-Alert" data-action-alert value={String(action.fallback_alert_id ?? "")}
+              onChange={(event) => setField("fallback_alert_id", Number(event.currentTarget.value))}>
+              <option value="">Alert wählen</option>
+              {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
+            </select>
+          </label>
+          <label className="topfi-action-field" data-topfi-action-field>
+            <span>Wenn Topfi belegt</span>
+            <select aria-label="Wenn Topfi belegt" data-topfi-after-busy
+              value={String(action.after_busy ?? "fallback")}
+              onChange={(event) => setField("after_busy", event.currentTarget.value)}>
+              <option value="fallback">Lokaler Alert</option>
+              <option value="retopfi">Erneut Topfi</option>
+            </select>
+          </label>
+          <span className="topfi-action-status" data-topfi-action-status aria-live="polite">{topfiStatus}</span>
+        </>}
         {type === "chat_reply" && <input data-action-text placeholder={action.mode === "claude" ? "KI-Antwort-Prompt" : "Chat-Antwort"}
           value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")}
           onChange={(event) => setField(action.mode === "claude" ? "prompt" : "text", event.currentTarget.value)} />}

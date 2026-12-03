@@ -538,8 +538,13 @@ describe("evaluate", () => {
       expect(validateRule({ ...base, always_actions: [action] }).some((issue) => issue.code === "available_later_version"))
         .toBe(false);
     }
+    expect(validateRule({ ...base, event_type: "channel.subscribe",
+      always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "retopfi" }] })).toEqual([]);
     expect(validateRule({ ...base, always_actions: [{ type: "topfi", fallback_alert_id: 1 }] }))
-      .toContainEqual({ field: "always_actions[0].type", code: "available_later_version" });
+      .toContainEqual({ field: "always_actions[0].type", code: "topfi_unsupported_type" });
+    expect(validateRule({ ...base, event_type: "channel.subscribe",
+      always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "later" }] }))
+      .toContainEqual({ field: "always_actions[0].after_busy", code: "enum" });
     expect(validateRule({ ...base, always_actions: [{ type: "ignore", count_as: "subs" }] }))
       .toEqual([]);
     expect(validateRule({ ...base, event_type: "channel.cheer",

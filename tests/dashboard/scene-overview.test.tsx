@@ -301,6 +301,13 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(topfi!.querySelector(".topfi-tile-hint")).toHaveTextContent("Topfi ausgelastet"));
   });
 
+  it("zeigt einen ungeprüften Topfi-Status in der Szenenkachel ausdrücklich an", async () => {
+    renderSceneSection(undefined, { topfiStatusUnchecked: true });
+    const topfi = document.querySelector<HTMLElement>("[data-topfi-tile]");
+    expect(topfi).not.toBeNull();
+    await waitFor(() => expect(topfi!.querySelector(".topfi-tile-hint")).toHaveTextContent("Noch nicht geprüft"));
+  });
+
   it("zeigt einen fehlgeschlagenen Topfi-Statusabruf trotz gecachtem Ready-Status", async () => {
     const app = renderSceneSection(undefined, { topfiStatusReady: true });
     await screen.findByRole("button", { name: "Raid öffnen" });

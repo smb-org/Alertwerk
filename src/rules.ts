@@ -3,6 +3,7 @@ import type {
   ConditionOperator, CtxSnapshot, EventType, Rule, RuleAction, RuleCondition, RuleConditions
 } from "./shared/types";
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
+import { TOPFI_TYPES } from "./topfi";
 
 export interface CooldownWrite { ruleId: number; key: string; untilMs: number }
 export type TraceConditionResult = "true" | "false" | "pending" | "failed" | "not_checked";
@@ -562,7 +563,7 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
   eventType: EventType | null): void {
   if (!isRecord(value) || typeof value.type !== "string") { add(path, "shape"); return; }
   const keysByType: Record<string, string[]> = {
-    alert: ["type", "alert_id"], topfi: ["type", "fallback_alert_id"],
+    alert: ["type", "alert_id"], topfi: ["type", "fallback_alert_id", "after_busy"],
     chat_reply: ["type", "mode", "text", "reply_to_trigger", "prompt", "fallback_text", "max_chars"],
     webhook: ["type", "target_id", "template"],
     obs_scene: ["type", "scene", "return_scene", "return_after_ms"],
@@ -570,12 +571,20 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
   };
   const allowedKeys = Object.hasOwn(keysByType, value.type) ? keysByType[value.type]! : ["type"];
   rejectUnknownKeys(value, allowedKeys, path, add);
-  if (!["alert", "ignore", "chat_reply", "webhook", "obs_scene", "counter"].includes(value.type)) {
+  if (!["alert", "topfi", "ignore", "chat_reply", "webhook", "obs_scene", "counter"].includes(value.type)) {
     add(`${path}.type`, "available_later_version");
   }
   switch (value.type) {
     case "alert": if (!positiveInteger(value.alert_id)) add(`${path}.alert_id`, "reference"); break;
-    case "topfi": if (!positiveInteger(value.fallback_alert_id)) add(`${path}.fallback_alert_id`, "reference"); break;
+    case "topfi":
+      if (!positiveInteger(value.fallback_alert_id)) add(`${path}.fallback_alert_id`, "reference");
+      if (value.after_busy !== undefined && value.after_busy !== "fallback" && value.after_busy !== "retopfi") {
+        add(`${path}.after_busy`, "enum");
+      }
+      if (!eventType || !TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number])) {
+        add(`${path}.type`, "topfi_unsupported_type");
+      }
+      break;
     case "chat_reply":
       if (value.reply_to_trigger !== undefined && typeof value.reply_to_trigger !== "boolean") {
         add(`${path}.reply_to_trigger`, "boolean");

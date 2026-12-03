@@ -132,10 +132,12 @@ a{color:var(--ui-accent);text-decoration:none}
 .rule-section{display:grid;gap:8px}
 .rule-section h3{margin:0}
 .action-row-editor{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.action-chip{display:grid;grid-template-columns:minmax(140px,180px) minmax(0,1fr) 32px;align-items:center;gap:8px;min-width:0;padding:0;background:transparent}
+.action-chip{display:grid;grid-template-columns:minmax(140px,180px) minmax(0,1fr) 32px;align-items:end;gap:8px;min-width:0;padding:0;background:transparent}
 .action-chip>select[aria-label="Aktion"]{width:100%;min-width:0}
 .action-config{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));align-items:center;gap:8px;min-width:0}
 .action-config>select,.action-config>input{width:100%;min-width:0}
+.action-config>.topfi-action-field{display:grid;gap:4px;align-content:center;min-width:0;font-size:11px;line-height:1.2}
+.action-config>.topfi-action-field select{width:100%;min-width:0}
 .action-chip>button{width:32px;min-width:32px;height:32px;min-height:32px;padding:0;color:var(--ui-muted)}
 .action-editor-item{display:grid;gap:2px;min-width:0}
 .topfi-action-status{color:var(--ui-muted);font-size:12px}

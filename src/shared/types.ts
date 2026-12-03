@@ -52,7 +52,7 @@ export interface RuleConditions {
 
 export type RuleAction =
   | { type: "alert"; alert_id: number }
-  | { type: "topfi"; fallback_alert_id: number }
+  | { type: "topfi"; fallback_alert_id: number; after_busy?: "fallback" | "retopfi" }
   | { type: "chat_reply"; mode: "fixed"; text: string; reply_to_trigger?: boolean }
   | { type: "chat_reply"; mode: "claude"; prompt: string; fallback_text?: string; max_chars?: number; reply_to_trigger?: boolean }
   | { type: "webhook"; target_id: string; template: string }

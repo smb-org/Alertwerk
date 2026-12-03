@@ -4,6 +4,7 @@ import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVENT_TYPES } from "../../src/shared/types";
 import { fixtureFor } from "../../src/fixtures";
+import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
   computeNextAlarm, EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, reconcileLocalEventSubChatSlot,
   removeEventSubIds, retryEpochInvalidation, runSuspensionUnderEventSubLease, runVersionedMigrations,
@@ -13,13 +14,14 @@ import { boundDecisionTrace } from "../../src/rules";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
+import { uniqueTwitchId } from "./test-ids";
 
 const workerEnv = env as unknown as WorkerEnvironment;
 let syntheticChannelSequence = 0;
 
 function syntheticChannelId(): string {
   syntheticChannelSequence += 1;
-  return `${Date.now()}${syntheticChannelSequence}`;
+  return uniqueTwitchId();
 }
 
 function syntheticTwitchId(): string {
@@ -48,6 +50,7 @@ interface ChannelTestStub {
   advanceDueTransitionsForTest(now: number): Promise<void>;
   prepareSchema8ForTest(): Promise<void>;
   prepareSchema9ForTest(): Promise<void>;
+  prepareSchema10ForTest(): Promise<void>;
   processQueuedAlertForTest(now?: number): Promise<void>;
   deleteAlertForTest(alertId: number): Promise<void>;
   storeUserToken(channelId: string, token: {
@@ -96,9 +99,11 @@ interface ChannelTestStub {
     ruleColumns: string[];
   }>;
   runMigrationsForTest(scheduleAuxReconcile?: boolean): Promise<void>;
+  setLegacyAttemptsForTest(messageId: string, attempts: number, topfiAttempts?: number): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
+  processTopfiForTest(now?: number): Promise<void>;
   suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void>;
   suppressFxAlarmForTest(suppress: boolean): Promise<void>;
   expireCategoryCacheForTest(): Promise<void>;
@@ -124,9 +129,11 @@ interface ChannelTestStub {
   rowCountsForTest(): Promise<Record<string, number>>;
   seenSequencesForTest(): Promise<Array<{ message_id: string; arrival_seq: number }>>;
   migration10SeenBackfillPlanForTest(): Promise<string[]>;
-  subStateForTest(): Promise<Array<{ user_id: string; tier: string; source: string; ended_at: number | null }>>;
-  setSubStateForTest(rows: Array<{ user_id: string; tier: "1000" | "2000" | "3000";
-    source: "paid" | "gift" | "prime"; ended_at: number | null; updated_at: number }>): Promise<void>;
+  subStateForTest(): Promise<Array<{ user_id: string; login: string | null; tier: string; source: string;
+    ended_at: number | null; updated_at: number; source_event_at: number; baseline_generation: number }>>;
+  setSubStateForTest(rows: Array<{ user_id: string; login?: string | null; tier: "1000" | "2000" | "3000";
+    source: "paid" | "gift" | "prime"; ended_at: number | null; updated_at: number;
+    source_event_at?: number; baseline_generation?: number }>): Promise<void>;
   totalSqlRowsWrittenForTest(): Promise<number>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
   updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
@@ -148,7 +155,8 @@ interface ChannelTestStub {
     wave: { active: boolean; ignored: number; started_at: number; below_since: number | null };
   }): Promise<void>;
   setBlockTermsForTest(terms: string[]): Promise<void>;
-  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void>;
+  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string;
+    delayMs?: number; headers?: Record<string, string> }>): Promise<void>;
   runFxForTest(now?: number): Promise<void>;
   processPendingEvaluationsForTest(now?: number): Promise<void>;
   expireFxDeadlineForTest(messageId: string): Promise<void>;
@@ -158,6 +166,7 @@ interface ChannelTestStub {
   lastTickRequestCountForTest(): Promise<number>;
   tokenRequestsForTest(): Promise<number>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+  setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
     greet_failure_reason: string | null; live_since: number | null; overlay_socket: { connected: boolean; count: number };
     queue_size: number; last_alert: { at: number; type: string } | null }>;
@@ -2249,7 +2258,7 @@ describe("ChannelObject schema and seed", () => {
       "seq", "message_id", "event_type", "event_version", "topfi_id", "user_id", "user_login", "user_name",
       "received_at", "occurred_at", "status", "phase", "rule_id", "choice_index", "blocked", "is_test", "opts",
       "priority", "delivery_id", "owner_gen", "started_seen", "deadline_at", "attempts", "next_try_at", "fx_pending",
-      "fx_due_at", "payload", "plan", "render", "trace", "history"
+      "fx_due_at", "payload", "plan", "render", "trace", "history", "delivery_attempts"
     ]);
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
@@ -2262,7 +2271,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
 
     let version = 7;
     let columnAdds = 0;
@@ -2333,12 +2342,32 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
     await expect(instance.eventByMessageIdForTest("schema-nine-event")).resolves.toEqual(before);
     await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({ attempt: 0, reason: "aux_types" });
+  });
+
+  it("upgrades version ten rows while preserving subscription state", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const updatedAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: userId, login: "migration_subscriber", tier: "2000",
+      source: "paid", ended_at: null, updated_at: updatedAt, source_event_at: updatedAt - 1_000,
+      baseline_generation: 3 }]);
+    const before = await instance.subStateForTest();
+
+    await instance.prepareSchema10ForTest();
+    await instance.runMigrationsForTest(false);
+
+    const snapshot = await instance.inspectSchema();
+    expect(snapshot.schemaVersion).toBe("11");
+    expect(snapshot.eventColumns).toContain("delivery_attempts");
+    await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
 
   it("retries migration ten auxiliary EventSub reconcile after an interrupted initialization", async () => {
@@ -2369,8 +2398,32 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("10");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
+  });
+
+  it("splits legacy Topfi POST attempts from overlay delivery retries", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const topfiRuleId = await setFallbackActions(instance, "channel.subscribe", [
+      { type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }
+    ]);
+    await instance.ingest("channel.follow", "2", "legacy-delivery-retry", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "legacy-viewer" }), { isTest: true });
+    await instance.ingest("channel.subscribe", "1", "legacy-topfi-retries", Date.now(),
+      fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: "legacy-subscriber" }),
+      { isTest: true, forceRuleId: topfiRuleId });
+    await instance.setLegacyAttemptsForTest("legacy-delivery-retry", 1);
+    await instance.setLegacyAttemptsForTest("legacy-topfi-retries", 3, 2);
+
+    await instance.prepareSchema8ForTest();
+    await instance.runMigrationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("legacy-delivery-retry"))
+      .resolves.toMatchObject({ attempts: 0, delivery_attempts: 1 });
+    await expect(instance.eventByMessageIdForTest("legacy-topfi-retries"))
+      .resolves.toMatchObject({ attempts: 2, delivery_attempts: 1 });
   });
 
   it("seeds once with one Sonst rule per event type and starter alerts", async () => {
@@ -2379,8 +2432,8 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("10");
-    expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history"]));
+    expect(snapshot.schemaVersion).toBe("11");
+    expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
       .filter((type) => type !== "stream.online" && type !== "stream.offline")
@@ -2453,7 +2506,8 @@ describe("ChannelObject schema and seed", () => {
 
   it("keeps delegated events terminal and records delegation deadlines accurately", async () => {
     const instance = channel("transition-deadlines");
-    const delegatingSeq = (await instance.insertFixtureEvents({ count: 1, status: "delegating", deadlineAt: 50 })).seqs[0]!;
+    const delegatingSeq = (await instance.insertFixtureEvents({ count: 1, status: "delegating", phase: "posting",
+      deadlineAt: 50 })).seqs[0]!;
 
     await instance.advanceDueTransitionsForTest(100);
 
@@ -2466,9 +2520,11 @@ describe("ChannelObject schema and seed", () => {
     const delegated = await instance.eventByMessageIdForTest(`fixture-${delegatedSeq}`);
     const timedOut = await instance.eventByMessageIdForTest(`fixture-${delegatingSeq}`);
     expect(String(delegated?.render ?? "")).not.toContain("stage_ack_timeout");
-    expect(JSON.parse(String(timedOut?.render))).toMatchObject({ reason: "delegation_deadline" });
+    expect(JSON.parse(String(timedOut?.render))).toMatchObject({
+      reason: "unclear_deadline", topfi: { state: "failed", error: "unclear_deadline" }
+    });
     expect(JSON.parse(String(timedOut?.history))).toEqual(expect.arrayContaining([
-      expect.objectContaining({ status: "failed", reason: "delegation_deadline" })
+      expect.objectContaining({ status: "failed", reason: "unclear_deadline" })
     ]));
   });
 
@@ -3569,6 +3625,22 @@ describe("ChannelObject schema and seed", () => {
       conditions: [{ field: "ctx.role", matched: false }] });
   });
 
+  it("previews the fallback alert and identifies a matching Topfi delegation", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const ruleId = await createRule(instance, { eventType: "channel.subscribe", name: "Preview Topfi delegation",
+      conditions: [], actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] });
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${ruleId}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    }));
+
+    expect(preview.status).toBe(200);
+    await expect(preview.json()).resolves.toMatchObject({ matched: true, delegated_to_topfi: true,
+      text: "hat abonniert", plan: { actions: [expect.objectContaining({ type: "topfi", fallback_alert_id: 1 })] } });
+  });
+
   it("reads channel category through Helix, reuses its cache, and refreshes it after sixty seconds", async () => {
     const channelId = syntheticTwitchId();
     const actorId = syntheticTwitchId();
@@ -4576,7 +4648,7 @@ describe("ChannelObject alarm", () => {
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await instance.eventStatuses(seqs)).toEqual([
-      `${seqs[0]}:expired`, `${seqs[1]}:expired`, `${seqs[2]}:delegating`
+      `${seqs[0]}:expired`, `${seqs[1]}:expired`, `${seqs[2]}:failed`
     ]);
     const nextAlarm = await instance.getAlarmForTest();
     expect(nextAlarm === null || nextAlarm > now).toBe(true);
@@ -5662,6 +5734,180 @@ describe("ChannelObject action execution", () => {
     overlay.close();
   });
 
+  it("renders named unsupported Cheer fallbacks normally and anonymous ones neutrally", async () => {
+    const channelId = syntheticChannelId();
+    const actorId = syntheticTwitchId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test",
+      CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway", AI_GATEWAY_TOKEN: "fixture-gateway-token",
+      ANTHROPIC_API_KEY: "fixture-anthropic-key", GOOGLE_TTS_API_KEY: "fixture-google-key",
+      TWITCH_CLIENT_ID: "fixture-client", TWITCH_CLIENT_SECRET: "fixture-client-secret"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
+    const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; record_id: string; revision: number;
+      name: string; doc: Record<string, unknown> }> };
+    const alert = alerts.alerts.find((row) => row.id === 1)!;
+    const doc = structuredClone(alert.doc);
+    (doc.ai as Record<string, unknown>).enabled = true;
+    (doc.tts as Record<string, unknown>).enabled = true;
+    (doc.tts as Record<string, unknown>).read_user_text = false;
+    const main = (doc.layers as Array<Record<string, unknown>>).find((layer) =>
+      layer.type === "text" && layer.role === "main");
+    expect(main).toBeDefined();
+    main!.text = "{name}: {bits} bits";
+    const alertUpdate = await instance.fetch(new Request(`https://channel.internal/alerts/${alert.id}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: alert.name, doc, expected_revision: alert.revision,
+        expected_record_id: alert.record_id })
+    }));
+    expect(alertUpdate.status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Unsupported Cheer fallback", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: alert.id, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+    const namedId = "unsupported-named-cheer";
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/events", status: 422, headers: { "content-type": "application/problem+json" },
+        body: { reason: "unsupported_type", fallback: "allowed" } },
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600, token_type: "bearer" } },
+      { path: "/helix/users", body: { data: [{ id: actorId, login: "named_cheer", display_name: "Named Cheer",
+        profile_image_url: "https://static-cdn.jtvnw.net/cheer.png" }] } },
+      { path: "/v1/fixture-account/fixture-gateway/anthropic/v1/messages", body: { stop_reason: "end_turn",
+        content: [{ type: "text", text: "Thanks, Named Cheer!" }] } },
+      { body: { audioContent: btoa("fixture-audio") } }
+    ]);
+    await instance.ingest("channel.cheer", "1", namedId, Date.now(), {
+      ...fixtureFor("channel.cheer", { broadcasterId: channelId, actorId }), user_name: "Named Cheer"
+    });
+    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(namedId)).toMatchObject({ status: "queued" });
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await instance.deleteAlarmForTest();
+    await instance.processQueuedAlertForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(namedId))
+      .toMatchObject({ status: "playing", phase: "sent" }));
+    const named = await instance.eventByMessageIdForTest(namedId);
+    const namedRender = JSON.parse(String(named?.render)) as {
+      scene: { state: string; layers: Array<{ type: string; text?: string }> };
+      ai_origin: string; tts_text: string | null
+    };
+    expect(namedRender.scene.state).toBe("normal");
+    expect(namedRender.scene.layers).toContainEqual(expect.objectContaining({ type: "avatar" }));
+    expect(namedRender.scene.layers.some((layer) => layer.text?.includes("Thanks, Named Cheer!"))).toBe(true);
+    expect(namedRender.ai_origin).toBe("claude");
+    expect(namedRender.tts_text).toBe("Thanks, Named Cheer!");
+    expect(await instance.fetchCallsForTest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ url: "https://gateway.ai.cloudflare.com/v1/fixture-account/fixture-gateway/anthropic/v1/messages" }),
+      expect.objectContaining({ url: "https://texttospeech.googleapis.com/v1/text:synthesize" })
+    ]));
+    overlay.send(JSON.stringify({ t: "done", id: String(named?.seq), delivery_id: named?.delivery_id, reason: "ok" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(namedId)).toMatchObject({ status: "done" }));
+    overlay.close();
+
+    const anonymousId = "unsupported-anonymous-cheer";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
+      headers: { "content-type": "application/problem+json" }, body: { reason: "unsupported_type", fallback: "allowed" } }]);
+    await instance.ingest("channel.cheer", "1", anonymousId, Date.now(), {
+      ...fixtureFor("channel.cheer", { broadcasterId: channelId }), is_anonymous: true,
+      user_id: null, user_login: null, user_name: null
+    });
+    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(anonymousId))
+      .toMatchObject({ status: "queued" }));
+    expect(await instance.eventByMessageIdForTest(anonymousId)).toMatchObject({ status: "queued" });
+    const anonymousOverlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    anonymousOverlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await instance.deleteAlarmForTest();
+    await instance.processQueuedAlertForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(anonymousId))
+      .toMatchObject({ status: "playing", phase: "sent" }));
+    const anonymous = await instance.eventByMessageIdForTest(anonymousId);
+    const anonymousRender = JSON.parse(String(anonymous?.render)) as {
+      scene: { state: string; layers: Array<{ type: string; text?: string }> }; ai_origin: string; tts_text: string | null
+    };
+    expect(anonymousRender.scene.state).toBe("neutral");
+    expect(anonymousRender.scene.layers.some((layer) => layer.type === "avatar")).toBe(false);
+    expect(JSON.stringify(anonymousRender.scene)).not.toContain("Named Cheer");
+    expect(anonymousRender.ai_origin).toBe("neutral");
+    expect(anonymousRender.tts_text).toBeNull();
+    expect(await instance.fetchCallsForTest()).toHaveLength(1);
+    anonymousOverlay.close();
+  });
+
+  it("uses the overlay reconnect budget after a Topfi fallback POST", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Topfi reconnect fallback", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+    const eventId = "topfi-fallback-reconnect-budget";
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/events", status: 422, headers: { "content-type": "application/problem+json" },
+        body: { reason: "unsupported_type", fallback: "allowed" } },
+      { path: "/helix/users", body: { data: [{ id: "1", login: "fixture_viewer", display_name: "Reconnect Viewer",
+        profile_image_url: "https://static-cdn.jtvnw.net/reconnect.png" }] } }
+    ]);
+    await instance.ingest("channel.cheer", "1", eventId, Date.now(),
+      { ...fixtureFor("channel.cheer", { broadcasterId: channelId }), user_name: "Reconnect Viewer" });
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "queued" });
+    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const firstMessages: Array<Record<string, unknown>> = [];
+    first.addEventListener("message", (message) => { firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await vi.waitFor(async () => expect(firstMessages.some((message) => message.t === "alert"),
+      JSON.stringify(await instance.eventByMessageIdForTest(eventId))).toBe(true));
+    first.close();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+      .toMatchObject({ status: "queued", attempts: 1, delivery_attempts: 1, phase: null }));
+
+    const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const secondMessages: Array<Record<string, unknown>> = [];
+    second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    second.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(() => expect(secondMessages.some((message) => message.t === "alert")).toBe(true));
+    second.close();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+      .toMatchObject({ status: "failed", attempts: 1, delivery_attempts: 1, phase: null }));
+  });
+
   it("runs a counter action once, pushes its goal, and resets the value", async () => {
     const channelId = syntheticChannelId();
     const stub = env.CHANNEL.getByName(channelId);
@@ -6373,12 +6619,12 @@ describe("ChannelObject WebSocket roles", () => {
     expect((await instance.eventByMessageIdForTest("reload-raid"))?.attempts).toBe(0);
     first.send(JSON.stringify({ t: "done", id: firstMessages.find((item) => item.t === "alert")?.id,
       delivery_id: firstMessages.find((item) => item.t === "alert")?.delivery_id, reason: "stopped" }));
-    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest("reload-raid"))?.attempts).toBe(1));
+    await vi.waitFor(async () => expect((await instance.eventByMessageIdForTest("reload-raid"))?.delivery_attempts).toBe(1));
     await vi.waitFor(async () => expect(secondMessages.some((message) => message.t === "alert"),
       JSON.stringify(await instance.eventByMessageIdForTest("reload-raid"))).toBe(true), { timeout: 10_000 });
     const secondAlert = secondMessages.find((message) => message.t === "alert")!;
 
-    expect((await instance.eventByMessageIdForTest("reload-raid"))?.attempts).toBe(1);
+    expect((await instance.eventByMessageIdForTest("reload-raid"))?.delivery_attempts).toBe(1);
     expect(secondAlert.delivery_id).not.toBe(firstMessages.find((message) => message.t === "alert")?.delivery_id);
   });
 
@@ -6401,7 +6647,7 @@ describe("ChannelObject WebSocket roles", () => {
     const firstAlert = firstMessages.find((message) => message.t === "alert")!;
     first.close();
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("disconnect-raid"))
-      .toMatchObject({ status: "queued", attempts: 1, phase: null }));
+      .toMatchObject({ status: "queued", attempts: 0, delivery_attempts: 1, phase: null }));
 
     const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const secondMessages: Array<Record<string, unknown>> = [];
@@ -6413,7 +6659,7 @@ describe("ChannelObject WebSocket roles", () => {
 
     second.close();
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("disconnect-raid"))
-      .toMatchObject({ status: "failed", attempts: 1, phase: null }));
+      .toMatchObject({ status: "failed", attempts: 0, delivery_attempts: 1, phase: null }));
   });
 
   it("requires a valid role-specific hello before overlay or stage ownership", async () => {
@@ -6473,6 +6719,405 @@ describe("ChannelObject WebSocket roles", () => {
       expect(nextAlarm).not.toBe(null);
       expect(nextAlarm!).toBeGreaterThan(now);
     });
+  });
+});
+
+describe("Topfi scheduler integration", () => {
+  it("sends current stage expectations to the successor when the owner disconnects", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.subscribe", name: "Topfi stage owner handoff", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    const firstMessages: Array<Record<string, unknown>> = [];
+    first.addEventListener("message", (message) => {
+      firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    const firstHelloAt = await instance.ownerHelloAtForTest("stage");
+
+    const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    const ownerMessages: Array<Record<string, unknown>> = [];
+    owner.addEventListener("message", (message) => {
+      ownerMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    owner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(firstHelloAt ?? 0));
+
+    const eventId = "topfi-stage-owner-handoff";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+    await instance.ingest("channel.subscribe", "1", eventId, Date.now(), {
+      ...fixtureFor("channel.subscribe"), broadcaster_user_id: channelId
+    });
+    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+      headers: { "content-type": "application/json" }, body: {
+        id: "job_ownerhandoff", event_id: eventId, state: "accepted",
+        latest_end_at: new Date(Date.now() + 60_000).toISOString(), sent_to_widget: true
+      } }]);
+    await instance.processTopfiForTest();
+    const delegated = await instance.eventByMessageIdForTest(eventId);
+    const expected = { t: "stage_expect", event_id: delegated?.topfi_id, job_id: "job_ownerhandoff" };
+    await vi.waitFor(() => expect(ownerMessages).toContainEqual(expected));
+    expect(firstMessages).not.toContainEqual(expected);
+
+    owner.close();
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBe(firstHelloAt));
+    await vi.waitFor(() => expect(firstMessages).toContainEqual(expected));
+
+    first.close();
+  });
+
+  it("sends current stage expectations across cascading owner disconnects", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.subscribe", name: "Topfi cascading stage owner handoff", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    const firstMessages: Array<Record<string, unknown>> = [];
+    first.addEventListener("message", (message) => {
+      firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    first.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    const firstHelloAt = await instance.ownerHelloAtForTest("stage");
+
+    const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    const secondMessages: Array<Record<string, unknown>> = [];
+    second.addEventListener("message", (message) => {
+      secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    second.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(firstHelloAt ?? 0));
+    const secondHelloAt = await instance.ownerHelloAtForTest("stage");
+
+    const third = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    const thirdMessages: Array<Record<string, unknown>> = [];
+    third.addEventListener("message", (message) => {
+      thirdMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    third.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(secondHelloAt ?? 0));
+
+    const eventId = "topfi-cascading-stage-owner-handoff";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+    await instance.ingest("channel.subscribe", "1", eventId, Date.now(), {
+      ...fixtureFor("channel.subscribe"), broadcaster_user_id: channelId
+    });
+    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+      headers: { "content-type": "application/json" }, body: {
+        id: "job_cascade01", event_id: eventId, state: "accepted",
+        latest_end_at: new Date(Date.now() + 60_000).toISOString(), sent_to_widget: true
+      } }]);
+    await instance.processTopfiForTest();
+    const delegated = await instance.eventByMessageIdForTest(eventId);
+    const expected = { t: "stage_expect", event_id: delegated?.topfi_id, job_id: "job_cascade01" };
+    await vi.waitFor(() => expect(thirdMessages).toContainEqual(expected));
+    expect(firstMessages).not.toContainEqual(expected);
+    expect(secondMessages).not.toContainEqual(expected);
+
+    third.close();
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBe(secondHelloAt));
+    await vi.waitFor(() => expect(secondMessages).toContainEqual(expected));
+
+    second.close();
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBe(firstHelloAt));
+    await vi.waitFor(() => expect(firstMessages).toContainEqual(expected));
+    first.close();
+  });
+
+  it("restores a failed Topfi stage hold when the stage socket reconnects", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.subscribe", name: "Topfi reconnect hold", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const stage = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    stage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+
+    const eventId = "topfi-failed-stage-reconnect";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+    await instance.ingest("channel.subscribe", "1", eventId, Date.now(), {
+      ...fixtureFor("channel.subscribe"), broadcaster_user_id: channelId
+    });
+    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+      headers: { "content-type": "application/json" }, body: {
+        id: "job_reconnect1", event_id: eventId, state: "accepted",
+        latest_end_at: new Date(Date.now() + 60_000).toISOString(), sent_to_widget: true
+      } }]);
+    await instance.processTopfiForTest();
+    const delegated = await instance.eventByMessageIdForTest(eventId);
+    expect(delegated).toMatchObject({ status: "delegated", deadline_at: expect.any(Number) });
+
+    await instance.setEventStatusForTest(eventId, "failed");
+    stage.close();
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeNull());
+
+    const reconnectMessages: Array<Record<string, unknown>> = [];
+    const reconnect = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    reconnect.addEventListener("message", (message) => {
+      reconnectMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    reconnect.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(reconnectMessages).toContainEqual({
+      t: "stage_expect", event_id: delegated?.topfi_id, job_id: "job_reconnect1"
+    }));
+
+    reconnect.close();
+  });
+
+  it("recomputes the alarm after a completion relay releases the stage", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.subscribe", name: "Topfi relay alarm", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const stage = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    stage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const overlayMessages: Array<Record<string, unknown>> = [];
+    overlay.addEventListener("message", (message) => {
+      overlayMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const topfiMessageId = "relay-release-topfi";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+    await instance.ingest("channel.subscribe", "1", topfiMessageId, Date.now(), {
+      ...fixtureFor("channel.subscribe"), broadcaster_user_id: channelId
+    });
+    await instance.processTopfiForTest();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+      headers: { "content-type": "application/json" }, body: {
+        id: "job_relaytest1", event_id: topfiMessageId, state: "accepted",
+        latest_end_at: new Date(Date.now() + 60_000).toISOString(), sent_to_widget: true
+      } }]);
+    await instance.processTopfiForTest();
+    const delegated = await instance.eventByMessageIdForTest(topfiMessageId);
+    expect(delegated).toMatchObject({ status: "delegated", deadline_at: expect.any(Number) });
+
+    const localMessageId = "relay-release-local";
+    await instance.ingest("channel.follow", "2", localMessageId, Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "relay-viewer" }));
+    const local = await instance.eventByMessageIdForTest(localMessageId);
+    expect(local).toMatchObject({ status: "queued" });
+    await instance.deleteAlarmForTest();
+
+    stage.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: delegated?.topfi_id,
+      job_id: "job_relaytest1" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(topfiMessageId))
+      .toMatchObject({ status: "delegated", deadline_at: null }));
+    await vi.waitFor(async () => expect(await instance.getAlarmForTest()).not.toBeNull());
+
+    expect(await instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now() + 1_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await vi.waitFor(() => expect(overlayMessages.some((message) => message.t === "alert" &&
+      message.id === String(local?.seq))).toBe(true));
+    stage.close();
+    overlay.close();
+  });
+
+  it("releases an uncertain Topfi reservation when a completion relay beats the POST response", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Topfi early completion relay", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const stage = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    stage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    const eventId = "relay-done-before-post-response";
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
+      headers: { "content-type": "text/html" }, body: "gateway failure", delayMs: 500 }]);
+    await instance.ingest("channel.cheer", "1", eventId, Date.now(), {
+      ...fixtureFor("channel.cheer"), broadcaster_user_id: channelId
+    });
+    await instance.deleteAlarmForTest();
+    const pendingPost = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      call.url.endsWith("/api/v1/events"))).toBe(true));
+    expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.plan as string).topfi)
+      .toHaveProperty("may_play_until");
+
+    stage.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: eventId, job_id: "job_earlydone1" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+      .toMatchObject({ status: "delegated", deadline_at: null }));
+    await pendingPost;
+
+    const completed = await instance.eventByMessageIdForTest(eventId);
+    expect(completed).toMatchObject({ status: "delegated", phase: null, deadline_at: null });
+    expect(JSON.parse(completed?.plan as string).topfi).not.toHaveProperty("may_play_until");
+    expect(JSON.parse(completed?.render as string)).toMatchObject({ topfi: { state: "done" } });
+    expect(await instance.getStageHolder()).toBeNull();
+    stage.close();
+  });
+
+  it("releases a failed uncertain Topfi reservation when its completion relay arrives", async () => {
+    const channelId = syntheticChannelId();
+    const stub = env.CHANNEL.getByName(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.setActionEnvironmentForTest({
+      TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test"
+    });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "fixture-api-key",
+      widgetKey: "fixture-widget-key" })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Topfi completion after uncertainty", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const stage = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "stage");
+    stage.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("stage")).toBeGreaterThan(0));
+    const eventId = "relay-done-after-uncertain-failure";
+    const occurredAt = Date.now();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
+      headers: { "content-type": "text/html" }, body: "gateway failure", delayMs: 200 }]);
+    await instance.ingest("channel.cheer", "1", eventId, occurredAt, {
+      ...fixtureFor("channel.cheer"), broadcaster_user_id: channelId
+    });
+    await instance.deleteAlarmForTest();
+    const pendingPost = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      call.url.endsWith("/api/v1/events"))).toBe(true));
+    expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.plan as string).topfi)
+      .toHaveProperty("may_play_until");
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: "replacement-api-key",
+      widgetKey: "replacement-widget-key" })).toMatchObject({ ok: true });
+    await pendingPost;
+
+    const heldFailure = await instance.eventByMessageIdForTest(eventId);
+    expect(heldFailure).toMatchObject({ status: "failed", deadline_at: occurredAt + TOPFI_STAGE_DEADLINE_OFFSET_MS });
+    expect(JSON.parse(heldFailure?.plan as string).topfi).toHaveProperty("may_play_until");
+    stage.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: eventId, job_id: "job_relaydone1" }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+      .toMatchObject({ status: "delegated", deadline_at: null }));
+
+    const completed = await instance.eventByMessageIdForTest(eventId);
+    expect(JSON.parse(completed?.plan as string).topfi).not.toHaveProperty("may_play_until");
+    expect(JSON.parse(completed?.render as string)).toMatchObject({ topfi: { state: "done" } });
+    expect(await instance.getStageHolder()).toBeNull();
+    stage.close();
   });
 });
 

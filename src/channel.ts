@@ -34,6 +34,12 @@ import { topfiScenePlacement, type StageEmbed } from "./stage";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument, createStandardAlertDocument } from "./composition-presets";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
+  MAX_ENVELOPE_BYTES, TOPFI_JOB_HOLD_GRACE_MS, TOPFI_MAX_AGE_MS, TOPFI_MAX_JOB_MS, TOPFI_POST_LIMIT,
+  MAX_TOPFI_RESPONSE_BYTES, TOPFI_POST_TIMEOUT_MS, TOPFI_POST_WINDOW_MS,
+  TOPFI_STATUS_TIMEOUT_MS, TOPFI_TYPES, buildEnvelope, classifyPost, nextBackoff, parseStatus,
+  isValidTopfiJobId, normalizeTopfiReason, topfiEventId, topfiStageHoldDeadline, type TopfiPostResult, type TopfiStatus
+} from "./topfi";
+import {
   createAppAccessToken, eventSubConditionMatches, EVENTSUB_DEFINITIONS, getUserByLogin, getUsersByLogins, getUsers,
   getChannelInfo, getChannels, getStreams, getModerators, getVips, getSubscriptions, getChannelFollowers, refreshUserToken, sendChatMessage,
   getSubscriptionsPage,
@@ -42,7 +48,7 @@ import {
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
@@ -437,6 +443,28 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       SELECT 'sub_arrival_seq', CAST(MAX(COALESCE((SELECT MAX(seq) FROM event), 0),
         COALESCE((SELECT MAX(arrival_seq) FROM seen_id), 0)) AS TEXT)`,
     `INSERT OR IGNORE INTO kv (key, value) VALUES ('${MIGRATION10_AUX_RECONCILE_KEY}', 'true')`
+  ] },
+  { version: 11, statements: [
+    "ALTER TABLE event ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0",
+    `UPDATE event SET delivery_attempts = attempts, attempts = 0 WHERE NOT EXISTS (
+      SELECT 1 FROM json_each(CASE WHEN json_valid(event.plan)
+        THEN COALESCE(json_extract(event.plan, '$.actions'), '[]') ELSE '[]' END) AS action
+      WHERE json_extract(action.value, '$.type') = 'topfi')`,
+    `UPDATE event SET
+       delivery_attempts = MAX(0, attempts - CASE
+         WHEN json_valid(render) AND json_type(render, '$.topfi.attempts') = 'integer'
+           THEN MIN(attempts, MAX(0, CAST(json_extract(render, '$.topfi.attempts') AS INTEGER)))
+         ELSE 0 END),
+       attempts = CASE
+         WHEN json_valid(render) AND json_type(render, '$.topfi.attempts') = 'integer'
+           THEN MIN(attempts, MAX(0, CAST(json_extract(render, '$.topfi.attempts') AS INTEGER)))
+         ELSE 0 END
+     WHERE EXISTS (
+       SELECT 1 FROM json_each(CASE WHEN json_valid(event.plan)
+         THEN COALESCE(json_extract(event.plan, '$.actions'), '[]') ELSE '[]' END) AS action
+       WHERE json_extract(action.value, '$.type') = 'topfi')`,
+    `UPDATE kv SET value = json_set(value, '$.enabled', json('false'))
+       WHERE key = 'topfi' AND json_valid(value)`
   ] }
 ];
 
@@ -512,6 +540,7 @@ interface StoredAppToken {
 interface EventSqlRow extends Record<string, string | number | null> {
   seq: number;
   message_id: string;
+  topfi_id: string | null;
   event_type: EventType;
   event_version: string;
   user_id: string | null;
@@ -531,6 +560,8 @@ interface EventSqlRow extends Record<string, string | number | null> {
   owner_gen: number | null;
   started_seen: number;
   attempts: number;
+  delivery_attempts: number;
+  next_try_at: number | null;
   fx_pending: number;
   fx_due_at: number | null;
   deadline_at: number | null;
@@ -568,6 +599,17 @@ interface TickFetchBudget {
   deadlineAt: number;
   activeConnections: number;
   connectionWaiters: Array<() => void>;
+}
+
+type ActionFetcher = (input: RequestInfo | URL, init?: RequestInit,
+  prepareDispatch?: () => Promise<(() => void) | void>) => Promise<Response>;
+
+type TopfiDispatchGuardReason = "disabled" | "origin_changed" | "unclear_deadline" | "event_changed" | "suspended";
+
+class TopfiDispatchGuardError extends Error {
+  constructor(readonly reason: TopfiDispatchGuardReason) {
+    super(`topfi_dispatch_guard_${reason}`);
+  }
 }
 
 interface SubSnapshotState {
@@ -630,6 +672,17 @@ interface TopfiSecret {
   widgetKey: string;
 }
 
+interface TopfiConfiguration {
+  secret: TopfiSecret;
+  version: number;
+}
+
+interface TopfiRequestRevalidation {
+  configurationCurrent: boolean;
+  eventCurrent: boolean;
+  row: EventSqlRow | null;
+}
+
 interface StoredWebhookTarget {
   id: string;
   name: string;
@@ -646,18 +699,17 @@ interface TopfiStatusBody {
   reason?: TopfiStatusReason | null;
   busy?: boolean;
   budget?: { available: boolean };
+  configured?: boolean;
+  enabled?: boolean;
+  checking?: boolean;
+  last?: { at: number; ready: boolean; reason: TopfiStatusReason | null; busy: boolean;
+    budget: { available: boolean } } | null;
+  warning?: { at: number; reason: string } | null;
   error?: string;
   latency_ms?: number;
 }
 
-type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted";
-
-interface ValidTopfiStatusPayload {
-  ready: boolean;
-  reason?: unknown;
-  busy: boolean;
-  budget: { available: boolean };
-}
+type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted" | "unavailable";
 
 interface LinkGenerations {
   overlay: number;
@@ -760,16 +812,32 @@ export class ChannelObject extends DurableObject<Env> {
   private lastChatReplyAt = 0;
   private testAfterChatSlotSync = false;
   private readonly appTokenOnly: boolean;
-  private fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }> = [];
-  private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
+  private fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
+    text?: string; error?: string; delayMs?: number }> = [];
+  private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string;
+    redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }> = [];
   private userCacheCleanupRowsExamined = 0;
   private lastTickRequestCount = 0;
   private testTokenRequestCount = 0;
   private actionEnvOverrides: Record<string, string | null> = {};
   private throwNextFxActionForTest = false;
   private throwCounterActionAfterValueForTest = false;
+  private topfiPostSecretLookup = false;
+  private topfiPostSecretPauseEnabledForTest = false;
+  private topfiPostSecretPauseEnteredForTest = false;
+  private topfiPostSecretPauseResolveForTest: (() => void) | null = null;
+  private topfiPostSendPauseEnabledForTest = false;
+  private topfiPostSendPauseEnteredForTest = false;
+  private topfiPostSendPauseResolveForTest: (() => void) | null = null;
+  private topfiConnectionSaturatedForTest = false;
+  private topfiConnectionBudgetForTest: TickFetchBudget | null = null;
+  private topfiStatusPauseEnabledForTest = false;
+  private topfiStatusPauseEnteredForTest = false;
+  private topfiStatusPauseResolveForTest: (() => void) | null = null;
   private userAccessTokenOverrideForTest: string | null = null;
-  private fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init);
+  private readonly earlyTopfiMessages = new Map<string, { at: number; value: Record<string, unknown> }>();
+  private fetcher: ActionFetcher = (input, init, beforeDispatch) =>
+    this.fetchActionNetwork(input, init, undefined, beforeDispatch);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -857,10 +925,11 @@ export class ChannelObject extends DurableObject<Env> {
       const previewKind = previewMediaId === null ? null : this.ctx.storage.sql.exec<{ kind: string }>(
         "SELECT kind FROM media WHERE id = ? AND pending_deletion = 0", previewMediaId
       ).toArray()[0]?.kind;
-      return apiJson({ enabled: false, embed, preview_media_id: previewKind === "image" ? previewMediaId : null,
+      return apiJson({ enabled: isRecord(value) && value.enabled === true, embed,
+        preview_media_id: previewKind === "image" ? previewMediaId : null,
         scene_place: topfiScenePlacement(embed, this.sceneSize()) });
     }
-    if (path === "/topfi" && request.method === "PUT") return this.updateTopfiSettings(await readApiJson(request, 2_048));
+    if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048));
     if (path === "/rules" && request.method === "GET") {
       const eventType = url.searchParams.get("event_type");
       if (eventType && !isEventType(eventType)) return apiError("invalid_event_type", 400);
@@ -1104,6 +1173,7 @@ export class ChannelObject extends DurableObject<Env> {
     const plan = isRecord(planValue) ? planValue : {};
     const renderValue = parseJson(row.render);
     const render = isRecord(renderValue) ? renderValue : {};
+    const topfiDiagnostic = isRecord(render.topfi) ? render.topfi : {};
     const traceValue = parseJson(row.trace);
     const trace = isRecord(traceValue) ? structuredClone(traceValue) : null;
     if (trace && blocked) maskDecisionTrace(trace);
@@ -1123,8 +1193,12 @@ export class ChannelObject extends DurableObject<Env> {
       const actionState = fx?.state ?? (isPlaybackAction ? playbackState : action.state ?? "unknown");
       return {
         index, type: action.type, state: actionState === "pending" || actionState === "running" ? "unknown" : actionState,
-        source: action.source ?? null, reason: fx?.drop_reason ?? fx?.error ?? fx?.reason ?? action.drop_reason ?? action.error ?? null,
-        http_status: fx?.http_status ?? fx?.status ?? action.http_status ?? action.status ?? null,
+        source: action.source ?? null,
+        reason: fx?.drop_reason ?? fx?.error ?? fx?.reason ?? action.drop_reason ?? action.error ??
+          (action.type === "topfi" ? topfiDiagnostic.reason : null) ?? null,
+        http_status: fx?.http_status ?? fx?.status ?? action.http_status ?? action.status ??
+          (action.type === "topfi" ? topfiDiagnostic.status : null) ?? null,
+        ...(action.type === "topfi" ? { fallback: topfiDiagnostic.fallback === true } : {}),
         at: isPlaybackAction ? playbackAt : fx?.at ?? action.updated_at ?? null
       };
     }) : [];
@@ -1547,9 +1621,12 @@ export class ChannelObject extends DurableObject<Env> {
           remoteValues.state === "ok" ? remoteValues.values : {}) }));
       const decision = evaluate(parsed.event, env, { allowRemote: false, snapshot, isTest: true, forceRuleId: id,
         skipConditions: false, ...(typeof forceChoice === "number" ? { forceChoice } : {}) });
-      const alertId = decision.kind === "match"
-        ? decision.plan.actions.find((action) => action.type === "alert")?.alert_id
+      const previewAction = decision.kind === "match"
+        ? decision.plan.actions.find((action) => action.type === "alert" || action.type === "topfi")
         : undefined;
+      const delegatedToTopfi = previewAction?.type === "topfi";
+      const alertId = previewAction?.type === "alert" ? previewAction.alert_id :
+        previewAction?.type === "topfi" ? previewAction.fallback_alert_id : undefined;
       const alertRow = Number.isSafeInteger(alertId) ? this.ctx.storage.sql.exec<{ doc: string }>(
         "SELECT doc FROM alert WHERE id = ?", alertId as number
       ).toArray()[0] : undefined;
@@ -1567,7 +1644,7 @@ export class ChannelObject extends DurableObject<Env> {
         text = main?.text ?? null;
       }
       return apiJson({ matched: decision.kind === "match", conditions: conditionResults, decision,
-        ...(decision.kind === "match" ? { plan: decision.plan } : {}), text });
+        ...(decision.kind === "match" ? { plan: decision.plan, delegated_to_topfi: delegatedToTopfi } : {}), text });
     } catch (error) {
       if (error instanceof RangeError && error.message === "force_choice_range") {
         return apiValidation([{ field: "force_choice", code: "range" }]);
@@ -1778,9 +1855,10 @@ export class ChannelObject extends DurableObject<Env> {
     return result ? apiJson(result) : apiError("voice_preview_failed", 502);
   }
 
-  private updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
+  private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
+    const secret = await this.readTopfiSecret();
     const stored = parseJson(this.readKv("topfi"));
     const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
     const currentEmbed = {
@@ -1840,8 +1918,10 @@ export class ChannelObject extends DurableObject<Env> {
         return apiValidation([{ field: "topfi", code: "shape" }]);
       }
     }
-    const enabled = Object.hasOwn(value, "enabled") ? value.enabled as boolean : false;
-    if (enabled) return apiError("topfi_integration_unavailable", 409);
+    const explicitlyEnabled = Object.hasOwn(value, "enabled") && value.enabled === true;
+    const enabled = Object.hasOwn(value, "enabled") ? value.enabled as boolean
+      : isRecord(stored) && stored.enabled === true && secret !== null;
+    if (explicitlyEnabled && !secret) return apiError("topfi_not_configured", 409);
     const storedPreviewMediaId = isRecord(stored) && typeof stored.preview_media_id === "number" &&
       Number.isSafeInteger(stored.preview_media_id) && stored.preview_media_id > 0
       ? stored.preview_media_id as number : null;
@@ -1855,6 +1935,7 @@ export class ChannelObject extends DurableObject<Env> {
     const config = { enabled, embed, preview_media_id: previewMediaId,
       scene_place: topfiScenePlacement(embed, this.sceneSize()) };
     this.writeKv("topfi", JSON.stringify(config));
+    await this.nextWake();
     return apiJson(config);
   }
 
@@ -2222,12 +2303,13 @@ export class ChannelObject extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
       activeConnections: 0, connectionWaiters: [] };
-    const fetcher: typeof fetch = (input, init) => this.fetchActionNetwork(input, init, budget);
+    const fetcher: ActionFetcher = (input, init, beforeDispatch) =>
+      this.fetchActionNetwork(input, init, budget, beforeDispatch);
     try { await this.alarmTick(fetcher, budget); }
     finally { this.lastTickRequestCount = budget.requestCount; }
   }
 
-  private async alarmTick(fetcher: typeof fetch, budget: TickFetchBudget): Promise<void> {
+  private async alarmTick(fetcher: ActionFetcher, budget: TickFetchBudget): Promise<void> {
     const now = Date.now();
     const invalidationComplete = await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
@@ -2249,7 +2331,7 @@ export class ChannelObject extends DurableObject<Env> {
     }
     const actionDeadlineAt = budget.deadlineAt;
     try {
-      this.advanceDueTransitions(now);
+      await this.advanceDueTransitions(now, fetcher);
       await this.completeFollowWave(now);
       this.trimRows(Date.now());
       const maintenance = async (): Promise<void> => {
@@ -2270,6 +2352,7 @@ export class ChannelObject extends DurableObject<Env> {
         Promise.resolve().then(() => this.processPendingEvaluations(Date.now(), fetcher, budget)),
         Promise.resolve().then(() => this.processFx(Date.now(), actionDeadlineAt, fetcher, budget)),
         Promise.resolve().then(() => this.processQueuedAlert(Date.now(), actionDeadlineAt, fetcher)),
+        Promise.resolve().then(() => this.processTopfi(Date.now(), fetcher)),
         Promise.resolve().then(maintenance)
       ]);
       this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
@@ -2310,7 +2393,8 @@ export class ChannelObject extends DurableObject<Env> {
         closeSocket(socket, "not_owner");
         return;
       }
-      // L0 validates the stage role and message envelope; job transitions arrive in the later Topfi slice.
+      this.handleTopfiRelay(value as Record<string, unknown>);
+      this.ctx.waitUntil(this.nextWake());
       return;
     }
     const latestHello = this.getWebSockets(attachment.role)
@@ -2326,7 +2410,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (!wasOwner) attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
     this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
     socket.serializeAttachment(attachment);
-    if (attachment.role === "stage") send(socket, { t: "stage_clear" });
+    if (attachment.role === "stage" && this.isOwner(socket, "stage")) this.sendStageState(socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.ctx.waitUntil(this.nextWake());
@@ -2335,6 +2419,13 @@ export class ChannelObject extends DurableObject<Env> {
   webSocketClose(socket: WebSocket): void {
     const attachment = readAttachment(socket);
     if (attachment.role === "overlay") this.requeueStoppedPlayback(attachment.ownerGen);
+    if (attachment.role === "stage") {
+      const successor = this.getOwner("stage");
+      if (successor) {
+        this.writeKv("stage_owner_gen", String(readAttachment(successor).ownerGen));
+        this.sendStageState(successor);
+      }
+    }
     this.ctx.waitUntil(this.nextWake());
   }
 
@@ -2444,7 +2535,98 @@ export class ChannelObject extends DurableObject<Env> {
   async advanceDueTransitionsForTest(now: number): Promise<void> {
     this.requireTestMode();
     if (!Number.isSafeInteger(now)) throw new TypeError("invalid_transition_time_fixture");
-    this.advanceDueTransitions(now);
+    await this.advanceDueTransitions(now, this.fetcher);
+  }
+
+  async processTopfiForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    await this.ctx.storage.deleteAlarm();
+    const saturated = this.topfiConnectionSaturatedForTest;
+    this.topfiConnectionSaturatedForTest = false;
+    if (!saturated) {
+      try { await this.processTopfi(now, this.fetcher); }
+      finally { await this.ctx.storage.deleteAlarm(); }
+      return;
+    }
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
+      activeConnections: REMOTE_FETCH_CONCURRENCY, connectionWaiters: [] };
+    this.topfiConnectionBudgetForTest = budget;
+    const fetcher: ActionFetcher = (input, init, beforeDispatch) =>
+      this.fetchActionNetwork(input, init, budget, beforeDispatch);
+    try { await this.processTopfi(now, fetcher); }
+    finally {
+      this.topfiConnectionBudgetForTest = null;
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  async deferTopfiConnectionForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiConnectionSaturatedForTest = true;
+  }
+
+  async topfiConnectionWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiConnectionBudgetForTest?.connectionWaiters.length === 1;
+  }
+
+  async resumeTopfiConnectionForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiConnectionBudgetForTest?.connectionWaiters.shift()?.();
+  }
+
+  async deferTopfiPostSecretReadForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiPostSecretPauseEnabledForTest = true;
+    this.topfiPostSecretPauseEnteredForTest = false;
+  }
+
+  async topfiPostSecretReadWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiPostSecretPauseEnteredForTest;
+  }
+
+  async resumeTopfiPostSecretReadForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiPostSecretPauseResolveForTest?.();
+    this.topfiPostSecretPauseResolveForTest = null;
+    this.topfiPostSecretPauseEnabledForTest = false;
+  }
+
+  async deferTopfiPostSendForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiPostSendPauseEnabledForTest = true;
+    this.topfiPostSendPauseEnteredForTest = false;
+  }
+
+  async topfiPostSendWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiPostSendPauseEnteredForTest;
+  }
+
+  async resumeTopfiPostSendForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiPostSendPauseResolveForTest?.();
+    this.topfiPostSendPauseResolveForTest = null;
+    this.topfiPostSendPauseEnabledForTest = false;
+  }
+
+  async deferTopfiStatusResponseForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiStatusPauseEnabledForTest = true;
+    this.topfiStatusPauseEnteredForTest = false;
+  }
+
+  async topfiStatusResponseWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiStatusPauseEnteredForTest;
+  }
+
+  async resumeTopfiStatusResponseForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiStatusPauseResolveForTest?.();
+    this.topfiStatusPauseResolveForTest = null;
+    this.topfiStatusPauseEnabledForTest = false;
   }
 
   async processQueuedAlertForTest(now = Date.now()): Promise<void> {
@@ -2471,6 +2653,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_transition");
       this.ctx.storage.sql.exec("ALTER TABLE seen_id DROP COLUMN arrival_seq");
       this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = 'sub_arrival_seq'");
+      this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "8");
     });
   }
@@ -2485,7 +2668,16 @@ export class ChannelObject extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_transition");
       this.ctx.storage.sql.exec("ALTER TABLE seen_id DROP COLUMN arrival_seq");
       this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = 'sub_arrival_seq'");
+      this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "9");
+    });
+  }
+
+  async prepareSchema10ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
+      this.writeKv("schema_version", "10");
     });
   }
 
@@ -2617,7 +2809,8 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async setTopfiSecret(secret: TopfiSecret): Promise<{ ok: boolean; error?: string }> {
-    const origin = isRecord(secret) ? parseAllowedHttpsOrigin(secret.origin, this.env.TOPFI_ALLOWED_ORIGINS) : null;
+    const actionEnv = this.actionEnvironment();
+    const origin = isRecord(secret) ? parseAllowedHttpsOrigin(secret.origin, actionEnv.TOPFI_ALLOWED_ORIGINS) : null;
     if (!origin) return { ok: false, error: "topfi_origin_not_allowed" };
     if (typeof secret.apiKey !== "string" || secret.apiKey.length < 1 || secret.apiKey.length > 2_048 ||
         typeof secret.widgetKey !== "string" || secret.widgetKey.length < 1 || secret.widgetKey.length > 2_048) {
@@ -2625,11 +2818,23 @@ export class ChannelObject extends DurableObject<Env> {
     }
     const channelId = this.readKv("channel_id");
     if (!channelId) return { ok: false, error: "channel_not_active" };
-    const activeKey = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS)[0];
+    const activeKey = parseTokenEncryptionKeys(actionEnv.TOKEN_ENC_KEYS)[0];
     if (!activeKey) return { ok: false, error: "token_encryption_not_configured" };
     const encrypted = await encryptAesGcm(activeKey.bytes,
       JSON.stringify({ ...secret, origin } satisfies TopfiSecret), `${channelId}|topfi_secret`);
-    this.writeKv("topfi_secret", JSON.stringify({ kid: activeKey.kid, ...encrypted } satisfies EncryptedTopfiSecret));
+    const latestChannelId = this.readKv("channel_id");
+    const latestKey = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
+    const latestOrigin = parseAllowedHttpsOrigin(secret.origin, this.actionEnvironment().TOPFI_ALLOWED_ORIGINS);
+    if (latestChannelId !== channelId || !latestKey || latestKey.kid !== activeKey.kid ||
+        latestKey.bytes.some((byte, index) => byte !== activeKey.bytes[index]) || latestOrigin !== origin) {
+      return { ok: false, error: "topfi_configuration_changed" };
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.writeKv("topfi_secret", JSON.stringify({ kid: activeKey.kid, ...encrypted } satisfies EncryptedTopfiSecret));
+      this.writeKv("topfi_secret_version", String(readGeneration(this.readKv("topfi_secret_version")) + 1));
+      this.writeKv("topfi_last", "null");
+    });
+    await this.nextWake();
     return { ok: true };
   }
 
@@ -3092,42 +3297,98 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async topfiStatus(): Promise<{ status: number; body: TopfiStatusBody }> {
-    if (!this.claimTopfiStatusSlot(Date.now())) return { status: 429, body: { error: "rate_limited" } };
+    const topfiConfiguration = await this.readTopfiConfiguration();
+    const secret = topfiConfiguration?.secret ?? null;
+    const config = parseJson(this.readKv("topfi"));
+    const storedLast = parseJson(this.readKv("topfi_last"));
+    const storedWarning = parseJson(this.readKv("topfi_warning"));
+    const storedCheck = parseJson(this.readKv("topfi_check_requested"));
+    const checking = isRecord(storedCheck) && Number.isSafeInteger(storedCheck.requestedAt);
+    const last = topfiConfiguration && isRecord(storedLast) &&
+      storedLast.config_version === topfiConfiguration.version && Number.isSafeInteger(storedLast.at) &&
+      typeof storedLast.ready === "boolean" && typeof storedLast.busy === "boolean" &&
+      isRecord(storedLast.budget) && typeof storedLast.budget.available === "boolean"
+      ? { at: storedLast.at as number, ready: storedLast.ready,
+        reason: normalizeTopfiStatusReason(storedLast.reason), busy: storedLast.busy,
+        budget: { available: storedLast.budget.available } } : null;
+    const warning = isRecord(storedWarning) && Number.isSafeInteger(storedWarning.at) &&
+      typeof storedWarning.reason === "string"
+      ? { at: storedWarning.at as number, reason: storedWarning.reason } : null;
+    const enabled = isRecord(config) && config.enabled === true && secret !== null;
+    if (!secret) return { status: 503, body: { configured: false, enabled, checking, error: "topfi_not_configured", last, warning } };
+    return { status: 200, body: { configured: true, enabled, checking, ready: last?.ready ?? false,
+      reason: last?.reason ?? null, busy: last?.busy ?? false,
+      budget: last?.budget ?? { available: false }, last, warning } };
+  }
+
+  async requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }> {
+    if (!await this.readTopfiSecret()) return { ok: false, error: "topfi_not_configured" };
+    const now = Date.now();
+    if (this.isSuspended()) return { ok: false, error: "channel_suspended" };
+    if (!this.claimTopfiStatusSlot(now)) return { ok: false, error: "rate_limited" };
+    this.writeKv("topfi_check_requested", JSON.stringify({ requestedAt: now }));
+    await this.nextWake(now);
+    return { ok: true, requestedAt: now };
+  }
+
+  async topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }> {
+    if (typeof eventId !== "string" || eventId.length > 128) return { ok: false, error: "event_not_found" };
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE topfi_id = ?", eventId).toArray()[0];
+    if (!row) return { ok: false, error: "event_not_found" };
+    const plan = parseJson(row.plan);
+    const topfi = isRecord(plan) && isRecord(plan.topfi) ? plan.topfi : {};
+    const render = parseJson(row.render);
+    return { ok: true, event: { event_id: eventId, status: row.status, phase: row.phase,
+      job_id: typeof topfi.job_id === "string" ? topfi.job_id : null,
+      latest_end_at: Number.isSafeInteger(topfi.latest_end_at) ? topfi.latest_end_at : null,
+      topfi: isRecord(render) && isRecord(render.topfi) ? render.topfi : null } };
+  }
+
+  async queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }> {
+    if (typeof runFx !== "boolean") return { ok: false, error: "invalid_topfi_test" };
     const secret = await this.readTopfiSecret();
-    if (!secret) return { status: 503, body: { error: "topfi_not_configured" } };
-    const startedAt = performance.now();
-    try {
-      const response = await fetch(`${secret.origin}/api/v1/status`, {
-        method: "GET",
-        headers: { "X-API-Key": secret.apiKey },
-        redirect: "manual",
-        signal: AbortSignal.timeout(3_000)
-      });
-      if (response.status !== 200 || response.type === "opaqueredirect") {
-        return { status: 502, body: invalidTopfiStatusBody(performance.now() - startedAt) };
-      }
-      let data: unknown;
-      try { data = await response.json() as unknown; } catch {
-        return { status: 502, body: invalidTopfiStatusBody(performance.now() - startedAt) };
-      }
-      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-      if (!isTopfiStatusPayload(data)) return { status: 502, body: invalidTopfiStatusBody(latencyMs) };
-      return {
-        status: 200,
-        body: {
-          ready: data.ready,
-          reason: normalizeTopfiStatusReason(data.reason),
-          busy: data.busy,
-          budget: { available: data.budget.available },
-          latency_ms: latencyMs
-        }
-      };
-    } catch {
-      return {
-        status: 502,
-        body: { error: "topfi_status_failed", latency_ms: Math.max(0, Math.round(performance.now() - startedAt)) }
-      };
-    }
+    if (!secret) return { ok: false, error: "topfi_not_configured" };
+    const config = parseJson(this.readKv("topfi"));
+    if (!isRecord(config) || config.enabled !== true) return { ok: false, error: "topfi_disabled" };
+    const alert = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM alert ORDER BY id LIMIT 1").toArray()[0];
+    if (!alert) return { ok: false, error: "alert_not_found" };
+    const channelId = this.readKv("channel_id");
+    if (!channelId) return { ok: false, error: "channel_not_active" };
+    const now = Date.now();
+    const messageId = `topfi-test-${crypto.randomUUID()}`;
+    const eventId = await topfiEventId(messageId);
+    const actorId = BigInt(`0x${crypto.randomUUID().replaceAll("-", "")}`).toString().slice(0, 20);
+    const latestSecret = await this.readTopfiSecret();
+    const latestConfig = parseJson(this.readKv("topfi"));
+    if (!latestSecret || latestSecret.origin !== secret.origin) return { ok: false, error: "topfi_not_configured" };
+    if (!isRecord(latestConfig) || latestConfig.enabled !== true) return { ok: false, error: "topfi_disabled" };
+    const latestAlert = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM alert ORDER BY id LIMIT 1").toArray()[0];
+    const latestChannelId = this.readKv("channel_id");
+    if (!latestAlert) return { ok: false, error: "alert_not_found" };
+    if (!latestChannelId || latestChannelId !== channelId) return { ok: false, error: "channel_not_active" };
+    if (this.isSuspended()) return { ok: false, error: "channel_suspended" };
+    const event = fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId });
+    const action = { type: "topfi", fallback_alert_id: latestAlert.id, after_busy: "fallback", source: "always",
+      state: "pending", i: 0 };
+    const plan = { rule_id: null, choice_index: null, ctx: {}, actions: [action], text_override: null,
+      topfi: { job_id: null, latest_end_at: null, last_reason: null },
+      opts: { isTest: true, runFx } };
+    const trace = { v: 1, checked_at: now, blocked: false, rules: [], reason: "topfi_test" };
+    this.ctx.storage.transactionSync(() => {
+      const seq = this.nextArrivalSequence();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO event (seq, message_id, event_type, event_version, topfi_id, user_id, user_login, user_name,
+          received_at, occurred_at, status, phase, rule_id, choice_index, blocked, is_test, opts, priority,
+          fx_pending, payload, plan, render, trace, history)
+         VALUES (?, ?, 'channel.subscribe', '1', ?, ?, 'fixture_viewer', 'Fixture Viewer', ?, ?, 'queued', NULL,
+          NULL, NULL, 0, 1, ?, 0, 0, ?, ?, NULL, ?, ?)` ,
+        seq, messageId, eventId, actorId, now, now, JSON.stringify({ isTest: true, runFx }), JSON.stringify(event),
+        JSON.stringify(plan), JSON.stringify(trace), JSON.stringify([{ status: "queued", phase: null, at: now }])
+      );
+      this.enforceQueueLimit(seq, 0, now);
+    });
+    await this.nextWake(now);
+    return { ok: true, eventId };
   }
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
@@ -3380,6 +3641,7 @@ export class ChannelObject extends DurableObject<Env> {
       return "invalid_input";
     }
     const parsedEvent = parsedResult.event;
+    const candidateTopfiId = await topfiEventId(messageId);
     const blocked = !isStreamStatus && this.isBlockedActor(actor);
     if (!isTest && type === "channel.chat.message" &&
         (blocked || this.chatSpamGuard(event, actor, now))) return "silent";
@@ -3624,6 +3886,9 @@ export class ChannelObject extends DurableObject<Env> {
         plan = { ...decision.plan, actions, tts_user_text: decision.rule.tts_user_text,
           ...(inputOptions.isTest ? { opts: inputOptions } : {}) };
         const hasAlert = actions.some((action) => action.type === "alert" || action.type === "topfi");
+        if (actions.some((action) => action.type === "topfi")) {
+          plan.topfi = { job_id: null, latest_end_at: null, last_reason: null };
+        }
         const onlyIgnore = actions.length > 0 && actions.every((action) => action.type === "ignore");
         if (onlyIgnore) status = "ignored";
         else if (hasAlert) status = "queued";
@@ -3670,6 +3935,7 @@ export class ChannelObject extends DurableObject<Env> {
         plan ? JSON.stringify(plan) : null, render ? JSON.stringify(render) : null, JSON.stringify(savedTrace),
         JSON.stringify([{ status, phase: null, at: now, ...(systemReason ? { reason: systemReason } : {}) }])
       );
+      this.persistTopfiIdForSelectedActions(seq, plan?.actions, candidateTopfiId);
       if (this.shouldFailNextIngestAfterEventForTest) {
         this.shouldFailNextIngestAfterEventForTest = false;
         throw new Error("fixture_ingest_rollback");
@@ -4465,11 +4731,14 @@ export class ChannelObject extends DurableObject<Env> {
     this.writeKv("block_terms", JSON.stringify(terms));
   }
 
-  async setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string; delayMs?: number }>): Promise<void> {
+  async setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
+    headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void> {
     this.requireTestMode();
     if (!Array.isArray(responses) || !responses.every((item) => isRecord(item) &&
         (item.path === undefined || typeof item.path === "string" && /^\/[a-z0-9/_-]+$/u.test(item.path)) &&
         (item.status === undefined || Number.isSafeInteger(item.status) && item.status >= 100 && item.status <= 599) &&
+        (item.headers === undefined || isRecord(item.headers) && Object.values(item.headers).every((value) => typeof value === "string")) &&
+        (item.text === undefined || typeof item.text === "string" && item.text.length <= MAX_TOPFI_RESPONSE_BYTES) &&
         (item.error === undefined || typeof item.error === "string") &&
         (item.delayMs === undefined || Number.isSafeInteger(item.delayMs) && item.delayMs >= 0 && item.delayMs <= 10_000))) {
       throw new TypeError("invalid_fetch_fixture");
@@ -4524,7 +4793,8 @@ export class ChannelObject extends DurableObject<Env> {
     this.saveFxAction(row.seq, index, { generated_text: text });
   }
 
-  async fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>> {
+  async fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string;
+    redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }>> {
     this.requireTestMode();
     return this.fetchCalls.map((call) => ({ ...call, headers: { ...call.headers } }));
   }
@@ -4584,6 +4854,25 @@ export class ChannelObject extends DurableObject<Env> {
       throw new TypeError("invalid_event_status_fixture");
     }
     this.ctx.storage.sql.exec("UPDATE event SET status = ? WHERE message_id = ?", status, messageId);
+  }
+
+  async setLegacyAttemptsForTest(messageId: string, attempts: number, topfiAttempts?: number): Promise<void> {
+    this.requireTestMode();
+    if (typeof messageId !== "string" || !Number.isSafeInteger(attempts) || attempts < 0 ||
+        topfiAttempts !== undefined && (!Number.isSafeInteger(topfiAttempts) || topfiAttempts < 0)) {
+      throw new TypeError("invalid_attempts_fixture");
+    }
+    const row = this.ctx.storage.sql.exec<{ seq: number; render: string | null }>(
+      "SELECT seq, render FROM event WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) throw new TypeError("event_fixture_missing");
+    const parsedRender = parseJson(row.render);
+    const render = isRecord(parsedRender) ? { ...parsedRender } : {};
+    if (topfiAttempts !== undefined) {
+      const currentTopfi = isRecord(render.topfi) ? { ...render.topfi } : {};
+      render.topfi = { ...currentTopfi, attempts: topfiAttempts };
+    }
+    this.ctx.storage.sql.exec("UPDATE event SET attempts = ?, render = ? WHERE seq = ?",
+      attempts, JSON.stringify(render), row.seq);
   }
 
   async setWebhookTargetFixtureForTest(id: string, url: string): Promise<void> {
@@ -4722,7 +5011,7 @@ export class ChannelObject extends DurableObject<Env> {
       }));
       this.writeKv("voice_default", JSON.stringify({ provider: "google", voice: DEFAULT_GOOGLE_TTS_VOICE }));
       this.writeKv("block_terms", "[]");
-      this.writeKv("topfi", JSON.stringify({ enabled: true, embed: { x: 1245, foot: 818, size: 510, subtitles: true } }));
+      this.writeKv("topfi", JSON.stringify({ enabled: false, embed: { x: 1245, foot: 818, size: 510, subtitles: true } }));
       this.writeKv("topfi_posts", "[]");
       this.writeKv("webhook_targets", "[]");
       this.writeKv("follow_wave", JSON.stringify({ active: false, ignored: 0, started_at: now, below_since: null }));
@@ -4787,23 +5076,27 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async setSubStateForTest(rows: Array<{ user_id: string; login?: string | null; tier: "1000" | "2000" | "3000";
-    source: "paid" | "gift" | "prime"; ended_at?: number | null; updated_at: number; source_event_at?: number }>): Promise<void> {
+    source: "paid" | "gift" | "prime"; ended_at?: number | null; updated_at: number; source_event_at?: number;
+    baseline_generation?: number }>): Promise<void> {
     this.requireTestMode();
     if (!Array.isArray(rows) || !rows.every((row) => isRecord(row) && isTwitchId(row.user_id) &&
         ["1000", "2000", "3000"].includes(row.tier) && ["paid", "gift", "prime"].includes(row.source) &&
         (row.ended_at === undefined || row.ended_at === null || Number.isSafeInteger(row.ended_at)) &&
         Number.isSafeInteger(row.updated_at) &&
-        (row.source_event_at === undefined || Number.isSafeInteger(row.source_event_at)))) {
+        (row.source_event_at === undefined || Number.isSafeInteger(row.source_event_at)) &&
+        (row.baseline_generation === undefined || Number.isSafeInteger(row.baseline_generation) &&
+          row.baseline_generation >= 0))) {
       throw new TypeError("invalid_sub_state_fixture");
     }
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM sub_state");
       this.ctx.storage.sql.exec("DELETE FROM sub_transition");
       for (const row of rows) this.ctx.storage.sql.exec(
-        `INSERT INTO sub_state (user_id, login, tier, source, ended_at, updated_at, source_event_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sub_state
+         (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         row.user_id, typeof row.login === "string" ? row.login : null, row.tier, row.source,
-        row.ended_at ?? null, row.updated_at, row.source_event_at ?? row.updated_at
+        row.ended_at ?? null, row.updated_at, row.source_event_at ?? row.updated_at, row.baseline_generation ?? 0
       );
     });
   }
@@ -4820,11 +5113,12 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async subStateForTest(): Promise<Array<{ user_id: string; login: string | null; tier: string; source: string;
-    ended_at: number | null; updated_at: number; source_event_at: number }>> {
+    ended_at: number | null; updated_at: number; source_event_at: number; baseline_generation: number }>> {
     this.requireTestMode();
     return this.ctx.storage.sql.exec<{ user_id: string; login: string | null; tier: string; source: string;
-      ended_at: number | null; updated_at: number; source_event_at: number }>(
-      "SELECT user_id, login, tier, source, ended_at, updated_at, source_event_at FROM sub_state ORDER BY user_id"
+      ended_at: number | null; updated_at: number; source_event_at: number; baseline_generation: number }>(
+      "SELECT user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation " +
+        "FROM sub_state ORDER BY user_id"
     ).toArray();
   }
 
@@ -5633,6 +5927,12 @@ export class ChannelObject extends DurableObject<Env> {
       typeof pendingExpiry === "number" ? pendingExpiry : Number.POSITIVE_INFINITY,
       typeof pendingDue === "number" && pendingDue > now ? pendingDue : Number.POSITIVE_INFINITY,
       snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt);
+    const topfiRetryAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      "SELECT MIN(next_try_at) AS at FROM event WHERE status = 'delegating' AND next_try_at IS NOT NULL"
+    ).toArray()[0]?.at ?? null;
+    const topfiCheck = parseJson(this.readKv("topfi_check_requested"));
+    const topfiCheckAt = isRecord(topfiCheck) && Number.isSafeInteger(topfiCheck.requestedAt)
+      ? topfiCheck.requestedAt as number : null;
     const reconcile = parseJson(this.readKv("eventsub_reconcile_retry"));
     const retryAt = [
       typeof subscriptionEndAt === "number" ? subscriptionEndAt : Number.POSITIVE_INFINITY,
@@ -5641,7 +5941,9 @@ export class ChannelObject extends DurableObject<Env> {
         ? reconcile.nextAt as number : Number.POSITIVE_INFINITY,
       this.eventSubReconcileOwner?.expiresAt ?? Number.POSITIVE_INFINITY,
       this.readEventSubLeaseRecord("eventsub_reconcile_lease")?.expiresAt ?? Number.POSITIVE_INFINITY,
-      this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY
+      this.readEventSubLeaseRecord("eventsub_reconcile_recovery")?.expiresAt ?? Number.POSITIVE_INFINITY,
+      topfiRetryAt ?? Number.POSITIVE_INFINITY,
+      topfiCheckAt ?? Number.POSITIVE_INFINITY
     ].reduce((soonest, at) => Math.min(soonest, at), Number.POSITIVE_INFINITY);
     const fxAlarmSuppressed = this.env.TEST_MODE === "1" && this.readKv("test_fx_alarm_suppressed") === "true";
     const fxAt = fxAlarmSuppressed ? null : this.ctx.storage.sql.exec<{ at: number | null }>(
@@ -5914,17 +6216,30 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private queuedWork(): AlarmWork["queued"] {
-    const oldest = this.ctx.storage.sql.exec<{ received_at: number }>(
-      "SELECT received_at FROM event WHERE status = 'queued' ORDER BY received_at ASC LIMIT 1"
-    ).toArray();
-    if (oldest.length === 0) return null;
+    const oldestReceivedAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      "SELECT MIN(received_at) AS at FROM event WHERE status = 'queued'"
+    ).toArray()[0]?.at;
+    if (oldestReceivedAt === null || oldestReceivedAt === undefined) return null;
+    const next = this.nextQueuedEvent();
+    const plan = next ? parseJson(next.plan) : null;
+    const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+    const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
+      !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
     return {
-      oldestReceivedAt: oldest[0]!.received_at,
-      deliverable: this.readStageHolder() === null && this.getOwner("overlay") !== null
+      oldestReceivedAt,
+      deliverable: this.readStageHolder() === null && (this.getOwner("overlay") !== null || hasTopfiWork)
     };
   }
 
-  private advanceDueTransitions(now: number): void {
+  private nextQueuedEvent(): EventSqlRow | null {
+    return this.ctx.storage.sql.exec<EventSqlRow>(
+      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
+    ).toArray()[0] ?? null;
+  }
+
+  private async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
+    const waitJobExpired: EventSqlRow[] = [];
+    let clearStage = false;
     this.ctx.storage.transactionSync(() => {
       const queueExpired = this.ctx.storage.sql.exec<{ seq: number }>(
         "SELECT seq FROM event WHERE status = 'queued' AND received_at <= ?", now - QUEUE_TTL_MS
@@ -5934,10 +6249,38 @@ export class ChannelObject extends DurableObject<Env> {
         "SELECT * FROM event WHERE deadline_at IS NOT NULL AND deadline_at <= ?", now
       ).toArray();
       for (const row of overdue) {
-        const status = row.status === "delegating" || row.status === "playing" && row.started_seen === 1 ? "failed" :
+        if (row.status === "delegating" && row.phase === "wait_job") {
+          waitJobExpired.push(row);
+          continue;
+        }
+        if (row.status === "delegating") {
+          const render = this.topfiRender(row, { state: "failed", attempts: row.attempts,
+            reason: "unclear_deadline", error: "unclear_deadline" });
+          render.reason = "unclear_deadline";
+          this.ctx.storage.sql.exec(
+            `UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, next_try_at = NULL,
+               render = ? WHERE seq = ? AND status = 'delegating' AND phase = ? AND deadline_at <= ?`,
+            JSON.stringify(render), row.seq, row.phase, now);
+          clearStage = true;
+          continue;
+        }
+        if (row.status === "delegated") {
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET deadline_at = NULL WHERE seq = ? AND status = 'delegated' AND deadline_at <= ?",
+            row.seq, now);
+          clearStage = true;
+          continue;
+        }
+        if (row.status === "failed") {
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET deadline_at = NULL WHERE seq = ? AND status = 'failed' AND deadline_at <= ?",
+            row.seq, now);
+          clearStage = true;
+          continue;
+        }
+        const status = row.status === "playing" && row.started_seen === 1 ? "failed" :
           row.status === "playing" ? "expired" : row.status;
-        const reason = row.status === "delegating" ? "delegation_deadline" : row.status !== "playing" ? null :
-          row.started_seen === 1 ? "playback_deadline" : "stage_ack_timeout";
+        const reason = row.status !== "playing" ? null : row.started_seen === 1 ? "playback_deadline" : "stage_ack_timeout";
         const storedRender = parseJson(row.render);
         const render = isRecord(storedRender) ? storedRender : {};
         if (reason) { render.reason = reason; render.at = now; }
@@ -5947,6 +6290,55 @@ export class ChannelObject extends DurableObject<Env> {
           status, JSON.stringify(render), row.seq, now
         );
       }
+    });
+    if (clearStage) this.sendStageClear();
+    for (const row of waitJobExpired) await this.finishTopfiWait(row, now, fetcher);
+  }
+
+  private async finishTopfiWait(row: EventSqlRow, now: number, fetcher: ActionFetcher): Promise<void> {
+    const configuration = await this.readTopfiConfiguration();
+    const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+    if (!current || current.status !== "delegating" || current.phase !== "wait_job" ||
+        current.attempts !== row.attempts || current.deadline_at === null) return;
+    const planValue = parseJson(current.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    const occupyingJobId = typeof topfiPlan.current_job_id === "string" ? topfiPlan.current_job_id : null;
+    const reportedOccupant = occupyingJobId
+      ? { busy: true, currentJob: { id: occupyingJobId, latestEndAt: current.deadline_at } }
+      : { busy: true, currentJob: null };
+    if (!isTopfiStageFree(reportedOccupant, occupyingJobId, current.deadline_at, now)) return;
+    if (!configuration || configuration.version !== topfiPlan.credential_version ||
+        configuration.secret.origin !== topfiPlan.origin) {
+      this.finishTopfiFailure(current, "origin_changed");
+      return;
+    }
+    if (topfiPlan.after_busy !== "retopfi") {
+      const fallbackReason = typeof topfiPlan.after_job_reason === "string"
+        ? safeTopfiReason(topfiPlan.after_job_reason) : "after_busy";
+      await this.startLocalFallback(current, fallbackReason, now, now + 8_000, fetcher);
+      return;
+    }
+    const stageDeadline = topfiStageHoldDeadline(current.occurred_at, now);
+    if (now >= stageDeadline) {
+      this.finishTopfiFailure(current, "unclear_deadline");
+      return;
+    }
+    this.ctx.storage.transactionSync(() => {
+      const latest = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0];
+      if (!latest || latest.status !== "delegating" || latest.phase !== "wait_job" ||
+          latest.attempts !== current.attempts || latest.deadline_at === null || latest.deadline_at > now) return;
+      const latestPlanValue = parseJson(latest.plan);
+      const currentPlan = isRecord(latestPlanValue) ? latestPlanValue : {};
+      const currentTopfi = isRecord(currentPlan.topfi) ? currentPlan.topfi : {};
+      const retryPlan = { ...currentPlan, topfi: { ...currentTopfi, current_job_id: null, last_reason: "after_busy" } };
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET phase = 'retry', deadline_at = ?, next_try_at = ?, plan = ?, render = ?
+         WHERE seq = ? AND status = 'delegating' AND phase = 'wait_job' AND attempts = ?`,
+        stageDeadline, now, JSON.stringify(retryPlan), JSON.stringify(this.topfiRender(latest, {
+          state: "retry", attempts: latest.attempts, reason: "after_busy"
+        })), latest.seq, latest.attempts
+      );
     });
   }
 
@@ -6374,7 +6766,7 @@ export class ChannelObject extends DurableObject<Env> {
     for (const work of works) {
       if (deferredSeqs.has(work.row.seq) || !this.pendingEvalIsCurrent(work)) continue;
       try {
-        this.resolvePendingEval(work, resolvedAt, failures.get(work.row.seq) ?? new Set(),
+        await this.resolvePendingEval(work, resolvedAt, failures.get(work.row.seq) ?? new Set(),
           overrides.get(work.row.seq) ?? {});
       } catch {
         this.failPendingEvaluation(work.row.seq, work.planJson, "remote_eval_failed", resolvedAt);
@@ -6454,8 +6846,8 @@ export class ChannelObject extends DurableObject<Env> {
     );
   }
 
-  private resolvePendingEval(work: PendingEvalWork, now: number, failures: Set<string>,
-    overrides: Record<string, unknown>): void {
+  private async resolvePendingEval(work: PendingEvalWork, now: number, failures: Set<string>,
+    overrides: Record<string, unknown>): Promise<void> {
     const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", work.row.seq).toArray()[0];
     if (!row || row.status !== "pending_eval" || row.plan !== work.planJson) return;
     if (row.received_at + PENDING_EVAL_TTL_MS <= now) {
@@ -6673,6 +7065,9 @@ export class ChannelObject extends DurableObject<Env> {
       decision = this.evaluateEvent(work.event, actor, row.blocked === 1, now, work.options,
         work.snapshot, true, failures, overrides, encounteredFailures, work.rules);
     }
+    const selectedActions = decision.kind === "match" ? decision.plan.actions : [];
+    const selectedTopfiId = selectedActions.some((action) => action.type === "topfi")
+      ? await topfiEventId(row.message_id) : null;
     this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
       if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
@@ -6752,6 +7147,7 @@ export class ChannelObject extends DurableObject<Env> {
         Array.isArray(render.fx) && render.fx.length === 0 ? null : JSON.stringify(render),
         JSON.stringify(boundDecisionTrace(trace)), row.seq
       );
+      this.persistTopfiIdForSelectedActions(row.seq, selectedActions, selectedTopfiId);
       const payload = parseJson(current.payload);
       if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
           isRecord(payload.alertwerk_sub) && payload.alertwerk_sub.notice === "matched" &&
@@ -6920,15 +7316,147 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async readTopfiSecret(): Promise<TopfiSecret | null> {
+    if (this.topfiPostSecretLookup && this.topfiPostSecretPauseEnabledForTest) {
+      this.topfiPostSecretPauseEnteredForTest = true;
+      await new Promise<void>((resolve) => { this.topfiPostSecretPauseResolveForTest = resolve; });
+    }
     const parsed = parseJson(this.readKv("topfi_secret"));
     if (!isRecord(parsed) || typeof parsed.kid !== "string" || typeof parsed.iv !== "string" ||
         typeof parsed.ct !== "string") return null;
-    const key = parseTokenEncryptionKeys(this.env.TOKEN_ENC_KEYS).find((candidate) => candidate.kid === parsed.kid);
+    const actionEnv = this.actionEnvironment();
+    const key = parseTokenEncryptionKeys(actionEnv.TOKEN_ENC_KEYS).find((candidate) => candidate.kid === parsed.kid);
     if (!key) return null;
     const channelId = this.readKv("channel_id");
     if (!channelId) return null;
     return decryptTopfiSecret(key.bytes, { iv: parsed.iv, ct: parsed.ct }, channelId,
-      this.env.TOPFI_ALLOWED_ORIGINS);
+      actionEnv.TOPFI_ALLOWED_ORIGINS);
+  }
+
+  private async readTopfiConfiguration(): Promise<TopfiConfiguration | null> {
+    const versionBeforeRead = readGeneration(this.readKv("topfi_secret_version"));
+    const secret = await this.readTopfiSecret();
+    const version = readGeneration(this.readKv("topfi_secret_version"));
+    return secret && version === versionBeforeRead ? { secret, version } : null;
+  }
+
+  private async revalidateTopfiRequest(expected: TopfiConfiguration, row?: EventSqlRow):
+    Promise<TopfiRequestRevalidation> {
+    const configuration = await this.readTopfiConfiguration();
+    const configurationCurrent = configuration !== null && configuration.version === expected.version &&
+      configuration.secret.origin === expected.secret.origin && configuration.secret.apiKey === expected.secret.apiKey &&
+      configuration.secret.widgetKey === expected.secret.widgetKey;
+    if (!row) return { configurationCurrent, eventCurrent: true, row: null };
+    const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0] ?? null;
+    const planValue = parseJson(current?.plan ?? null);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    const eventCurrent = current !== null && current.status === row.status && current.phase === row.phase &&
+      current.attempts === row.attempts && topfi.origin === expected.secret.origin &&
+      topfi.credential_version === expected.version;
+    return { configurationCurrent, eventCurrent, row: current };
+  }
+
+  private persistTopfiIdForSelectedActions(seq: number, actions: unknown, eventId: string | null): void {
+    if (!eventId || !Array.isArray(actions) ||
+        !actions.some((action) => isRecord(action) && action.type === "topfi")) return;
+    this.ctx.storage.sql.exec("UPDATE event SET topfi_id = ? WHERE seq = ?", eventId, seq);
+  }
+
+  private topfiRequestFetcher(configuration: TopfiConfiguration, row: EventSqlRow | null,
+    fetcher: ActionFetcher, permission: "contact" | "delegate" = "delegate",
+    beforeDispatch?: (current: EventSqlRow | null) => void): typeof fetch {
+    return (input, init) => fetcher(input, init, async () => {
+      const revalidation = await this.revalidateTopfiRequest(configuration, row ?? undefined);
+      return () => {
+        if (this.isSuspended()) throw new TopfiDispatchGuardError("suspended");
+        if (permission === "delegate") {
+          const settings = parseJson(this.readKv("topfi"));
+          if (!isRecord(settings) || settings.enabled !== true) throw new TopfiDispatchGuardError("disabled");
+        }
+        if (!revalidation.configurationCurrent ||
+            readGeneration(this.readKv("topfi_secret_version")) !== configuration.version) {
+          throw new TopfiDispatchGuardError("origin_changed");
+        }
+        let current: EventSqlRow | null = null;
+        if (row) {
+          current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq)
+            .toArray()[0] ?? null;
+          if (!current || !revalidation.eventCurrent || current.status !== row.status || current.phase !== row.phase ||
+              current.attempts !== row.attempts) throw new TopfiDispatchGuardError("event_changed");
+          const planValue = parseJson(current.plan);
+          const plan = isRecord(planValue) ? planValue : {};
+          const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+          if (topfi.origin !== configuration.secret.origin || topfi.credential_version !== configuration.version) {
+            throw new TopfiDispatchGuardError("event_changed");
+          }
+          if (current.deadline_at === null || current.deadline_at <= Date.now()) {
+            throw new TopfiDispatchGuardError("unclear_deadline");
+          }
+        }
+        beforeDispatch?.(current);
+      };
+    });
+  }
+
+  private async handleTopfiDispatchGuardFailure(row: EventSqlRow, reason: TopfiDispatchGuardReason,
+    now: number, fetcher: ActionFetcher, reservedPostAt?: number): Promise<void> {
+    if (reason === "event_changed") return;
+    let current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+    if (!current || current.status !== "delegating") return;
+    if (reservedPostAt !== undefined && current.phase === "posting") {
+      const rolledBack = this.rollbackUnsentTopfiAttempt(current, reservedPostAt);
+      if (!rolledBack) return;
+      current = rolledBack;
+    }
+    const planValue = parseJson(current.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    const priorSendMayPlay = this.topfiHasUncertainDelivery(topfi) && current.deadline_at !== null &&
+      current.deadline_at > Date.now();
+    const waitingOnTopfi = current.phase === "wait_job" && current.deadline_at !== null &&
+      current.deadline_at > Date.now();
+    if (reason === "suspended") {
+      this.finishTopfiFailure(current, reason);
+      return;
+    }
+    if (reason === "disabled" && !priorSendMayPlay) {
+      if (waitingOnTopfi) {
+        this.setTopfiWaitRetry(current, now);
+      } else if (current.phase === "wait_job") {
+        await this.finishTopfiWait(current, now, fetcher);
+      } else {
+        await this.startLocalFallback(current, "disabled", now, now + 8_000, fetcher);
+      }
+      return;
+    }
+    if (reason === "unclear_deadline" && !priorSendMayPlay && !waitingOnTopfi &&
+        now - current.occurred_at >= TOPFI_MAX_AGE_MS) {
+      await this.startLocalFallback(current, "stale", now, now + 8_000, fetcher);
+      return;
+    }
+    this.finishTopfiFailure(current, reason);
+  }
+
+  private rollbackUnsentTopfiAttempt(row: EventSqlRow, reservedAt: number): EventSqlRow | null {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq)
+        .toArray()[0];
+      if (!current || current.status !== "delegating" || current.phase !== "posting" ||
+          current.attempts !== row.attempts || current.attempts < 1) return null;
+      const storedPosts = parseJson(this.readKv("topfi_posts"));
+      const posts = Array.isArray(storedPosts) ? storedPosts.filter((at): at is number =>
+        Number.isSafeInteger(at)) : [];
+      const reservedPostIndex = posts.lastIndexOf(reservedAt);
+      if (reservedPostIndex >= 0) {
+        posts.splice(reservedPostIndex, 1);
+        this.writeKv("topfi_posts", JSON.stringify(posts));
+      }
+      const attempts = current.attempts - 1;
+      this.ctx.storage.sql.exec(
+        "UPDATE event SET attempts = ?, render = ? WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?",
+        attempts, JSON.stringify(this.topfiRender(current, { state: "ready", attempts })), current.seq, current.attempts);
+      return this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0] ?? null;
+    });
   }
 
   private readWebhookTargetRows(): StoredWebhookTarget[] {
@@ -7262,7 +7790,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private async fetchActionNetwork(input: RequestInfo | URL, init?: RequestInit,
-    budget?: TickFetchBudget): Promise<Response> {
+    budget?: TickFetchBudget, prepareDispatch?: () => Promise<(() => void) | void>): Promise<Response> {
     let release: (() => void) | null = null;
     if (budget) {
       if (budget.requestCount >= 40) throw new Error("tick_subrequest_budget_exceeded");
@@ -7277,7 +7805,11 @@ export class ChannelObject extends DurableObject<Env> {
       const deadlineSignal = AbortSignal.timeout(Math.max(1, remaining));
       init = { ...init, signal: sourceSignal ? AbortSignal.any([sourceSignal, deadlineSignal]) : deadlineSignal };
     }
-    try { return await this.performActionNetwork(input, init); }
+    try {
+      const dispatchGuard = await prepareDispatch?.();
+      dispatchGuard?.();
+      return await this.performActionNetwork(input, init);
+    }
     finally { release?.(); }
   }
 
@@ -7304,22 +7836,34 @@ export class ChannelObject extends DurableObject<Env> {
     const requestPath = new URL(requestUrl).pathname;
     const isTokenRequest = requestPath === "/oauth2/token";
     if (isTokenRequest) this.testTokenRequestCount += 1;
+    const isTopfiRequest = requestPath.startsWith("/api/v1/");
     if (!isTokenRequest && requestPath !== "/helix/streams") {
+      const loggedHeaders = Object.fromEntries(headers.entries());
+      if (isTopfiRequest && Object.hasOwn(loggedHeaders, "x-api-key")) loggedHeaders["x-api-key"] = "[redacted]";
+      const topfiApiKeyMatchesSecret = isTopfiRequest
+        ? (await this.readTopfiSecret())?.apiKey === headers.get("x-api-key")
+        : undefined;
       this.fetchCalls.push({
         url: requestUrl,
         method: (init?.method ?? request?.method ?? "GET").toUpperCase(),
-        headers: Object.fromEntries(headers.entries()), body
+        headers: loggedHeaders, body,
+        ...(init?.redirect !== undefined ? { redirect: init.redirect } : request ? { redirect: request.redirect } : {}),
+        ...(isTopfiRequest ? { topfiApiKeyMatchesSecret } : {})
       });
     }
     if (requestPath === "/helix/streams") return fetch(input, init);
     const fixtureIndex = this.fetchFixtures.findIndex((item) => item.path === requestPath);
     const fixture = fixtureIndex >= 0
       ? this.fetchFixtures.splice(fixtureIndex, 1)[0]
-      : isTokenRequest
+      : isTokenRequest || isTopfiRequest
         ? undefined
         : this.fetchFixtures.findIndex((item) => item.path === undefined) >= 0
           ? this.fetchFixtures.splice(this.fetchFixtures.findIndex((item) => item.path === undefined), 1)[0]
           : undefined;
+    if (requestPath === "/api/v1/status" && this.topfiStatusPauseEnabledForTest) {
+      this.topfiStatusPauseEnteredForTest = true;
+      await new Promise<void>((resolve) => { this.topfiStatusPauseResolveForTest = resolve; });
+    }
     if (isTokenRequest && !fixture) {
       const bodyValue = init?.body ?? (request ? request.body : null);
       const form = bodyValue instanceof URLSearchParams ? bodyValue :
@@ -7330,9 +7874,17 @@ export class ChannelObject extends DurableObject<Env> {
           expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] })
         : Response.json({ access_token: "fixture-app-access-token", expires_in: 3600 });
     }
-    if (!fixture) return fetch(input, init);
+    if (!fixture) {
+      if (isTopfiRequest) throw new Error("topfi_fixture_missing");
+      return fetch(input, init);
+    }
     if (fixture.delayMs) await waitWithSignal(fixture.delayMs, init?.signal);
     if (fixture.error) throw new Error(fixture.error);
+    const responseHeaders = new Headers(fixture.headers);
+    if (fixture.text !== undefined) return new Response(fixture.text, { status: fixture.status ?? 200,
+      headers: responseHeaders });
+    if (fixture.headers) return new Response(JSON.stringify(fixture.body ?? {}), { status: fixture.status ?? 200,
+      headers: responseHeaders });
     return Response.json(fixture.body ?? {}, { status: fixture.status ?? 200 });
   }
 
@@ -7449,14 +8001,15 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private requeuePlayback(row: EventSqlRow): void {
-    if (row.attempts < 1) {
+    if (row.delivery_attempts < 1) {
       const renderValue = parseJson(row.render);
       const render = isRecord(renderValue) ? renderValue : {};
       render.reason = "owner_changed";
       render.at = Date.now();
       this.ctx.storage.sql.exec(
         `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
-           owner_gen = NULL, attempts = attempts + 1, render = ? WHERE seq = ?`, JSON.stringify(render), row.seq
+           owner_gen = NULL, delivery_attempts = delivery_attempts + 1, render = ? WHERE seq = ?`,
+        JSON.stringify(render), row.seq
       );
     } else {
       const renderValue = parseJson(row.render);
@@ -7760,14 +8313,18 @@ export class ChannelObject extends DurableObject<Env> {
     if (this.readStageHolder()) return;
     const owner = this.getOwner("overlay");
     if (!owner) return;
-    const row = this.ctx.storage.sql.exec<EventSqlRow>(
-      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
-    ).toArray()[0];
+    const row = this.nextQueuedEvent();
     if (!row) return;
     if (row.received_at <= now - QUEUE_TTL_MS) {
       this.expireQueueEvent(row.seq, now, "queue_ttl");
       return;
     }
+    const queuedPlan = parseJson(row.plan);
+    const queuedActions = isRecord(queuedPlan) && Array.isArray(queuedPlan.actions)
+      ? queuedPlan.actions.filter(isRecord) : [];
+    const topfiAction = queuedActions.find((action) => action.type === "topfi");
+    if (topfiAction && !(isRecord(queuedPlan) && isRecord(queuedPlan.topfi) &&
+        typeof queuedPlan.topfi.local === "string")) return;
     const attachment = readAttachment(owner);
     const queuedRenderValue = parseJson(row.render);
     const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
@@ -7786,6 +8343,11 @@ export class ChannelObject extends DurableObject<Env> {
       ).toArray().length === 1;
     });
     if (!reserved) return;
+    await this.buildAndSendReservedAlert(row, owner, attachment.ownerGen, deadlineAt, fetcher);
+  }
+
+  private async buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number,
+    deadlineAt: number, fetcher: typeof fetch): Promise<void> {
     let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin?: string;
       ttsText?: string | null; ttsVoice?: string | null; cacheHit?: boolean | null };
     const plan = parseJson(row.plan);
@@ -7815,7 +8377,7 @@ export class ChannelObject extends DurableObject<Env> {
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     const liveAttachment = readAttachment(owner);
     if (!current || current.status !== "playing" || current.phase !== "prep" ||
-        current.owner_gen !== attachment.ownerGen || liveAttachment.ownerGen !== attachment.ownerGen ||
+        current.owner_gen !== ownerGen || liveAttachment.ownerGen !== ownerGen ||
         !this.isOwner(owner, "overlay")) {
       if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
         const currentRender = parseJson(current.render);
@@ -7850,10 +8412,748 @@ export class ChannelObject extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
-      deliveryId, attachment.ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
+      deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
     send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: built.deadlineMs, scene: built.scene });
     await this.sendNextAlertPrefetch(owner);
+  }
+
+  private async processTopfi(now: number, fetcher: ActionFetcher): Promise<void> {
+    try { await this.processTopfiStep(now, fetcher); }
+    finally { await this.nextWake(now); }
+  }
+
+  private async processTopfiStep(now: number, fetcher: ActionFetcher): Promise<void> {
+    const check = parseJson(this.readKv("topfi_check_requested"));
+    if (isRecord(check) && Number.isSafeInteger(check.requestedAt) && (check.requestedAt as number) <= now) {
+      const requestedAt = check.requestedAt as number;
+      const configuration = await this.readTopfiConfiguration();
+      if (!configuration) {
+        this.storeTopfiStatusFailure(Date.now(), 0);
+        this.clearTopfiCheckRequest(requestedAt);
+        return;
+      }
+      let result: { status: TopfiStatus; latencyMs: number; receivedAt: number } | null;
+      try {
+        result = await this.fetchTopfiStatus(configuration.secret,
+          this.topfiRequestFetcher(configuration, null, fetcher, "contact"), TOPFI_STATUS_TIMEOUT_MS);
+      } catch (error) {
+        if (error instanceof TopfiDispatchGuardError) return;
+        throw error;
+      }
+      const revalidation = await this.revalidateTopfiRequest(configuration);
+      if (!revalidation.configurationCurrent) return;
+      if (result) this.storeTopfiStatus(result.status, result.latencyMs, result.receivedAt, configuration.version);
+      else this.storeTopfiStatusFailure(Date.now(), configuration.version);
+      this.clearTopfiCheckRequest(requestedAt);
+      return;
+    }
+
+    if (!this.readStageHolder()) {
+      const queued = this.nextQueuedEvent();
+      if (queued) {
+        const plan = parseJson(queued.plan);
+        const topfiPlan = isRecord(plan) && isRecord(plan.topfi) ? plan.topfi : {};
+        if (this.topfiAction(isRecord(plan) ? plan : {}) && typeof topfiPlan.local !== "string") {
+          const topfiId = queued.topfi_id ?? await topfiEventId(queued.message_id);
+          this.persistTopfiIdForSelectedActions(queued.seq, isRecord(plan) ? plan.actions : null, topfiId);
+          const configuration = await this.readTopfiConfiguration();
+          const secret = configuration?.secret ?? null;
+          const currentQueued = this.nextQueuedEvent();
+          if (!currentQueued || currentQueued.seq !== queued.seq || currentQueued.status !== "queued") return;
+          if (currentQueued.received_at <= now - QUEUE_TTL_MS) {
+            this.expireQueueEvent(currentQueued.seq, now, "queue_ttl");
+            return;
+          }
+          const currentPlanValue = parseJson(currentQueued.plan);
+          const currentPlanRecord = isRecord(currentPlanValue) ? currentPlanValue : {};
+          const currentTopfiPlan = isRecord(currentPlanRecord.topfi) ? currentPlanRecord.topfi : {};
+          const action = this.topfiAction(currentPlanRecord);
+          if (!action || typeof currentTopfiPlan.local === "string") return;
+          const settings = parseJson(this.readKv("topfi"));
+          const eventPayload = parseJson(currentQueued.payload);
+          const envelope = buildEnvelope({ id: topfiId, type: currentQueued.event_type, occurredAt: currentQueued.occurred_at,
+            payload: eventPayload });
+          const options = parseJson(currentQueued.opts);
+          const isReplay = Number.isSafeInteger(currentTopfiPlan.replay_of);
+          const simulated = currentQueued.is_test === 1 && (!isRecord(options) || options.runFx !== true);
+          const precheck = !isRecord(settings) || settings.enabled !== true ? "disabled" : !secret ? "not_configured" :
+            !TOPFI_TYPES.includes(currentQueued.event_type as typeof TOPFI_TYPES[number]) ? "unsupported_type" :
+              !envelope || envelope.bytes > MAX_ENVELOPE_BYTES ? "too_large" : currentQueued.blocked === 1 ? "blocked" :
+                isReplay ? "replay" : simulated ? "simulated" :
+                  currentQueued.attempts === 0 && now - currentQueued.occurred_at >= TOPFI_MAX_AGE_MS ? "stale" : null;
+          if (precheck) {
+            await this.startLocalFallback(currentQueued, precheck, now, now + 8_000, fetcher);
+            return;
+          }
+          if (!secret || !configuration) return;
+          const deadlineAt = topfiStageHoldDeadline(currentQueued.occurred_at, now);
+          const cheerNeedsSinglePost = currentQueued.event_type === "channel.cheer";
+          const reserved = this.ctx.storage.transactionSync(() => {
+            if (this.readStageHolder()) return false;
+            const queueHead = this.nextQueuedEvent();
+            if (!queueHead || queueHead.seq !== currentQueued.seq) return false;
+            const current = this.ctx.storage.sql.exec<EventSqlRow>(
+              "SELECT * FROM event WHERE seq = ?", currentQueued.seq).toArray()[0];
+            if (!current || current.status !== "queued" || current.topfi_id !== currentQueued.topfi_id) return false;
+            const currentPlanValue = parseJson(current.plan);
+            const currentPlan = isRecord(currentPlanValue) ? { ...currentPlanValue } : {};
+            const currentAction = this.topfiAction(currentPlan);
+            if (!currentAction) return false;
+            const currentTopfi = isRecord(currentPlan.topfi) ? { ...currentPlan.topfi } : {};
+            currentTopfi.origin = secret.origin;
+            currentTopfi.credential_version = configuration.version;
+            currentTopfi.after_busy = currentAction.after_busy === "retopfi" ? "retopfi" : "fallback";
+            currentPlan.topfi = currentTopfi;
+            const renderValue = parseJson(current.render);
+            const render = isRecord(renderValue) ? { ...renderValue } : {};
+            render.topfi = { state: cheerNeedsSinglePost ? "posting" : "status", attempts: current.attempts,
+              ...(cheerNeedsSinglePost ? { reason: "unsupported_type" } : {}) };
+            const result = this.ctx.storage.sql.exec(
+              `UPDATE event SET status = 'delegating', phase = ?, deadline_at = ?,
+                 next_try_at = ?, plan = ?, render = ? WHERE seq = ? AND status = 'queued'`,
+              cheerNeedsSinglePost ? "retry" : "status", deadlineAt, now,
+              JSON.stringify(currentPlan), JSON.stringify(render), currentQueued.seq);
+            return result.rowsWritten === 1;
+          });
+          if (!reserved) return;
+          this.sendStageExpect(topfiId, null);
+          const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", currentQueued.seq).toArray()[0];
+          if (row && cheerNeedsSinglePost) {
+            await this.processTopfiPostRow(row, configuration, now, fetcher);
+          } else if (row) await this.processTopfiStatusRow(row, configuration, now, fetcher);
+          return;
+        }
+      }
+    }
+
+    const row = this.ctx.storage.sql.exec<EventSqlRow>(
+      `SELECT * FROM event WHERE status = 'delegating' AND next_try_at IS NOT NULL AND next_try_at <= ?
+       ORDER BY next_try_at ASC, seq ASC LIMIT 1`, now
+    ).toArray()[0];
+    if (!row) return;
+    const configuration = await this.readTopfiConfiguration();
+    const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+    if (!current || current.status !== "delegating" || current.phase !== row.phase ||
+        current.attempts !== row.attempts || current.next_try_at === null || current.next_try_at > now) return;
+    const planValue = parseJson(current.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    if (!configuration || typeof topfiPlan.origin !== "string" ||
+        topfiPlan.credential_version !== configuration.version || configuration.secret.origin !== topfiPlan.origin) {
+      this.finishTopfiFailure(current, "origin_changed");
+      return;
+    }
+    if (row.phase === "status" || row.phase === "wait_job") {
+      await this.processTopfiStatusRow(current, configuration, now, fetcher);
+      return;
+    }
+    if (row.phase === "posting" || row.phase === "retry") {
+      await this.processTopfiPostRow(current, configuration, now, fetcher);
+    }
+  }
+
+  private async processTopfiStatusRow(row: EventSqlRow, configuration: TopfiConfiguration, now: number,
+    fetcher: ActionFetcher): Promise<void> {
+    const phase = row.phase;
+    if (phase !== "status" && phase !== "wait_job") return;
+    const before = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+    if (!before || before.status !== "delegating" || before.phase !== phase || before.attempts !== row.attempts ||
+        before.next_try_at === null || before.next_try_at > now) return;
+    let result: { status: TopfiStatus; latencyMs: number; receivedAt: number } | null;
+    try {
+      result = await this.fetchTopfiStatus(configuration.secret,
+        this.topfiRequestFetcher(configuration, row, fetcher, phase === "status" ? "delegate" : "contact"),
+        TOPFI_STATUS_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof TopfiDispatchGuardError) {
+        await this.handleTopfiDispatchGuardFailure(row, error.reason, now, fetcher);
+        return;
+      }
+      throw error;
+    }
+    const revalidation = await this.revalidateTopfiRequest(configuration, row);
+    if (!revalidation.eventCurrent) return;
+    const current = revalidation.row;
+    if (!current) return;
+    if (!revalidation.configurationCurrent) {
+      this.finishTopfiFailure(current, "origin_changed");
+      return;
+    }
+    if (!result) {
+      this.storeTopfiStatusFailure(Date.now(), configuration.version);
+      if (phase === "status") {
+        await this.startLocalFallback(current, "status_unclear", now, now + 8_000, fetcher);
+      } else {
+        this.setTopfiWaitRetry(current, now);
+      }
+      return;
+    }
+    this.storeTopfiStatus(result.status, result.latencyMs, result.receivedAt, configuration.version);
+    const planValue = parseJson(current.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    const action = this.topfiAction(plan);
+    if (phase === "status") {
+      if (!isTopfiStageFree(result.status, null, null, result.receivedAt)) {
+        this.enterTopfiWait(current, topfiPlan, result.status, result.receivedAt,
+          action?.after_busy === "retopfi" ? "retopfi" : "fallback");
+      } else if (result.status.ready && result.status.budgetAvailable) {
+        this.updateTopfiTransition(current, "posting", now, { state: "ready", attempts: current.attempts });
+      } else {
+        await this.startLocalFallback(current, result.status.reason ?? "not_ready", now, now + 8_000, fetcher);
+      }
+      return;
+    }
+    const waitingFor = typeof topfiPlan.current_job_id === "string" ? topfiPlan.current_job_id : null;
+    const reportedJob = result.status.currentJob;
+    const reportedDeadline = reportedJob
+      ? topfiStageHoldDeadline(current.occurred_at, result.receivedAt, reportedJob.latestEndAt) : null;
+    if (!isTopfiStageFree(result.status, waitingFor, reportedDeadline, result.receivedAt)) {
+      this.enterTopfiWait(current, topfiPlan, result.status, result.receivedAt,
+        topfiPlan.after_busy === "retopfi" ? "retopfi" : "fallback");
+      return;
+    }
+    if (topfiPlan.after_busy === "retopfi") {
+      const updatedPlan = { ...plan, topfi: { ...topfiPlan, current_job_id: null } };
+      this.updateTopfiTransition(current, "retry", result.receivedAt,
+        { state: "retry", attempts: current.attempts }, updatedPlan,
+        topfiStageHoldDeadline(current.occurred_at, result.receivedAt));
+    } else {
+      const fallbackReason = typeof topfiPlan.after_job_reason === "string"
+        ? safeTopfiReason(topfiPlan.after_job_reason) : "after_busy";
+      await this.startLocalFallback(current, fallbackReason, now, now + 8_000, fetcher);
+    }
+  }
+
+  private async processTopfiPostRow(row: EventSqlRow, configuration: TopfiConfiguration, now: number,
+    fetcher: ActionFetcher): Promise<void> {
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    if (topfiPlan.origin !== configuration.secret.origin || topfiPlan.credential_version !== configuration.version ||
+        now >= (row.deadline_at ?? 0)) {
+      this.finishTopfiFailure(row, topfiPlan.origin !== configuration.secret.origin ||
+        topfiPlan.credential_version !== configuration.version ? "origin_changed" : "unclear_deadline");
+      return;
+    }
+    const payload = parseJson(row.payload);
+    const id = row.topfi_id ?? await topfiEventId(row.message_id);
+    const envelope = buildEnvelope({ id, type: row.event_type, occurredAt: row.occurred_at, payload });
+    if (!envelope || envelope.bytes > MAX_ENVELOPE_BYTES) {
+      await this.startLocalFallback(row, "too_large", now, now + 8_000, fetcher);
+      return;
+    }
+    const preflight = await this.revalidateTopfiRequest(configuration, row);
+    if (!preflight.eventCurrent) return;
+    if (!preflight.configurationCurrent) {
+      if (preflight.row) this.finishTopfiFailure(preflight.row, "origin_changed");
+      return;
+    }
+    const prepared = this.persistTopfiAttempt(row, now);
+    if (prepared.kind !== "send") return;
+    let current = prepared.row;
+    if (this.topfiPostSendPauseEnabledForTest) {
+      this.topfiPostSendPauseEnteredForTest = true;
+      await new Promise<void>((resolve) => { this.topfiPostSendPauseResolveForTest = resolve; });
+    }
+    await this.nextWake(now);
+    const sendRevalidation = await this.revalidateTopfiRequest(configuration, current);
+    if (!sendRevalidation.eventCurrent) return;
+    if (!sendRevalidation.configurationCurrent) {
+      if (sendRevalidation.row) {
+        await this.handleTopfiDispatchGuardFailure(sendRevalidation.row, "origin_changed", now, fetcher, now);
+      }
+      return;
+    }
+    const readyToSend = sendRevalidation.row;
+    if (!readyToSend) return;
+    let response: Response | null = null;
+    let responseText: string | null = null;
+    let responseReceivedAt: number | null = null;
+    const guardedFetcher = this.topfiRequestFetcher(configuration, readyToSend, fetcher, "delegate", (latest) => {
+      if (!latest) throw new TopfiDispatchGuardError("event_changed");
+      const requestStartedAt = Math.max(Date.now(), now);
+      const possiblyPlaying = this.markTopfiPostMayHaveReached(latest, requestStartedAt);
+      if (!possiblyPlaying) throw new TopfiDispatchGuardError("event_changed");
+      current = possiblyPlaying;
+    });
+    try {
+      response = await guardedFetcher(new URL("/api/v1/events", configuration.secret.origin), {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-API-Key": configuration.secret.apiKey },
+        body: envelope.body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(TOPFI_POST_TIMEOUT_MS)
+      });
+      responseReceivedAt = Date.now();
+      responseText = await readLimitedResponseText(response, MAX_TOPFI_RESPONSE_BYTES);
+    } catch (error) {
+      if (error instanceof TopfiDispatchGuardError) {
+        await this.handleTopfiDispatchGuardFailure(readyToSend, error.reason, now, fetcher, now);
+        return;
+      }
+      /* The persisted attempt makes an unclear outcome safe to retry. */
+    }
+    this.topfiPostSecretLookup = true;
+    let revalidation: TopfiRequestRevalidation;
+    try { revalidation = await this.revalidateTopfiRequest(configuration, current); }
+    finally { this.topfiPostSecretLookup = false; }
+    if (!revalidation.eventCurrent) return;
+    const afterPost = revalidation.row;
+    if (!afterPost) return;
+    const result = response && responseText !== null
+      ? classifyPost(response.status, response.headers.get("content-type"), responseText,
+        response.headers.get("retry-after"), id)
+      : { kind: "unclear" as const };
+    const receivedAt = responseReceivedAt ?? Date.now();
+    if (!revalidation.configurationCurrent) {
+      if (result.kind === "unclear") {
+        this.finishTopfiFailure(afterPost, "origin_changed");
+      } else if (result.kind === "job" || result.kind === "after_job") {
+        await this.applyTopfiPostResult(afterPost, result, response?.status ?? null, receivedAt, fetcher);
+        const definitive = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", afterPost.seq)
+          .toArray()[0];
+        if (result.kind === "job" && definitive?.status === "delegated") {
+          this.finishAcceptedTopfiFailure(definitive, "origin_changed");
+        } else if (result.kind === "after_job" && definitive?.status === "delegating" &&
+            definitive.phase === "wait_job") {
+          this.finishTopfiFailure(definitive, "origin_changed");
+        }
+      } else {
+        const definitive = this.clearTopfiUncertainDelivery(afterPost);
+        if (definitive) this.finishTopfiFailure(definitive, "origin_changed");
+      }
+      return;
+    }
+    try { await this.applyTopfiPostResult(afterPost, result, response?.status ?? null, receivedAt, fetcher); }
+    finally { await this.nextWake(receivedAt); }
+  }
+
+  private persistTopfiAttempt(row: EventSqlRow, now: number): { kind: "send"; row: EventSqlRow } |
+    { kind: "quota" | "stale" | "changed" } {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+      if (!current || current.status !== "delegating" || current.phase !== row.phase ||
+          current.attempts !== row.attempts || current.deadline_at === null) return { kind: "changed" as const };
+      if (now >= current.deadline_at) {
+        this.finishTopfiFailure(current, "unclear_deadline");
+        return { kind: "stale" as const };
+      }
+      const storedPosts = parseJson(this.readKv("topfi_posts"));
+      const posts = Array.isArray(storedPosts) ? storedPosts.filter((at): at is number =>
+        Number.isSafeInteger(at) && at >= now - TOPFI_POST_WINDOW_MS) : [];
+      if (posts.length >= TOPFI_POST_LIMIT) {
+        const nextAt = Math.min(current.deadline_at, Math.max(now + 1_000,
+          (posts[0] ?? now) + TOPFI_POST_WINDOW_MS));
+        this.ctx.storage.sql.exec("UPDATE event SET next_try_at = ? WHERE seq = ? AND status = 'delegating'",
+          nextAt, current.seq);
+        return { kind: "quota" as const };
+      }
+      const attempts = current.attempts + 1;
+      const retryAt = Math.min(current.deadline_at, now + nextBackoff(attempts) * 1_000);
+      this.writeKv("topfi_posts", JSON.stringify([...posts, now]));
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET attempts = ?, phase = 'posting', next_try_at = ?, render = ?
+         WHERE seq = ? AND status = 'delegating' AND attempts = ?`,
+        attempts, retryAt, JSON.stringify(this.topfiRender(current, { state: "posting", attempts })), current.seq,
+        current.attempts
+      );
+      const updated = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0];
+      return updated ? { kind: "send" as const, row: updated } : { kind: "changed" as const };
+    });
+  }
+
+  private markTopfiPostMayHaveReached(row: EventSqlRow, requestStartedAt: number): EventSqlRow | null {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+      if (!current || current.status !== "delegating" || current.phase !== "posting" ||
+          current.attempts !== row.attempts || current.deadline_at === null) return null;
+      const planValue = parseJson(current.plan);
+      const plan = isRecord(planValue) ? { ...planValue } : {};
+      const topfi = isRecord(plan.topfi) ? { ...plan.topfi } : {};
+      const latestPossibleEnd = requestStartedAt + TOPFI_POST_TIMEOUT_MS + TOPFI_MAX_JOB_MS +
+        TOPFI_JOB_HOLD_GRACE_MS;
+      const mayPlayUntil = Math.min(current.deadline_at, topfiStageHoldDeadline(current.occurred_at,
+        requestStartedAt + TOPFI_POST_TIMEOUT_MS, latestPossibleEnd));
+      const previousMayPlayUntil = Number.isSafeInteger(topfi.may_play_until) ? topfi.may_play_until as number : 0;
+      const mayPlayUntilAt = Math.min(current.deadline_at, Math.max(previousMayPlayUntil, mayPlayUntil));
+      const updatedPlan = { ...plan, topfi: { ...topfi, may_play_until: mayPlayUntilAt } };
+      this.ctx.storage.sql.exec(
+        "UPDATE event SET plan = ? WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?",
+        JSON.stringify(updatedPlan), current.seq, current.attempts);
+      return this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0] ?? null;
+    });
+  }
+
+  private async applyTopfiPostResult(row: EventSqlRow, result: TopfiPostResult, httpStatus: number | null,
+    now: number, fetcher: ActionFetcher): Promise<void> {
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    if (result.kind === "job") {
+      const latestEndAt = topfiStageHoldDeadline(row.occurred_at, now, result.job.latestEndAt);
+      const completed = result.job.state === "done" ||
+        result.job.state === "discarded" && result.job.sentToWidget === false;
+      const updatedTopfi: Record<string, unknown> = { ...topfiPlan, job_id: result.job.id, latest_end_at: latestEndAt,
+        current_job_id: null, last_reason: null };
+      delete updatedTopfi.may_play_until;
+      const updatedPlan = { ...plan, topfi: updatedTopfi };
+      const storedRender = parseJson(row.render);
+      const render: Record<string, unknown> = isRecord(storedRender) ? { ...storedRender } : {};
+      render.topfi = { state: "delegated", attempts: row.attempts, status: httpStatus,
+        ...(result.job.duplicate ? { reason: "duplicate" } : {}) };
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET status = 'delegated', phase = NULL, deadline_at = ?, next_try_at = NULL,
+           plan = ?, render = ? WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?`,
+        completed ? null : latestEndAt, JSON.stringify(updatedPlan), JSON.stringify(render), row.seq, row.attempts);
+      if (row.topfi_id) this.sendStageExpect(row.topfi_id, result.job.id);
+      if (!completed) this.applyBufferedTopfiMessages(row.topfi_id, result.job.id, row.seq, now);
+      else this.sendStageClear();
+      return;
+    }
+    if (result.kind === "allowed") {
+      if ([400, 401, 413, 415].includes(httpStatus ?? 0)) {
+        this.writeKv("topfi_warning", JSON.stringify({ at: now, reason: safeTopfiReason(result.reason) }));
+      }
+      await this.startLocalFallback(row, safeTopfiReason(result.reason), now, now + 8_000, fetcher, httpStatus);
+      return;
+    }
+    if (result.kind === "forbidden") {
+      const updatedTopfi: Record<string, unknown> = { ...topfiPlan, last_reason: safeTopfiReason(result.reason) };
+      delete updatedTopfi.may_play_until;
+      const updatedPlan = { ...plan, topfi: updatedTopfi };
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET status = 'ignored', phase = NULL, deadline_at = NULL, next_try_at = NULL,
+           plan = ?, render = ? WHERE seq = ? AND status = 'delegating'`,
+        JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, { state: "ignored", attempts: row.attempts,
+          reason: safeTopfiReason(result.reason), status: httpStatus })), row.seq);
+      this.sendStageClear();
+      return;
+    }
+    if (result.kind === "after_job") {
+      const action = this.topfiAction(plan);
+      const deadlineAt = topfiStageHoldDeadline(row.occurred_at, now, result.latestEndAt);
+      const retryAt = Math.min(deadlineAt, now + Math.max(2, result.retryAfterS) * 1_000);
+      const rejectionReason = safeTopfiReason(result.reason);
+      const updatedTopfi: Record<string, unknown> = { ...topfiPlan, current_job_id: result.currentJobId,
+        after_busy: action?.after_busy === "retopfi" ? "retopfi" : "fallback",
+        after_job_reason: rejectionReason, last_reason: rejectionReason };
+      delete updatedTopfi.may_play_until;
+      const updatedPlan = { ...plan, topfi: updatedTopfi };
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET phase = 'wait_job', deadline_at = ?, next_try_at = ?, plan = ?, render = ?
+         WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?`,
+        deadlineAt, retryAt, JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, {
+          state: "wait_job", attempts: row.attempts, reason: rejectionReason, status: httpStatus
+        })), row.seq, row.attempts);
+      return;
+    }
+    const retryAt = Math.min(row.deadline_at ?? now, now + nextBackoff(row.attempts, result.retryAfterS) * 1_000);
+    const updatedPlan = { ...plan, topfi: { ...topfiPlan, last_reason: "unclear" } };
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET phase = 'retry', next_try_at = ?, plan = ?, render = ?
+       WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?`,
+      retryAt, JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, { state: "retry", attempts: row.attempts,
+        reason: "unclear", status: httpStatus })), row.seq, row.attempts);
+  }
+
+  private async fetchTopfiStatus(secret: TopfiSecret, fetcher: ActionFetcher, timeoutMs: number): Promise<{
+    status: TopfiStatus; latencyMs: number; receivedAt: number
+  } | null> {
+    const startedAt = performance.now();
+    try {
+      const response = await fetcher(new URL("/api/v1/status", secret.origin), {
+        method: "GET", headers: { "X-API-Key": secret.apiKey }, redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const receivedAt = Date.now();
+      if (response.status !== 200 || response.type === "opaqueredirect") return null;
+      const text = await readLimitedResponseText(response, MAX_TOPFI_RESPONSE_BYTES);
+      if (text === null) return null;
+      const data = parseStatus(JSON.parse(text) as unknown);
+      return data ? { status: data, latencyMs: Math.max(0, Math.round(performance.now() - startedAt)), receivedAt } : null;
+    } catch (error) {
+      if (error instanceof TopfiDispatchGuardError) throw error;
+      return null;
+    }
+  }
+
+  private storeTopfiStatus(status: TopfiStatus, latencyMs: number, at: number, configVersion: number): void {
+    this.writeKv("topfi_last", JSON.stringify({ at, ready: status.ready, reason: status.reason,
+      busy: status.busy, budget: { available: status.budgetAvailable }, latency_ms: latencyMs,
+      config_version: configVersion }));
+  }
+
+  private storeTopfiStatusFailure(at: number, configVersion: number): void {
+    this.writeKv("topfi_last", JSON.stringify({ at, ready: false, reason: "unavailable", busy: false,
+      budget: { available: false }, error: "status_failed", config_version: configVersion }));
+  }
+
+  private topfiAction(plan: Record<string, unknown>): Record<string, unknown> | null {
+    return isRecord(plan) && Array.isArray(plan.actions)
+      ? plan.actions.find((action) => isRecord(action) && action.type === "topfi") as Record<string, unknown> ?? null
+      : null;
+  }
+
+  private topfiRender(row: EventSqlRow, patch: Record<string, unknown>): Record<string, unknown> {
+    const stored = parseJson(row.render);
+    const render = isRecord(stored) ? { ...stored } : {};
+    const previous = isRecord(render.topfi) ? render.topfi : {};
+    render.topfi = { ...previous, ...patch };
+    return render;
+  }
+
+  private updateTopfiTransition(row: EventSqlRow, phase: string, now: number,
+    topfiPatch: Record<string, unknown>, planOverride?: Record<string, unknown>, deadlineAt?: number): void {
+    const planValue = parseJson(row.plan);
+    const plan = planOverride ?? (isRecord(planValue) ? planValue : {});
+    const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    const render = this.topfiRender(row, topfiPatch);
+    if (deadlineAt === undefined) {
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET phase = ?, next_try_at = ?, plan = ?, render = ?
+         WHERE seq = ? AND status = 'delegating' AND phase = ? AND attempts = ?`,
+        phase, now, JSON.stringify({ ...plan, topfi }), JSON.stringify(render), row.seq, row.phase, row.attempts);
+    } else {
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET phase = ?, deadline_at = ?, next_try_at = ?, plan = ?, render = ?
+         WHERE seq = ? AND status = 'delegating' AND phase = ? AND attempts = ?`,
+        phase, deadlineAt, now, JSON.stringify({ ...plan, topfi }), JSON.stringify(render), row.seq, row.phase, row.attempts);
+    }
+  }
+
+  private enterTopfiWait(row: EventSqlRow, topfiPlan: Record<string, unknown>, status: TopfiStatus, now: number,
+    afterBusy: "fallback" | "retopfi"): void {
+    const currentJob = status.currentJob;
+    if (!currentJob) {
+      this.setTopfiStatusRetry(row, now, "busy_unknown");
+      return;
+    }
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const previousTopfi = isRecord(plan.topfi) ? plan.topfi : {};
+    const sameJobDeadline = row.phase === "wait_job" && previousTopfi.current_job_id === currentJob.id
+      ? row.deadline_at : null;
+    const reportedDeadline = topfiStageHoldDeadline(row.occurred_at, now, currentJob.latestEndAt);
+    const deadlineAt = sameJobDeadline === null ? reportedDeadline : Math.min(sameJobDeadline, reportedDeadline);
+    const updatedPlan = { ...plan, topfi: { ...topfiPlan, current_job_id: currentJob.id, after_busy: afterBusy,
+      last_reason: "busy" } };
+    const nextTryAt = Math.min(deadlineAt, now + 2_000);
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET phase = 'wait_job', deadline_at = ?, next_try_at = ?, plan = ?, render = ?
+       WHERE seq = ? AND status = 'delegating' AND phase = ? AND attempts = ?`,
+      deadlineAt, nextTryAt, JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, {
+        state: "wait_job", attempts: row.attempts, reason: "busy"
+      })), row.seq, row.phase, row.attempts);
+    if (row.topfi_id) this.sendStageExpect(row.topfi_id, null);
+  }
+
+  private setTopfiStatusRetry(row: EventSqlRow, now: number, reason: string): void {
+    const nextAt = Math.min(row.deadline_at ?? now, now + 2_000);
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET next_try_at = ?, render = ? WHERE seq = ? AND status = 'delegating' AND phase = 'status' AND attempts = ?",
+      nextAt, JSON.stringify(this.topfiRender(row, { state: "status", attempts: row.attempts, reason })), row.seq,
+      row.attempts);
+  }
+
+  private setTopfiWaitRetry(row: EventSqlRow, now: number): void {
+    const nextAt = Math.min(row.deadline_at ?? now, now + 2_000);
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET next_try_at = ?, render = ? WHERE seq = ? AND status = 'delegating' AND phase = 'wait_job' AND attempts = ?",
+      nextAt, JSON.stringify(this.topfiRender(row, { state: "wait_job", attempts: row.attempts, reason: "busy" })), row.seq,
+      row.attempts);
+  }
+
+  private finishTopfiFailure(row: EventSqlRow, reason: string): void {
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    const render = this.topfiRender(row, { state: "failed", attempts: row.attempts, reason });
+    const now = Date.now();
+    const uncertainDelivery = this.topfiHasUncertainDelivery(topfi);
+    const retainedDeadline = row.phase === "wait_job" && row.deadline_at !== null && row.deadline_at > now
+      ? row.deadline_at
+      : (row.phase === "posting" || row.phase === "retry") && uncertainDelivery &&
+        row.deadline_at !== null && row.deadline_at > now ? row.deadline_at : null;
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET status = 'failed', phase = NULL, deadline_at = ?, next_try_at = NULL,
+         plan = ?, render = ? WHERE seq = ? AND status = 'delegating'`,
+      retainedDeadline, JSON.stringify({ ...plan, topfi: { ...topfi, last_reason: reason } }), JSON.stringify(render), row.seq);
+    if (retainedDeadline === null) this.sendStageClear();
+  }
+
+  private topfiHasUncertainDelivery(topfi: Record<string, unknown>): boolean {
+    return Number.isSafeInteger(topfi.may_play_until);
+  }
+
+  private clearTopfiUncertainDelivery(row: EventSqlRow): EventSqlRow | null {
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? { ...planValue } : {};
+    const topfi = isRecord(plan.topfi) ? { ...plan.topfi } : {};
+    delete topfi.may_play_until;
+    plan.topfi = topfi;
+    this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ? AND status = 'delegating' AND attempts = ?",
+      JSON.stringify(plan), row.seq, row.attempts);
+    return this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0] ?? null;
+  }
+
+  private finishAcceptedTopfiFailure(row: EventSqlRow, reason: string): void {
+    const updated = this.ctx.storage.sql.exec(
+      "UPDATE event SET status = 'failed', phase = NULL, next_try_at = NULL, render = ? WHERE seq = ? AND status = 'delegated'",
+      JSON.stringify(this.topfiRender(row, { state: "failed", attempts: row.attempts, reason })), row.seq);
+    if (updated.rowsWritten > 0 && row.deadline_at === null) this.sendStageClear();
+  }
+
+  private clearTopfiCheckRequest(requestedAt: number): void {
+    const check = parseJson(this.readKv("topfi_check_requested"));
+    if (isRecord(check) && check.requestedAt === requestedAt) this.writeKv("topfi_check_requested", "null");
+  }
+
+  private async startLocalFallback(row: EventSqlRow, reason: string, now: number, deadlineAt: number,
+    fetcher: typeof fetch, httpStatus?: number | null): Promise<void> {
+    const owner = this.getOwner("overlay");
+    const attachment = owner ? readAttachment(owner) : null;
+    const updated = this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+      if (!current || !["queued", "delegating"].includes(current.status)) return null;
+      const holder = this.readStageHolder();
+      if (current.status === "queued" && holder) return null;
+      if (current.status === "delegating" && holder?.seq !== current.seq) return null;
+      const planValue = parseJson(current.plan);
+      const plan = isRecord(planValue) ? { ...planValue } : {};
+      const oldTopfi = isRecord(plan.topfi) ? plan.topfi : {};
+      const localTopfi: Record<string, unknown> = { ...oldTopfi, local: safeTopfiReason(reason),
+        last_reason: safeTopfiReason(reason) };
+      delete localTopfi.may_play_until;
+      plan.topfi = localTopfi;
+      const render = this.topfiRender(current, { state: owner ? "fallback" : "local", attempts: current.attempts,
+        reason: safeTopfiReason(reason), fallback: true,
+        ...(httpStatus !== undefined ? { status: httpStatus } : {}) });
+      const status = owner ? "playing" : "queued";
+      const phase = owner ? "prep" : null;
+      const nextDeadline = owner ? now + 10_000 : null;
+      const result = this.ctx.storage.sql.exec(
+        `UPDATE event SET status = ?, phase = ?, deadline_at = ?, next_try_at = NULL, owner_gen = ?,
+           delivery_id = NULL, started_seen = 0, plan = ?, render = ?
+         WHERE seq = ? AND status = ?`,
+        status, phase, nextDeadline, attachment?.ownerGen ?? null, JSON.stringify(plan), JSON.stringify(render),
+        current.seq, current.status);
+      if (result.rowsWritten !== 1) return null;
+      return { row: this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0]!,
+        ownerGen: attachment?.ownerGen ?? null };
+    });
+    this.sendStageClear();
+    if (!updated || !owner || updated.ownerGen === null) return;
+    const liveAttachment = readAttachment(owner);
+    if (liveAttachment.ownerGen !== updated.ownerGen || !this.isOwner(owner, "overlay")) return;
+    await this.buildAndSendReservedAlert(updated.row, owner, updated.ownerGen, deadlineAt, fetcher);
+  }
+
+  private sendStageExpect(eventId: string, jobId: string | null): void {
+    const owner = this.getOwner("stage");
+    if (owner) send(owner, { t: "stage_expect", event_id: eventId, job_id: jobId });
+  }
+
+  private sendStageClear(): void {
+    const owner = this.getOwner("stage");
+    if (owner) send(owner, { t: "stage_clear" });
+  }
+
+  private sendStageState(socket: WebSocket): void {
+    const holder = this.readStageHolder();
+    if (!holder || holder.status !== "delegating" && holder.status !== "delegated" && holder.status !== "failed") {
+      send(socket, { t: "stage_clear" });
+      return;
+    }
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+    if (!row?.topfi_id) {
+      send(socket, { t: "stage_clear" });
+      return;
+    }
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    send(socket, { t: "stage_expect", event_id: row.topfi_id,
+      job_id: typeof topfi.job_id === "string" ? topfi.job_id : null });
+  }
+
+  private applyBufferedTopfiMessages(eventId: string | null, jobId: string, seq: number, now: number): void {
+    if (!eventId) return;
+    const buffered = this.earlyTopfiMessages.get(eventId);
+    this.earlyTopfiMessages.delete(eventId);
+    if (!buffered || now - buffered.at > 30_000 || buffered.value.job_id !== jobId) return;
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", seq).toArray()[0];
+    if (row) this.applyTopfiRelay(row, buffered.value);
+  }
+
+  private applyTopfiRelay(row: EventSqlRow, value: Record<string, unknown>): void {
+    if (value.event_id !== row.topfi_id) return;
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    if (typeof topfiPlan.job_id !== "string" || value.job_id !== topfiPlan.job_id) return;
+    if (row.status !== "delegated" && row.status !== "failed") return;
+    if (value.type !== "done" && !(value.type === "discarded" && value.sent_to_widget === false)) return;
+    const render = this.topfiRender(row, { state: value.type, attempts: row.attempts,
+      ...(typeof value.reason === "string" ? { reason: safeTopfiReason(value.reason) } : {}) });
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET status = 'delegated', deadline_at = NULL, next_try_at = NULL, render = ?
+       WHERE seq = ? AND status IN ('delegated', 'failed') AND deadline_at IS NOT NULL`,
+      JSON.stringify(render), row.seq);
+    this.sendStageClear();
+  }
+
+  private completeUncertainTopfiPost(row: EventSqlRow, value: Record<string, unknown>): boolean {
+    if (value.type !== "done" && !(value.type === "discarded" && value.sent_to_widget === false)) return false;
+    if (value.event_id !== row.topfi_id || !isValidTopfiJobId(value.job_id)) return false;
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? { ...planValue } : {};
+    const topfiPlan = isRecord(plan.topfi) ? { ...plan.topfi } : {};
+    if (!this.topfiHasUncertainDelivery(topfiPlan)) return false;
+    topfiPlan.job_id = value.job_id;
+    topfiPlan.last_reason = null;
+    delete topfiPlan.may_play_until;
+    plan.topfi = topfiPlan;
+    const updated = this.ctx.storage.sql.exec(
+      `UPDATE event SET status = 'delegated', phase = NULL, deadline_at = NULL, next_try_at = NULL,
+         plan = ?, render = ? WHERE seq = ? AND status IN ('delegating', 'failed') AND attempts = ?
+           AND deadline_at IS NOT NULL`,
+      JSON.stringify(plan), JSON.stringify(this.topfiRender(row, { state: value.type, attempts: row.attempts,
+        ...(typeof value.reason === "string" ? { reason: safeTopfiReason(value.reason) } : {}) })), row.seq, row.attempts);
+    if (updated.rowsWritten === 0) return false;
+    this.sendStageClear();
+    return true;
+  }
+
+  private handleTopfiRelay(value: Record<string, unknown>): void {
+    if (value.type === "ready" || value.type === "offline") {
+      this.writeKv("topfi_stage", JSON.stringify({ at: Date.now(), state: value.type }));
+      return;
+    }
+    const holder = this.readStageHolder();
+    if (!holder || !isRecord(holder) || typeof holder.seq !== "number") return;
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+    if (!row || value.event_id !== row.topfi_id) return;
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
+    if ((row.status === "delegating" || row.status === "failed") && topfiPlan.job_id == null) {
+      if (this.completeUncertainTopfiPost(row, value)) return;
+    }
+    if (row.status === "delegating" && topfiPlan.job_id == null) {
+      const now = Date.now();
+      for (const [eventId, buffered] of this.earlyTopfiMessages) {
+        if (now - buffered.at > 30_000) this.earlyTopfiMessages.delete(eventId);
+      }
+      if (this.earlyTopfiMessages.size >= 20 && !this.earlyTopfiMessages.has(row.topfi_id!)) {
+        const oldest = [...this.earlyTopfiMessages.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+        if (oldest) this.earlyTopfiMessages.delete(oldest[0]);
+      }
+      this.earlyTopfiMessages.set(row.topfi_id!, { at: now, value: structuredClone(value) });
+      return;
+    }
+    this.applyTopfiRelay(row, value);
   }
 
   private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
@@ -9092,6 +10392,42 @@ function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> 
   });
 }
 
+async function readLimitedResponseText(response: Response, maxBytes: number): Promise<string | null> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return null;
+  const announced = response.headers.get("content-length");
+  if (announced && /^\d+$/u.test(announced) && Number(announced) > maxBytes) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
+}
+
 function remoteFixtureValue(field: string): unknown {
   if (field === "ctx.upgrade") return true;
   if (field === "ctx.upgrade_kind") return "tier";
@@ -9139,7 +10475,7 @@ function isValidTopfiRelay(value: unknown): boolean {
     return false;
   }
   if (value.event_id !== undefined && (typeof value.event_id !== "string" || value.event_id.length > 128)) return false;
-  if (value.job_id !== undefined && (typeof value.job_id !== "string" || value.job_id.length > 128)) return false;
+  if (value.job_id !== undefined && !isValidTopfiJobId(value.job_id)) return false;
   if (value.duration_ms !== undefined && (!Number.isSafeInteger(value.duration_ms) || (value.duration_ms as number) < 0)) return false;
   if (value.latest_end_at !== undefined && (typeof value.latest_end_at !== "string" || !Number.isFinite(Date.parse(value.latest_end_at)))) return false;
   if (value.reason !== undefined && typeof value.reason !== "string") return false;
@@ -9502,20 +10838,19 @@ function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: strin
   return keys;
 }
 
-function invalidTopfiStatusBody(elapsedMs: number): TopfiStatusBody {
-  return {
-    error: "invalid_status_payload",
-    latency_ms: Math.max(0, Math.round(elapsedMs))
-  };
-}
-
 function normalizeTopfiStatusReason(reason: unknown): TopfiStatusReason | null {
-  return reason === "busy" || reason === "no_widget" || reason === "budget_exhausted" ? reason : null;
+  return reason === "busy" || reason === "no_widget" || reason === "budget_exhausted" ||
+    reason === "unavailable" ? reason : null;
 }
 
-function isTopfiStatusPayload(value: unknown): value is ValidTopfiStatusPayload {
-  return isRecord(value) && typeof value.ready === "boolean" && typeof value.busy === "boolean" &&
-    isRecord(value.budget) && typeof value.budget.available === "boolean";
+function safeTopfiReason(reason: unknown): string {
+  return normalizeTopfiReason(reason);
+}
+
+function isTopfiStageFree(status: Pick<TopfiStatus, "busy" | "currentJob">, occupyingJobId: string | null,
+  deadlineAt: number | null, now: number): boolean {
+  return !status.busy || occupyingJobId !== null && status.currentJob?.id === occupyingJobId &&
+    deadlineAt !== null && now >= deadlineAt;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
