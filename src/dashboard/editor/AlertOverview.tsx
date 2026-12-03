@@ -43,7 +43,7 @@ interface AlertOverviewProps {
   topfiFrame: { x: number; y: number; sw: number };
   topfiSubtitles: boolean;
   topfiPreviewUrl?: string;
-  topfiWidgetStatus: "checking" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured";
+  topfiWidgetStatus: TopfiWidgetStatus;
   sceneBackground?: SceneBackground;
   backgroundPending: boolean;
   onBackgroundChange: (value: SceneBackground) => void;

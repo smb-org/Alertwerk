@@ -1,13 +1,23 @@
-import { ApiError } from "../data/api";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError, request } from "../data/api";
+import { keys } from "../data/keys";
 
-export type TopfiWidgetStatus = "checking" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured";
+export type TopfiWidgetStatus = "checking" | "unchecked" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured";
 
 export interface TopfiStatusResponse {
-  ready: boolean;
-  reason?: "busy" | "no_widget" | "budget_exhausted" | null;
+  configured?: boolean;
+  enabled?: boolean;
+  checking?: boolean;
+  ready?: boolean;
+  reason?: string | null;
   busy?: boolean;
   budget?: { available: boolean };
+  last?: { at: number; ready: boolean; reason: string | null; busy: boolean;
+    budget: { available: boolean } } | null;
+  warning?: { at: number; reason: string } | null;
 }
+
+export type TopfiStatus = TopfiStatusResponse;
 
 export function mapTopfiWidgetStatus(query: {
   isPending: boolean;
@@ -18,6 +28,19 @@ export function mapTopfiWidgetStatus(query: {
   if (query.isPending) return "checking";
   if (query.error instanceof ApiError && query.error.code === "topfi_not_configured") return "unconfigured";
   if (query.isError) return "unavailable";
+  if (query.data?.configured === false) return "unconfigured";
+  if (query.data?.configured === true) {
+    if (query.data.checking) return "checking";
+    if (query.data.last === null) return "unchecked";
+    if (query.data.last) {
+      const last = query.data.last;
+      if (last.reason === "unavailable") return "unavailable";
+      if (last.ready && last.budget.available) return "ready";
+      if (last.reason === "busy" || last.reason === "budget_exhausted" || last.busy) return "busy";
+      return "disconnected";
+    }
+  }
+  if (query.data?.reason === "unavailable") return "unavailable";
   if (query.data?.ready === true) return "ready";
   if (query.data?.reason === "busy" || query.data?.reason === "budget_exhausted" ||
       query.data?.busy === true || query.data?.budget?.available === false) return "busy";
@@ -27,9 +50,30 @@ export function mapTopfiWidgetStatus(query: {
 export function topfiWidgetStatusLabel(status: TopfiWidgetStatus): string {
   if (status === "ready") return "Widget bereit";
   if (status === "busy") return "Topfi ausgelastet";
+  if (status === "unchecked") return "Noch nicht geprüft";
   if (status === "disconnected") return "Topfi ist nicht verbunden";
   if (status === "unconfigured") return "Topfi ist nicht eingerichtet";
   if (status === "unavailable") return "Status nicht abrufbar";
   return "Verbindung wird geprüft …";
 }
 
+export function useTopfiStatus(channelId: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.topfiStatus(channelId),
+    queryFn: ({ signal }) => request<TopfiStatus>(`/api/c/${encodeURIComponent(channelId)}/topfi/status`, { signal }),
+    enabled,
+    retry: false,
+    staleTime: 30_000,
+    refetchInterval: (query) => query.state.data?.checking ? 1_000 : false
+  });
+}
+
+export function topfiStatusLabel(status: TopfiStatus | undefined, pending: boolean): string {
+  if (pending) return "Wird geprüft";
+  if (!status?.configured) return "Nicht eingerichtet";
+  if (status.checking) return "Verbindung wird geprüft …";
+  if (!status.last) return "Noch nicht geprüft";
+  if (status.last.reason === "unavailable") return "Status nicht abrufbar";
+  if (status.last.busy) return "Topfi ist beschäftigt";
+  return status.last.ready && status.last.budget.available ? "Bereit" : "Gerade nicht bereit";
+}

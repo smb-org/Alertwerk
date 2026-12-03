@@ -21,6 +21,9 @@ interface ChannelRpc {
     origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean }
   } | null>;
   topfiStatus(): Promise<{ status: number; body: { reason?: unknown; error?: string } }>;
+  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown }>): Promise<void>;
+  requestTopfiCheck(): Promise<{ ok: boolean; error?: string }>;
+  processTopfiForTest(now: number): Promise<void>;
 }
 
 function channel(channelId: string): ChannelRpc {
@@ -134,23 +137,35 @@ describe("ChannelObject multichannel RPCs", () => {
     const object = channel("5015");
     await object.activate("5015");
     await object.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" });
-    let reason: unknown = "internal upstream diagnostic";
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
-      ready: false,
-      reason,
-      busy: false,
+    await object.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
+    await object.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: false, reason: "internal upstream diagnostic", busy: false, current_job: null,
       budget: { available: false }
-    })));
-
+    } }]);
+    expect(await object.requestTopfiCheck()).toMatchObject({ ok: true });
+    await object.processTopfiForTest(Date.now() + 1_000);
     const result = await object.topfiStatus();
-    reason = 42;
-    const nonStringReason = await object.topfiStatus();
+
+    const second = channel("5016");
+    await second.activate("5016");
+    await second.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" });
+    await second.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
+    await second.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: false, reason: 42, busy: false, current_job: null, budget: { available: false }
+    } }]);
+    expect(await second.requestTopfiCheck()).toMatchObject({ ok: true });
+    await second.processTopfiForTest(Date.now() + 1_000);
+    const nonStringReason = await second.topfiStatus();
 
     expect(result.status).toBe(200);
-    expect(result.body.reason).toBeNull();
+    expect(result.body.reason).toBe("unavailable");
     expect(JSON.stringify(result.body)).not.toContain("internal upstream diagnostic");
     expect(nonStringReason.status).toBe(200);
-    expect(nonStringReason.body.reason).toBeNull();
+    expect(nonStringReason.body.reason).toBe("unavailable");
   });
 
   it("closes playback sockets, clears the alarm, and rejects ingest while suspended", async () => {

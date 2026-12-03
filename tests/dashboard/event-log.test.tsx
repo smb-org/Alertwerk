@@ -175,6 +175,23 @@ describe("Event-Log", () => {
     await waitFor(() => expect(document.activeElement).toBe(rowButton));
   });
 
+  it("displays Topfi rejection and local fallback diagnostics in the event details", async () => {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event: { ...event, type: "channel.cheer" },
+        playback: { scene: {} }, trace: { rules: [] }, history: [],
+        actions: [{ type: "topfi", state: "unknown", reason: "unsupported_type", fallback: true,
+          http_status: 422, at: event.received_at }] });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+
+    const detail = await screen.findByText("Lokaler Ersatz-Alert");
+    expect(detail).toBeInTheDocument();
+    expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("unsupported_type");
+  });
+
   it("keeps event detail payloads collapsed and shows readable routing, IDs, and playback metadata", async () => {
     const detailEvent = { seq: 52, message_id: "abcdefghijklmnop", received_at: Date.UTC(2025, 10, 30, 9, 46, 0),
       type: "channel.raid", version: "1", user_name: "Mara", summary: "raid", status: "done", is_test: true };

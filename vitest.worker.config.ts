@@ -24,6 +24,7 @@ export default defineConfig({
   ],
   test: {
     include: ["tests/worker/**/*.test.ts"],
-    testTimeout: 15_000
+    testTimeout: 15_000,
+    fileParallelism: false
   }
 });

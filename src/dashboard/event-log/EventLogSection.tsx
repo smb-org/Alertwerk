@@ -345,7 +345,9 @@ function EventDetail({ data }: { data: JsonRecord }) {
       {actions.length === 0 ? <p className="muted">Keine Aktionen gespeichert.</p> : actions.map((action, index) =>
         <Pairs key={index} pairs={[["Aktion", actionLabels[String(action.type)] ?? "Weitere Aktion"],
           ["Zustand", eventActionStateLabel(action.state)],
-          ["Grund", action.reason ? eventReasonLabel(action.reason) : null], ["HTTP", action.http_status], ["Zeit", eventTime(action.at)]]} />)}
+          ["Grund", action.reason ? eventReasonLabel(action.reason) : null],
+          ["Fallback", action.fallback === true ? "Lokaler Ersatz-Alert" : null],
+          ["HTTP", action.http_status], ["Zeit", eventTime(action.at)]]} />)}
     </DetailSection>
   </>;
 }

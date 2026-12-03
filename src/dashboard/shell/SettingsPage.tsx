@@ -103,7 +103,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const panelContent = {
     voice: <VoiceSection channelId={channelId} />,
-    topfi: <TopfiSection channelId={channelId} />,
+    topfi: <TopfiSection channelId={channelId} isSuperAdmin={channel.role === "admin"} />,
     connection: <ConnectionSection channelId={channelId} />,
     lists: <ListsSection channelId={channelId} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} />,

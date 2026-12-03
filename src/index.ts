@@ -98,8 +98,13 @@ interface ChannelRpc {
   } | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
-    error?: string; latency_ms?: number
+    configured?: boolean; enabled?: boolean; checking?: boolean;
+    last?: { at: number; ready: boolean; reason: string | null; busy: boolean; budget: { available: boolean } } | null;
+    warning?: { at: number; reason: string } | null; error?: string; latency_ms?: number
   } }>;
+  requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
+  queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
+  topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
   actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
     live_since: number | null; overlay_socket: { connected: boolean; count: number }; queue_size: number;
@@ -990,9 +995,45 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       errorResponse(result.error ?? "invalid_topfi_secret", 400);
   }
 
+  if (channelPath === "/topfi/check" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 1_024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || Object.keys(parsed.value).length > 0) return errorResponse("invalid_topfi_check", 400);
+    const result = await env.CHANNEL.getByName(channelId).requestTopfiCheck();
+    if (!result.ok) return errorResponse(result.error ?? "topfi_check_unavailable",
+      result.error === "rate_limited" ? 429 : 409);
+    return Response.json({ accepted: true, requested_at: result.requestedAt }, { status: 202, headers: noStoreHeaders() });
+  }
+
+  if (channelPath === "/topfi/test" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 1_024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || Object.keys(parsed.value).some((key) => key !== "run_fx") ||
+        parsed.value.run_fx !== undefined && typeof parsed.value.run_fx !== "boolean") {
+      return errorResponse("invalid_topfi_test", 400);
+    }
+    const result = await env.CHANNEL.getByName(channelId).queueTopfiTest(parsed.value.run_fx === true);
+    if (!result.ok) return errorResponse(result.error ?? "topfi_test_unavailable", 409);
+    return Response.json({ accepted: true, event_id: result.eventId }, { status: 202, headers: noStoreHeaders() });
+  }
+
   if (channelPath === "/topfi/status" && request.method === "GET") {
     const result = await env.CHANNEL.getByName(channelId).topfiStatus();
     return Response.json(result.body, { status: result.status, headers: noStoreHeaders() });
+  }
+
+  const topfiJobMatch = channelPath.match(/^\/topfi\/jobs\/([^/]{1,128})$/u);
+  if (topfiJobMatch && request.method === "GET") {
+    let eventId: string;
+    try { eventId = decodeURIComponent(topfiJobMatch[1]!); } catch { return errorResponse("event_not_found", 404); }
+    const channel = env.CHANNEL.getByName(channelId) as unknown as ChannelRpc;
+    const result = await channel.topfiJob(eventId);
+    return result.ok ? Response.json(result.event, { headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "event_not_found", 404);
   }
 
   if (channelPath === "/subscriptions" && request.method === "GET") {

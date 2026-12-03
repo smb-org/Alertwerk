@@ -40,6 +40,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   vi.stubGlobal("fetch", queryFetch);
   function RulesFixture() {
     const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
+    const [previewCaption, setPreviewCaption] = useState<string | null>(null);
     return <>
       <header className="global-status">
         <HeaderOverlayStatus channelId="1234" />
@@ -48,10 +49,11 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
       <div className="section-layout" data-active-panel="rules">
         <div className="sections">
           <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
-            <RulesSection channelId="1234" active asideMount={asideMount} />
+          <RulesSection channelId="1234" active asideMount={asideMount} onPreviewCaption={setPreviewCaption} />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" onRuleTestMount={setAsideMount} />
+        <Aside channelId="1234" activeSection="rules" rulePreviewCaption={previewCaption}
+          onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
       <Toasts />
@@ -250,6 +252,32 @@ describe("rules page editor", () => {
     const blockedPlaybackOption = within(window.document.querySelector("[data-choice-actions]")!).getByRole("option", { name: "Alert abspielen" });
     expect(blockedPlaybackOption).toBeDisabled();
     expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+  });
+
+  it("disables Topfi when another playback action already exists", async () => {
+    const rule = {
+      ...roundTripRule,
+      event_type: "channel.subscribe",
+      always_actions: [{ type: "alert", alert_id: 3 }],
+      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }]
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: url.searchParams.get("event_type") === "channel.subscribe" ? [rule] : [] });
+    });
+    const window = mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+      ?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const topfiOption = within(window.document.querySelector("[data-choice-actions]")!).getByRole("option", {
+      name: "An Topfi geben"
+    });
+    expect(topfiOption).toBeDisabled();
+    expect(topfiOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
   });
 
   it("renders Ignorieren as an action row without extra config copy", async () => {
@@ -631,6 +659,35 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')?.getAttribute("aria-pressed")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Erster Sub"]') as unknown as HTMLButtonElement).disabled).toBe(false);
     expect((window.document.querySelector('[data-template-kind="Upgrade"]') as unknown as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(window.document.querySelector("[data-new-rule]") as unknown as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
+    const subAction = window.document.querySelector("[data-always-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
+    expect([...subAction.options].map((item) => item.value)).toContain("topfi");
+    fireEvent.change(subAction, { target: { value: "topfi" } });
+    const fallbackAlert = within(window.document.querySelector("[data-always-actions]")!)
+      .getByRole("combobox", { name: "Ersatz-Alert" });
+    expect(fallbackAlert.closest("label")).toHaveTextContent("Ersatz-Alert");
+    expect([...fallbackAlert.querySelectorAll("option")].map((option) => option.textContent))
+      .toContain("Alert 3");
+    const afterBusy = window.document.querySelector('[data-always-actions] [data-topfi-after-busy]') as unknown as HTMLSelectElement;
+    expect(within(window.document.querySelector("[data-always-actions]")!)
+      .getByRole("combobox", { name: "Wenn Topfi belegt" })).toBe(afterBusy);
+    expect(afterBusy.closest("label")).toHaveTextContent("Wenn Topfi belegt");
+    expect([...afterBusy.options].map((option) => option.textContent)).toEqual(["Lokaler Alert", "Erneut Topfi"]);
+    expect(afterBusy).toHaveValue("fallback");
+    fireEvent.change(afterBusy, { target: { value: "retopfi" } });
+    expect(window.document.querySelector("[data-topfi-action-status]")).toHaveTextContent("Nicht eingerichtet");
+
+    fireEvent.click(window.document.querySelector("[data-rule-template]") as unknown as HTMLButtonElement);
+    const topfiTemplate = window.document.querySelector('[data-template-kind="Topfi teilweise"]') as unknown as HTMLButtonElement;
+    expect(topfiTemplate).toBeEnabled();
+    const templateMenu = window.document.querySelector("[data-rule-template-menu]") as HTMLElement;
+    fireEvent.click(topfiTemplate);
+    expect(templateMenu.hidden).toBe(true);
+    expect([...window.document.querySelectorAll("[data-choice-weight]")].map((item) => (item as HTMLInputElement).value))
+      .toEqual(["30", "70"]);
+    expect(within(window.document.querySelector("[data-choice-actions]")!)
+      .getByRole("combobox", { name: "Ersatz-Alert" })).toBeInTheDocument();
   });
 
   it("shows the German subscription-upgrade conditions and their enum values", async () => {
@@ -1054,6 +1111,32 @@ describe("rules page editor", () => {
     fireEvent.click(check);
     expect(previews).toBe(0);
     expect(window.document.querySelector("[data-rule-check-hint]")).not.toBeNull();
+  });
+
+  it("shows the Topfi fallback preview and explains that the matching rule delegates", async () => {
+    const topfiRule = { ...roundTripRule, event_type: "channel.subscribe", always_actions: [
+      { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }
+    ], choices: [] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Fallback" }] });
+      if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (url.pathname.endsWith("/77/preview")) return Response.json({ matched: true, conditions: [],
+        text: "ALERT: Fixture Viewer", delegated_to_topfi: true });
+      return Response.json({ rules: url.searchParams.get("event_type") === "channel.subscribe" ? [topfiRule] : [] });
+    });
+    const window = mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+
+    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
+
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) =>
+      String(input).endsWith("/77/preview"))).toBe(true));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-sidebar-caption]"))
+      .toHaveTextContent("ALERT: Fixture Viewer"));
+    expect(window.document.getElementById("status")).toHaveTextContent("Aktion wird an Topfi gegeben");
   });
 
   it("reconciles saved rule order, active counts, and tile references from the server", async () => {

@@ -9,6 +9,7 @@ import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { EVENT_TYPES } from "../../src/shared/types";
 import type { AlertDocument } from "../../src/shared/types";
 import { fixtureFor } from "../../src/fixtures";
+import { uniqueTwitchId } from "./test-ids";
 
 interface DirectoryFixtureRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
@@ -56,6 +57,11 @@ interface ChannelFixtureRpc {
   setEventStatusForTest(messageId: string, status: "done"): Promise<void>;
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
     Promise<{ ok: boolean; error?: string }>;
+  setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
+    headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void>;
+  fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string;
+    redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }>>;
+  processTopfiForTest(now: number): Promise<void>;
   eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
   scheduleAlarmForTest(at: number): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
@@ -74,7 +80,7 @@ function directory(): DirectoryFixtureRpc {
 
 function nextNumericId(): string {
   fixtureSequence += 1;
-  return `${Date.now()}${fixtureSequence}`;
+  return uniqueTwitchId();
 }
 
 async function sessionCookie(userId: string, login: string, epoch = 0): Promise<string> {
@@ -1015,20 +1021,16 @@ describe("multichannel Worker routes", () => {
       origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret"
     });
     const ownerCookie = await sessionCookie(channelId, login);
-    const fetchMock = vi.fn(async () => Response.json({
-      ready: true, reason: null, busy: false, budget: { available: true }
-    }));
-    vi.stubGlobal("fetch", fetchMock);
-
+    const headers = { origin: "https://alertwerk.test", "content-type": "application/json" };
     const responses = await Promise.all(Array.from({ length: 7 }, () => handleRequest(sessionRequest(
-      `/api/c/${channelId}/topfi/status`, ownerCookie
+      `/api/c/${channelId}/topfi/check`, ownerCookie, { method: "POST", headers, body: "{}" }
     ), env)));
     const statuses = responses.map((response) => response.status);
 
-    expect(statuses.filter((status) => status === 200)).toHaveLength(6);
+    expect(statuses.filter((status) => status === 202)).toHaveLength(6);
     expect(statuses.filter((status) => status === 429)).toHaveLength(1);
-    expect(statuses.every((status) => status === 200 || status === 429)).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(statuses.every((status) => status === 202 || status === 429)).toBe(true);
+    expect(await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).fetchCallsForTest()).toEqual([]);
   });
 
   it("serves nonced Goal and overlay styles allowed by their Content Security Policies", async () => {
@@ -1236,19 +1238,23 @@ describe("multichannel Worker routes", () => {
   });
 
   it("runs the Topfi status probe from the channel object and never returns its key", async () => {
-    const { channelId } = await addActiveChannel();
+    const { channelId, login } = await addActiveChannel();
     const topfi = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
     await topfi.setTopfiSecret({ origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret" });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://topfi.example/api/v1/status");
-      expect(new Headers(init?.headers).get("X-API-Key")).toBe("api-secret");
-      expect(init?.redirect).toBe("manual");
-      return Response.json({
-        ready: true, reason: null, busy: false, budget: { available: true, diagnostic: "nested-secret" },
-        diagnostic: "root-secret", api_key: "reflected-api-secret"
-      });
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    await topfi.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
+    await topfi.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null,
+      budget: { available: true, diagnostic: "nested-secret" }, diagnostic: "root-secret", api_key: "reflected-api-secret"
+    } }]);
+    const cookie = await sessionCookie(channelId, login);
+    const check = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/check`, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+    expect(check.status).toBe(202);
+    expect(await topfi.fetchCallsForTest()).toHaveLength(0);
+    await topfi.processTopfiForTest(Date.now() + 1_000);
     const response = await handleRequest(request(`/admin/c/${channelId}/topfi/status`, {
       headers: { authorization: `Bearer ${testEnv.ADMIN_TOKEN}` }
     }), env);
@@ -1260,7 +1266,10 @@ describe("multichannel Worker routes", () => {
     expect(body).not.toHaveProperty("api_key");
     expect(body).not.toHaveProperty("diagnostic");
     expect(body.budget).not.toHaveProperty("diagnostic");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const calls = await topfi.fetchCallsForTest();
+    expect(calls).toHaveLength(1);
+    expect(calls).toMatchObject([{ url: "https://topfi.example/api/v1/status", method: "GET",
+      headers: { "x-api-key": "[redacted]" }, redirect: "manual", topfiApiKeyMatchesSecret: true }]);
   });
 
   it("does not instantiate an unknown channel for the administrative Topfi status route", async () => {
@@ -1606,10 +1615,10 @@ describe("multichannel Worker routes", () => {
     const topfi = await handleRequest(json("/topfi", "PUT", { enabled: false,
       embed: { x: 100, foot: 200, size: 300, subtitles: true } }), env);
     expect(await topfi.json()).toMatchObject({ enabled: false, embed: { x: 100, foot: 200, size: 300, subtitles: true } });
-    const unavailableTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
+    const unconfiguredTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
       embed: { x: 100, foot: 200, size: 300, subtitles: true } }), env);
-    expect(unavailableTopfi.status).toBe(409);
-    expect(await unavailableTopfi.json()).toMatchObject({ error: "topfi_integration_unavailable" });
+    expect(unconfiguredTopfi.status).toBe(409);
+    expect(await unconfiguredTopfi.json()).toMatchObject({ error: "topfi_not_configured" });
     const invalidTopfi = await handleRequest(json("/topfi", "PUT", { enabled: true,
       embed: { x: -1, foot: 200, size: 300, subtitles: true } }), env);
     expect(invalidTopfi.status).toBe(400);

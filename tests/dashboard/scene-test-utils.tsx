@@ -96,6 +96,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   sceneBg?: unknown;
   topfiEnabled?: boolean;
   topfiStatusReady?: boolean;
+  topfiStatusUnchecked?: boolean;
   topfiStatusReason?: "busy" | "no_widget" | "budget_exhausted" | null;
   topfiStatusError?: "topfi_not_configured";
   topfiPreviewMediaId?: number | null;
@@ -260,9 +261,12 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         topfiStatusFailureCount -= 1;
         return Response.json({ error: "topfi_status_failed" }, { status: 502 });
       }
-      return Response.json({ ready: options.topfiStatusReady ?? options.topfiEnabled ?? false,
+      return Response.json(options.topfiStatusUnchecked ? { configured: true, enabled: false, ready: false,
+        reason: null, busy: false, checking: false, budget: { available: false }, last: null } : {
+        ready: options.topfiStatusReady ?? options.topfiEnabled ?? false,
         reason: options.topfiStatusReason ?? null, busy: options.topfiStatusReason === "busy",
-        budget: { available: options.topfiStatusReason !== "budget_exhausted" } });
+        budget: { available: options.topfiStatusReason !== "budget_exhausted" }
+      });
     }
     if (url.pathname.endsWith("/topfi")) {
       if (topfiFailureCount > 0) {
