@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -40,6 +42,17 @@ async function captureSceneState(page: Page): Promise<void> {
     return { alerts: alerts.alerts, rules: rules.rules, config, topfi };
   });
   sceneStateByPage.set(page, state);
+}
+
+async function captureIssueState(page: Page, name: string): Promise<void> {
+  if (!process.env.CAPTURE_SETTINGS_SHOTS) return;
+  const output = resolve(".gstack/tmp/shots");
+  await mkdir(output, { recursive: true });
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: "instant" }));
+    await page.screenshot({ path: resolve(output, `${name}-${viewport.width}x${viewport.height}.png`) });
+  }
 }
 
 async function restoreSceneState(page: Page): Promise<void> {
@@ -131,6 +144,155 @@ async function startSession(page: Page): Promise<E2ESession> {
 }
 
 test.afterEach(async ({ page }) => { await restoreSceneState(page); });
+
+test("saves scene size after background autosave advances the config revision", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startSession(page);
+  await page.locator('[role="tab"][data-section="scene"]').click();
+  const initialConfig = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
+    config: { alert_box: { preset?: string }; scene_bg?: { kind?: string } };
+  }>);
+  const background = initialConfig.config.scene_bg?.kind === "black" ? "white" : "black";
+  const preset = initialConfig.config.alert_box.preset === "9:16" ? "4:1" : "9:16";
+
+  await page.locator("[data-box-preset]").selectOption(preset);
+  await page.locator('[data-panel="scene"] [data-scene-bg]').selectOption(background);
+  await expect.poll(() => page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
+    config: { scene_bg?: { kind?: string } };
+  }>).then((config) => config.config.scene_bg?.kind)).toBe(background);
+  await expect(page.locator("[data-page-save]")).toBeEnabled();
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save]")).toBeDisabled();
+  await expect(page.locator("[data-toast]")).toContainText("Szenengröße gespeichert.");
+  await expect(page.locator("[data-box-conflict-overview]")).toBeHidden();
+
+  const saved = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
+    config: { alert_box: { preset?: string; w: number; h: number }; scene_bg?: { kind?: string } };
+  }>);
+  expect(saved.config.alert_box).toMatchObject({ preset, w: preset === "9:16" ? 1080 : 1600, h: preset === "9:16" ? 1920 : 400 });
+  expect(saved.config.scene_bg?.kind).toBe(background);
+  await captureIssueState(page, "scene-rest-size-background");
+});
+
+test("keeps alert conflict reload available from the overview after the toast changes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startSession(page);
+  await page.locator('[role="tab"][data-section="alerts"]').click();
+  const createButton = page.locator("[data-alert-create]");
+  const initialCreateX = (await createButton.boundingBox())!.x;
+  const header = page.locator(".overview-head");
+  await page.setViewportSize({ width: 360, height: 740 });
+  const initialMobileCreateX = (await createButton.boundingBox())!.x;
+  const initialMobileHeaderHeight = (await header.boundingBox())!.height;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tile = page.locator("[data-alert-open]").first();
+  const alertId = Number(await tile.getAttribute("data-alert-open"));
+  const initialTileY = (await page.locator(`[data-alert-id="${String(alertId)}"]`).boundingBox())!.y;
+  await tile.click();
+  await page.locator("[data-alert-name]").fill("Local conflict draft");
+  const serverName = await page.evaluate(async (id) => {
+    const alert = await fetch(`/api/c/4567/alerts/${String(id)}`).then((response) => response.json()) as SceneApiAlert;
+    const name = "Latest server version";
+    const response = await fetch(`/api/c/4567/alerts/${String(id)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, doc: alert.doc, expected_revision: alert.revision, expected_record_id: alert.record_id })
+    });
+    if (!response.ok) throw new Error(`Could not create alert conflict: ${response.status}`);
+    return name;
+  }, alertId);
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-editor-conflict]")).toBeVisible();
+
+  await page.route("**/api/c/4567/test", (route) => route.fulfill({ status: 200, json: {} }));
+  await page.locator("[data-editor-test-send]").click();
+  await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
+  await page.unroute("**/api/c/4567/test");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator('[role="tab"][data-section="rules"]').click();
+  await page.locator('[role="tab"][data-section="alerts"]').click();
+  await expect(page.locator("[data-editor-workspace]")).toBeHidden();
+  await expect(page.locator("[data-editor-conflict-overview]")).toBeVisible();
+  const tileY = (await page.locator(`[data-alert-id="${String(alertId)}"]`).boundingBox())!.y;
+  const headerBox = (await header.boundingBox())!;
+  expect(tileY).toBeCloseTo(initialTileY, 0);
+  const headerToTilesGap = tileY - (headerBox.y + headerBox.height);
+  expect(headerToTilesGap).toBeGreaterThan(0);
+  expect(headerToTilesGap).toBeLessThan(24);
+  expect((await createButton.boundingBox())!.x).toBeCloseTo(initialCreateX, 0);
+  await expect(page.getByRole("button", { name: "Entwurf neu laden" })).toBeVisible();
+  await expect(page.getByText("Entwurf im Konflikt", { exact: true })).toBeVisible();
+  const desktopChipBox = (await page.locator("[data-editor-conflict-overview]").boundingBox())!;
+  const desktopCreateBox = (await createButton.boundingBox())!;
+  expect(desktopChipBox.x + desktopChipBox.width).toBeLessThan(desktopCreateBox.x);
+  expect(desktopCreateBox.x - desktopChipBox.x - desktopChipBox.width).toBeCloseTo(8, 0);
+  await captureIssueState(page, "scene-rest-alert-conflict-overview");
+  await page.setViewportSize({ width: 360, height: 740 });
+  expect(page.viewportSize()).toEqual({ width: 360, height: 740 });
+  const mobileHeaderBox = (await header.boundingBox())!;
+  const mobileChipBox = (await page.locator("[data-editor-conflict-overview]").boundingBox())!;
+  const mobileCreateBox = (await createButton.boundingBox())!;
+  expect(mobileHeaderBox.height).toBeCloseTo(initialMobileHeaderHeight, 0);
+  expect(mobileCreateBox.x).toBeCloseTo(initialMobileCreateX, 0);
+  expect(mobileChipBox.x + mobileChipBox.width).toBeLessThanOrEqual(mobileCreateBox.x);
+  expect(mobileChipBox.y).toBeGreaterThanOrEqual(mobileHeaderBox.y);
+  expect(mobileChipBox.y + mobileChipBox.height).toBeLessThanOrEqual(mobileHeaderBox.y + mobileHeaderBox.height + 1);
+  expect(mobileCreateBox.y).toBeGreaterThanOrEqual(mobileHeaderBox.y);
+  expect(mobileCreateBox.y + mobileCreateBox.height).toBeLessThanOrEqual(mobileHeaderBox.y + mobileHeaderBox.height + 1);
+  await expect(page.getByText("Konflikt", { exact: true })).toBeVisible();
+  await expect(page.getByText("Entwurf im Konflikt", { exact: true })).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.getByRole("button", { name: "Entwurf neu laden" }).click();
+  await expect(page.locator("[data-editor-conflict-overview]")).toBeHidden();
+  await page.locator(`[data-alert-open="${String(alertId)}"]`).click();
+  await expect(page.locator("[data-alert-name]")).toHaveValue(serverName);
+});
+
+test("disables the overview tile open button while scene placement saves", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startSession(page);
+  const alerts = await page.evaluate(async () => fetch("/api/c/4567/alerts").then((response) => response.json()) as Promise<{
+    alerts: SceneApiAlert[];
+  }>);
+  const alert = alerts.alerts[0];
+  expect(alert).toBeTruthy();
+  const alertId = alert!.id;
+  const newFrameX = (alert!.doc.frame as { x?: number } | undefined)?.x === 10 ? 11 : 10;
+  const url = `**/api/c/4567/alerts/${String(alertId)}`;
+  let releasePlacement!: () => void;
+  let markStarted!: () => void;
+  let released = false;
+  const gate = new Promise<void>((resolve) => { releasePlacement = resolve; });
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  await page.route(url, async (route) => {
+    if (route.request().method() !== "PUT") { await route.continue(); return; }
+    const body = route.request().postDataJSON() as { name: string; doc: Record<string, unknown> };
+    markStarted();
+    await gate;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      ...alert, name: body.name, doc: body.doc, revision: alert!.revision + 1
+    }) });
+  });
+
+  try {
+    await page.locator('[role="tab"][data-section="scene"]').click();
+    const field = page.locator(`[data-scene-field="x"][data-scene-id="${String(alertId)}"]`);
+    await field.fill(String(newFrameX));
+    await field.press("Tab");
+    await started;
+    await page.locator('[role="tab"][data-section="alerts"]').click();
+    const open = page.locator(`[data-alert-open="${String(alertId)}"]`);
+    await expect(open).toBeDisabled();
+    await captureIssueState(page, "scene-rest-placement-saving");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    releasePlacement();
+    released = true;
+    await expect(open).toBeEnabled();
+  } finally {
+    if (!released) releasePlacement();
+    await page.unroute(url);
+  }
+});
 
 async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: string; stage: string; ruleId: number }> {
   const setup = await page.evaluate(async (id) => {
