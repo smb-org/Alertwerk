@@ -1,19 +1,25 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
+import { resolveEditorScene } from "../../src/dashboard/editor/preview";
+import { ScenePreview } from "../../src/dashboard/editor/ScenePreview";
 import { AlertPreview } from "../../src/dashboard/sections/AlertPreview";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
 
 let clientWidthDescriptor: PropertyDescriptor | undefined;
 let clientHeightDescriptor: PropertyDescriptor | undefined;
+let rectDescriptor: PropertyDescriptor | undefined;
 
 afterEach(() => {
   if (clientWidthDescriptor) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidthDescriptor);
   else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
   if (clientHeightDescriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDescriptor);
   else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  if (rectDescriptor) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", rectDescriptor);
+  else Reflect.deleteProperty(HTMLElement.prototype, "getBoundingClientRect");
   clientWidthDescriptor = undefined;
   clientHeightDescriptor = undefined;
+  rectDescriptor = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -48,4 +54,79 @@ it("fits framed alert previews inside their scene placement", async () => {
   expect(canvas.style.transform).toBe("scale(0.16)");
   expect(canvas.style.overflow).toBe("hidden");
   expect(canvas.querySelector(".aw-layer")?.getAttribute("style")).toContain("font-size: 16px");
+});
+
+it("renders saved effects at the fixed frame and disposes them when the sidebar preview unmounts", async () => {
+  const alert = sceneAlert();
+  const main = alert.doc.layers.find((layer) => layer.type === "text");
+  if (main?.type !== "text") throw new Error("Fixture must contain a text layer.");
+  main.fx = { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" };
+  vi.stubGlobal("CSS", { supports: () => true });
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path.endsWith("/alerts")) return Response.json({ alerts: [alert] });
+    if (path.endsWith("/media")) return Response.json({ media: [] });
+    if (path.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+    if (path.endsWith("/rules")) return Response.json({ rules: [] });
+    return Response.json({});
+  }));
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 320 : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
+  } });
+
+  const view = renderDashboard(<AlertPreview channelId="preview-channel" />);
+  const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
+  const shiny = await waitFor(() => {
+    const effect = canvas.querySelector<HTMLElement>('[data-layer-id="main"] [data-fx-type="shiny"]');
+    expect(effect).not.toBeNull();
+    return effect!;
+  }, { timeout: 1000 });
+  expect(shiny.dataset.fxPhase).toBe("0.5");
+
+  view.unmount();
+  expect(canvas.querySelector("[data-fx-type]")).toBeNull();
+});
+
+it("renders effects at the fixed frame and disposes them in scene previews", async () => {
+  const alert = sceneAlert();
+  const main = alert.doc.layers.find((layer) => layer.type === "text");
+  if (main?.type !== "text") throw new Error("Fixture must contain a text layer.");
+  main.fx = { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" };
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  rectDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+  Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value(this: HTMLElement) {
+    if (this.classList.contains("alert-preview")) {
+      return { x: 0, y: 0, left: 0, top: 0, right: 320, bottom: 180, width: 320, height: 180, toJSON: () => ({}) } as DOMRect;
+    }
+    return originalRect.call(this);
+  } });
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).classList.contains("alert-preview") ? 320 : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).classList.contains("alert-preview") ? 180 : 0;
+  } });
+  vi.stubGlobal("CSS", { supports: () => true });
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  const scene = resolveEditorScene(alert.doc, [], { w: 1920, h: 1080 }, "channel.raid", "normal");
+
+  const view = render(<ScenePreview scene={scene} canvasSize={scene.canvas} />);
+  const canvas = document.querySelector<HTMLElement>(".alert-preview-canvas")!;
+  const shiny = await waitFor(() => {
+    const effect = canvas.querySelector<HTMLElement>('[data-layer-id="main"] [data-fx-type="shiny"]');
+    expect(effect).not.toBeNull();
+    return effect!;
+  }, { timeout: 1000 });
+  expect(shiny.dataset.fxPhase).toBe("0.5");
+
+  view.unmount();
+  expect(canvas.querySelector("[data-fx-type]")).toBeNull();
 });

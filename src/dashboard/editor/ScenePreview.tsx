@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { fitCanvasPreview } from "../../composition-editor-utils";
-import { renderScene } from "../../stage";
+import { renderStaticScenePreview } from "../../stage";
 import type { CanvasSize, ResolvedScene } from "../../shared/types";
 
 export interface ScenePreviewProps {
@@ -22,6 +22,7 @@ export function ScenePreview({ scene, canvasSize, className = "alert-preview", c
   ariaLabel, muted = true, ttsActive = Boolean(scene.tts), active = true, autoplay = false, videoPreload = "metadata", style }: ScenePreviewProps) {
   const previewRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const renderedRef = useRef<ReturnType<typeof renderStaticScenePreview> | null>(null);
   const deferredRef = useRef(false);
 
   const draw = useCallback(() => {
@@ -34,7 +35,9 @@ export function ScenePreview({ scene, canvasSize, className = "alert-preview", c
     const fit = fitCanvasPreview(canvasSize.w, canvasSize.h, width, height);
     Object.assign(canvas.style, { width: `${String(canvasSize.w)}px`, height: `${String(canvasSize.h)}px`,
       left: `${String(fit.left)}px`, top: `${String(fit.top)}px`, transform: `scale(${String(fit.scale)})` });
-    renderScene(canvas, scene, { canvasHeight: canvasSize.h, muted, autoplay, videoPreload, ttsActive });
+    renderedRef.current?.disposeEffects();
+    renderedRef.current = renderStaticScenePreview(canvas, scene,
+      { canvasHeight: canvasSize.h, muted, autoplay, videoPreload, ttsActive });
     for (const video of canvas.querySelectorAll<HTMLVideoElement>("video")) {
       if (video.dataset.previewFrameRequested === "true") continue;
       video.dataset.previewFrameRequested = "true";
@@ -60,6 +63,8 @@ export function ScenePreview({ scene, canvasSize, className = "alert-preview", c
     else delete preview.dataset.previewDeferred;
     deferredRef.current = preview.dataset.previewDeferred === "true";
     if (deferredRef.current) {
+      renderedRef.current?.disposeEffects();
+      renderedRef.current = null;
       canvasRef.current?.replaceChildren();
       for (const property of ["width", "height", "left", "top", "transform"]) canvasRef.current?.style.removeProperty(property);
     } else draw();
@@ -85,7 +90,12 @@ export function ScenePreview({ scene, canvasSize, className = "alert-preview", c
       if (!deferredRef.current) draw();
     });
     resize?.observe(preview);
-    return () => { intersection?.disconnect(); resize?.disconnect(); };
+    return () => {
+      intersection?.disconnect();
+      resize?.disconnect();
+      renderedRef.current?.disposeEffects();
+      renderedRef.current = null;
+    };
   }, [active, draw]);
 
   return <div className={className} ref={previewRef} aria-label={ariaLabel} style={style}>

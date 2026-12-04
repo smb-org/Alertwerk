@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
 
 const require = createRequire(import.meta.url);
 const requireFromWrangler = createRequire(require.resolve("../node_modules/wrangler/package.json"));
@@ -59,9 +60,16 @@ class BrowserSocket {
   }
 }
 
-const canvas = { style: {} };
-const root = { style: {} };
+const browserWindow = new Window();
+const document = browserWindow.document;
+document.body.innerHTML = '<div id="root"><div id="canvas"></div></div>';
+const canvas = document.getElementById("canvas");
+const root = document.getElementById("root");
+Object.defineProperty(browserWindow, "CSS", { configurable: true, value: { supports: () => true } });
+Object.defineProperty(browserWindow, "matchMedia", { configurable: true, value: () => ({ matches: false }) });
 const timers = [];
+const frames = [];
+let currentTime = 0;
 const browserContext = {
   WebSocket: BrowserSocket,
   URL,
@@ -70,14 +78,18 @@ const browserContext = {
   crypto: globalThis.crypto,
   btoa,
   location: { hash: "#obs=127.0.0.1:4455&pw=bundle-test-password" },
-  document: { visibilityState: "visible", addEventListener() {},
-    getElementById: (id) => id === "root" ? root : id === "canvas" ? canvas : null,
-    createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {} }) },
+  document,
   innerWidth: 1920,
   innerHeight: 1080,
   addEventListener() {},
-  requestAnimationFrame(callback) { callback(); },
-  setTimeout(callback, delay) { const timer = { callback, delay, cancelled: false }; timers.push(timer); return timer; },
+  performance: { now: () => currentTime },
+  requestAnimationFrame(callback) { const frame = { callback, cancelled: false }; frames.push(frame); return frame; },
+  cancelAnimationFrame(frame) { if (frame) frame.cancelled = true; },
+  setTimeout(callback, delay) {
+    const timer = { callback, delay, at: currentTime + Math.max(0, delay), cancelled: false };
+    timers.push(timer);
+    return timer;
+  },
   clearTimeout(timer) { if (timer) timer.cancelled = true; },
   setInterval() { return 1; },
   clearInterval() {},
@@ -92,11 +104,91 @@ const browserContext = {
   Promise
 };
 runInNewContext(script, browserContext);
+const advanceTo = (targetTime) => {
+  while (true) {
+    const timer = timers.filter((entry) => !entry.cancelled && entry.at <= targetTime)
+      .sort((left, right) => left.at - right.at)[0];
+    if (!timer) break;
+    timer.cancelled = true;
+    currentTime = Math.max(currentTime, timer.at);
+    timer.callback();
+  }
+  currentTime = targetTime;
+  const pendingFrames = frames.splice(0);
+  for (const frame of pendingFrames) if (!frame.cancelled) frame.callback(currentTime);
+};
 assert.equal(root.style.width, "1920px", "overlay initializes the scene root before opening its socket");
 assert.equal(root.style.height, "1080px", "overlay sizes its configured scene root");
 const [linkSocket] = BrowserSocket.sockets;
 assert.ok(linkSocket, "overlay opens its channel socket");
 linkSocket.dispatch("open");
+const effectScene = {
+  canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 4000, visible_ms: 5000,
+  volume: 0.5, sound: null, tts: null,
+  layers: [
+    { id: "bundle_title", type: "text", x: 10, y: 10, w: 60, h: 20, z: 1, opacity: 1,
+      enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+      text: "Bundle <b>safe</b>", style: { font: "Schibsted Grotesk", weight: 700, size_pct: 10, color: "#ffffff",
+        stroke: null, shadow: null, align: "left", valign: "middle", max_lines: 1, bg: null },
+      fx: { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" } },
+    { id: "bundle_panel", type: "shape", x: 5, y: 35, w: 40, h: 30, z: 0, opacity: 1,
+      enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+      shape: "rounded", radius_pct: 8, fill: { color: "#17181bf0" }, border: null, glow: null,
+      fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } }
+  ]
+};
+linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "bundle-effects", delivery_id: "bundle-delivery",
+  deadline_ms: 5000, scene: effectScene }) });
+assert.equal(canvas.querySelector('[data-layer-id="bundle_title"] [data-fx-type="shiny"]')?.textContent, "Bundle <b>safe</b>",
+  "generated overlay factory mounts Shiny using text content in the extracted production-style script");
+assert.ok(canvas.querySelector('[data-layer-id="bundle_panel"] [data-fx-type="aurora"]'),
+  "generated overlay factory mounts Aurora for the effect-bearing alert");
+const firstFrame = frames.shift();
+if (firstFrame && !firstFrame.cancelled) { currentTime += 34; firstFrame.callback(currentTime); }
+assert.ok(canvas.querySelector('[data-fx-type="shiny"]')?.getAttribute("data-fx-phase"),
+  "generated effect controller seeks from the overlay animation-frame driver");
+const animationRaceScene = {
+  canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 3000, visible_ms: 3000,
+  volume: 0.5, sound: null, tts: null,
+  layers: [
+    { id: "animation-race", type: "text", x: 10, y: 10, w: 60, h: 20, z: 1, opacity: 1,
+      enter: { type: "fade", delay_ms: 2400, duration_ms: 300 },
+      exit: { type: "fade", delay_ms: 0, duration_ms: 1000 }, text: "Animation race",
+      style: { font: "Schibsted Grotesk", weight: 700, size_pct: 10, color: "#fff", stroke: null,
+        shadow: null, align: "left", valign: "middle", max_lines: 1, bg: null } }
+  ]
+};
+linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "animation-race", delivery_id: "race-delivery",
+  deadline_ms: 6000, scene: animationRaceScene }) });
+const raceLayer = canvas.querySelector('[data-layer-id="animation-race"]');
+assert.ok(raceLayer, "delayed entrance and exit regression fixture renders its layer");
+advanceTo(2000);
+advanceTo(2500);
+assert.equal(raceLayer.style.opacity, "0",
+  "cancels a delayed entrance when the 1000 ms fade-out exit begins at 2000 ms of a 3000 ms alert");
+assert.match(raceLayer.style.transition, /1000ms ease/u, "runs the configured fade-out after canceling the entrance");
+const delayedExitScene = {
+  canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 3000, visible_ms: 3000,
+  volume: 0.5, sound: null, tts: null,
+  layers: [
+    { id: "delayed-exit", type: "text", x: 10, y: 10, w: 60, h: 20, z: 1, opacity: 1,
+      enter: { type: "fade", delay_ms: 2200, duration_ms: 100 },
+      exit: { type: "fade", delay_ms: 700, duration_ms: 300 }, text: "Delayed layer exit",
+      style: { font: "Schibsted Grotesk", weight: 700, size_pct: 10, color: "#fff", stroke: null,
+        shadow: null, align: "left", valign: "middle", max_lines: 1, bg: null } }
+  ]
+};
+linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "delayed-exit", delivery_id: "delayed-delivery",
+  deadline_ms: 6000, scene: delayedExitScene }) });
+const delayedExitLayer = canvas.querySelector('[data-layer-id="delayed-exit"]');
+assert.ok(delayedExitLayer, "delayed-exit regression fixture renders its layer");
+advanceTo(4500);
+assert.equal(delayedExitLayer.style.opacity, "0", "does not start a layer exit at the shared exit-window boundary");
+advanceTo(4700);
+assert.equal(delayedExitLayer.style.opacity, "1", "allows an entrance before that layer's delayed exit starts");
+advanceTo(5200);
+assert.equal(delayedExitLayer.style.opacity, "0", "starts the layer's fade-out at its own exit time");
+assert.match(delayedExitLayer.style.transition, /300ms ease/u, "uses the delayed layer's configured exit duration");
 linkSocket.dispatch("message", { data: JSON.stringify({ t: "obs", id: "bundle-check", scene: "Starting",
   return_scene: "Main", after_ms: 0 }) });
 const obsSocket = BrowserSocket.sockets.find((socket) => socket.url.startsWith("ws://127.0.0.1:4455"));
@@ -125,4 +217,5 @@ assert.ok(obsSocket.sent.map((value) => JSON.parse(value)).some((packet) => pack
 obsSocket.dispatch("message", { data: JSON.stringify({ op: 7, d: { requestId: "aw-return-bundle-check",
   requestStatus: { result: false, comment: "scene unavailable" } } }) });
 assert.equal(obsSocket.readyState, 3, "overlay closes OBS socket when the delayed return fails");
+await browserWindow.happyDOM.abort();
 process.stdout.write("Overlay keepNames bundle authentication passed\n");

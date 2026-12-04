@@ -1,11 +1,14 @@
 import type { AlertDocument, CompositionLayer, LayerAnimation, LayerBase, RenderState, TextLayer } from "./shared/types";
+import type { EffectTarget, LayerFx } from "./shared/effects";
 import { DEFAULT_GOOGLE_TTS_VOICE } from "./shared/voice";
 
-export type EditorPresetGroup = "Textstile" | "Formrahmen" | "Avatar-Ringe" | "Sprechanzeigen" | "Animationen";
+export type EditorPresetGroup = "Textstile" | "Formrahmen" | "Avatar-Ringe" | "Sprechanzeigen" | "Animationen" |
+  "Texteffekte" | "Flächeneffekte";
 
 export type EditorPreset =
   | { id: string; label: string; group: EditorPresetGroup; kind: "layer"; layer: CompositionLayer }
-  | { id: string; label: string; group: "Animationen"; kind: "animation"; enter: LayerAnimation; exit: LayerAnimation };
+  | { id: string; label: string; group: "Animationen"; kind: "animation"; enter: LayerAnimation; exit: LayerAnimation }
+  | { id: string; label: string; group: "Texteffekte" | "Flächeneffekte"; kind: "fx"; target: EffectTarget; fx: LayerFx };
 
 export interface StarterComposition {
   id: "raid" | "sub";
@@ -93,7 +96,11 @@ export const COMPOSITION_PRESETS: EditorPreset[] = [
   { id: "slide_up", group: "Animationen", label: "Hochgleiten · 400 ms", kind: "animation",
     enter: { type: "slide", from: "bottom", delay_ms: 0, duration_ms: 400 }, exit: exitFade },
   { id: "pop_in", group: "Animationen", label: "Aufploppen · 400 ms", kind: "animation",
-    enter: { type: "scale", delay_ms: 0, duration_ms: 400 }, exit: { type: "scale", delay_ms: 0, duration_ms: 250 } }
+    enter: { type: "scale", delay_ms: 0, duration_ms: 400 }, exit: { type: "scale", delay_ms: 0, duration_ms: 250 } },
+  { id: "titelglanz", group: "Texteffekte", label: "Titelglanz", kind: "fx", target: "text",
+    fx: { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" } },
+  { id: "polarlicht", group: "Flächeneffekte", label: "Polarlicht", kind: "fx", target: "shape",
+    fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } }
 ];
 
 function starterDocument(layers: CompositionLayer[]): AlertDocument {

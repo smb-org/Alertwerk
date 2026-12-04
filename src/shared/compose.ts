@@ -7,6 +7,7 @@ import type {
   ResolvedScene,
   TextLayer
 } from "./types";
+import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
   path: string;
@@ -112,6 +113,13 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
     if (!Array.isArray(candidate.states) || candidate.states.length === 0 ||
         candidate.states.some((state) => typeof state !== "string" || !STATES.has(state as RenderState))) {
       add(`${path}.states`, "states");
+    }
+    if (hasOwn(candidate, "fx")) {
+      if (candidate.type === "text" || candidate.type === "shape") {
+        for (const issue of validateLayerFx(candidate.fx, candidate.type, EFFECT_CATALOGUE)) {
+          add(`${path}.${issue.path}`, issue.code);
+        }
+      } else add(`${path}.fx`, "unsupported");
     }
 
     if (candidate.type === "video" || candidate.type === "image" || candidate.type === "avatar") {
@@ -228,6 +236,7 @@ export function resolveScene(
       enter: layer.enter,
       exit: layer.exit
     };
+    if ((layer.type === "text" || layer.type === "shape") && layer.fx) resolved.fx = { ...layer.fx };
     if (layer.type === "video" || layer.type === "image") {
       resolved.fit = layer.fit;
       resolved.media = options.mediaUrls?.get(layer.media_id) ?? null;

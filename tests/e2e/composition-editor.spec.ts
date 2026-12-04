@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { settingsPath, type E2ESession } from "./session";
 
 interface CompositionApiAlert {
@@ -631,6 +633,262 @@ test("shape layers, avatar rings, Baukasten presets, and starter compositions wo
   await expect(property("text")).toHaveValue("NEUER SUB");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+});
+
+test("Shiny and Aurora presets save, reload, seek, and render in the live overlay", async ({ page }) => {
+  const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
+  const effectLayout = () => page.locator("[data-fx-controls]").evaluate((controls) => {
+    const scroll = controls.closest<HTMLElement>("[data-properties]")!;
+    const parameters = controls.querySelector<HTMLElement>("[data-fx-parameters]")!;
+    const direction = controls.querySelector<HTMLElement>('[data-property="fx.direction"]')?.closest("label");
+    const followingContent = controls.nextElementSibling as HTMLElement | null;
+    const scrollRect = scroll.getBoundingClientRect();
+    const controlsRect = controls.getBoundingClientRect();
+    const directionRect = direction?.getBoundingClientRect();
+    const followingRect = followingContent?.getBoundingClientRect();
+    return {
+      controlsHeight: controlsRect.height,
+      parametersHeight: parameters.getBoundingClientRect().height,
+      controlsInsideScroll: controlsRect.top >= scrollRect.top - 1 && controlsRect.bottom <= scrollRect.bottom + 1,
+      directionInsideControls: Boolean(directionRect && directionRect.top >= controlsRect.top - 1 && directionRect.bottom <= controlsRect.bottom + 1),
+      directionInsideScroll: Boolean(directionRect && directionRect.top >= scrollRect.top - 1 && directionRect.bottom <= scrollRect.bottom + 1),
+      followingContentVisible: Boolean(followingRect && followingRect.height > 0),
+      directionBeforeNextContent: Boolean(directionRect && followingRect && directionRect.bottom <= followingRect.top)
+    };
+  });
+  const revealEffectControls = () => page.locator("[data-fx-controls]").evaluate((controls) => {
+    const scroll = controls.closest<HTMLElement>("[data-properties]")!;
+    scroll.scrollTop += controls.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  });
+  const parameterFullyVisible = (name: string) => property(name).evaluate((element) => {
+    const field = element.closest<HTMLElement>("label")!;
+    const scroll = element.closest<HTMLElement>("[data-properties]")!;
+    const fieldRect = field.getBoundingClientRect();
+    const scrollRect = scroll.getBoundingClientRect();
+    return fieldRect.top >= scrollRect.top - 1 && fieldRect.bottom <= scrollRect.bottom + 1;
+  });
+  const revealParameterField = (name: string) => property(name).evaluate((element) => {
+    const scroll = element.closest<HTMLElement>("[data-properties]")!;
+    const field = element.closest<HTMLElement>("label")!;
+    scroll.scrollTop += field.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  });
+  const name = uniqueName("Effekt-Alert");
+  await createAlert(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator("[data-alert-name]").fill(name);
+
+  await addLayer(page, "shape");
+  const panelId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
+  await insertPreset(page, "polarlicht");
+  await expect(property("fx.type")).toHaveValue("aurora");
+  await property("x").fill("55"); await property("x").press("Tab");
+  await property("y").fill("45"); await property("y").press("Tab");
+  await property("w").fill("35"); await property("w").press("Tab");
+  await property("h").fill("30"); await property("h").press("Tab");
+  await property("fx.direction").scrollIntoViewIfNeeded();
+  const auroraLayout = await effectLayout();
+  expect(auroraLayout.controlsInsideScroll).toBe(true);
+  expect(auroraLayout.directionInsideControls).toBe(true);
+  expect(auroraLayout.directionInsideScroll).toBe(true);
+  expect(auroraLayout.followingContentVisible).toBe(true);
+  expect(auroraLayout.directionBeforeNextContent).toBe(true);
+
+  await insertPreset(page, "text_title");
+  const titleId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
+  await property("text").fill("Titelglanz");
+  await property("stroke.enabled").check();
+  await expect(property("shadow.enabled")).toBeChecked();
+  await insertPreset(page, "titelglanz");
+  await expect(property("fx.type")).toHaveValue("shiny");
+  const shinyLayers = await page.locator(`[data-canvas] [data-layer-id="${titleId}"]`).evaluate((layer) => {
+    const nativeText = layer.querySelector(":scope > span") as HTMLElement;
+    const highlight = layer.querySelector('[data-fx-type="shiny"] span') as HTMLElement;
+    const nativeStyle = getComputedStyle(nativeText);
+    const highlightStyle = getComputedStyle(highlight);
+    return {
+      nativeText: nativeText.textContent,
+      highlightText: highlight.textContent,
+      nativeColor: nativeStyle.color,
+      nativeFill: nativeStyle.webkitTextFillColor,
+      nativeBackground: nativeStyle.backgroundImage,
+      nativeStroke: nativeStyle.webkitTextStroke,
+      nativeShadow: nativeStyle.textShadow,
+      highlightStroke: highlightStyle.webkitTextStroke,
+      highlightShadow: highlightStyle.textShadow,
+      ariaHidden: highlight.parentElement?.getAttribute("aria-hidden")
+    };
+  });
+  expect(shinyLayers.nativeText).toBe("Titelglanz");
+  expect(shinyLayers.highlightText).toBe(shinyLayers.nativeText);
+  expect(shinyLayers.nativeColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(shinyLayers.nativeFill).not.toBe("rgba(0, 0, 0, 0)");
+  expect(shinyLayers.nativeBackground).toBe("none");
+  expect(shinyLayers.nativeStroke).toMatch(/px/);
+  expect(shinyLayers.nativeShadow).not.toBe("none");
+  expect(shinyLayers.highlightStroke).toMatch(/^0px rgb\(/);
+  expect(shinyLayers.highlightShadow).toBe("none");
+  expect(shinyLayers.ariaHidden).toBe("true");
+  await page.locator("[data-fx-controls]").scrollIntoViewIfNeeded();
+  const shinyLayout = await effectLayout();
+  expect(shinyLayout.directionInsideControls).toBe(true);
+  expect(shinyLayout.directionInsideScroll).toBe(true);
+  expect(shinyLayout.controlsInsideScroll).toBe(true);
+  expect(shinyLayout.followingContentVisible).toBe(true);
+  expect(shinyLayout.directionBeforeNextContent).toBe(true);
+  expect(shinyLayout.controlsHeight).toBe(auroraLayout.controlsHeight);
+  expect(shinyLayout.parametersHeight).toBe(auroraLayout.parametersHeight);
+  await property("fx.type").selectOption("none");
+  const noEffectLayout = await effectLayout();
+  expect(noEffectLayout.controlsInsideScroll).toBe(true);
+  expect(noEffectLayout.controlsHeight).toBe(shinyLayout.controlsHeight);
+  expect(noEffectLayout.parametersHeight).toBe(shinyLayout.parametersHeight);
+  await property("fx.type").selectOption("shiny");
+  await expect(property("fx.type")).toHaveValue("shiny");
+  await property("fx.period_ms").fill("2000");
+  await property("fx.period_ms").press("Tab");
+  await page.locator("[data-editor-undo]").click();
+  await expect(property("fx.period_ms")).toHaveValue("1800");
+  await page.locator("[data-editor-redo]").click();
+  await expect(property("fx.period_ms")).toHaveValue("2000");
+  await property("state-neutral").uncheck();
+
+  const inspectorViewports = [{ width: 1440, height: 900 }, { width: 360, height: 740 }];
+  const output = resolve(".gstack/tmp/shots");
+  if (process.env.CAPTURE_SETTINGS_SHOTS) await mkdir(output, { recursive: true });
+  for (const viewport of inspectorViewports) {
+    await page.setViewportSize(viewport);
+    if (viewport.width === 360) await page.locator("[data-fx-controls]").scrollIntoViewIfNeeded();
+    else await revealEffectControls();
+    await expect(property("fx.type")).toBeVisible();
+    if (viewport.width === 360) {
+      const mobileShinyLayout = await effectLayout();
+      await property("fx.type").selectOption("none");
+      const mobileEmptyLayout = await effectLayout();
+      expect(mobileEmptyLayout.controlsHeight).toBe(mobileShinyLayout.controlsHeight);
+      expect(mobileEmptyLayout.parametersHeight).toBe(mobileShinyLayout.parametersHeight);
+      await property("fx.type").selectOption("shiny");
+      await property("fx.period_ms").fill("2000");
+      await property("fx.period_ms").press("Tab");
+      await expect(property("fx.period_ms")).toHaveValue("2000");
+      for (const field of ["fx.color", "fx.period_ms", "fx.direction"]) {
+        await revealParameterField(field);
+        expect(await parameterFullyVisible(field)).toBe(true);
+      }
+    }
+    const layout = await effectLayout();
+    if (viewport.width === 1440) expect(layout.controlsInsideScroll).toBe(true);
+    expect(layout.directionInsideControls).toBe(true);
+    expect(layout.directionInsideScroll).toBe(true);
+    expect(layout.followingContentVisible).toBe(true);
+    expect(layout.directionBeforeNextContent).toBe(true);
+    expect(layout.controlsHeight).toBe(shinyLayout.controlsHeight);
+    expect(layout.parametersHeight).toBe(shinyLayout.parametersHeight);
+    if (process.env.CAPTURE_SETTINGS_SHOTS) {
+      await page.screenshot({ path: resolve(output, `inspector-effects-${viewport.width}x${viewport.height}.png`) });
+    }
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('[data-preview-state="normal"]').click();
+  const playhead = page.locator("[data-timeline-playhead]");
+  await playhead.focus();
+  await page.keyboard.press("Home");
+  for (let step = 0; step < 18; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "900");
+  const shinyFrame = await page.locator(`[data-canvas] [data-layer-id="${titleId}"] [data-fx-type="shiny"] span`).evaluate((element) =>
+    (element as HTMLElement).style.backgroundPosition);
+  const auroraFrame = await page.locator(`[data-canvas] [data-layer-id="${panelId}"] [data-fx-sheet]`).evaluate((element) =>
+    (element as HTMLElement).style.transform);
+  expect(shinyFrame).toBe("77.5% 50%");
+  expect(auroraFrame).toBe("translateX(-42.5%)");
+  if (process.env.CAPTURE_SETTINGS_SHOTS) {
+    await page.locator("[data-canvas-stage]").screenshot({ path: resolve(".gstack/tmp/shots/editor-fx-mid-sweep-fixed-time.png") });
+  }
+
+  await page.locator('[data-preview-state="neutral"]').click();
+  await expect(page.locator(`[data-canvas] [data-layer-id="${titleId}"]`)).toHaveCount(0);
+  await expect(page.locator(`[data-canvas] [data-layer-id="${panelId}"] [data-fx-type="aurora"]`)).toBeVisible();
+  await page.locator('[data-preview-state="normal"]').click();
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+
+  const saved = await page.evaluate(async (alertName) => {
+    const response = await fetch("/api/c/4567/alerts");
+    if (!response.ok) throw new Error("Could not reload the saved effect alert.");
+    const body = await response.json() as { alerts: CompositionApiAlert[] };
+    return body.alerts.find((alert) => alert.name === alertName) ?? null;
+  }, name);
+  expect(saved?.doc.layers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: panelId, fx: expect.objectContaining({ type: "aurora", period_ms: 6000 }) }),
+    expect.objectContaining({ id: titleId, text: "Titelglanz", fx: expect.objectContaining({ type: "shiny", period_ms: 2000 }) })
+  ]));
+
+  await page.locator("[data-alert-back]").click();
+  const effectTile = page.locator("[data-alert-list] .alert-tile").filter({ hasText: name });
+  const tileShiny = effectTile.locator("[data-fx-type=shiny]");
+  await expect(tileShiny).toBeVisible();
+  await expect(tileShiny).toHaveAttribute("data-fx-phase", "0.45");
+  await page.waitForTimeout(100);
+  await expect(tileShiny).toHaveAttribute("data-fx-phase", "0.45");
+  if (process.env.CAPTURE_SETTINGS_SHOTS) {
+    const output = resolve(".gstack/tmp/shots");
+    await mkdir(output, { recursive: true });
+    await page.screenshot({ path: resolve(output, "alerts-overview-effect-tile-1440x900.png") });
+  }
+  await effectTile.locator("[data-alert-open]").click();
+  await page.locator(`[data-layer-list] [data-layer-id="${titleId}"] .layer-select`).click();
+  await expect(property("fx.type")).toHaveValue("shiny");
+  await expect(page.locator(`[data-canvas] [data-layer-id="${titleId}"] [data-fx-type="shiny"]`)).toBeVisible();
+
+  await page.locator("[data-alert-back]").click();
+  await page.getByRole("tab", { name: "Regeln" }).click();
+  const alertId = saved?.id;
+  expect(alertId).toBeGreaterThan(0);
+  const setup = await page.evaluate(async ({ targetAlertId, ruleName }) => {
+    const ruleResponse = await fetch("/api/c/4567/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.test", name: ruleName, enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "alert", alert_id: targetAlertId }], choices: [], expected_revision: 0 })
+    });
+    const rule = await ruleResponse.json() as { id: number; error?: string };
+    const linksResponse = await fetch("/api/c/4567/links");
+    const links = await linksResponse.json() as { links?: { overlay?: string } };
+    return { status: ruleResponse.status, rule, overlay: links.links?.overlay ?? null };
+  }, { targetAlertId: alertId, ruleName: uniqueName("FX overlay rule") });
+  expect(setup.status).toBe(201);
+  expect(setup.overlay).toBeTruthy();
+
+  const overlay = await page.context().newPage();
+  const overlayErrors: string[] = [];
+  overlay.on("console", (message) => { if (message.type() === "error") overlayErrors.push(message.text()); });
+  overlay.on("pageerror", (error) => overlayErrors.push(error.message));
+  await overlay.goto(setup.overlay!);
+  await page.evaluate(async ({ ruleId }) => {
+    const response = await fetch("/api/c/4567/test", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "alertwerk.test", force_rule_id: ruleId, run_fx: false })
+    });
+    if (response.status !== 202) throw new Error(`Effect test event returned ${response.status}.`);
+  }, { ruleId: setup.rule.id });
+  await expect(overlay.locator(`#canvas [data-layer-id="${titleId}"] [data-fx-type="shiny"]`)).toBeVisible();
+  await expect(overlay.locator(`#canvas [data-layer-id="${panelId}"] [data-fx-type="aurora"]`)).toBeVisible();
+  await expect.poll(() => overlay.locator("[data-fx-type=shiny]").getAttribute("data-fx-phase")).not.toBeNull();
+  expect(overlayErrors).toEqual([]);
+
+  const reducedOverlay = await page.context().newPage();
+  await reducedOverlay.emulateMedia({ reducedMotion: "reduce" });
+  await reducedOverlay.goto(setup.overlay!);
+  await page.evaluate(async ({ ruleId }) => {
+    await fetch("/api/c/4567/test", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "alertwerk.test", force_rule_id: ruleId, run_fx: false })
+    });
+  }, { ruleId: setup.rule.id });
+  await expect(reducedOverlay.locator(`#canvas [data-layer-id="${titleId}"] span`)).toHaveText("Titelglanz");
+  await expect(reducedOverlay.locator("[data-fx-type]")).toHaveCount(0);
+  await overlay.close();
+  await reducedOverlay.close();
 });
 
 test("changing a rectangular shape to rounded adds its default radius before saving", async ({ page }) => {

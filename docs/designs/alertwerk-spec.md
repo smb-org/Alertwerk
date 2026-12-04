@@ -1158,6 +1158,16 @@ Ein Alert ist die **Komposition des Inhalts eines Alert-Rahmens**: eine Liste vo
 
 **Gemeinsame Felder je Ebene**: `id` (1–12 Zeichen `[a-z0-9_]`, je Alert eindeutig), `type`, `name` (Editor), `x y w h` (%), `z` (Ganzzahl; Zeichenreihenfolge aufsteigend, Gleichstand nach Array-Position), `fit` (`cover|contain`, nur Video/Bild/Avatar), `opacity` (0..1), `enter`/`exit` (Animation), `states` (nichtleere Teilmenge von `["normal","neutral"]`: in welchem Zustand die Ebene erscheint; "hide when neutral" = `["normal"]`). `shape` hat kein `fit`-Feld.
 
+**Ebeneneffekte** (`fx`, optional, nur `text` und `shape`):
+- `text.fx = {type:"shiny",color:"#e9a23b",period_ms:1800,direction:"forward"}`. `Shiny` legt einen schmalen, CSS-glyphengeclippten Lichtstreifen über den vorhandenen Text; die native Textebene bleibt maßgeblich für Umbruch, Ausrichtung, Zugänglichkeit und vollständige Anzeige.
+- `shape.fx = {type:"aurora",color_a:"#55e5b3aa",color_b:"#7869ff99",period_ms:6000,direction:"forward"}`. `Aurora` verschiebt ein CSS-Blatt mit zwei weichen radialen Verläufen über der Grundfläche. Die Effektfläche ist pointer-transparent, liegt innerhalb des inneren Radius und des Randes; der äußere Schein bleibt sichtbar.
+- Ein Objekt ist geschlossen: `type` und alle für den Typ aufgeführten Werte sind Pflicht; zusätzliche, fehlende oder `null`-Werte sind ungültig. `period_ms` ist eine Ganzzahl von 1000..10000; Farben folgen der bestehenden `#rrggbb`/`#rrggbbaa`-Regel; `direction` ist `forward|reverse`. `forward` bedeutet Bewegung links nach rechts. Es gibt in dieser Version **keine Effektanzahlgrenze** zusätzlich zur bestehenden Grenze von 24 Ebenen.
+- Jede animierte CSS-Effektfläche ist auf 2,6 Millionen logische Pixel begrenzt. Die Eignung wird aus der aufgelösten Szenengeometrie berechnet, unabhängig von der Editor-Viewportgröße. Bei Überschreitung, `prefers-reduced-motion: reduce`, unbekanntem Typ oder fehlerhaften Replay-Daten zeigt die Ebene ihre native Textdarstellung oder Grundfläche.
+- Bestehende v2-Dokumente ohne `fx` bleiben gültig und werden weder migriert noch umgeschrieben. Nur Typen mit ausgeliefertem Renderer stehen im gemeinsamen Katalog; in dieser Version sind das `shiny` und `aurora`.
+- Für spätere Per-Buchstaben-Effekte wird höchstens der **geeignete Präfix der ersten 48 Grapheme** animiert; der restliche Text bleibt statisch. Läufe mit bidirektionalem Text oder mehrdeutigen Graphemverbindungen fallen vollständig auf nativen Text zurück.
+
+**Zeit und Renderer für Effekte**: `A = 0`, wenn `enter.type="none"`, andernfalls `enter.delay_ms`. `B` beginnt bei `min(visual_ms, visible_ms)` und wird für Ebenen mit Ausgang höchstens `overlayTiming(visible_ms, resolvedLayerExits).exitStartMs + exit.delay_ms`. Wenn `B <= A`, erscheint sofort die Grunddarstellung. Periodische Effekte sampeln `phase = (clamp(t-A, 0, B-A) / period_ms) mod 1`; während einer TTS-Verlängerung bleibt das Bild am Ende `B` stehen. Der Ausgang folgt weiter `visible_ms`. `renderScene` mountet Effekte einmal und bietet `seekEffects(elapsedMs)` sowie `disposeEffects()` für Live-Playback, Editor-Scrubbing und feste Renderzeitpunkte. Der Overlay-Renderer bettet dieselbe selbstständige Effektfabrik und den vertrauenswürdigen Katalog in das vorhandene nonce-geschützte Skript ein; es gibt keine externen Skripte und keinen WebGL-/Canvas-Pfad.
+
 **Animation** `{"type":"none|fade|slide|scale","from":"left|right|top|bottom" (nur slide),"delay_ms":0,"duration_ms":400}`: `fade` blendet die Deckkraft, `slide` verschiebt von der gewählten Kante der Leinwand an die Zielposition (bzw. beim Ausgang dorthin), `scale` skaliert von 0,8 auf 1 (bzw. zurück) um die Ebenenmitte. `enter.delay_ms` zählt ab `started` (t = 0); der Ausgang beginnt für alle Ebenen im **Ausblendfenster**, das `exit_window = max(delay_ms + duration_ms)` über alle Ebenen vor dem Ende der sichtbaren Dauer beginnt (`t_exit = visible_ms - exit_window`); `exit.delay_ms` verschiebt die einzelne Ebene darin. `delay_ms + duration_ms <= 5000`.
 
 **Ebenentypen**:
@@ -1176,7 +1186,7 @@ Ein Alert ist die **Komposition des Inhalts eines Alert-Rahmens**: eine Liste vo
 - `duration.mode="media"`: sichtbare Dauer = `clamp(längste Video-Ebene media.duration_ms ?? min_ms, min_ms, max_ms)`. `mode="fixed"`: exakt `min_ms` (`max_ms = min_ms`).
 - Anzeige-Priorität bleibt unverändert: die `main`-Ebene wird wie heute mit Regel-Override und KI gerendert. Die Sprechtext-Priorität ist separat: KI-Ausgabe, `rule.text_override`, `tts.text`, Text der `main`-Ebene, Ereignisphrase.
 
-**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 invalid_composition` mit Pfad): `v === 2`; höchstens 24 Ebenen einschließlich `shape`, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; `frame` mit genau fünf Feldern und den oben genannten Wertebereichen; `tts.text` fehlt, ist `null` oder ein String mit höchstens 200 Zeichen; `shape`-Eigenschaften samt Bedingungen für `radius_pct`, `fill`, `border` und `glow`; `avatar.ring`, wenn angegeben; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt.
+**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 validation_failed` mit `fields[].field` und `fields[].code`): `v === 2`; höchstens 24 Ebenen einschließlich `shape`, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; `frame` mit genau fünf Feldern und den oben genannten Wertebereichen; `tts.text` fehlt, ist `null` oder ein String mit höchstens 200 Zeichen; `shape`-Eigenschaften samt Bedingungen für `radius_pct`, `fill`, `border` und `glow`; `avatar.ring`, wenn angegeben; `fx` nach dem geschlossenen Katalogschema; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt. Fehler zeigen den ersten ungültigen Pfad, zum Beispiel `layers[2].fx.period_ms`.
 
 ### 7.2 Platzhalter
 
@@ -1261,15 +1271,17 @@ Upgrade `GET /ws` mit `Sec-WebSocket-Protocol: alertwerk.v1, tok.<TOKEN>`; der W
 Overlay -> Server: `{t:"hello", v:1, w, h}`, `{t:"started", id, delivery_id}`, `{t:"done", id, delivery_id, reason:"ok"|"error"|"timeout"|"stopped"}`, `{t:"fx_result", id, ok, error?}`.
 Server -> Overlay: `{t:"alert", id, delivery_id, deadline_ms, scene}` mit
 ```
-scene = { canvas:{w,h}, place?:{scene:{w,h},x,y,sw}, state:"normal"|"neutral", visual_ms, volume,
+scene = { canvas:{w,h}, place?:{scene:{w,h},x,y,sw}, state:"normal"|"neutral", visual_ms, visible_ms, volume,
           sound:{url}|null, tts:{url, start_ms, ms}|null,
           layers:[ { id, type, x, y, w, h, z, fit, opacity, enter, exit,
                      media:{url,kind}|null,            // video/image
                      text?:string, style?:{font,weight,size_pct,color,stroke,shadow,align,valign,max_lines,bg},
+                     fx?:{type:"shiny",color,period_ms,direction}|{type:"aurora",color_a,color_b,period_ms,direction},
                      avatar_url?:string, shape?:string, audio?:bool, loop?:bool,  // avatar/video
                      speaking?:{style,color} } ] }      // nur sichtbare Ebenen des Zustands, Platzhalter aufgelöst
 ```
 `scene.canvas` ist bei `frame` dessen Pixelgröße, sonst die Szenengröße. `scene.place` enthält die unveränderte Szenengröße und `x`, `y`, `sw` aus `frame`; fehlt es, füllt der Alert die Szene und folgt dem bisherigen Overlay-Pfad.
+`fx` ist nur bei sichtbaren Text- und Formebenen vorhanden und wird nach Zustandsfilterung und Textauflösung angefügt. Neutrale Szenen können daher eine Aurora-Fläche enthalten, ohne private Text- oder Avatar-Daten mitzusenden. Ältere Overlay-Seiten ignorieren `fx` und rendern die vorhandenen Text- und Formfelder.
 `{t:"stop", delivery_id}` (Abbruch: Medien anhalten, `done reason:"stopped"`), `{t:"mirror", ...}` (Nicht-Besitzer, gleiche Szene nur zur Anzeige), `{t:"obs", id, scene, return_scene, after_ms}`, `{t:"prefetch", urls}`.
 Server -> Goal: `{t:"counter", name, value, goal, label}` (beim `hello` sofort der Ist-Stand).
 Stage -> Server: `{t:"hello", v:1, w, h}` und das Relais `{t:"topfi_msg", type:"ready"|"offline"|"accepted"|"speaking"|"done"|"discarded", job_id?, event_id?, duration_ms?, latest_end_at?, reason?, sent_to_widget?}`, nur nach erfolgreicher Prüfung (7.7). Server -> Stage: `{t:"stage_expect", event_id, job_id|null}` (aktiver Auftrag; `job_id` wird nach der validierten HTTP-Antwort nachgereicht; **bei jedem `hello` und Reconnect erneut gesendet**) und `{t:"stage_clear"}`. Der Stage-Socket mit dem größten `helloAt` ist der Stage-Besitzer.

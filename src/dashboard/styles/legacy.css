@@ -269,6 +269,7 @@ body[data-editor-open=true] .section-aside{display:none}
 .layer-menu-popover select{margin-top:4px}
 .layer-menu-popover .menu-row{display:flex;gap:4px}
 .layer-menu-popover .menu-row>*{flex:1}
+.layer-menu-help{min-height:28px;margin:4px 2px 0;color:var(--ui-muted);font-size:11px;line-height:14px}
 .layer-row{display:grid;grid-template-columns:18px minmax(0,1fr) 24px 24px;align-items:center;gap:6px;min-height:44px;padding:4px 6px;border:1px solid transparent;border-radius:4px}
 .layer-row.is-selected{border-color:var(--ui-accent);background:var(--ui-surface-2)}
 .layer-drag-handle{color:var(--ui-muted);font:11px "Commit Mono",monospace}
@@ -663,6 +664,11 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .property-animation-group h4{grid-column:1/-1;margin:0;color:var(--ui-muted);font-size:12px;font-weight:400}
 .property-animation-group .property-field{gap:2px;margin:0;min-width:0}
 .property-animation-group .property-field input,.property-animation-group .property-field select{padding-inline:8px;font-size:12px}
+.layer-effect-controls{flex:0 0 172px;min-height:172px}
+.layer-effect-controls>.property-field{margin-bottom:4px}
+.layer-effect-parameters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:54px;gap:4px;min-height:112px;align-content:start}
+.layer-effect-parameters .property-field{min-width:0;margin:0}
+.layer-effect-empty{min-height:54px}
 .property-field.has-unit{position:relative}
 .property-field.has-unit::after{content:attr(data-unit);position:absolute;right:8px;bottom:9px;color:var(--ui-muted);font:10px "Commit Mono",monospace;pointer-events:none}
 .property-field.has-unit input{padding-right:30px}

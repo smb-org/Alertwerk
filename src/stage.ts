@@ -1,4 +1,5 @@
 import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
+import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, validateLayerFx } from "./shared/effects";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -95,6 +96,8 @@ export interface RenderSceneClock {
   ttsActive?: boolean;
   autoplay?: boolean;
   videoPreload?: "none" | "metadata" | "auto";
+  reducedMotion?: boolean;
+  hiddenLayerIds?: ReadonlySet<string>;
 }
 
 export interface RenderedSceneLayer {
@@ -108,15 +111,31 @@ export interface RenderedSceneLayer {
 export interface RenderSceneResult {
   layers: RenderedSceneLayer[];
   media: HTMLMediaElement[];
+  seekEffects: (elapsedMs: number) => boolean;
+  disposeEffects: () => void;
+}
+
+export interface LayerEffectController {
+  seek: (elapsedMs: number) => boolean;
+  dispose: () => void;
+}
+
+export interface RenderSceneEffects {
+  factory: typeof createLayerEffectFactory;
+  catalogue: typeof EFFECT_RENDERER_CATALOGUE;
+  validate: typeof validateLayerFx;
+  maxCssSurfacePixels: number;
 }
 
 /** Shared DOM layer renderer used by the live overlay and the composition preview. */
-export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: RenderSceneClock = {}): RenderSceneResult {
+export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: RenderSceneClock = {},
+  effects?: RenderSceneEffects): RenderSceneResult {
   const doc = canvasEl.ownerDocument;
   const canvasHeight = clock.canvasHeight ?? scene.canvas.h;
   const canvasWidth = canvasHeight * scene.canvas.w / scene.canvas.h;
   const media: HTMLMediaElement[] = [];
   const layers: RenderedSceneLayer[] = [];
+  const effectControllers: LayerEffectController[] = [];
   const existingVideos = new Map([...canvasEl.querySelectorAll<HTMLVideoElement>(".aw-layer[data-layer-id] video")]
     .map((video) => [video.parentElement?.dataset.layerId ?? "", video]));
   canvasEl.replaceChildren();
@@ -124,6 +143,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   const validLayers = (scene.layers as unknown[]).filter((layer): layer is ResolvedLayer =>
     typeof layer === "object" && layer !== null && supportedTypes.has((layer as { type?: unknown }).type as string));
   for (const layer of validLayers.sort((left, right) => left.z - right.z)) {
+    if (clock.hiddenLayerIds?.has(layer.id)) continue;
     const element = doc.createElement("div");
     element.className = "aw-layer";
     element.dataset.layerId = layer.id;
@@ -234,10 +254,36 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
         element.style.boxShadow = `0 0 ${String(blur)}px ${String(spread)}px ${layer.glow.color}`;
       }
     }
+    if (effects && layer.fx && (layer.type === "text" || layer.type === "shape")) {
+      let reducedMotion = clock.reducedMotion ?? false;
+      if (clock.reducedMotion === undefined) {
+        try { reducedMotion = doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true; }
+        catch { reducedMotion = false; }
+      }
+      const controller = effects.factory(doc, layer, scene, element, effects.catalogue, effects.validate,
+        effects.maxCssSurfacePixels, reducedMotion);
+      if (controller) effectControllers.push(controller);
+    }
     canvasEl.appendChild(element);
     layers.push({ element, exit: layer.exit, opacity: layer.opacity, type: layer.type, geometry: layer });
   }
-  return { layers, media };
+  let disposed = false;
+  return {
+    layers,
+    media,
+    seekEffects(elapsedMs) {
+      if (disposed) return true;
+      let settled = true;
+      for (const controller of effectControllers) if (!controller.seek(elapsedMs)) settled = false;
+      return settled;
+    },
+    disposeEffects() {
+      if (disposed) return;
+      disposed = true;
+      for (const controller of effectControllers) controller.dispose();
+      effectControllers.length = 0;
+    }
+  };
 }
 
 export function overlayTiming(visibleMs: number, exits: Array<Pick<LayerAnimation, "delay_ms" | "duration_ms">>): {
@@ -249,6 +295,172 @@ export function overlayTiming(visibleMs: number, exits: Array<Pick<LayerAnimatio
     exitWindowMs,
     exitStartMs: Math.max(0, visibleMs - exitWindowMs)
   };
+}
+
+/** Self-contained effect mount used by the editor and serialized into the overlay page. */
+export function createLayerEffectFactory(
+  doc: Document,
+  layer: ResolvedLayer,
+  scene: ResolvedScene,
+  element: HTMLElement,
+  catalogue: typeof EFFECT_RENDERER_CATALOGUE,
+  validate: typeof validateLayerFx,
+  maxCssSurfacePixels: number,
+  reducedMotion: boolean
+): LayerEffectController | null {
+  if (!layer.fx || (layer.type !== "text" && layer.type !== "shape")) return null;
+  const target = layer.type;
+  const fx = layer.fx as unknown as Record<string, unknown>;
+  const effectName = typeof fx.type === "string" ? fx.type : "";
+  const targetCatalogue = (catalogue as unknown as Record<string, Record<string, { surface_scale: number }>>)[target];
+  const definition = targetCatalogue?.[effectName];
+  const fallback = (reason: string): null => {
+    element.dataset.fxFallback = reason;
+    return null;
+  };
+  if (!definition) return fallback("unsupported");
+  if (validate(fx, target, catalogue).length) return fallback("invalid_fx");
+  if (reducedMotion) return fallback("reduced_motion");
+
+  const start = !layer.enter || layer.enter.type === "none" ? 0 : layer.enter.delay_ms;
+  const visualMs = Number.isFinite(scene.visual_ms) ? scene.visual_ms : 0;
+  const visibleMs = Number.isFinite(scene.visible_ms) ? scene.visible_ms : visualMs;
+  let exitWindowMs = 0;
+  for (const candidate of scene.layers) {
+    const exit = candidate?.exit;
+    if (!exit || !Number.isFinite(exit.delay_ms) || !Number.isFinite(exit.duration_ms)) continue;
+    exitWindowMs = Math.max(exitWindowMs, exit.delay_ms + exit.duration_ms);
+  }
+  const exitStartMs = Math.max(0, visibleMs - exitWindowMs);
+  const baseEnd = Math.min(visualMs, visibleMs);
+  const end = layer.exit && layer.exit.type !== "none"
+    ? Math.min(baseEnd, exitStartMs + layer.exit.delay_ms) : baseEnd;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fallback("empty_window");
+
+  const width = scene.canvas.w * layer.w / 100;
+  const height = scene.canvas.h * layer.h / 100;
+  const surfacePixels = width * height * definition.surface_scale;
+  if (!Number.isFinite(surfacePixels) || width <= 0 || height <= 0 || surfacePixels > maxCssSurfacePixels) {
+    return fallback("surface_limit");
+  }
+  const view = doc.defaultView as (Window & {
+    CSS?: { supports?: (property: string, value: string) => boolean };
+  }) | null;
+  const supports = (property: string, value: string): boolean => {
+    try { return view?.CSS?.supports?.(property, value) === true; }
+    catch { return false; }
+  };
+  const readPhase = (elapsedMs: number, periodMs: number): { phase: number; settled: boolean } => {
+    const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+    const localMs = Math.min(Math.max(0, elapsed - start), end - start);
+    const phase = Number(((localMs / periodMs) % 1).toFixed(4));
+    return { phase, settled: elapsed >= end };
+  };
+
+  if (layer.type === "text" && effectName === "shiny") {
+    if (!supports("background-clip", "text") && !supports("-webkit-background-clip", "text")) {
+      return fallback("unsupported");
+    }
+    const text = element.querySelector<HTMLElement>("span");
+    if (!text) return fallback("unsupported");
+    const color = typeof fx.color === "string" ? fx.color : "#e9a23b";
+    const period = fx.period_ms as number;
+    const direction = fx.direction === "reverse" ? "reverse" : "forward";
+    const textBox = doc.defaultView?.getComputedStyle(element);
+    const padding = (side: "top" | "right" | "bottom" | "left") =>
+      textBox?.getPropertyValue(`padding-${side}`) || element.style.getPropertyValue(`padding-${side}`) ||
+      element.style.padding || "0px";
+    const contentInset = `${padding("top")} ${padding("right")} ${padding("bottom")} ${padding("left")}`;
+    const viewport = doc.createElement("div");
+    viewport.dataset.fxType = "shiny";
+    viewport.setAttribute("aria-hidden", "true");
+    Object.assign(viewport.style, {
+      position: "absolute", inset: contentInset, display: "flex", alignItems: element.style.alignItems,
+      justifyContent: element.style.justifyContent, textAlign: element.style.textAlign,
+      whiteSpace: "pre-wrap", overflow: "hidden", pointerEvents: "none", zIndex: "1"
+    });
+    const highlight = text.cloneNode(true) as HTMLElement;
+    highlight.style.textShadow = "none";
+    highlight.style.webkitTextStroke = "0px";
+    highlight.style.backgroundImage = `linear-gradient(90deg,transparent 64%,${color} 66%,${color} 67%,transparent 69%)`;
+    highlight.style.backgroundSize = "300% 100%";
+    highlight.style.backgroundRepeat = "no-repeat";
+    highlight.style.backgroundClip = "text";
+    highlight.style.webkitBackgroundClip = "text";
+    highlight.style.setProperty("-webkit-text-fill-color", "transparent");
+    viewport.appendChild(highlight);
+    element.appendChild(viewport);
+    const seek = (elapsedMs: number): boolean => {
+      const sample = readPhase(elapsedMs, period);
+      const position = direction === "reverse" ? 50 + sample.phase * 50 : 100 - sample.phase * 50;
+      highlight.style.backgroundPosition = `${String(Number(position.toFixed(4)))}% 50%`;
+      viewport.dataset.fxPhase = String(sample.phase);
+      return sample.settled;
+    };
+    return {
+      seek,
+      dispose() {
+        viewport.remove();
+      }
+    };
+  }
+
+  if (layer.type === "shape" && effectName === "aurora") {
+    if (!supports("background-image", "radial-gradient(ellipse at center,#fff,transparent)") ||
+        !supports("transform", "translateX(1px)")) return fallback("unsupported");
+    const colorA = typeof fx.color_a === "string" ? fx.color_a : "#55e5b3aa";
+    const colorB = typeof fx.color_b === "string" ? fx.color_b : "#7869ff99";
+    const period = fx.period_ms as number;
+    const direction = fx.direction === "reverse" ? "reverse" : "forward";
+    const inset = Number.parseFloat(element.style.borderWidth) || 0;
+    const outerRadius = element.style.borderRadius || "0px";
+    const innerRadius = outerRadius.endsWith("px")
+      ? `${String(Math.max(0, (Number.parseFloat(outerRadius) || 0) - inset))}px`
+      : outerRadius;
+    const viewport = doc.createElement("div");
+    viewport.className = "aw-fx-aurora-clip";
+    viewport.dataset.fxType = "aurora";
+    viewport.setAttribute("aria-hidden", "true");
+    Object.assign(viewport.style, {
+      position: "absolute", inset: "0px", overflow: "hidden", pointerEvents: "none",
+      borderRadius: innerRadius, zIndex: "1"
+    });
+    const sheet = doc.createElement("div");
+    sheet.dataset.fxSheet = "true";
+    Object.assign(sheet.style, {
+      position: "absolute", left: "0", top: "0", width: "200%", height: "100%",
+      backgroundImage: `radial-gradient(ellipse at 30% 45%,${colorA} 0%,transparent 62%),radial-gradient(ellipse at 70% 55%,${colorB} 0%,transparent 68%)`,
+      backgroundRepeat: "no-repeat"
+    });
+    viewport.appendChild(sheet);
+    element.appendChild(viewport);
+    const seek = (elapsedMs: number): boolean => {
+      const sample = readPhase(elapsedMs, period);
+      const translate = direction === "reverse" ? -sample.phase * 50 : -50 + sample.phase * 50;
+      sheet.style.transform = `translateX(${String(Number(translate.toFixed(4)))}%)`;
+      sheet.dataset.fxPhase = String(sample.phase);
+      return sample.settled;
+    };
+    return { seek, dispose() { viewport.remove(); } };
+  }
+  return fallback("unsupported");
+}
+
+export const RENDER_SCENE_EFFECTS: RenderSceneEffects = {
+  factory: createLayerEffectFactory,
+  catalogue: EFFECT_RENDERER_CATALOGUE,
+  validate: validateLayerFx,
+  maxCssSurfacePixels: MAX_CSS_EFFECT_SURFACE_PIXELS
+};
+
+/** Static previews render the 900 ms representative frame and do not start an effect animation loop. */
+export const STATIC_PREVIEW_EFFECT_TIME_MS = 900;
+
+export function renderStaticScenePreview(canvasEl: HTMLElement, scene: ResolvedScene,
+  clock: RenderSceneClock = {}): RenderSceneResult {
+  const rendered = renderScene(canvasEl, scene, { ...clock, reducedMotion: false }, RENDER_SCENE_EFFECTS);
+  rendered.seekEffects(STATIC_PREVIEW_EFFECT_TIME_MS);
+  return rendered;
 }
 
 export function overlayAnimationStyle(
@@ -353,6 +565,10 @@ function overlayScript(token: string): string {
     const overlayCanFinish=${overlayCanFinish.toString()};
     const overlayPlacement=${overlayPlacement.toString()};
     const overlaySceneFit=${overlaySceneFit.toString()};
+    const createLayerEffectFactory=${createLayerEffectFactory.toString()};
+    const validateLayerFx=${validateLayerFx.toString()};
+    const EFFECT_RENDERER_CATALOGUE=JSON.parse(${safeScriptJson(JSON.stringify(EFFECT_RENDERER_CATALOGUE))});
+    const effectOptions={factory:createLayerEffectFactory,catalogue:EFFECT_RENDERER_CATALOGUE,validate:validateLayerFx,maxCssSurfacePixels:${MAX_CSS_EFFECT_SURFACE_PIXELS}};
     const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
     const root=document.getElementById('root');
@@ -406,19 +622,44 @@ function overlayScript(token: string): string {
       canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')';
     };
     addEventListener('resize',()=>sizeCanvas(canvasSize,canvasPlace));sizeCanvas(canvasSize,null);
-    const animate=(element,animation,entering,opacity,geometry)=>{
+    const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
+    const animate=(playing,element,animation,entering,opacity,geometry,startAtMs)=>{
       if(!animation||animation.type==='none')return;
+      const state=playing.animationStates.get(element);if(!state)return;
+      if(entering&&state.exitStarted)return;
       const initial=overlayAnimationStyle(animation,entering,opacity,geometry);
-      element.style.transition='none';element.style.transform=initial.transform;element.style.opacity=initial.opacity;
-      setTimeout(()=>requestAnimationFrame(()=>{
-        element.style.transition='transform '+animation.duration_ms+'ms ease '+animation.delay_ms+'ms,opacity '+animation.duration_ms+'ms ease '+animation.delay_ms+'ms';
-        const final=overlayAnimationStyle(animation,!entering,opacity,geometry);
-        element.style.transform=final.transform;element.style.opacity=final.opacity;
-      }),0);
+      if(entering){element.style.transition='none';element.style.transform=initial.transform;element.style.opacity=initial.opacity;}
+      let delayed;delayed=later(playing,()=>{
+        if(entering&&state.pendingEntranceTimer===delayed)state.pendingEntranceTimer=null;
+        if(active!==playing||(entering&&state.exitStarted))return;
+        if(!entering){
+          state.exitStarted=true;
+          if(state.pendingEntranceTimer!==null){clearTimeout(state.pendingEntranceTimer);playing.timers=playing.timers.filter(item=>item!==state.pendingEntranceTimer);state.pendingEntranceTimer=null;}
+          if(state.pendingEntranceFrame!==null){cancelAnimationFrame(state.pendingEntranceFrame);state.pendingEntranceFrame=null;}
+          element.style.transition='none';element.style.transform=initial.transform;element.style.opacity=initial.opacity;
+        }
+        const timer=setTimeout(()=>{
+          playing.timers=playing.timers.filter(item=>item!==timer);
+          if(entering&&state.pendingEntranceTimer===timer)state.pendingEntranceTimer=null;
+          if(active!==playing||(entering&&state.exitStarted))return;
+          const frame=requestAnimationFrame(()=>{
+            if(entering&&state.pendingEntranceFrame===frame)state.pendingEntranceFrame=null;
+            if(active!==playing||(entering&&state.exitStarted))return;
+            element.style.transition='transform '+animation.duration_ms+'ms ease,opacity '+animation.duration_ms+'ms ease';
+            const final=overlayAnimationStyle(animation,!entering,opacity,geometry);
+            element.style.transform=final.transform;element.style.opacity=final.opacity;
+          });
+          if(entering)state.pendingEntranceFrame=frame;
+        },0);
+        playing.timers.push(timer);
+        if(entering)state.pendingEntranceTimer=timer;
+      },startAtMs+animation.delay_ms);
+      if(entering)state.pendingEntranceTimer=delayed;
     };
-    const later=(playing,callback,delay)=>{const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},Math.max(0,delay));playing.timers.push(timer);};
     const finish=(playing,reason)=>{
       if(active!==playing)return;active=null;for(const timer of playing.timers)clearTimeout(timer);
+      if(playing.effectFrame){cancelAnimationFrame(playing.effectFrame);playing.effectFrame=0;}
+      playing.rendered.disposeEffects();
       for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
       try{playing.sound&&playing.sound.pause();playing.tts&&playing.tts.pause();}catch{}
       canvas.replaceChildren();const done={t:'done',id:playing.id,delivery_id:playing.deliveryId,reason};
@@ -429,11 +670,24 @@ function overlayScript(token: string): string {
       const audio=new Audio(url);let settled=false;const complete=()=>{if(settled)return;settled=true;onFinish();};
       audio.volume=Math.max(0,Math.min(1,volume));audio.preload='auto';audio.addEventListener('ended',complete,{once:true});audio.addEventListener('error',complete,{once:true});audio.play().catch(complete);return audio;
     };
+    const seekEffects=(playing)=>{
+      if(playing.rendered.seekEffects(0))return;
+      const tick=(timestamp)=>{
+        if(active!==playing)return;
+        if(timestamp-playing.lastEffectFrame>=1000/30){
+          playing.lastEffectFrame=timestamp;
+          if(playing.rendered.seekEffects(Math.max(0,timestamp-playing.playbackStartedAt))){playing.effectFrame=0;return;}
+        }
+        playing.effectFrame=requestAnimationFrame(tick);
+      };
+      playing.lastEffectFrame=-Infinity;
+      playing.effectFrame=requestAnimationFrame(tick);
+    };
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
-      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
-      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h});playing.media=rendered.media;playing.layers=rendered.layers;
-      for(const layer of playing.layers)animate(layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry);
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));playing.playbackStartedAt=performance.now();seekEffects(playing);
+      for(const layer of playing.layers)animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
       for(const video of playing.media)if(!video.muted)video.play().catch(()=>{});
       if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});
       if(scene.tts&&scene.tts.url){
@@ -444,10 +698,10 @@ function overlayScript(token: string): string {
       send({t:'started',id:message.id,delivery_id:message.delivery_id});
       const visible=Number.isSafeInteger(scene.visible_ms)?Math.max(0,Math.min(60000,scene.visible_ms)):Math.max(0,scene.visual_ms||0);
       const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
-      later(playing,()=>{for(const layer of playing.layers)animate(layer.element,layer.exit,false,layer.opacity,layer.geometry);},timing.exitStartMs);
+      later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,timing.exitStartMs);},timing.exitStartMs);
       later(playing,()=>{
         for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
-        if(active===playing)canvas.replaceChildren();playing.visualComplete=true;maybeFinish(playing);
+        if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);
       },timing.visibleMs);
       const deadline=Number.isSafeInteger(message.deadline_ms)?Math.max(0,Math.min(60000,message.deadline_ms)):visible;
       later(playing,()=>finish(playing,'timeout'),deadline);
