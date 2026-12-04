@@ -1,7 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { renderStageHtml } from "../../src/stage";
+import { COMPOSITION_PRESETS } from "../../src/composition-presets";
+import { renderOverlayHtml, renderStageHtml } from "../../src/stage";
 
 interface RelayMessage {
   t?: string;
@@ -107,6 +108,98 @@ test("validates the fake widget relay and restores its expectation after reconne
   await sendFromWidget(message("done", { job_id: jobId }));
   await expect(page.locator("#debug")).toContainText("rejected job");
   expect(relays.filter((entry) => entry.type === "done")).toHaveLength(1);
+});
+
+test("aligns Shiny with the padded content box of a wrapping text_message preset", async ({ page }) => {
+  const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+  const preset = COMPOSITION_PRESETS.find((candidate) => candidate.id === "text_message");
+  if (!preset || preset.kind !== "layer" || preset.layer.type !== "text") {
+    throw new Error("Built-in padded text_message preset is missing.");
+  }
+  const text = "A viewer sent this long message that wraps across multiple lines in the padded alert text box.";
+  const scene = {
+    canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 3000, visible_ms: 3000,
+    volume: 0.5, sound: null, tts: null,
+    layers: [{
+      id: "message", type: "text", x: preset.layer.x, y: preset.layer.y, w: preset.layer.w, h: preset.layer.h,
+      z: preset.layer.z, opacity: 1, enter: { type: "none", delay_ms: 0, duration_ms: 0 },
+      exit: { type: "none", delay_ms: 0, duration_ms: 0 }, text,
+      style: {
+        font: preset.layer.font, weight: preset.layer.weight, size_pct: preset.layer.size_pct,
+        color: preset.layer.color, stroke: preset.layer.stroke, shadow: preset.layer.shadow,
+        align: preset.layer.align, valign: preset.layer.valign, max_lines: preset.layer.max_lines,
+        bg: preset.layer.bg
+      },
+      fx: { type: "shiny", color: preset.layer.color, period_ms: 1800, direction: "forward" }
+    }]
+  };
+  const { body, contentSecurityPolicy } = renderOverlayHtml("shiny-layout-token", baseURL);
+  let alertSent = false;
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (socket) => {
+    socket.onMessage((message) => {
+      if (typeof message !== "string") return;
+      let value: { t?: string };
+      try { value = JSON.parse(message) as { t?: string }; } catch { return; }
+      if (value.t === "hello" && !alertSent) {
+        alertSent = true;
+        socket.send(JSON.stringify({ t: "alert", id: "shiny-layout", delivery_id: "layout-delivery",
+          deadline_ms: 4000, scene }));
+      }
+    });
+  });
+  await page.route("**/__overlay-shiny-fixture", (route) => route.fulfill({ status: 200,
+    contentType: "text/html", body,
+    headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } }));
+  await page.goto(`${baseURL}/__overlay-shiny-fixture`);
+  const layer = page.locator('#canvas [data-layer-id="message"]');
+  await expect(layer.locator('[data-fx-type="shiny"] span')).toHaveText(text);
+  const layout = await layer.evaluate((element) => {
+    const nativeText = element.querySelector(":scope > span") as HTMLElement;
+    const highlight = element.querySelector('[data-fx-type="shiny"] span') as HTMLElement;
+    const nativeRange = document.createRange();
+    nativeRange.selectNodeContents(nativeText);
+    const highlightRange = document.createRange();
+    highlightRange.selectNodeContents(highlight);
+    const rect = (node: HTMLElement) => {
+      const bounds = node.getBoundingClientRect();
+      return { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height };
+    };
+    const typography = (node: HTMLElement) => {
+      const style = getComputedStyle(node);
+      return {
+        fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+        lineHeight: style.lineHeight, whiteSpace: style.whiteSpace,
+        lineClamp: style.getPropertyValue("-webkit-line-clamp")
+      };
+    };
+    return {
+      nativeBox: rect(nativeText), highlightBox: rect(highlight),
+      nativeLineCount: nativeRange.getClientRects().length,
+      highlightLineCount: highlightRange.getClientRects().length,
+      nativeTypography: typography(nativeText), highlightTypography: typography(highlight),
+      paddingTop: getComputedStyle(element).paddingTop,
+      alignItems: [getComputedStyle(element).alignItems,
+        getComputedStyle(element.querySelector('[data-fx-type="shiny"]') as HTMLElement).alignItems],
+      justifyContent: [getComputedStyle(element).justifyContent,
+        getComputedStyle(element.querySelector('[data-fx-type="shiny"]') as HTMLElement).justifyContent],
+      textAlign: [getComputedStyle(element).textAlign,
+        getComputedStyle(element.querySelector('[data-fx-type="shiny"]') as HTMLElement).textAlign]
+    };
+  });
+
+  expect(preset.layer.bg?.pad_pct).toBeGreaterThan(0);
+  expect(layout.paddingTop).toBe("5px");
+  expect(layout.nativeLineCount).toBeGreaterThan(1);
+  expect(layout.highlightLineCount).toBe(layout.nativeLineCount);
+  expect(layout.nativeTypography.lineClamp).toBe("2");
+  expect(layout.highlightTypography).toEqual(layout.nativeTypography);
+  expect(layout.highlightBox.left).toBeCloseTo(layout.nativeBox.left, 3);
+  expect(layout.highlightBox.top).toBeCloseTo(layout.nativeBox.top, 3);
+  expect(layout.highlightBox.width).toBeCloseTo(layout.nativeBox.width, 3);
+  expect(layout.highlightBox.height).toBeCloseTo(layout.nativeBox.height, 3);
+  expect(layout.alignItems[1]).toBe(layout.alignItems[0]);
+  expect(layout.justifyContent[1]).toBe(layout.justifyContent[0]);
+  expect(layout.textAlign[1]).toBe(layout.textAlign[0]);
 });
 
 test("captures a Topfi rule variant and the write-only secrets panel at desktop and phone sizes", async ({ page }) => {

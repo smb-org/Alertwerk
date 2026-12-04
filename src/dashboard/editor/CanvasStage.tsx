@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { overlayCanvasFit, overlayAnimationStyle, overlayTiming, renderScene } from "../../stage";
+import { overlayCanvasFit, overlayAnimationStyle, overlayTiming, renderScene, RENDER_SCENE_EFFECTS } from "../../stage";
 import type { CanvasSize } from "../../shared/types";
 import { resolveEditorScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
@@ -30,7 +30,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
 
     const draw = (): void => {
       const current = store.getSnapshot();
-      if (!current.doc) { stage.replaceChildren(); return; }
+      if (!current.doc) { rendered?.disposeEffects(); rendered = null; stage.replaceChildren(); return; }
       const renderSceneSize = { w: sceneWidth, h: sceneHeight };
       const canvasSize = current.doc.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : renderSceneSize;
       const frameBackground = sceneBackgroundStyle(background, media, current.doc.frame, renderSceneSize);
@@ -71,11 +71,12 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       frame.dataset.zoom = current.zoom;
       stage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
       stage.style.setProperty("--canvas-height", String(canvasSize.h));
-      const scene = resolveEditorScene(current.doc, media, canvasSize, current.preview.type,
-        current.preview.state, current.hiddenLayers);
+      const scene = resolveEditorScene(current.doc, media, canvasSize, current.preview.type, current.preview.state);
       exitStartMs = overlayTiming(scene.visible_ms, scene.layers.map((layer) => layer.exit)).exitStartMs;
+      rendered?.disposeEffects();
       rendered = renderScene(stage, scene, { canvasHeight: frame.offsetHeight || canvasSize.h,
-        muted: !current.preview.sound, ttsActive: current.doc.tts.enabled, autoplay: false });
+        muted: !current.preview.sound, ttsActive: current.doc.tts.enabled, autoplay: false,
+        hiddenLayerIds: current.hiddenLayers }, RENDER_SCENE_EFFECTS);
       for (const result of rendered.layers) {
         const layer = current.doc.layers.find((item) => item.id === result.geometry.id);
         if (!layer) continue;
@@ -126,6 +127,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         if (video.readyState >= video.HAVE_METADATA) seek();
         else video.addEventListener("loadedmetadata", seek, { once: true });
       }
+      rendered.seekEffects(store.getTimeSnapshot());
     };
 
     const detachDrag = attachDragResize(frame, {
@@ -218,11 +220,12 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
           try { video.currentTime = Math.max(0, milliseconds) / 1_000; } catch { /* Metadata may not be ready. */ }
         }
       }
+      rendered?.seekEffects(milliseconds);
     });
     const resize = typeof ResizeObserver === "undefined" || !area ? undefined : new ResizeObserver(draw);
     if (area) resize?.observe(area);
     draw();
-    return () => { unsubscribe(); unsubscribeTime(); resize?.disconnect(); detachDrag(); };
+    return () => { unsubscribe(); unsubscribeTime(); resize?.disconnect(); detachDrag(); rendered?.disposeEffects(); };
   }, [background, store, media, sceneWidth, sceneHeight]);
 
   return <div ref={frameRef} className="canvas-stage" data-canvas-stage>

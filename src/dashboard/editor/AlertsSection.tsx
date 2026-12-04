@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../composition-editor-utils";
+import { validateComposition } from "../../shared/compose";
 import type { AlertDocument, AlertFrame, ScenePlace } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
@@ -390,6 +391,17 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
     if (submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main").length > 1) {
       toast("Nur eine Textebene darf als Haupttext markiert sein.", "error"); return;
+    }
+    const compositionValidation = validateComposition(submittedDoc,
+      new Map(media.map((item) => [item.id, item.kind])));
+    if (!compositionValidation.valid) {
+      const issue = compositionValidation.errors[0]!;
+      const index = compositionLayerIndexFromErrorPath(issue.path);
+      const layer = index === null ? undefined : submittedDoc.layers[index];
+      if (layer) store.actions.setInvalidLayer(layer.id, true);
+      toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${issue.path} (${issue.code}).` :
+        `Komposition bitte prüfen: ${issue.path} (${issue.code}).`, "error");
+      return;
     }
     saveInFlight.current = true;
     setManualSavePending(true);

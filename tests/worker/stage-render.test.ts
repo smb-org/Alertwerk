@@ -46,6 +46,22 @@ describe("overlay rendering helpers", () => {
     expect(rendered.contentSecurityPolicy).toContain("https://static-cdn.jtvnw.net");
   });
 
+  it("anchors overlay animations, started acknowledgement, exit timers, and effects to one post-mount playback origin", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+    const mounted = body.indexOf("const rendered=renderScene(canvas,scene");
+    const origin = body.indexOf("playing.playbackStartedAt=performance.now()");
+    const expectAfterOrigin = (source: string) => expect(body.indexOf(source)).toBeGreaterThan(origin);
+
+    expect(origin).toBeGreaterThan(mounted);
+    expectAfterOrigin("seekEffects(playing)");
+    expectAfterOrigin("animate(playing,layer.element,layer.geometry.enter,true");
+    expectAfterOrigin("send({t:'started',id:message.id,delivery_id:message.delivery_id})");
+    expectAfterOrigin("timing.exitStartMs");
+    expect(body).toContain("playing.rendered.seekEffects(Math.max(0,timestamp-playing.playbackStartedAt))");
+    expect(body).toContain("Math.max(0,atMs-(performance.now()-playing.playbackStartedAt))");
+    expect(body).not.toContain("effectStartedAt");
+  });
+
   it("centers a large alert canvas when the browser source is smaller", () => {
     expect(overlayCanvasFit({ width: 960, height: 540 }, { w: 1920, h: 1080 }))
       .toEqual({ scale: 0.5, centerX: 480, centerY: 270 });

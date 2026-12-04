@@ -53,6 +53,90 @@ describe("alert composition", () => {
     expect(validateComposition({ ...doc, v: 1 }).valid).toBe(false);
   });
 
+  it("catalogues only shipped effects and validates optional effect objects without a count quota", () => {
+    const shiny = { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" };
+    const aurora = { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" };
+    const text = doc.layers.find((layer) => layer.type === "text")!;
+    const shape = {
+      id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 8,
+      fill: { color: "#17181bf0" }, border: null, glow: null,
+      x: 10, y: 20, w: 70, h: 40, z: 2, opacity: 1, enter: animation, exit: animation,
+      states: ["normal", "neutral"]
+    };
+    const withFourEffects = {
+      ...doc,
+      layers: [
+        { ...text, id: "title", fx: shiny },
+        { ...text, id: "name", fx: shiny },
+        { ...shape, id: "aurora_one", fx: aurora },
+        { ...shape, id: "aurora_two", fx: aurora }
+      ]
+    };
+
+    expect(validateComposition(withFourEffects).valid).toBe(true);
+    expect(validateComposition({ ...doc, layers: [{ ...text, fx: { type: "split", duration_ms: 800, direction: "forward" } }] }).errors)
+      .toContainEqual({ path: "layers[0].fx.type", code: "type" });
+    expect(validateComposition({ ...doc, layers: [{ ...text, fx: {
+      type: "shiny", color: "#AABBCCFF", period_ms: 1000, direction: "reverse"
+    } }] }).valid).toBe(true);
+    expect(validateComposition({ ...doc, layers: [{ ...text, fx: {
+      type: "shiny", color: "#AABBCC", period_ms: 10000, direction: "forward"
+    } }] }).valid).toBe(true);
+  });
+
+  it("rejects malformed effect schemas at their field paths", () => {
+    const text = doc.layers.find((layer) => layer.type === "text")!;
+    const withFx = (fx: unknown, type: string = "text") => validateComposition({
+      ...doc, layers: [{ ...text, type, fx }]
+    });
+
+    expect(withFx(null).errors).toContainEqual({ path: "layers[0].fx", code: "object_required" });
+    expect(withFx({ color: "#e9a23b", period_ms: 1800, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.type", code: "required" });
+    expect(withFx({ type: "split", duration_ms: 800, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.type", code: "type" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.period_ms", code: "required" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward", extra: true }).errors)
+      .toContainEqual({ path: "layers[0].fx.extra", code: "unexpected" });
+    expect(withFx({ type: "shiny", color: "red", period_ms: 1800, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.color", code: "color" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 999, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.period_ms", code: "range" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 10001, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.period_ms", code: "range" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800.5, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.period_ms", code: "integer" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "up" }).errors)
+      .toContainEqual({ path: "layers[0].fx.direction", code: "direction" });
+    expect(withFx({ type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000,
+      direction: "forward" }).errors).toContainEqual({ path: "layers[0].fx.type", code: "type" });
+    expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" }, "avatar").errors)
+      .toContainEqual({ path: "layers[0].fx", code: "unsupported" });
+  });
+
+  it("resolves legacy text without effects and preserves Aurora on a neutral shape", () => {
+    const text = doc.layers.find((layer) => layer.type === "text")!;
+    const shape = {
+      id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 8,
+      fill: { color: "#17181bf0" }, border: null, glow: null,
+      x: 10, y: 20, w: 70, h: 40, z: 2, opacity: 1, enter: animation, exit: animation,
+      states: ["normal", "neutral"], fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" }
+    };
+    const mixed = { ...doc, layers: [text, shape] as unknown as AlertDocument["layers"] };
+    const legacy = resolveScene({ ...doc, layers: [text] }, "normal", { type: "channel.follow" });
+    const neutral = resolveScene(mixed, "neutral", {
+      type: "channel.cheer", isAnonymous: true,
+      placeholders: { name: "Private Viewer", message: "Private Message" }
+    });
+
+    expect(legacy.layers[0]).not.toHaveProperty("fx");
+    expect(neutral.layers.map((layer) => layer.id)).toEqual(["surface"]);
+    expect(neutral.layers[0]?.fx).toEqual(shape.fx);
+    expect(JSON.stringify(neutral)).not.toContain("Private Viewer");
+    expect(JSON.stringify(neutral)).not.toContain("Private Message");
+  });
+
   it("rejects non-positive and oversized layer dimensions at their geometry paths", () => {
     const layer = doc.layers[1]!;
     const zeroWidth = { ...doc, layers: [{ ...layer, w: 0 }] };

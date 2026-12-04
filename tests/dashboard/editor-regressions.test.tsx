@@ -11,6 +11,7 @@ import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import { keys } from "../../src/dashboard/data/keys";
+import { EFFECT_CATALOGUE } from "../../src/shared/effects";
 import type { AlertDocument } from "../../src/shared/types";
 
 type AlertRow = { id: number; record_id: string; name: string; revision: number; doc: AlertDocument };
@@ -148,6 +149,35 @@ function changeValue<T extends HTMLInputElement | HTMLSelectElement>(window: Win
 }
 
 describe("composition editor regression behavior", () => {
+  it("shows German effect names and direction options while preserving the English effect keys", async () => {
+    expect(EFFECT_CATALOGUE.text.shiny.label).toBe("Glanz");
+    expect(EFFECT_CATALOGUE.shape.aurora.label).toBe("Polarlicht");
+    const { window } = await initializeEditor();
+    query<HTMLElement>(window.document, ".layer-add-menu summary")!.click();
+    query<HTMLButtonElement>(window.document, '[data-add-layer="text"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-layer-list] .layer-row.is-selected')?.textContent).toContain("Text"));
+
+    const textEffect = changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="fx.type"]', "shiny");
+    expect(textEffect.value).toBe("shiny");
+    expect([...textEffect.options].map((option) => option.textContent?.trim())).toEqual(["Kein Effekt", "Glanz"]);
+    const direction = query<HTMLSelectElement>(window.document, '[data-properties] [data-property="fx.direction"]')!;
+    expect([...direction.options].map((option) => option.textContent?.trim())).toEqual(["Vorwärts", "Rückwärts"]);
+    const preset = query<HTMLSelectElement>(window.document, "[data-editor-preset]")!;
+    expect(preset.querySelector('[value="titelglanz"]')?.textContent?.trim()).toBe("Titelglanz");
+    expect(preset.querySelector('[value="polarlicht"]')?.textContent?.trim()).toBe("Polarlicht");
+
+    changeValue<HTMLSelectElement>(window, "[data-editor-preset]", "titelglanz");
+    query<HTMLButtonElement>(window.document, "[data-preset-insert]")!.click();
+    expect(window.document.querySelector("[data-toast]")?.textContent).toBe("Titelglanz auf „Text“ angewendet.");
+
+    query<HTMLElement>(window.document, ".layer-add-menu summary")!.click();
+    query<HTMLButtonElement>(window.document, '[data-add-layer="shape"]')!.click();
+    const shapeEffect = changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="fx.type"]', "aurora");
+    expect(shapeEffect.value).toBe("aurora");
+    expect([...shapeEffect.options].map((option) => option.textContent?.trim())).toEqual(["Kein Effekt", "Polarlicht"]);
+    await window.happyDOM.abort();
+  });
+
   it("fits portrait previews inside both tile dimensions and centers the full canvas", () => {
     const fit = fitCanvasPreview(1080, 1920, 360, 203);
     expect(fit.scale).toBeCloseTo(203 / 1920);
@@ -170,6 +200,34 @@ describe("composition editor regression behavior", () => {
     expect(compositionLayerIndexFromErrorPath("layers[0].enter.duration_ms")).toBe(0);
     expect(compositionLayerIndexFromErrorPath("layers.2.exit.delay_ms")).toBe(2);
     expect(compositionLayerIndexFromErrorPath("duration.min_ms")).toBeNull();
+  });
+
+  it("rejects malformed effect data locally before the alert save request", async () => {
+    const alert = fixtureAlert();
+    alert.doc.layers.push({
+      id: "title", name: "Titel", type: "text", x: 10, y: 10, w: 40, h: 12, z: 2, opacity: 1,
+      states: ["normal"], enter: { type: "none", delay_ms: 0, duration_ms: 0 },
+      exit: { type: "none", delay_ms: 0, duration_ms: 0 }, text: "Titel", role: null,
+      font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null,
+      align: "left", valign: "middle", max_lines: 1, bg: null,
+      fx: { type: "shiny", color: "#e9a23b", period_ms: 999, direction: "forward" }
+    } as AlertDocument["layers"][number]);
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT" && path.endsWith("/alerts/1")) saveRequests.push(path);
+      return Response.json({ id: 1, record_id: "fixture-record", name: "Changed alert", revision: 2,
+        doc: alert.doc } satisfies AlertRow);
+    }, undefined, [alert]);
+
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Changed alert").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent)
+      .toContain("layers[1].fx.period_ms"));
+
+    expect(saveRequests).toEqual([]);
+    expect(query<HTMLElement>(window.document, "[data-composition-warning-inline]")?.textContent)
+      .toContain("Ebeneneffekt");
+    await window.happyDOM.abort();
   });
 
   it("mounts Alert-Box controls in Szene and the open editor without moving the workspace", async () => {
@@ -1085,14 +1143,14 @@ describe("composition editor regression behavior", () => {
   it("preserves avatar and circle dimensions when dragging to move them", async () => {
     const starter = STARTER_COMPOSITIONS[0]!.doc;
     for (const scenario of [
-      { id: "drag-avatar", original: { x: 20, y: 20, w: 30, h: 12 }, layer: "avatar" },
-      { id: "drag-circle", original: { x: 55, y: 30, w: 28, h: 14 }, layer: "circle" }
+      { id: "drag_avatar", original: { x: 20, y: 20, w: 30, h: 12 }, layer: "avatar" },
+      { id: "drag_circle", original: { x: 55, y: 30, w: 28, h: 14 }, layer: "circle" }
     ] as const) {
       const alert = fixtureAlert();
       const layer = structuredClone(starter.layers.find((candidate) => candidate.type ===
         (scenario.layer === "avatar" ? "avatar" : "shape"))!);
       Object.assign(layer, { id: scenario.id, ...scenario.original });
-      if (layer.type === "shape") layer.shape = "circle";
+      if (layer.type === "shape") { layer.shape = "circle"; delete layer.radius_pct; }
       alert.doc.layers.push(layer);
       let savedDoc: AlertDocument | undefined;
       const { window } = await initializeEditor(async (_path, method, body) => {

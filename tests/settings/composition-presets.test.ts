@@ -13,6 +13,24 @@ describe("composition editor presets", () => {
     ]));
   });
 
+  it("includes effect-only presets for each shipped renderer", () => {
+    expect(COMPOSITION_PRESETS).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "titelglanz", group: "Texteffekte", kind: "fx", target: "text",
+        fx: { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" } }),
+      expect.objectContaining({ id: "polarlicht", group: "Flächeneffekte", kind: "fx", target: "shape",
+        fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } })
+    ]));
+    const effectPresets = COMPOSITION_PRESETS as unknown as Array<{
+      kind: "fx"; target: "text" | "shape"; fx: Record<string, unknown>;
+    }>;
+    for (const preset of effectPresets.filter((item) => item.kind === "fx")) {
+      const layer = preset.target === "text"
+        ? { ...STARTER_COMPOSITIONS[0]!.doc.layers.find((item) => item.type === "text")!, fx: preset.fx }
+        : { ...STARTER_COMPOSITIONS[0]!.doc.layers.find((item) => item.type === "shape")!, fx: preset.fx };
+      expect(validateComposition({ ...STARTER_COMPOSITIONS[0]!.doc, layers: [layer] }).valid).toBe(true);
+    }
+  });
+
   it("provides valid, importable raid and sub examples using composition layers", () => {
     expect(STARTER_COMPOSITIONS.map((starter) => starter.id)).toEqual(["raid", "sub"]);
     expect(STARTER_COMPOSITIONS.map((starter) => starter.previewType)).toEqual(["channel.raid", "channel.subscribe"]);

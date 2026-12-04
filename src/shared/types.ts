@@ -1,3 +1,5 @@
+import type { LayerFx, ShapeFx, TextFx } from "./effects";
+
 export const EVENT_TYPES = [
   "channel.raid",
   "channel.follow",
@@ -172,6 +174,7 @@ export interface ImageLayer extends LayerBase {
 
 export interface TextLayer extends LayerBase {
   type: "text";
+  fx?: TextFx;
   text: string;
   role: "main" | null;
   font: string;
@@ -195,6 +198,7 @@ export interface AvatarLayer extends LayerBase {
 
 export interface ShapeLayer extends LayerBase {
   type: "shape";
+  fx?: ShapeFx;
   shape: "rect" | "rounded" | "pill" | "circle";
   radius_pct?: number;
   fill: { color: string } | { gradient: { from: string; to: string; angle: number } } | null;
@@ -261,6 +265,7 @@ export interface ResolvedLayer {
   opacity: number;
   enter: LayerAnimation;
   exit: LayerAnimation;
+  fx?: LayerFx;
   fit?: LayerFit;
   media?: { url: string; kind: "image" | "video" } | null;
   text?: string;

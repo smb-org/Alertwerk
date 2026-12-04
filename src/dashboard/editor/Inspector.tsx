@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FocusEvent, KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
+import { validateComposition } from "../../shared/compose";
+import { defaultLayerFx } from "../../shared/effects";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { placeholderNames, resolveEditorScene, sampleTextForTemplate } from "./preview";
 import { useEditor } from "./hooks";
@@ -22,6 +24,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const rootRef = useRef<HTMLElement>(null);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
+  const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
+  const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
+    ? [["none", "Kein Effekt"], ["shiny", "Glanz"]]
+    : selected?.type === "shape" ? [["none", "Kein Effekt"], ["aurora", "Polarlicht"]] : [["none", "Kein Effekt"]];
   const [settingsOverride, setSettingsOverride] = useState<{ alertId: number | null; open: boolean } | null>(null);
   const settingsOpen = settingsOverride !== null && settingsOverride.alertId === alertId ? settingsOverride.open : alertId === null;
 
@@ -105,6 +111,24 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     }, history);
   }
 
+  function updateFxType(value: string): void {
+    store.actions.mutate((next) => {
+      const layer = next.layers.find((item) => item.id === selectedLayerId);
+      if (!layer || (layer.type !== "text" && layer.type !== "shape")) return;
+      if (value === "none") { delete layer.fx; return; }
+      if (layer.type === "text" && value === "shiny") layer.fx = defaultLayerFx("text");
+      else if (layer.type === "shape" && value === "aurora") layer.fx = defaultLayerFx("shape");
+    });
+  }
+
+  function updateFxParameter(key: string, value: unknown): void {
+    store.actions.mutate((next) => {
+      const layer = next.layers.find((item) => item.id === selectedLayerId);
+      if (!layer || (layer.type !== "text" && layer.type !== "shape") || !layer.fx) return;
+      (layer.fx as unknown as Record<string, unknown>)[key] = key === "period_ms" ? Number(value) : value;
+    });
+  }
+
   if (!doc) return <section ref={rootRef} className="editor-column editor-properties">
     <h3 className="editor-properties-head" data-property-heading>Eigenschaften</h3>
     <div className="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften" />
@@ -113,6 +137,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const documentValue = doc;
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
+  const effectValidationIssue = validateComposition(doc).errors.find((issue) => issue.path.includes(".fx"));
   const previewDoc = { ...doc, ai: { ...doc.ai, enabled: false } };
   const resolvedText = resolveEditorScene(previewDoc, media, savedSceneSize, previewType, "normal")
     .layers.find((layer) => layer.id === mainText?.id)?.text ?? sampleTextForTemplate(mainTextValue, previewType);
@@ -205,6 +230,38 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
               options={[["left", "Links"], ["right", "Rechts"], ["top", "Oben"], ["bottom", "Unten"]]}
               onCommit={(value) => update(`${path}.from`, value)} />}
           </div>)}
+        </div>
+        <h4 className="property-group-title">Ebeneneffekt</h4>
+        <div className="layer-effect-controls" data-fx-controls>
+          <PropertyInput label="Effekt" name="fx.type" value={selectedFx?.type ?? "none"} options={effectChoices}
+            disabled={effectChoices.length === 1} onCommit={(value) => updateFxType(String(value))} />
+          <div className="layer-effect-parameters" data-fx-parameters>
+            {selectedFx?.type === "shiny" && <>
+              <PropertyInput label="Lichtfarbe" name="fx.color" value={selectedFx.color}
+                onCommit={(value) => updateFxParameter("color", value)} />
+              <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
+                onCommit={(value) => updateFxParameter("period_ms", value)} />
+              <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
+                options={[["forward", "Vorwärts"], ["reverse", "Rückwärts"]]}
+                onCommit={(value) => updateFxParameter("direction", value)} />
+              <div className="layer-effect-empty" aria-hidden="true" />
+            </>}
+            {selectedFx?.type === "aurora" && <>
+              <PropertyInput label="Farbe A" name="fx.color_a" value={selectedFx.color_a}
+                onCommit={(value) => updateFxParameter("color_a", value)} />
+              <PropertyInput label="Farbe B" name="fx.color_b" value={selectedFx.color_b}
+                onCommit={(value) => updateFxParameter("color_b", value)} />
+              <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
+                onCommit={(value) => updateFxParameter("period_ms", value)} />
+              <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
+                options={[["forward", "Vorwärts"], ["reverse", "Rückwärts"]]}
+                onCommit={(value) => updateFxParameter("direction", value)} />
+            </>}
+            {!selectedFx && <>
+              <div className="layer-effect-empty" aria-hidden="true" /><div className="layer-effect-empty" aria-hidden="true" />
+              <div className="layer-effect-empty" aria-hidden="true" /><div className="layer-effect-empty" aria-hidden="true" />
+            </>}
+          </div>
         </div>
         {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <h4 className="property-group-title">Medium</h4>}
         {(selected.type === "image" || selected.type === "video") && <PropertyInput label="Medium" name="media_id" value={String(selected.media_id)}
@@ -368,8 +425,9 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       </details>
     </div>
     <div className="composition-warning" data-composition-warning-inline role="alert">
-      {doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
-        doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
+      {effectValidationIssue ? `Ebeneneffekt prüfen: ${effectValidationIssue.path}` :
+        doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
+          doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
     </div>
   </section>;
 }
@@ -398,12 +456,13 @@ interface PropertyInputProps {
   immediate?: boolean;
   maxLength?: number;
   placeholder?: string;
+  disabled?: boolean;
   options?: readonly (readonly [string, string])[];
   onCommit: (value: string | number | boolean) => void;
 }
 
 function PropertyInput({ label, name, value, type = "text", step, min, max, unit, multiline, immediate, maxLength, options,
-  placeholder, onCommit }: PropertyInputProps) {
+  placeholder, disabled, onCommit }: PropertyInputProps) {
   const [raw, setRaw] = useState(String(value));
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
@@ -412,7 +471,7 @@ function PropertyInput({ label, name, value, type = "text", step, min, max, unit
   if (type === "checkbox") return <label className="property-check">
     <input type="checkbox" data-property={name} checked={Boolean(value)} onChange={(event) => onCommit(event.currentTarget.checked)} />{label}
   </label>;
-  if (options) return <label className={fieldClass} data-unit={unit}>{label}<select data-property={name} value={String(value)}
+  if (options) return <label className={fieldClass} data-unit={unit}>{label}<select data-property={name} disabled={disabled} value={String(value)}
     onChange={(event) => onCommit(event.currentTarget.value)}>{options.map(([option, text]) => <option value={option} key={option}>{text}</option>)}</select></label>;
 
   const commit = (input: HTMLInputElement | HTMLTextAreaElement, finish = false): void => {

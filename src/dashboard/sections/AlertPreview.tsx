@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AlertDocument, CanvasSize, Rule } from "../../shared/types";
 import { resolveScene } from "../../shared/compose";
-import { overlayPlacement, renderScene } from "../../stage";
+import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
 
@@ -45,12 +45,18 @@ export function AlertPreview({ channelId, caption }: { channelId: string; captio
   const scene = useMemo(() => previewAlert ? resolveAlertPreview(previewAlert, media, canvas) : null,
     [previewAlert, canvas, media]);
   const previewRef = useRef<HTMLDivElement>(null);
+  const renderedRef = useRef<ReturnType<typeof renderStaticScenePreview> | null>(null);
 
   useLayoutEffect(() => {
     const element = previewRef.current;
     const preview = element?.parentElement;
     if (!element) return;
+    const dispose = (): void => {
+      renderedRef.current?.disposeEffects();
+      renderedRef.current = null;
+    };
     if (!preview || !scene || !previewAlert) {
+      dispose();
       element.replaceChildren();
       for (const property of ["width", "height", "left", "top", "transform"]) element.style.removeProperty(property);
       return;
@@ -64,14 +70,14 @@ export function AlertPreview({ channelId, caption }: { channelId: string; captio
       element.style.left = `${String(placement.left)}px`;
       element.style.top = `${String(placement.top)}px`;
       element.style.transform = `scale(${String(placement.scale)})`;
-      renderScene(element, scene, { canvasHeight: scene.canvas.h, muted: true, autoplay: false,
-        videoPreload: "metadata", ttsActive: previewAlert.doc.tts.enabled });
+      dispose();
+      renderedRef.current = renderStaticScenePreview(element, scene, { canvasHeight: scene.canvas.h, muted: true,
+        autoplay: false, videoPreload: "metadata", ttsActive: previewAlert.doc.tts.enabled });
     };
     draw();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(draw);
-    observer.observe(preview);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(draw);
+    observer?.observe(preview);
+    return () => { observer?.disconnect(); dispose(); };
   }, [previewAlert, canvas, scene]);
 
   return <>

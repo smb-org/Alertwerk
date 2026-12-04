@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { clampGeometry, orderLayersForEditor } from "../../editor";
 import { COMPOSITION_PRESETS, STARTER_COMPOSITIONS } from "../../composition-presets";
 import type { CompositionLayer, RenderState } from "../../shared/types";
+import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
 import { toast } from "../shell/toast";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
@@ -67,6 +68,22 @@ export function LayerList({ store, media }: LayerListProps) {
   function insertPreset(presetId: string): void {
     const preset = COMPOSITION_PRESETS.find((item) => item.id === presetId);
     if (!preset || !doc) return;
+    if (preset.kind === "fx") {
+      const layer = doc.layers.find((item) => item.id === selectedLayerId);
+      if (!layer) { toast("Wähle zuerst eine Textebene oder Form für den Effekt.", "error"); return; }
+      if (layer.type !== preset.target) {
+        toast(preset.target === "text" ? "Titelglanz gilt nur für Textebenen." : "Polarlicht gilt nur für Formebenen.", "error");
+        return;
+      }
+      const issues = validateLayerFx(preset.fx, layer.type, EFFECT_CATALOGUE);
+      if (issues.length) { toast(`Effekt-Preset ungültig: ${issues[0]!.path}.`, "error"); return; }
+      store.actions.mutate((next) => {
+        const target = next.layers.find((item) => item.id === selectedLayerId);
+        if (target?.type === "text" || target?.type === "shape") target.fx = structuredClone(preset.fx);
+      });
+      toast(`${preset.label} auf „${layer.name}“ angewendet.`);
+      return;
+    }
     if (preset.kind === "animation") {
       const layer = doc.layers.find((item) => item.id === selectedLayerId);
       if (!layer) { toast("Wähle zuerst eine Ebene für das Animations-Preset.", "error"); return; }
@@ -165,13 +182,17 @@ export function LayerList({ store, media }: LayerListProps) {
           </button>)}
           <h4>Bausteine</h4><select data-editor-preset defaultValue=""><option value="">Baustein wählen</option>
             {[...new Set(COMPOSITION_PRESETS.map((preset) => preset.group))].map((group) => <optgroup label={group} key={group}>
-              {COMPOSITION_PRESETS.filter((preset) => preset.group === group).map((preset) => <option value={preset.id} key={preset.id}>{preset.label}</option>)}
+              {COMPOSITION_PRESETS.filter((preset) => preset.group === group).map((preset) => <option value={preset.id} key={preset.id}
+                disabled={preset.kind === "fx" && selected?.type !== preset.target}
+                title={preset.kind === "fx" && selected?.type !== preset.target
+                  ? preset.target === "text" ? "Nur für Textebenen." : "Nur für Formebenen." : undefined}>{preset.label}</option>)}
             </optgroup>)}
           </select><div className="menu-row"><button type="button" data-preset-insert onClick={(event) => {
             const root = event.currentTarget.closest(".layer-menu-popover");
             event.currentTarget.closest("details")?.removeAttribute("open");
             insertPreset((root?.querySelector("[data-editor-preset]") as HTMLSelectElement | null)?.value ?? "");
           }}>Einfügen</button></div>
+          <p className="layer-menu-help" data-preset-help>Effekt-Presets gelten nur für passende Text- oder Formebenen.</p>
           <h4>Beispiele</h4><select data-starter-composition defaultValue=""><option value="">Beispiel wählen</option>
             {STARTER_COMPOSITIONS.map((starter) => <option value={starter.id} key={starter.id}>{starter.label}</option>)}
           </select><div className="menu-row"><button type="button" data-starter-import onClick={(event) => {
