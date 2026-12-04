@@ -75,7 +75,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const rules = rulesQuery.data?.rules ?? noRules;
   const alerts = alertsQuery.data?.alerts ?? noAlerts;
   const topfiStatusQuery = useTopfiStatus(channelId, active);
-  const topfiLabel = topfiStatusLabel(topfiStatusQuery.data, topfiStatusQuery.isPending);
+  const topfiLabel = topfiStatusLabel(topfiStatusQuery.data, topfiStatusQuery.isPending, topfiStatusQuery.error);
   const selectedRule = useMemo(() => {
     if (creating) return null;
     const selected = selectedRuleState?.event_type === eventType ? selectedRuleState : null;

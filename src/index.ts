@@ -129,6 +129,7 @@ interface ChannelRpc {
   getEventSubSyncStatus(): Promise<Record<string, unknown>>;
   setEventSubSyncStatus(status: Record<string, unknown>): Promise<void>;
   scheduleEventSubPartialRetry(): Promise<void>;
+  noteSubscriptionCoverageFailures(generation: number, types: string[]): Promise<boolean>;
   setEventSubState(state: SubscriptionState): Promise<void>;
   beginEventSubReconcile(waitForLease?: boolean): Promise<{ generation: number; state: SubscriptionState; leaseId: string } | null>;
   endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
@@ -627,6 +628,8 @@ async function reconcileChannelSubscriptions(input: {
         if (!await input.channel.isEventSubReconcileCurrent(reconciliation.generation)) {
           throw new Error("eventsub_reconcile_superseded");
         }
+        if (failedTypes.length > 0 && !await input.channel.noteSubscriptionCoverageFailures(
+          reconciliation.generation, failedTypes)) throw new Error("eventsub_reconcile_superseded");
         if (failedTypes.length > 0 || result.pendingTypes.length > 0) {
           await input.channel.scheduleEventSubPartialRetry();
         }

@@ -5,7 +5,7 @@ import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import type { ScenePlace } from "../../shared/types";
-import { topfiStatusLabel, useTopfiStatus } from "../editor/topfi-status";
+import { topfiStatusLabel, topfiStatusState, useTopfiStatus } from "../editor/topfi-status";
 
 interface TopfiSettings {
   enabled: boolean;
@@ -106,12 +106,9 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
   const [secretMessage, setSecretMessage] = useState("");
   const settings = draft.draft;
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
-  const statusLabel = checking ? "Verbindung wird geprüft …" : topfiStatusLabel(statusQuery.data, statusQuery.isPending);
-  const statusState = checking || statusQuery.isPending || statusQuery.data?.checking ? "warning" :
-    statusQuery.data?.configured && statusQuery.data.last === null ? "muted" :
-      statusQuery.data?.configured && statusQuery.data.last?.reason === "unavailable" ? "error" :
-        statusQuery.data?.configured && statusQuery.data.last?.ready && statusQuery.data.last.budget.available
-          ? "ok" : "warning";
+  const statusLabel = checking ? "Verbindung wird geprüft …" :
+    topfiStatusLabel(statusQuery.data, statusQuery.isPending, statusQuery.error);
+  const statusState = topfiStatusState(statusQuery.data, statusQuery.isPending, statusQuery.error, checking);
 
   useEffect(() => {
     if (checkRequestedAt !== null && (statusQuery.data?.last?.at ?? 0) >= checkRequestedAt) {
@@ -203,7 +200,8 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
       </div>
       <label className="property-check topfi-switch">
         <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
-          disabled={topfiWrite.isPending || (!settings.enabled && statusQuery.data?.configured !== true)}
+          disabled={topfiWrite.isPending || (!settings.enabled &&
+            (statusQuery.isError || statusQuery.data?.configured !== true))}
           checked={settings.enabled} onChange={(event) => setDraft({ ...settings, enabled: event.currentTarget.checked }, "enabled")} />
         <span>Delegation aktiv</span>
         <small className="topfi-stable-hint">{statusQuery.data?.configured

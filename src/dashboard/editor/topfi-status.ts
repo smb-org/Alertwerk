@@ -68,8 +68,25 @@ export function useTopfiStatus(channelId: string, enabled = true) {
   });
 }
 
-export function topfiStatusLabel(status: TopfiStatus | undefined, pending: boolean): string {
+export function isTopfiNotConfiguredError(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "topfi_not_configured";
+}
+
+export function topfiStatusState(status: TopfiStatus | undefined, pending: boolean, error: unknown,
+  checking: boolean): "error" | "muted" | "warning" | "ok" {
+  if (error !== undefined && error !== null && !isTopfiNotConfiguredError(error)) return "error";
+  if (isTopfiNotConfiguredError(error)) return "muted";
+  if (checking || pending || status?.checking) return "warning";
+  if (status?.configured && status.last === null) return "muted";
+  if (status?.configured && status.last?.reason === "unavailable") return "error";
+  if (status?.configured && status.last?.ready && status.last.budget.available) return "ok";
+  return "warning";
+}
+
+export function topfiStatusLabel(status: TopfiStatus | undefined, pending: boolean, error?: unknown): string {
   if (pending) return "Wird geprüft";
+  if (isTopfiNotConfiguredError(error)) return "Nicht eingerichtet";
+  if (error !== undefined && error !== null) return "Status nicht abrufbar";
   if (!status?.configured) return "Nicht eingerichtet";
   if (status.checking) return "Verbindung wird geprüft …";
   if (!status.last) return "Noch nicht geprüft";
