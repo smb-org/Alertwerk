@@ -28,7 +28,7 @@ body {
   font-family: var(--font-sans);
 }
 
-.overview-actions{display:flex;align-items:center;gap:12px;flex:none}
+.overview-actions{display:flex;align-items:center;gap:8px;flex:none}
 .scene-view{display:grid;grid-template-rows:auto minmax(0,1fr);gap:12px;min-width:0}
 .scene-view-head{position:relative;min-width:0}
 .scene-view-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,auto);align-items:end;gap:10px}
@@ -155,7 +155,6 @@ body {
   .scene-view-controls{grid-template-columns:minmax(0,1fr);gap:8px}
   .scene-bg-control{width:100%;box-sizing:border-box}
   .overview-head{align-items:flex-start;flex-wrap:wrap}
-  .overview-actions{width:100%;justify-content:space-between}
 }
 @media(max-width:480px){
   .scene-bg-control{gap:6px;padding:7px}

@@ -38,15 +38,18 @@ function keepTilePreviewsOffscreen(window: Window): void {
 afterEach(() => { vi.unstubAllGlobals(); clearToast(); });
 
 function EditorRegressionShell({ active }: { active: boolean }) {
-  const [activeSection, setActiveSection] = useState<"alerts" | "scene">("alerts");
+  const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules">("alerts");
   return <>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
         onClick={() => setActiveSection("alerts")}>Alerts</button>
       <button type="button" role="tab" data-section="scene" aria-selected={activeSection === "scene"}
         onClick={() => setActiveSection("scene")}>Szene</button>
+      <button type="button" role="tab" data-section="rules" aria-selected={activeSection === "rules"}
+        onClick={() => setActiveSection("rules")}>Regeln</button>
     </nav>
-    <AlertsSection channelId="1234" active={active} editorActive={active && activeSection === "alerts"} activeSection={activeSection}
+    <AlertsSection channelId="1234" active={active} editorActive={active && activeSection === "alerts"}
+      activeSection={activeSection === "rules" ? "inactive" : activeSection}
       onOpenScene={() => setActiveSection("scene")} onOpenAlerts={() => setActiveSection("alerts")} />
     <SaveBar activeSection={activeSection} />
   </>;
@@ -67,7 +70,7 @@ function fixtureAlert(): AlertRow {
 }
 
 async function initializeEditor(respond: (path: string, method: string, body?: string) => Promise<Response> | Response = () => Response.json({}),
-  configResponse?: (method: string) => Promise<Response> | Response, alerts: AlertRow[] = [fixtureAlert()],
+  configResponse?: (method: string, body?: string) => Promise<Response> | Response, alerts: AlertRow[] = [fixtureAlert()],
   mediaResponse?: (request: number) => Promise<Response> | Response) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
   const style = window.document.createElement("style");
@@ -99,7 +102,7 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
       { id: 4, kind: "audio", name: "Sound", mime: "audio/ogg", bytes: 1, duration_ms: 1_000,
         url: "/media/sound", used_by: [] }
     ] });
-    if (url.pathname.endsWith("/config")) return configResponse ? configResponse(method) : Response.json({
+    if (url.pathname.endsWith("/config")) return configResponse ? configResponse(method, init.body ? String(init.body) : undefined) : Response.json({
       config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: ["baseline-term"], revision: 1
     });
     if (url.pathname.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
@@ -349,6 +352,38 @@ describe("composition editor regression behavior", () => {
     await vi.waitFor(() => expect(detailReads).toBe(1));
     await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value)
       .toBe("Latest server version"));
+    await window.happyDOM.abort();
+  });
+
+  it("keeps alert conflict reload available in the overview after another toast replaces it", async () => {
+    let detailReads = 0;
+    const { window } = await initializeEditor((path, method) => {
+      if (path === "/api/c/1234/alerts/1" && method === "PUT") {
+        return Response.json({ error: "revision_conflict" }, { status: 409 });
+      }
+      if (path === "/api/c/1234/alerts/1" && method === "GET") {
+        detailReads += 1;
+        return Response.json({ ...fixtureAlert(), name: "Latest server version", revision: 7 });
+      }
+      return Response.json({});
+    });
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Kept conflict draft");
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-editor-conflict]")?.hidden).toBe(false));
+
+    query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test gesendet."));
+    query<HTMLButtonElement>(window.document, '[data-section="rules"]')!.click();
+    query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-alert-overview]")?.hidden).toBe(false));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-editor-conflict-overview]")?.hidden).toBe(false));
+    expect(query<HTMLElement>(window.document, "[data-editor-conflict-overview]")?.textContent).toContain("Entwurf im Konflikt");
+
+    query<HTMLButtonElement>(window.document, '[data-editor-conflict-overview] [aria-label="Entwurf neu laden"]')!.click();
+    await vi.waitFor(() => expect(detailReads).toBe(1));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-conflict-overview]")?.hasAttribute("hidden")).toBe(true));
+    query<HTMLButtonElement>(window.document, '[data-alert-open="1"]')!.click();
+    expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value).toBe("Latest server version");
     await window.happyDOM.abort();
   });
 
@@ -870,6 +905,101 @@ describe("composition editor regression behavior", () => {
       config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } }, block_terms: ["latest-term"], revision: 4
     }));
     await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true));
+    await window.happyDOM.abort();
+  });
+
+  it("saves scene size after background autosave advances the config revision", async () => {
+    const writes: Array<Record<string, unknown>> = [];
+    let revision = 1;
+    let alertBox = { preset: "16:9", w: 1920, h: 1080 };
+    let sceneBackground = { kind: "checker" };
+    const configResponse = (method: string, body?: string): Response => {
+      if (method === "PUT" && body) {
+        const submitted = JSON.parse(body) as Record<string, unknown> & { expected_revision: number };
+        writes.push(submitted);
+        if (submitted.expected_revision !== revision) {
+          return Response.json({ error: "revision_conflict", revision }, { status: 409 });
+        }
+        if (submitted.alert_box) alertBox = submitted.alert_box as typeof alertBox;
+        if (submitted.scene_bg) sceneBackground = submitted.scene_bg as typeof sceneBackground;
+        revision += 1;
+      }
+      return Response.json({ config: { alert_box: alertBox, scene_bg: sceneBackground }, block_terms: [], revision });
+    };
+    const { window } = await initializeEditor(() => Response.json({}), configResponse);
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
+
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    changeValue<HTMLSelectElement>(window, "[data-scene-bg]", "black");
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.disabled).toBe(false));
+    save(window);
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+
+    expect(writes[1]?.expected_revision).toBe(2);
+    expect(alertBox).toEqual({ preset: "9:16", w: 1080, h: 1920 });
+    expect(sceneBackground).toEqual({ kind: "black" });
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(true));
+    await window.happyDOM.abort();
+  });
+
+  it("disables the overview tile open action while scene placement saves", async () => {
+    const alert = fixtureAlert();
+    let finishPlacement!: (response: Response) => void;
+    let placementStarted!: () => void;
+    let submittedDoc: AlertDocument | undefined;
+    const placementResponse = new Promise<Response>((resolve) => { finishPlacement = resolve; });
+    const started = new Promise<void>((resolve) => { placementStarted = resolve; });
+    const { window } = await initializeEditor(async (path, method, body) => {
+      if (path === "/api/c/1234/topfi" && method === "GET") return Response.json({ enabled: false,
+        preview_media_id: null, embed: { subtitles: true }, scene_place: { x: 64, y: 28, sw: 26 } });
+      if (path === "/api/c/1234/alerts/1" && method === "PUT" && body) {
+        submittedDoc = (JSON.parse(body) as { doc: AlertDocument }).doc;
+        placementStarted();
+        return placementResponse;
+      }
+      return Response.json({});
+    }, undefined, [alert]);
+
+    try {
+      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+      query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
+      const field = query<HTMLInputElement>(window.document, '[data-scene-field="x"][data-scene-id="1"]')!;
+      changeValue<HTMLInputElement>(window, '[data-scene-field="x"][data-scene-id="1"]', "12");
+      field.blur();
+      await started;
+      query<HTMLButtonElement>(window.document, '[data-section="alerts"]')!.click();
+
+      const open = query<HTMLButtonElement>(window.document, '[data-alert-open="1"]')!;
+      expect(open.disabled).toBe(true);
+      finishPlacement(Response.json({ ...alert, doc: submittedDoc ?? alert.doc, revision: 2 }));
+      await vi.waitFor(() => expect(open.disabled).toBe(false));
+    } finally {
+      if (submittedDoc) finishPlacement(Response.json({ ...alert, doc: submittedDoc, revision: 2 }));
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps a scene-size conflict when the server alert box changed", async () => {
+    const writes: Array<Record<string, unknown>> = [];
+    const { window, client } = await initializeEditor(() => Response.json({}), (method, body) => {
+      if (method === "PUT" && body) writes.push(JSON.parse(body) as Record<string, unknown>);
+      return method === "PUT" ? Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 }) :
+        Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
+    });
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
+    changeValue<HTMLSelectElement>(window, "[data-box-preset]", "9:16");
+    act(() => client.setQueryData(keys.config("1234"), {
+      config: { alert_box: { preset: "4:1", w: 1600, h: 400 } }, block_terms: [], revision: 2
+    }));
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-box-conflict-overview]")?.hidden).toBe(false));
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.expected_revision).toBe(1);
+    expect(query<HTMLButtonElement>(window.document, "[data-box-conflict-overview] button")?.textContent).toContain("Neu laden");
     await window.happyDOM.abort();
   });
 

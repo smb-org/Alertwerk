@@ -48,7 +48,8 @@ interface AlertSaveVariables {
   generation: number;
 }
 
-type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; revision: number } |
+type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; revision: number;
+  baseline: { w: number; h: number; preset: string } } |
   { kind: "background"; value: SceneBackground };
 
 const emptyAlerts: EditorAlert[] = [];
@@ -245,7 +246,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     channelId, resource: "config", queue: true,
     fn: (variables) => {
       const current = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
-      const expectedRevision = variables.kind === "box" ? variables.revision : current?.revision ?? 0;
+      const expectedRevision = variables.kind === "box"
+        ? current?.revision !== undefined && configBoxMatches(current.config?.alert_box, variables.baseline)
+          ? current.revision : variables.revision
+        : current?.revision ?? 0;
       const update = variables.kind === "box"
         ? { alert_box: { preset: variables.preset, w: variables.w, h: variables.h } }
         : { scene_bg: variables.value };
@@ -455,7 +459,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     toast("Speichere …");
     try {
       await configWrite.run({ kind: "box", w: current.box.w, h: current.box.h, preset: current.box.preset,
-        revision: current.box.revision });
+        revision: current.box.revision, baseline: { w: current.box.savedW, h: current.box.savedH, preset: current.box.savedPreset } });
       toast("Szenengröße gespeichert.");
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
@@ -792,6 +796,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
       selectedTarget={selectedTarget}
       deletePending={deleteWrite.isPending || deletePending}
+      onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
       scenePlacementReady={scenePlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
@@ -827,6 +832,11 @@ function newAlertDocument(voice?: string): AlertDocument {
 
 function boxSignature(box: EditorBoxState): string {
   return JSON.stringify({ w: box.w, h: box.h, preset: box.preset });
+}
+
+function configBoxMatches(box: { preset?: string; w?: number; h?: number } | undefined,
+  baseline: { w: number; h: number; preset: string }): boolean {
+  return Boolean(box && box.w === baseline.w && box.h === baseline.h && (box.preset ?? "custom") === baseline.preset);
 }
 
 function configConflictStillAhead(snapshot: Pick<EditorSnapshot, "configConflict" | "configConflictRevision">,
