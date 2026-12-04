@@ -826,6 +826,9 @@ export class ChannelObject extends DurableObject<Env> {
   private topfiPostSecretPauseEnabledForTest = false;
   private topfiPostSecretPauseEnteredForTest = false;
   private topfiPostSecretPauseResolveForTest: (() => void) | null = null;
+  private topfiConfigurationSecretPauseEnabledForTest = false;
+  private topfiConfigurationSecretPauseEnteredForTest = false;
+  private topfiConfigurationSecretPauseResolveForTest: (() => void) | null = null;
   private topfiPostSendPauseEnabledForTest = false;
   private topfiPostSendPauseEnteredForTest = false;
   private topfiPostSendPauseResolveForTest: (() => void) | null = null;
@@ -1858,18 +1861,6 @@ export class ChannelObject extends DurableObject<Env> {
   private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
-    const secret = await this.readTopfiSecret();
-    const stored = parseJson(this.readKv("topfi"));
-    const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
-    const currentEmbed = {
-      x: Number.isSafeInteger(storedEmbed.x) && (storedEmbed.x as number) >= 0 && (storedEmbed.x as number) <= 1920
-        ? storedEmbed.x as number : 1245,
-      foot: Number.isSafeInteger(storedEmbed.foot) && (storedEmbed.foot as number) >= 0 && (storedEmbed.foot as number) <= 1080
-        ? storedEmbed.foot as number : 818,
-      size: Number.isSafeInteger(storedEmbed.size) && (storedEmbed.size as number) >= 100 && (storedEmbed.size as number) <= 1920
-        ? storedEmbed.size as number : 510,
-      subtitles: typeof storedEmbed.subtitles === "boolean" ? storedEmbed.subtitles : true
-    };
     const validPlace = (place: unknown): place is Record<string, number> => isRecord(place) && Object.keys(place).length === 3 &&
       numberInRange(place.x, 0, 100) && numberInRange(place.y, (0 - 1920) / 1080 * 100, (1080 - 100) / 1080 * 100) &&
       numberInRange(place.sw, 100 / 1920 * 100, 100);
@@ -1895,6 +1886,20 @@ export class ChannelObject extends DurableObject<Env> {
           (Object.hasOwn(value.embed, "subtitles") && typeof value.embed.subtitles !== "boolean")))) {
       return apiValidation([{ field: "topfi", code: "shape" }]);
     }
+    const explicitlyEnabled = Object.hasOwn(value, "enabled") && value.enabled === true;
+    const secret = explicitlyEnabled ? await this.readTopfiSecret(true) : null;
+    if (explicitlyEnabled && !secret) return apiError("topfi_not_configured", 409);
+    const stored = parseJson(this.readKv("topfi"));
+    const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
+    const currentEmbed = {
+      x: Number.isSafeInteger(storedEmbed.x) && (storedEmbed.x as number) >= 0 && (storedEmbed.x as number) <= 1920
+        ? storedEmbed.x as number : 1245,
+      foot: Number.isSafeInteger(storedEmbed.foot) && (storedEmbed.foot as number) >= 0 && (storedEmbed.foot as number) <= 1080
+        ? storedEmbed.foot as number : 818,
+      size: Number.isSafeInteger(storedEmbed.size) && (storedEmbed.size as number) >= 100 && (storedEmbed.size as number) <= 1920
+        ? storedEmbed.size as number : 510,
+      subtitles: typeof storedEmbed.subtitles === "boolean" ? storedEmbed.subtitles : true
+    };
     let x = isRecord(value.embed) && Object.hasOwn(value.embed, "x") ? value.embed.x as number : currentEmbed.x;
     let foot = isRecord(value.embed) && Object.hasOwn(value.embed, "foot") ? value.embed.foot as number : currentEmbed.foot;
     let size = isRecord(value.embed) && Object.hasOwn(value.embed, "size") ? value.embed.size as number : currentEmbed.size;
@@ -1918,10 +1923,8 @@ export class ChannelObject extends DurableObject<Env> {
         return apiValidation([{ field: "topfi", code: "shape" }]);
       }
     }
-    const explicitlyEnabled = Object.hasOwn(value, "enabled") && value.enabled === true;
     const enabled = Object.hasOwn(value, "enabled") ? value.enabled as boolean
-      : isRecord(stored) && stored.enabled === true && secret !== null;
-    if (explicitlyEnabled && !secret) return apiError("topfi_not_configured", 409);
+      : isRecord(stored) && stored.enabled === true;
     const storedPreviewMediaId = isRecord(stored) && typeof stored.preview_media_id === "number" &&
       Number.isSafeInteger(stored.preview_media_id) && stored.preview_media_id > 0
       ? stored.preview_media_id as number : null;
@@ -2560,6 +2563,16 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
+  async processTopfiStepForTest(now = Date.now()): Promise<void> {
+    this.requireTestMode();
+    await this.processTopfiStep(now, this.fetcher);
+  }
+
+  async requestTopfiCheckForTest(): Promise<void> {
+    this.requireTestMode();
+    this.writeKv("topfi_check_requested", JSON.stringify({ requestedAt: Date.now() }));
+  }
+
   async deferTopfiConnectionForTest(): Promise<void> {
     this.requireTestMode();
     this.topfiConnectionSaturatedForTest = true;
@@ -2591,6 +2604,24 @@ export class ChannelObject extends DurableObject<Env> {
     this.topfiPostSecretPauseResolveForTest?.();
     this.topfiPostSecretPauseResolveForTest = null;
     this.topfiPostSecretPauseEnabledForTest = false;
+  }
+
+  async deferTopfiConfigurationSecretReadForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiConfigurationSecretPauseEnabledForTest = true;
+    this.topfiConfigurationSecretPauseEnteredForTest = false;
+  }
+
+  async topfiConfigurationSecretReadWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiConfigurationSecretPauseEnteredForTest;
+  }
+
+  async resumeTopfiConfigurationSecretReadForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiConfigurationSecretPauseResolveForTest?.();
+    this.topfiConfigurationSecretPauseResolveForTest = null;
+    this.topfiConfigurationSecretPauseEnabledForTest = false;
   }
 
   async deferTopfiPostSendForTest(): Promise<void> {
@@ -3003,6 +3034,14 @@ export class ChannelObject extends DurableObject<Env> {
     if (!this.isActivated() || this.isSuspended()) return;
     this.scheduleEventSubReconcile("partial_create");
     await this.nextWake();
+  }
+
+  noteSubscriptionCoverageFailures(generation: number, types: string[]): boolean {
+    if (!this.isEventSubReconcileCurrent(generation)) return false;
+    if (Array.isArray(types) && types.length > 0) {
+      this.applySubscriptionCoverageChange(Date.now(), () => undefined, { interruptedTypes: types });
+    }
+    return true;
   }
 
   async oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
@@ -4122,7 +4161,8 @@ export class ChannelObject extends DurableObject<Env> {
           const planValue = parseJson(row.plan);
           const plan = isRecord(planValue) ? planValue : {};
           const deadlineAt = subscriptionNoticeDeadline(plan);
-          if (!isRecord(payload) || !stamp || !["none", "matched"].includes(String(stamp.notice)) ||
+          if (!isRecord(payload) || payload.is_gift === true || !stamp ||
+              !["none", "matched"].includes(String(stamp.notice)) ||
               !subscriptionNoticeMatchesTier(notice, payload.tier) ||
               deadlineAt === null || now > deadlineAt) continue;
           let matchedNotice = notice;
@@ -4385,6 +4425,10 @@ export class ChannelObject extends DurableObject<Env> {
         "FROM sub_state WHERE user_id = ?", userId
     ).toArray()[0];
     if (previous && previous.baseline_generation === baselineGeneration && eventAt < previous.source_event_at) return;
+    const confirmingTransition = this.ctx.storage.sql.exec<{ user_id: string }>(
+      "SELECT user_id FROM sub_transition WHERE user_id = ? AND baseline_generation = ? AND expires_at > ?",
+      userId, baselineGeneration, eventAt
+    ).toArray()[0] !== undefined;
     const newerEnd = this.ctx.storage.sql.exec<{ source_event_at: number }>(
       `SELECT source_event_at FROM sub_end_reconcile
        WHERE user_id = ? AND defer_until_seq IS NULL AND baseline_generation = ?
@@ -4452,7 +4496,7 @@ export class ChannelObject extends DurableObject<Env> {
       "DELETE FROM sub_message_reconcile WHERE user_id = ? AND baseline_generation <= ? AND source_event_at <= ?",
       userId, baselineGeneration, eventAt
     );
-    if (result.rowsWritten > 0) this.consumeSubTransition(userId, baselineGeneration);
+    if (result.rowsWritten > 0 && confirmingTransition) this.consumeSubTransition(userId, baselineGeneration);
   }
 
   private async processSubscriptionMessageReconciliations(now: number, fetcher: typeof fetch = this.fetcher,
@@ -4570,7 +4614,7 @@ export class ChannelObject extends DurableObject<Env> {
               current?.baseline_generation === row.baseline_generation && current.source === "prime") &&
               active.tier === "1000"
               ? "prime" : "paid";
-          const updatedState = this.ctx.storage.sql.exec(
+          this.ctx.storage.sql.exec(
             `INSERT INTO sub_state
              (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
              VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
@@ -4584,7 +4628,6 @@ export class ChannelObject extends DurableObject<Env> {
             row.user_id, typeof active.user_login === "string" ? active.user_login : row.login, active.tier,
             source, now, row.baseline_generation, row.received_at, row.source_event_at
           );
-          if (updatedState.rowsWritten > 0) this.consumeSubTransition(row.user_id, row.baseline_generation);
         } else {
           this.ctx.storage.sql.exec(
             `UPDATE sub_state SET ended_at = ?, ended_event_at = NULL, updated_at = ?
@@ -4797,6 +4840,12 @@ export class ChannelObject extends DurableObject<Env> {
     redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }>> {
     this.requireTestMode();
     return this.fetchCalls.map((call) => ({ ...call, headers: { ...call.headers } }));
+  }
+
+  async topfiPostsForTest(): Promise<number[]> {
+    this.requireTestMode();
+    const stored = parseJson(this.readKv("topfi_posts"));
+    return Array.isArray(stored) ? stored.filter((at): at is number => Number.isSafeInteger(at)) : [];
   }
 
   async lastTickRequestCountForTest(): Promise<number> {
@@ -5862,7 +5911,12 @@ export class ChannelObject extends DurableObject<Env> {
             `INSERT INTO sub_state
              (user_id, login, tier, source, ended_at, ended_event_at, updated_at, source_event_at, baseline_generation)
              VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(user_id) DO UPDATE SET ended_at = excluded.ended_at,
+             ON CONFLICT(user_id) DO UPDATE SET
+               tier = CASE WHEN sub_state.baseline_generation < excluded.baseline_generation
+                 THEN excluded.tier ELSE sub_state.tier END,
+               source = CASE WHEN sub_state.baseline_generation < excluded.baseline_generation
+                 THEN excluded.source ELSE sub_state.source END,
+               ended_at = excluded.ended_at,
                ended_event_at = excluded.ended_event_at, updated_at = excluded.updated_at,
                source_event_at = excluded.source_event_at, baseline_generation = excluded.baseline_generation
              WHERE sub_state.baseline_generation < excluded.baseline_generation OR
@@ -6482,7 +6536,8 @@ export class ChannelObject extends DurableObject<Env> {
                 }
               }
             }
-            const finalized = applySubNotice(stamped as unknown as SubUpgradeInfo, notice);
+            const finalized = notice || noticeDeadline !== null && noticeDeadline <= now
+              ? applySubNotice(stamped as unknown as SubUpgradeInfo, notice) : stamped;
             const updatedPayload = { ...payload, alertwerk_sub: finalized };
             this.ctx.storage.transactionSync(() => {
               const updated = this.ctx.storage.sql.exec(
@@ -6902,7 +6957,7 @@ export class ChannelObject extends DurableObject<Env> {
         let releasedNotice: SubscriptionNotice | null = null;
         let releasedNoticeDeadline: number | null = null;
         let consumedCachedNotice: CachedSubscriptionNoticeEvidence["consumed"] = [];
-        if (current.is_test !== 1 && current.user_id && isSubscribe) {
+        if (current.is_test !== 1 && current.user_id && isSubscribe && rawEvent.is_gift !== true) {
           const value = rawEvent.alertwerk_sub_notice;
           let notice: SubscriptionNotice | null = isRecord(value) && ["sub", "prime", "gift"].includes(String(value.kind)) &&
               typeof value.is_prime === "boolean" &&
@@ -6957,6 +7012,9 @@ export class ChannelObject extends DurableObject<Env> {
           if (reparsed.ok) work.event = reparsed.event;
           this.writeSubscribeState(current.user_id, rawEvent, notice, now, current.occurred_at,
             eventBaselineGeneration);
+        } else if (current.is_test !== 1 && current.user_id && isSubscribe) {
+          this.writeSubscribeState(current.user_id, rawEvent, null, now, current.occurred_at,
+            eventBaselineGeneration);
         } else if (current.is_test !== 1 && current.user_id && isSubscriptionMessage) {
           this.writeSubscriptionMessageState(current.user_id, rawEvent, now, current.occurred_at,
             current.seq, eventBaselineGeneration);
@@ -7002,7 +7060,26 @@ export class ChannelObject extends DurableObject<Env> {
         const noticeEvidenceStillPending = isSubscribe &&
           this.subscriptionNoticeHoldRequired(work.event, rawEvent.alertwerk_sub, snapshot, now);
         const mustEstablishNoticeHold = requiresNoticeHold && noticeEvidenceStillPending && noticeDeadline === null;
-        const allowRemote = work.fields.length > 0 && !mustEstablishNoticeHold;
+        const discoveryFailures = new Set<string>();
+        const releaseEnv: EvalEnv = {
+          now,
+          rulesFor: (type) => type === work.event.type ? work.rules : [],
+          random: () => Math.random(),
+          snapshot: () => snapshot,
+          inBlocklist: (userId) => this.isBlocklistedId(userId),
+          nameHitsTerms: (value) => this.nameHitsBlockTerms(value),
+          listContains: (listId, userId) => this.ctx.storage.sql.exec<{ user_id: string }>(
+            "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", listId, userId
+          ).toArray().length > 0,
+          cooldownUntil: (ruleId, key) => this.ctx.storage.sql.exec<{ until_ms: number }>(
+            "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?", ruleId, key
+          ).toArray()[0]?.until_ms ?? 0,
+          remote: (rule) => this.remoteConditionValues(rule, work.event, now, current.is_test === 1,
+            failures, overrides, discoveryFailures, isRecord(work.options.fields) ? work.options.fields : {})
+        };
+        const releasedFields = remoteFieldsForEvaluation(work.event, work.rules, snapshot, releaseEnv);
+        const allowRemote = work.fields.length > 0 && !mustEstablishNoticeHold &&
+          releasedFields.every((field) => work.fields.includes(field));
         releasedDecision = this.evaluateEvent(work.event, actor, current.blocked === 1, now, work.options,
           snapshot, allowRemote, mustEstablishNoticeHold ? new Set() : failures, overrides,
           encounteredFailures, work.rules);
@@ -7222,7 +7299,8 @@ export class ChannelObject extends DurableObject<Env> {
     if (row.event_type === "channel.subscribe") {
       let notice: SubscriptionNotice | null = null;
       const embeddedNotice = payload.alertwerk_sub_notice;
-      if (isRecord(embeddedNotice) && ["sub", "prime", "gift"].includes(String(embeddedNotice.kind)) &&
+      if (payload.is_gift !== true && isRecord(embeddedNotice) &&
+          ["sub", "prime", "gift"].includes(String(embeddedNotice.kind)) &&
           typeof embeddedNotice.is_prime === "boolean" &&
           (embeddedNotice.duration_months === null || Number.isSafeInteger(embeddedNotice.duration_months))) {
         notice = { kind: embeddedNotice.kind as SubscriptionNotice["kind"],
@@ -7230,7 +7308,8 @@ export class ChannelObject extends DurableObject<Env> {
           tier: isSubscriptionTier(embeddedNotice.tier) ? embeddedNotice.tier : null };
       }
       const noticeDeadline = subscriptionNoticeDeadline(storedPlan);
-      const cached = this.cachedSubscriptionNotice(row.user_id, payload.tier, now, noticeDeadline);
+      const cached = payload.is_gift === true ? null
+        : this.cachedSubscriptionNotice(row.user_id, payload.tier, now, noticeDeadline);
       if (cached) {
         notice = notice ? {
           kind: notice.kind === "prime" || notice.kind === "gift" ? notice.kind
@@ -7242,10 +7321,12 @@ export class ChannelObject extends DurableObject<Env> {
         payload.alertwerk_sub_notice = { kind: notice.kind, is_prime: notice.is_prime,
           duration_months: notice.duration_months, tier: notice.tier };
       }
-      payload.alertwerk_sub = this.detectSubscribeStampAtRelease(row.user_id, payload, row.occurred_at,
-        now, notice, baselineGeneration, storedPlan.sub_family_barrier === true);
-      this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
-        JSON.stringify(payload), row.seq);
+      if (payload.is_gift !== true) {
+        payload.alertwerk_sub = this.detectSubscribeStampAtRelease(row.user_id, payload, row.occurred_at,
+          now, notice, baselineGeneration, storedPlan.sub_family_barrier === true);
+        this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
+          JSON.stringify(payload), row.seq);
+      }
       this.writeSubscribeState(row.user_id, payload, notice, now, row.occurred_at, baselineGeneration);
       for (const consumed of cached?.consumed ?? []) this.ctx.storage.sql.exec(
         "DELETE FROM sub_notice WHERE user_id = ? AND tier_key = ? AND received_at = ?",
@@ -7315,7 +7396,7 @@ export class ChannelObject extends DurableObject<Env> {
     };
   }
 
-  private async readTopfiSecret(): Promise<TopfiSecret | null> {
+  private async readTopfiSecret(deferConfigurationSecretReadForTest = false): Promise<TopfiSecret | null> {
     if (this.topfiPostSecretLookup && this.topfiPostSecretPauseEnabledForTest) {
       this.topfiPostSecretPauseEnteredForTest = true;
       await new Promise<void>((resolve) => { this.topfiPostSecretPauseResolveForTest = resolve; });
@@ -7328,13 +7409,19 @@ export class ChannelObject extends DurableObject<Env> {
     if (!key) return null;
     const channelId = this.readKv("channel_id");
     if (!channelId) return null;
-    return decryptTopfiSecret(key.bytes, { iv: parsed.iv, ct: parsed.ct }, channelId,
+    const secret = await decryptTopfiSecret(key.bytes, { iv: parsed.iv, ct: parsed.ct }, channelId,
       actionEnv.TOPFI_ALLOWED_ORIGINS);
+    if (deferConfigurationSecretReadForTest && this.topfiConfigurationSecretPauseEnabledForTest) {
+      this.topfiConfigurationSecretPauseEnabledForTest = false;
+      this.topfiConfigurationSecretPauseEnteredForTest = true;
+      await new Promise<void>((resolve) => { this.topfiConfigurationSecretPauseResolveForTest = resolve; });
+    }
+    return secret;
   }
 
-  private async readTopfiConfiguration(): Promise<TopfiConfiguration | null> {
+  private async readTopfiConfiguration(deferSecretReadForTest = false): Promise<TopfiConfiguration | null> {
     const versionBeforeRead = readGeneration(this.readKv("topfi_secret_version"));
-    const secret = await this.readTopfiSecret();
+    const secret = await this.readTopfiSecret(deferSecretReadForTest);
     const version = readGeneration(this.readKv("topfi_secret_version"));
     return secret && version === versionBeforeRead ? { secret, version } : null;
   }
@@ -8427,8 +8514,10 @@ export class ChannelObject extends DurableObject<Env> {
     const check = parseJson(this.readKv("topfi_check_requested"));
     if (isRecord(check) && Number.isSafeInteger(check.requestedAt) && (check.requestedAt as number) <= now) {
       const requestedAt = check.requestedAt as number;
-      const configuration = await this.readTopfiConfiguration();
+      const versionBeforeRead = readGeneration(this.readKv("topfi_secret_version"));
+      const configuration = await this.readTopfiConfiguration(true);
       if (!configuration) {
+        if (readGeneration(this.readKv("topfi_secret_version")) !== versionBeforeRead) return;
         this.storeTopfiStatusFailure(Date.now(), 0);
         this.clearTopfiCheckRequest(requestedAt);
         return;
@@ -8674,7 +8763,7 @@ export class ChannelObject extends DurableObject<Env> {
     const guardedFetcher = this.topfiRequestFetcher(configuration, readyToSend, fetcher, "delegate", (latest) => {
       if (!latest) throw new TopfiDispatchGuardError("event_changed");
       const requestStartedAt = Math.max(Date.now(), now);
-      const possiblyPlaying = this.markTopfiPostMayHaveReached(latest, requestStartedAt);
+      const possiblyPlaying = this.markTopfiPostMayHaveReached(latest, requestStartedAt, now);
       if (!possiblyPlaying) throw new TopfiDispatchGuardError("event_changed");
       current = possiblyPlaying;
     });
@@ -8764,11 +8853,19 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
-  private markTopfiPostMayHaveReached(row: EventSqlRow, requestStartedAt: number): EventSqlRow | null {
+  private markTopfiPostMayHaveReached(row: EventSqlRow, requestStartedAt: number,
+    reservedAt: number): EventSqlRow | null {
     return this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
       if (!current || current.status !== "delegating" || current.phase !== "posting" ||
           current.attempts !== row.attempts || current.deadline_at === null) return null;
+      const storedPosts = parseJson(this.readKv("topfi_posts"));
+      const posts = Array.isArray(storedPosts) ? storedPosts.filter((at): at is number =>
+        Number.isSafeInteger(at) && at >= requestStartedAt - TOPFI_POST_WINDOW_MS) : [];
+      const reservationIndex = posts.lastIndexOf(reservedAt);
+      if (reservationIndex >= 0) posts[reservationIndex] = requestStartedAt;
+      else posts.push(requestStartedAt);
+      this.writeKv("topfi_posts", JSON.stringify(posts));
       const planValue = parseJson(current.plan);
       const plan = isRecord(planValue) ? { ...planValue } : {};
       const topfi = isRecord(plan.topfi) ? { ...plan.topfi } : {};

@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
 import { keys } from "../../src/dashboard/data/keys";
 import { renderDashboard } from "./test-utils";
 
@@ -17,6 +18,7 @@ async function setup(options: {
   deferTopfi?: boolean;
   deferTopfiPut?: boolean;
   topfiStatusFailure?: boolean;
+  topfiNotConfigured?: boolean;
   topfiCheckFailure?: "rate_limited" | "network";
   members?: Array<{ userId: string; login: string; role: string }>;
   me?: Record<string, unknown>;
@@ -31,6 +33,7 @@ async function setup(options: {
     configured: true, enabled: false, ready: true, checking: false,
     last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
   };
+  let topfiStatusFailure = options.topfiStatusFailure === true;
   let releaseTopfiLoad: (() => void) | undefined;
   let releaseTopfiPut: (() => void) | undefined;
   const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -49,7 +52,8 @@ async function setup(options: {
     if (url.pathname.endsWith("/voices")) return method === "PUT"
       ? Response.json({ voice: call.body?.voice }) : Response.json({ voice: "de-DE-Neural2-B" });
     if (url.pathname.endsWith("/topfi/status")) {
-      if (options.topfiStatusFailure) throw new Error("offline");
+      if (topfiStatusFailure) throw new Error("offline");
+      if (options.topfiNotConfigured) return Response.json({ error: "topfi_not_configured" }, { status: 503 });
       return Response.json(latestTopfiStatus);
     }
     if (url.pathname.endsWith("/topfi/secrets")) return Response.json({ ok: true });
@@ -117,6 +121,7 @@ async function setup(options: {
     remoteMoveTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
     finishTopfiLoad() { releaseTopfiLoad?.(); },
     finishTopfiPut() { releaseTopfiPut?.(); },
+    failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
     completeTopfiCheck(at: number) {
       latestTopfiStatus = { ...latestTopfiStatus, checking: false,
         last: { at, ready: true, reason: null, busy: false, budget: { available: true } } };
@@ -211,6 +216,40 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     await waitFor(() => expect(app.calls.some((call) => call.path.endsWith("/topfi") && call.method === "PUT" &&
       call.body?.enabled === false)).toBe(true));
+  });
+
+  it("shows a failed Topfi status refetch and blocks enabling from stale ready data", async () => {
+    const app = await setup({ topfi: { enabled: false, preview_media_id: null,
+      embed: { x: 100, foot: 200, size: 300, subtitles: true } },
+    topfiStatus: { configured: true, enabled: false, ready: true, checking: false,
+      last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } } });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    await waitFor(() => expect(screen.getByText("Bereit", { selector: "[data-topfi-status]" }))
+      .toHaveAttribute("data-state", "ok"));
+
+    app.failTopfiStatus(true);
+    await app.client.refetchQueries({ queryKey: keys.topfiStatus("1234"), type: "active" });
+    await waitFor(() => expect(app.client.getQueryState(keys.topfiStatus("1234"))?.status).toBe("error"));
+
+    expect(screen.getByText("Status nicht abrufbar", { selector: "[data-topfi-status]" }))
+      .toHaveAttribute("data-state", "error");
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
+  });
+
+  it("keeps a failed Topfi status in the error state when cached data is still checking", async () => {
+    expect(topfiStatusState({ configured: true, enabled: false, ready: true, checking: true,
+      last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } },
+    false, new Error("offline"), false)).toBe("error");
+  });
+
+  it("shows an unconfigured status response distinctly from a failed status fetch", async () => {
+    await setup({ topfiNotConfigured: true, topfi: { enabled: false, preview_media_id: null,
+      embed: { x: 100, foot: 200, size: 300, subtitles: true } } });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+
+    await waitFor(() => expect(screen.getByText("Nicht eingerichtet", { selector: "[data-topfi-status]" }))
+      .toHaveAttribute("data-state", "muted"));
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
   });
 
   it("keeps Topfi credentials write-only for non-super-admins", async () => {

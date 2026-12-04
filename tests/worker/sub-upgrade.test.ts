@@ -34,6 +34,7 @@ interface UpgradeChannel {
     state: { ids: string[]; enabledTypesById?: Record<string, string> }): Promise<boolean>;
   endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
   setEventSubRetryForTest(attempt: number, delayMs: number): Promise<void>;
+  noteSubscriptionCoverageFailures(generation: number, types: string[]): Promise<boolean>;
   setSubStateForTest(rows: SubStateFixture[]): Promise<void>;
   subStateForTest(): Promise<Array<SubStateFixture & { source_event_at: number }>>;
   rowCountsForTest(): Promise<Record<string, number>>;
@@ -950,6 +951,45 @@ describe("subscription upgrade derivation", () => {
     expect(Number((await instance.subSnapshotForTest())?.generation)).toBeGreaterThan(priorGeneration + 1);
   });
 
+  it("invalidates a fresh subscription baseline when manual reconciliation reports a required failure", async () => {
+    const instance = channel("sub-manual-reconcile-failed-coverage");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    await addUpgradeRule(instance);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [], pagination: {} } }]);
+    await instance.refreshSubSnapshotForTest(Date.now());
+    const before = await instance.subSnapshotForTest();
+    expect(before).not.toHaveProperty("baseline_stale");
+
+    const reconciliation = await instance.beginEventSubReconcile();
+    expect(reconciliation).not.toBeNull();
+    expect(await instance.noteSubscriptionCoverageFailures(reconciliation!.generation, ["channel.subscribe"]))
+      .toBe(true);
+
+    expect(await instance.subSnapshotForTest()).toMatchObject({ baseline_stale: true });
+    expect(Number((await instance.subSnapshotForTest())?.generation)).toBeGreaterThan(Number(before?.generation ?? 0));
+    await instance.endEventSubReconcile(reconciliation!.leaseId, true);
+  });
+
+  it("ignores coverage failures from a superseded EventSub reconciliation", async () => {
+    const instance = channel("sub-manual-reconcile-superseded-failure");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    await addUpgradeRule(instance);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [], pagination: {} } }]);
+    await instance.refreshSubSnapshotForTest(Date.now());
+    expect(await instance.subSnapshotForTest()).not.toHaveProperty("baseline_stale");
+
+    const reconciliation = await instance.beginEventSubReconcile();
+    expect(reconciliation).not.toBeNull();
+    await instance.setEventSubState(reconciliation!.state);
+
+    expect(await instance.noteSubscriptionCoverageFailures(reconciliation!.generation, ["channel.subscribe"]))
+      .toBe(false);
+    expect(await instance.subSnapshotForTest()).not.toHaveProperty("baseline_stale");
+    await instance.endEventSubReconcile(reconciliation!.leaseId, true);
+  });
+
   it("resumes baseline coverage when rule changes shrink requirements to enabled EventSub types", async () => {
     vi.useFakeTimers();
     const snapshotAt = Date.parse("2026-11-29T12:00:00.000Z");
@@ -1254,7 +1294,7 @@ describe("subscription upgrade derivation", () => {
     const root = await instance.eventByMessageIdForTest("fixture-pre-gap-fifo-root");
     const rootPlan = JSON.parse(String(root?.plan)) as Record<string, unknown>;
     await instance.ingest("channel.subscribe", "1", "fixture-pre-gap-fifo-child", subscribeAt + 1,
-      subscribe("71", "72", "3000", true));
+      subscribe("71", "72", "3000"));
     const child = await instance.eventByMessageIdForTest("fixture-pre-gap-fifo-child");
     const childPlan = JSON.parse(String(child?.plan)) as Record<string, unknown>;
     expect(childPlan.sub_family_barrier).toBe(true);
@@ -1705,6 +1745,44 @@ describe("subscription upgrade derivation", () => {
       .toMatchObject({ ended_at: expect.any(Number), source_event_at: endAt });
   });
 
+  it("replaces tier and source when a stale-generation end is confirmed", async () => {
+    const instance = channel("sub-end-confirmed-replaces-tier-source");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    await instance.setEventSubState({ ids: [] });
+    await instance.setSuspended(true);
+    await instance.setSuspended(false);
+    await instance.setEventSubState({ ids: ["fixture-end-sub", "fixture-chat-sub"] });
+    const endAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: endAt - SUB_SWITCH_GRACE_MS - 1, source_event_at: endAt - 1_000 }]);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [] } }]);
+
+    await instance.ingest("channel.subscription.end", "1", "fixture-stale-end-new-gift-tier", endAt,
+      endSignal("71", "72", "2000", true), signalOptions("71", "end"));
+    await instance.processSubscriptionEndReconciliationsForTest(endAt + SUB_SWITCH_GRACE_MS + 1);
+
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "2000", source: "gift", ended_at: expect.any(Number), source_event_at: endAt });
+  });
+
+  it("preserves a known Prime source when a current-generation end is confirmed", async () => {
+    const instance = channel("sub-end-confirmed-preserves-prime-source");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    const endAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "prime", ended_at: null,
+      updated_at: endAt - SUB_SWITCH_GRACE_MS - 1, source_event_at: endAt - SUB_SWITCH_GRACE_MS - 1 }]);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [] } }]);
+
+    await instance.ingest("channel.subscription.end", "1", "fixture-current-prime-end", endAt,
+      endSignal("71", "72", "1000"), signalOptions("71", "end"));
+    await instance.processSubscriptionEndReconciliationsForTest(endAt + SUB_SWITCH_GRACE_MS + 1);
+
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "1000", source: "prime", ended_at: expect.any(Number), source_event_at: endAt });
+  });
+
   it("keeps the newest end when an older end and intermediate subscribe arrive later", async () => {
     const instance = channel("sub-end-reconcile-out-of-order-ends");
     await configureSignals(instance, "71");
@@ -1999,6 +2077,34 @@ describe("subscription upgrade ingest", () => {
     expect(resolved).toMatchObject({ status: "queued", rule_id: upgradeRuleId });
     expect(JSON.parse(String(resolved?.payload)).alertwerk_sub)
       .toMatchObject({ upgrade: true, kind: "prime", notice: "matched" });
+  });
+
+  it("does not report failed enrichment from a lower rule after a released rule matches", async () => {
+    const instance = channel("sub-upgrade-release-unreached-remote-failure");
+    await configureSignals(instance, "71");
+    const firstRuleId = await addBasicRule(instance, "channel.subscribe", "Upgrade condition first",
+      [{ field: "ctx.upgrade", op: "eq", value: true }], [{ type: "ignore", count_as: null }]);
+    await addBasicRule(instance, "channel.subscribe", "Unreached account age",
+      [{ field: "ctx.account_age_days", op: "gte", value: 0 }], [{ type: "ignore", count_as: null }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", status: 503 }
+    ]);
+    const now = Date.now();
+
+    await instance.ingest("channel.subscribe", "1", "fixture-release-unreached-remote-failure", now,
+      subscribe("71", "72", "3000"));
+    const pending = await instance.eventByMessageIdForTest("fixture-release-unreached-remote-failure");
+    expect(pending).toMatchObject({ status: "pending_eval" });
+    const holdUntil = (JSON.parse(String(pending?.plan)) as Record<string, unknown>).hold_until as number;
+
+    await instance.ingest("channel.chat.notification", "1", "fixture-release-unreached-remote-notice", now + 1,
+      chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }), signalOptions("71", "chat"));
+    await instance.processPendingEvaluationsForTest(holdUntil);
+
+    const released = await instance.eventByMessageIdForTest("fixture-release-unreached-remote-failure");
+    expect(released).toMatchObject({ status: "ignored", rule_id: firstRuleId });
+    expect(String(released?.render)).not.toContain("enrich_failed");
   });
 
   it("waits for fresh remote enrichment when a released waiter becomes locally applicable", async () => {
@@ -2601,6 +2707,119 @@ describe("subscription upgrade ingest", () => {
     expect(row?.rule_id).not.toBe(ruleId);
     expect(JSON.parse(String(row?.payload)).alertwerk_sub)
       .toMatchObject({ upgrade: true, kind: "tier", previous_tier: "1000", known: true });
+  });
+
+  it("keeps resub transition evidence after an ordinary alert without an upgrade rule", async () => {
+    const instance = channel("sub-upgrade-transition-after-ordinary-resub");
+    await configureSignals(instance, "71");
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    await addBasicRule(instance, "channel.subscription.message", "Ordinary resub alert", [],
+      [{ type: "alert", alert_id: 1 }]);
+
+    await instance.ingest("channel.subscription.message", "1", "fixture-ordinary-resub-before-upgrade-rule", Date.now(), {
+      ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }), tier: "3000"
+    });
+
+    expect(await instance.subStateForTest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: "72", tier: "3000", source: "paid", ended_at: null })
+    ]));
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_transition: 1 });
+
+    await addUpgradeRule(instance);
+    await instance.ingest("channel.subscribe", "1", "fixture-authoritative-sub-after-ordinary-resub", Date.now(),
+      subscribe("71", "72", "3000"));
+
+    const row = await instance.eventByMessageIdForTest("fixture-authoritative-sub-after-ordinary-resub");
+    expect(JSON.parse(String(row?.payload)).alertwerk_sub)
+      .toMatchObject({ upgrade: true, kind: "tier", previous_tier: "1000" });
+  });
+
+  it("consumes a preexisting transition after a direct confirming resub update", async () => {
+    const instance = channel("sub-upgrade-direct-message-consumes-existing-transition");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    const snapshotAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: snapshotAt - 1, source_event_at: snapshotAt - 1 }]);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [
+      helixSubscription("72", "2000")
+    ], pagination: {} } }]);
+
+    await instance.refreshSubSnapshotForTest(snapshotAt);
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_transition: 1 });
+    await instance.ingest("channel.subscription.message", "1", "fixture-direct-message-transition-confirmation",
+      snapshotAt + 1, { ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }),
+        tier: "3000" });
+
+    expect(await instance.subStateForTest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: "72", tier: "3000", source: "paid" })
+    ]));
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_transition: 0 });
+  });
+
+  it("recalculates remote fields after a released subscribe becomes locally applicable", async () => {
+    const instance = channel("sub-upgrade-released-remote-fields-refresh");
+    await configureSignals(instance, "71");
+    const addRule = async (priority: number, name: string, conditions: Array<Record<string, unknown>>) => {
+      const response = await instance.fetch(new Request("https://channel.internal/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.subscribe", name, enabled: true, priority,
+          conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [{ type: "alert", alert_id: 1 }], choices: [], expected_revision: 0 })
+      }));
+      expect(response.status).toBe(201);
+      await response.body?.cancel();
+    };
+    await addRule(0, "Newly applicable account age", [
+      { field: "twitch.tier", op: "eq", value: "2000" },
+      { field: "ctx.session_count", op: "gte", value: 2 },
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ]);
+    await addRule(1, "Earlier category lookup", [
+      { field: "twitch.tier", op: "eq", value: "2000" },
+      { field: "ctx.category_id", op: "eq", value: "no-match" }
+    ]);
+    await addRule(0, "Upgrade hold", [{ field: "ctx.upgrade", op: "eq", value: true }]);
+    await instance.setSubStateForTest([
+      { user_id: "72", tier: "1000", source: "paid", ended_at: null, updated_at: Date.now() },
+      { user_id: "73", tier: "1000", source: "paid", ended_at: null, updated_at: Date.now() }
+    ]);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/channels", body: { data: [{ broadcaster_id: "71", game_id: "fixture-category",
+        game_name: "Fixture category" }] } }
+    ]);
+    const subscribeAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-remote-fields-waiter", subscribeAt,
+      subscribe("71", "72", "2000"));
+    const held = await instance.eventByMessageIdForTest("fixture-remote-fields-waiter");
+    const holdUntil = Number((JSON.parse(String(held?.plan)) as Record<string, unknown>).hold_until);
+    expect(held).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(held?.plan))).toMatchObject({ pending_fields: ["ctx.category_id"],
+      ctx: { session_count: 1 } });
+
+    await instance.processPendingEvaluationsForTest(subscribeAt + 1);
+    await instance.ingest("channel.subscribe", "1", "fixture-remote-fields-session-increment", subscribeAt + 2,
+      subscribe("71", "73", "1000", true));
+    expect(await instance.eventByMessageIdForTest("fixture-remote-fields-session-increment"))
+      .toMatchObject({ status: "ignored" });
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [{ id: "72", created_at: new Date(subscribeAt - 30 * 24 * 60 * 60_000).toISOString() }] } }
+    ]);
+
+    await instance.processPendingEvaluationsForTest(holdUntil + 1);
+
+    const released = await instance.eventByMessageIdForTest("fixture-remote-fields-waiter");
+    expect(released).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(released?.plan))).toMatchObject({ ctx: { session_count: 2 } });
+    expect(JSON.parse(String(released?.plan)).pending_fields).toContain("ctx.account_age_days");
+
+    await instance.processPendingEvaluationsForTest(holdUntil + 2);
+
+    expect(await instance.eventByMessageIdForTest("fixture-remote-fields-waiter"))
+      .toMatchObject({ status: "queued" });
   });
 
   it("preserves the prior tier when a snapshot arrives during resub-message grace", async () => {
@@ -4291,5 +4510,92 @@ describe("subscription upgrade ingest", () => {
     const successor = await instance.eventByMessageIdForTest("fixture-ordinary-remote-notice-successor");
     expect(JSON.parse(String(successor?.payload)).alertwerk_sub)
       .toMatchObject({ kind: "none", notice: "none" });
+  });
+
+  it("keeps upgrade notices separate from a delayed gift-recipient subscribe", async () => {
+    const instance = channel("sub-upgrade-gift-recipient-keeps-notice");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await addUpgradeRule(instance);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-gift-recipient-parent", receivedAt,
+      subscribe("71", "72", "2000"));
+    await instance.ingest("channel.subscribe", "1", "fixture-delayed-gift-recipient", receivedAt + 1,
+      subscribe("71", "72", "3000", true));
+    const pending = await instance.eventByMessageIdForTest("fixture-delayed-gift-recipient");
+    const root = await instance.eventByMessageIdForTest("fixture-gift-recipient-parent");
+    const deadlineAt = Number((JSON.parse(String(root?.plan)) as Record<string, unknown>).hold_until);
+    expect(pending).toMatchObject({ status: "pending_eval" });
+    await instance.ingest("channel.chat.notification", "1", "fixture-purchase-notice-for-gift-recipient",
+      receivedAt + 2, chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }),
+      signalOptions("71", "chat"));
+
+    await instance.processPendingEvaluationsForTest(deadlineAt + 1);
+
+    const gift = await instance.eventByMessageIdForTest("fixture-delayed-gift-recipient");
+    expect(gift).toMatchObject({ status: "ignored" });
+    expect(JSON.parse(String(gift?.payload))).not.toHaveProperty("alertwerk_sub_notice");
+    expect(JSON.parse(String(gift?.payload))).not.toHaveProperty("alertwerk_sub");
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 1 });
+
+    await instance.ingest("channel.subscribe", "1", "fixture-real-purchase-after-gift-recipient", deadlineAt + 2,
+      subscribe("71", "72", "3000"));
+    const purchase = await instance.eventByMessageIdForTest("fixture-real-purchase-after-gift-recipient");
+    expect(JSON.parse(String(purchase?.payload)).alertwerk_sub).toMatchObject({ kind: "prime", notice: "matched" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 0 });
+  });
+
+  it("keeps upgrade notices out of an expired gift-recipient subscribe", async () => {
+    const instance = channel("sub-upgrade-expired-gift-recipient-keeps-notice");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await addUpgradeRule(instance);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-expired-gift-recipient-parent", receivedAt,
+      subscribe("71", "72", "2000"));
+    await instance.ingest("channel.subscribe", "1", "fixture-expired-gift-recipient", receivedAt + 1,
+      subscribe("71", "72", "3000", true));
+    await instance.ingest("channel.chat.notification", "1", "fixture-purchase-notice-after-gift-recipient",
+      receivedAt + 2, chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }),
+      signalOptions("71", "chat"));
+
+    const gift = await instance.eventByMessageIdForTest("fixture-expired-gift-recipient");
+    const expiresAt = Number(gift?.received_at) + 5 * 60 * 1_000 + 1;
+    await instance.setSubNoticeReceivedAtForTest("72", "3000", expiresAt - 5_000);
+    await instance.trim(expiresAt);
+
+    const expiredGift = await instance.eventByMessageIdForTest("fixture-expired-gift-recipient");
+    expect(expiredGift).toMatchObject({ status: "expired" });
+    expect(JSON.parse(String(expiredGift?.payload))).not.toHaveProperty("alertwerk_sub");
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 1 });
+  });
+
+  it("does not time out an upgrade notice while only ordinary remote data is pending", async () => {
+    const instance = channel("sub-upgrade-no-notice-wait-has-no-timeout");
+    await configureSignals(instance, "71");
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Account age only", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-ordinary-remote-no-notice", receivedAt,
+      subscribe("71", "72", "1000"));
+    expect(await instance.eventByMessageIdForTest("fixture-ordinary-remote-no-notice"))
+      .toMatchObject({ status: "pending_eval" });
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+
+    await instance.processPendingEvaluationsForTest(receivedAt + 1);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-ordinary-remote-no-notice");
+    expect(resolved).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(JSON.parse(String(resolved?.payload)).alertwerk_sub).toMatchObject({ notice: "none" });
   });
 });
