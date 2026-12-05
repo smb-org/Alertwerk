@@ -8233,14 +8233,22 @@ describe("Topfi scheduler integration", () => {
     await instance.deleteAlarmForTest();
     await instance.suppressAlarmsForTest(false);
 
+    const relayAt = Date.now();
     stage.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: delegated?.topfi_id,
       job_id: "job_relaytest1" }));
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(topfiMessageId))
       .toMatchObject({ status: "delegated", deadline_at: null }));
-    await vi.waitFor(async () => expect(await instance.getAlarmForTest()).not.toBeNull());
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(localMessageId))
+      .toMatchObject({ status: "playing", phase: "sent" }));
 
-    expect(await instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now() + 1_000);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const playingLocal = await instance.eventByMessageIdForTest(localMessageId);
+    const history = JSON.parse(String(playingLocal?.history)) as Array<{
+      status: string; phase: string | null; at: number
+    }>;
+    const reservedAt = history.find((entry) => entry.status === "playing" && entry.phase === "prep")?.at;
+    expect(reservedAt).toBeDefined();
+    expect(reservedAt).toBeGreaterThanOrEqual(relayAt);
+    expect(reservedAt).toBeLessThanOrEqual(relayAt + 1_000);
     await vi.waitFor(() => expect(overlayMessages.some((message) => message.t === "alert" &&
       message.id === String(local?.seq))).toBe(true));
     stage.close();
