@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, keepPreviousData, useQuery } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { ListsSection } from "../../src/dashboard/sections/ListsSection";
 import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { keys } from "../../src/dashboard/data/keys";
@@ -18,7 +19,11 @@ function apiPath(path: string): string {
   return `/api/c/fixture${path}`;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  releasePendingAbortableGates();
+  vi.unstubAllGlobals();
+});
 
 describe("Listen section", () => {
   it("does not show removable members from the previous list while the next list loads", async () => {
@@ -27,13 +32,13 @@ describe("Listen section", () => {
     const client = new QueryClient({ defaultOptions: { queries: {
       retry: false, gcTime: 0, placeholderData: keepPreviousData
     } } });
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname === apiPath("/lists")) return Response.json({ lists: fixtureLists });
       if (url.pathname === apiPath("/lists/1/members")) return Response.json({ members: [
         { user_id: "shared-user", login: "shared_viewer", display_name: "Shared Viewer" }
       ], total: 1, next_cursor: null });
-      if (url.pathname === apiPath("/lists/2/members")) return secondMembers;
+      if (url.pathname === apiPath("/lists/2/members")) return waitForAbortableGate(secondMembers, init.signal);
       return Response.json({ config: {}, block_terms: [], revision: 1 });
     }));
 
@@ -144,7 +149,7 @@ describe("Listen section", () => {
       if (url.pathname.endsWith("/members") && call.method === "GET") return Response.json({ members: [], total: 0, next_cursor: null });
       if (url.pathname === apiPath("/lists/1/members") && call.method === "POST") {
         writeStarted();
-        return gate.then((response) => response.clone());
+        return waitForAbortableGate(gate, init.signal).then((response) => response.clone());
       }
       return Response.json({ added: 1, revision: 2 });
     }));
@@ -186,7 +191,7 @@ describe("Listen section", () => {
       ], total: 1, next_cursor: null });
       if (url.pathname.includes("/lists/1/members/") && call.method === "DELETE") {
         removalStarted();
-        return gate.then((response) => response.clone());
+        return waitForAbortableGate(gate, init.signal).then((response) => response.clone());
       }
       if (url.pathname === apiPath("/lists/1/members") && call.method === "POST") return Response.json({ added: 1, revision: 10 });
       return Response.json({ revision: 9 });

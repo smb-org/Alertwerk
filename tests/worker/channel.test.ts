@@ -1,9 +1,10 @@
-import { env } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
-import { runDurableObjectAlarm } from "cloudflare:test-internal";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVENT_TYPES } from "../../src/shared/types";
 import { fixtureFor } from "../../src/fixtures";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
   computeNextAlarm, EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, reconcileLocalEventSubChatSlot,
@@ -14,10 +15,20 @@ import { boundDecisionTrace } from "../../src/rules";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
+import { createAbortAwareGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
 
 const workerEnv = env as unknown as WorkerEnvironment;
 let syntheticChannelSequence = 0;
+let detachedTestWorkSettled = false;
+const channelStubs = new Set<ChannelAlarmStub>();
+const executionContexts = new Set<ExecutionContext>();
+const testSockets = new Set<WebSocket>();
+function trackedChannelStub(name: string) {
+  const stub = env.CHANNEL.getByName(name);
+  channelStubs.add(stub as unknown as ChannelAlarmStub);
+  return stub;
+}
 
 function syntheticChannelId(): string {
   syntheticChannelSequence += 1;
@@ -29,7 +40,7 @@ function syntheticTwitchId(): string {
   return `${words[0]}${words[1]}`;
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(async () => cleanupWorkerTestEnvironment(channelStubs, executionContexts, testSockets));
 
 interface ChannelTestStub {
   activate(channelId: string): Promise<boolean>;
@@ -101,8 +112,16 @@ interface ChannelTestStub {
   runMigrationsForTest(scheduleAuxReconcile?: boolean): Promise<void>;
   setLegacyAttemptsForTest(messageId: string, attempts: number, topfiAttempts?: number): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
+  runAlarmForTest(deadlineMs?: number): Promise<void>;
+  deferFetchRequestForTest(path: string): Promise<void>;
+  waitForFetchRequestForTest(): Promise<void>;
+  fetchRequestAbortedForTest(): Promise<boolean>;
+  resumeFetchRequestForTest(): Promise<void>;
+  cancelAndDrainAlarmForTest(): Promise<void>;
+  drainBackgroundWorkForTest(): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
   processTopfiForTest(now?: number): Promise<void>;
   suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void>;
   suppressFxAlarmForTest(suppress: boolean): Promise<void>;
@@ -187,8 +206,73 @@ interface ChannelTestStub {
 }
 
 function channel(name: string): ChannelTestStub {
-  return env.CHANNEL.getByName(name) as unknown as ChannelTestStub;
+  return trackedChannelStub(name) as unknown as ChannelTestStub;
 }
+
+describe("worker test lifecycle cleanup", () => {
+  it("leaves detached work and an alarm for afterEach", async () => {
+    const execution = createExecutionContext();
+    executionContexts.add(execution);
+    execution.waitUntil(new Promise<void>((resolve) => setTimeout(resolve, 500)).then(() => {
+      detachedTestWorkSettled = true;
+    }));
+    await channel("worker-test-lifecycle").scheduleAlarmForTest(Date.now() + 60_000 * 2);
+  });
+
+  it("drains detached work and clears alarms before the next test", async () => {
+    const instance = channel("worker-test-lifecycle");
+    expect(detachedTestWorkSettled).toBe(true);
+    await expect(instance.getAlarmForTest()).resolves.toBeNull();
+
+    detachedTestWorkSettled = false;
+    const execution = createExecutionContext();
+    executionContexts.add(execution);
+    execution.waitUntil(new Promise<void>((resolve) => setTimeout(resolve, 500)).then(() => {
+      detachedTestWorkSettled = true;
+    }));
+    await instance.scheduleAlarmForTest(Date.now() + 60_000 * 2);
+
+    await cleanupWorkerTestEnvironment(channelStubs, executionContexts, testSockets);
+
+    expect(detachedTestWorkSettled).toBe(true);
+    await expect(instance.getAlarmForTest()).resolves.toBeNull();
+  });
+
+  it("drains detached work with fake timers before restoring real timers", async () => {
+    vi.useFakeTimers();
+    detachedTestWorkSettled = false;
+    const execution = createExecutionContext();
+    executionContexts.add(execution);
+    execution.waitUntil(new Promise<void>((resolve) => setTimeout(resolve, 500)).then(() => {
+      detachedTestWorkSettled = true;
+    }));
+    const instance = channel("worker-test-lifecycle-fake-timers");
+    await instance.scheduleAlarmForTest(Date.now() + 60_000 * 2);
+
+    await cleanupWorkerTestEnvironment(channelStubs, executionContexts, testSockets);
+
+    expect(detachedTestWorkSettled).toBe(true);
+    expect(vi.isFakeTimers()).toBe(false);
+    await expect(instance.getAlarmForTest()).resolves.toBeNull();
+  });
+
+  it("suppresses alarms before draining fixture work", async () => {
+    const phases: string[] = [];
+    const stub = {
+      setAlarmSuppressionForTest: async (suppress: boolean) => { phases.push(suppress ? "suppress" : "resume"); },
+      closeSocketsForTest: async () => { phases.push("close"); await Promise.resolve(); phases.push("close-handlers"); },
+      cancelAndDrainAlarmForTest: async () => { phases.push("cancel"); },
+      drainBackgroundWorkForTest: async () => { phases.push("background"); },
+      drainManualOperationsForTest: async () => { phases.push("manual"); },
+      deleteAlarmForTest: async () => { phases.push("delete"); }
+    };
+
+    await cleanupWorkerTestEnvironment(new Set([stub]), new Set(), new Set());
+
+    expect(phases).toEqual(["suppress", "close", "close-handlers", "cancel", "background", "manual",
+      "background", "delete", "resume"]);
+  });
+});
 
 async function fallbackRuleId(instance: ChannelTestStub, type: string): Promise<number> {
   const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${type}`));
@@ -533,10 +617,11 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("logs a gift bomb once for the gifter and counts recipients without alerting them", async () => {
-    const instance = channel("6020");
-    await instance.activate("6020");
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
     const broadcaster = {
-      broadcaster_user_id: "6020", broadcaster_user_login: "fixture_channel",
+      broadcaster_user_id: channelId, broadcaster_user_login: "fixture_channel",
       broadcaster_user_name: "Fixture Channel"
     };
 
@@ -679,8 +764,8 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("schedules a bounded channel alarm after a recoverable EventSub revocation", async () => {
-    const channelId = "6015";
-    const stub = env.CHANNEL.getByName(channelId);
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const condition = { broadcaster_user_id: channelId, moderator_user_id: channelId };
@@ -700,7 +785,7 @@ describe("ChannelObject schema and seed", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const createdTypes: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -871,7 +956,7 @@ describe("ChannelObject schema and seed", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.queueEventSubReconcileForTest();
@@ -906,7 +991,7 @@ describe("ChannelObject schema and seed", () => {
     await directory.touchUser(channelId, login);
     await directory.addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
     await directory.setStatus(channelId, "active");
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
@@ -990,7 +1075,7 @@ describe("ChannelObject schema and seed", () => {
     await directory.setStatus(channelId, "active");
     const reservationId = crypto.randomUUID();
     expect(await directory.reserveChatSlot(channelId, reservationId)).toBe(true);
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const remote = new Map<string, Record<string, unknown>>();
     let rejectNextSubscriptionList = false;
@@ -1077,7 +1162,7 @@ describe("ChannelObject schema and seed", () => {
     await directory.setStatus(channelId, "active");
     const reservationId = crypto.randomUUID();
     expect(await directory.reserveChatSlot(channelId, reservationId)).toBe(true);
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const remote = new Map<string, Record<string, unknown>>();
     let postConflict = false;
@@ -1144,7 +1229,7 @@ describe("ChannelObject schema and seed", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const subscriptions = new Map<string, Record<string, unknown>>();
     const attempts: string[] = [];
@@ -1200,7 +1285,7 @@ describe("ChannelObject schema and seed", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 60 * 60_000));
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     let listAttempts = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -1248,8 +1333,8 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("invalidates an in-flight EventSub generation and keeps the replacement retry marker", async () => {
-    const channelId = "7632";
-    const stub = env.CHANNEL.getByName(channelId);
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.hype_train.progress"));
@@ -1303,7 +1388,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("caps alerts, user lists, and list members while paging member reads", async () => {
     const channelId = syntheticChannelId();
-    const instance = env.CHANNEL.getByName(channelId) as unknown as ChannelTestStub & {
+    const instance = trackedChannelStub(channelId) as unknown as ChannelTestStub & {
       fillEntityLimitsForTest(listId: number): Promise<void>;
     };
     await instance.activate(channelId);
@@ -1385,7 +1470,7 @@ describe("ChannelObject schema and seed", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 3_600_000));
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub & {
       setAfterChatSlotSyncForTest(enabled: boolean): Promise<void>;
     };
@@ -1447,7 +1532,7 @@ describe("ChannelObject schema and seed", () => {
   it("recovers an abandoned EventSub reconcile lease after its bounded TTL", async () => {
     vi.useFakeTimers();
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setEventSubRetryForTest(3, 3_600_000);
@@ -1477,7 +1562,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("clears only the matching pending chat create intent after a stale rejection", async () => {
     const channelId = syntheticChannelId();
-    const instance = env.CHANNEL.getByName(channelId) as unknown as {
+    const instance = trackedChannelStub(channelId) as unknown as {
       activate(channelId: string): Promise<boolean>;
       beginEventSubReconcile(): Promise<{ generation: number; leaseId: string } | null>;
       endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
@@ -1668,7 +1753,7 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("does not rewrite the overlay media token when activation keeps the same link", async () => {
-    const channelId = "6017";
+    const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
     const writes = await instance.overlayMediaTokenWritesForTest();
@@ -1686,35 +1771,31 @@ describe("ChannelObject schema and seed", () => {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    await instance.setFetchFixturesForTest([{ path: "/oauth2/validate", status: 503 }]);
 
     await expect(instance.activate(channelId)).resolves.toBe(false);
     await expect(instance.checkLink(channelId, "o", 0)).resolves.toBe(true);
   });
 
   it("does not invalidate a replacement token when an older token validation returns revoked", async () => {
-    const channelId = "6020";
+    const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, {
       accessToken: "old-access-token", refreshToken: "old-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
-    let validations = 0;
-    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
-      if (!String(input).endsWith("/validate")) throw new Error("unexpected_token_refresh");
-      validations += 1;
-      if (validations === 1) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        return new Response(null, { status: 401 });
-      }
-      return Response.json({ client_id: workerEnv.TWITCH_CLIENT_ID, user_id: channelId, login: "channel",
-        scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 });
-    });
-    vi.stubGlobal("fetch", fetcher);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/validate", status: 401, delayMs: 100 },
+      { path: "/oauth2/validate", body: { client_id: workerEnv.TWITCH_CLIENT_ID, user_id: channelId, login: "channel",
+        scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 } },
+      { path: "/oauth2/token", error: "unexpected_token_refresh" }
+    ]);
 
+    const validations = async () => (await instance.fetchCallsForTest())
+      .filter((call) => new URL(call.url).pathname === "/oauth2/validate").length;
     const oldValidation = instance.getUserAccessToken();
-    await vi.waitFor(() => expect(validations).toBe(1));
+    await vi.waitFor(async () => expect(await validations()).toBe(1));
     await instance.storeUserToken(channelId, {
       accessToken: "new-access-token", refreshToken: "new-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
@@ -1722,11 +1803,13 @@ describe("ChannelObject schema and seed", () => {
     await expect(oldValidation).resolves.toBe("new-access-token");
 
     await expect(instance.getUserAccessToken()).resolves.toBe("new-access-token");
-    expect(validations).toBe(2);
+    await expect(validations()).resolves.toBe(2);
+    await expect(instance.fetchCallsForTest()).resolves.toHaveLength(2);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(0);
   });
 
   it("does not pair an old bearer token with a newer stored token generation", async () => {
-    const channelId = "6025";
+    const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, {
@@ -1737,15 +1820,12 @@ describe("ChannelObject schema and seed", () => {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
-    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      void input; void init;
-      return new Response(null, { status: 401 });
-    });
-    vi.stubGlobal("fetch", fetcher);
+    await instance.setFetchFixturesForTest([{ path: "/oauth2/validate", status: 401 }]);
 
     await expect(instance.validateStoredUserTokenForTest("old-access-token", 1)).resolves.toBeUndefined();
 
-    expect(fetcher).not.toHaveBeenCalled();
+    await expect(instance.fetchCallsForTest()).resolves.toEqual([]);
+    await expect(instance.tokenRequestsForTest()).resolves.toBe(0);
     await expect(instance.checkLink(channelId, "o", 0)).resolves.toBe(true);
   });
 
@@ -1879,7 +1959,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("clears an overdue subscription retry when the broadcaster token is revoked", async () => {
     const channelId = "6027";
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await (env.DIRECTORY.getByName("directory") as unknown as {
       touchUser(userId: string, login: string): Promise<unknown>
@@ -1904,7 +1984,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("schedules token validation from the last successful validation time", async () => {
     const channelId = "6022";
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const now = Date.now();
     await instance.activate(channelId);
@@ -2010,7 +2090,7 @@ describe("ChannelObject schema and seed", () => {
       throw new Error(`unexpected_live_refresh_request:${url.pathname}`);
     }));
 
-    const alreadyLiveStub = env.CHANNEL.getByName(alreadyLiveId);
+    const alreadyLiveStub = trackedChannelStub(alreadyLiveId);
     const alreadyLive = alreadyLiveStub as unknown as ChannelTestStub;
     await alreadyLive.storeUserToken(alreadyLiveId, { accessToken: "fixture-user-token",
       refreshToken: "fixture-refresh-token", expiresAt: start + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
@@ -2020,7 +2100,7 @@ describe("ChannelObject schema and seed", () => {
       { ended_at: null }
     ] });
 
-    const missedOfflineStub = env.CHANNEL.getByName(missedOfflineId);
+    const missedOfflineStub = trackedChannelStub(missedOfflineId);
     const missedOffline = missedOfflineStub as unknown as ChannelTestStub;
     await missedOffline.activate(missedOfflineId);
     await missedOffline.ingest("stream.online", "1", "live-refresh-online", start, {
@@ -2134,7 +2214,7 @@ describe("ChannelObject schema and seed", () => {
       wave: { active: true, ignored: 2, started_at: 77, below_since: endedAt }
     });
     await instance.scheduleAlarmForTest(Date.now() + 60_000);
-    expect(await runDurableObjectAlarm(env.CHANNEL.getByName("6012"))).toBe(true);
+    expect(await runDurableObjectAlarm(trackedChannelStub("6012"))).toBe(true);
     await expect(instance.followWaveForTest()).resolves.toMatchObject({ active: false, ignored: 0 });
     const summary = await instance.eventByMessageIdForTest("wave-77");
     expect(summary).toMatchObject({ status: "queued" });
@@ -2186,11 +2266,12 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("returns duplicate follows before finalizing an overdue wave", async () => {
-    const instance = channel("6017");
-    await instance.activate("6017");
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
     const now = Date.now();
     const event = {
-      broadcaster_user_id: "6017", user_id: "duplicate-viewer", user_login: "duplicate_viewer", user_name: "Duplicate",
+      broadcaster_user_id: channelId, user_id: "duplicate-viewer", user_login: "duplicate_viewer", user_name: "Duplicate",
       followed_at: new Date(now).toISOString()
     };
     await instance.ingest("channel.follow", "2", "duplicate-wave-follow", now, event, { isTest: true });
@@ -2208,12 +2289,13 @@ describe("ChannelObject schema and seed", () => {
   });
 
   it("applies read-only blocklist filtering to test fixtures and preserves neutral metadata", async () => {
-    const instance = channel("6015");
-    await instance.activate("6015");
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
     await instance.setBlockTermsForTest(["blocked viewer", "ＦｏＯ"]);
 
     await instance.ingest("channel.raid", "1", "blocked-test-raid", Date.now(), {
-      to_broadcaster_user_id: "6015", from_broadcaster_user_id: "blocked-viewer-id", from_broadcaster_user_login: "blocked",
+      to_broadcaster_user_id: channelId, from_broadcaster_user_id: "blocked-viewer-id", from_broadcaster_user_login: "blocked",
       from_broadcaster_user_name: "Blocked Viewer", viewers: 12
     }, { isTest: true });
 
@@ -2222,11 +2304,11 @@ describe("ChannelObject schema and seed", () => {
     expect(JSON.parse(String(row?.plan))).toMatchObject({ ctx: { blocked: true } });
 
     await instance.ingest("channel.raid", "1", "blocked-nfkc-login", Date.now(), {
-      to_broadcaster_user_id: "6015", from_broadcaster_user_id: "blocked-login-id",
+      to_broadcaster_user_id: channelId, from_broadcaster_user_id: "blocked-login-id",
       from_broadcaster_user_login: "FOO_VIEWER", from_broadcaster_user_name: "Friendly Viewer", viewers: 1
     }, { isTest: true });
     await instance.ingest("channel.raid", "1", "blocked-display-name", Date.now(), {
-      to_broadcaster_user_id: "6015", from_broadcaster_user_id: "other-viewer-id",
+      to_broadcaster_user_id: channelId, from_broadcaster_user_id: "other-viewer-id",
       from_broadcaster_user_login: "ordinary_viewer", from_broadcaster_user_name: "Blocked Viewer", viewers: 1
     }, { isTest: true });
     await expect(instance.eventByMessageIdForTest("blocked-nfkc-login")).resolves.toMatchObject({ blocked: 1 });
@@ -2701,7 +2783,7 @@ describe("ChannelObject schema and seed", () => {
   it("resolves account age from Helix once and uses the fresh cache on the next ingest", async () => {
     const channelId = syntheticTwitchId();
     const userId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
@@ -2742,7 +2824,7 @@ describe("ChannelObject schema and seed", () => {
 
   it("batches account-age users and resolves no more than ten pending events per tick", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
@@ -2875,14 +2957,11 @@ describe("ChannelObject schema and seed", () => {
     await createFollowRule(instance, { name: "Timed account age",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "ignore", count_as: null }] });
+    const pendingFetchGate = createAbortAwareGate<Response>();
     const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
-      if (url.pathname.endsWith("/users")) return await new Promise<Response>((_resolve, reject) => {
-        const signal = init.signal;
-        if (signal?.aborted) reject(new Error("aborted"));
-        else signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-      });
+      if (url.pathname.endsWith("/users")) return pendingFetchGate.wait(init.signal);
       return Response.json({ data: [] });
     });
     vi.stubGlobal("fetch", fetcher);
@@ -3038,7 +3117,7 @@ describe("ChannelObject schema and seed", () => {
   it("keeps later same-scope evaluations pending when an earlier lookup is budget-deferred", async () => {
     const channelId = syntheticTwitchId();
     const instance = channel(channelId);
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
     await createFollowRule(instance, { name: "Earlier remote condition",
@@ -3085,7 +3164,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticTwitchId();
     const userId = syntheticTwitchId();
     const instance = channel(channelId);
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await createFollowRule(instance, { name: "Delete during cooldown lookup",
@@ -3133,17 +3212,15 @@ describe("ChannelObject schema and seed", () => {
         { field: "ctx.account_age_days", op: "gte", value: 0 },
         { field: "ctx.same_game", op: "eq", value: true }
       ], actions: [{ type: "ignore", count_as: null }] });
-    let usersDown = false;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
-      if (url.pathname.endsWith("/users")) return usersDown ? new Response(null, { status: 503 }) : Response.json({
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
+      { path: "/helix/users", body: {
         data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }]
-      });
-      if (url.pathname.endsWith("/channels")) return Response.json({ data: url.searchParams.getAll("broadcaster_id")
-        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) });
-      return Response.json({ data: [] });
-    }));
+      } },
+      { path: "/helix/channels", body: { data: [channelId, userId]
+        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) } },
+      { path: "/helix/users", status: 503 }
+    ]);
     await instance.ingest("channel.follow", "2", "cache-age-before-raid", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "cache_viewer", user_name: "Cache Viewer",
       followed_at: new Date().toISOString()
@@ -3151,7 +3228,6 @@ describe("ChannelObject schema and seed", () => {
     await instance.processPendingEvaluationsForTest();
     await expect(instance.eventByMessageIdForTest("cache-age-before-raid"))
       .resolves.toMatchObject({ status: "ignored", rule_id: warmRuleId });
-    usersDown = true;
     await instance.ingest("channel.raid", "1", "cache-age-same-game-raid", Date.now(),
       fixtureFor("channel.raid", { broadcasterId: channelId, actorId: userId }));
     await instance.processPendingEvaluationsForTest();
@@ -3174,14 +3250,12 @@ describe("ChannelObject schema and seed", () => {
     await createRule(instance, { eventType: "channel.raid", name: "Unreached account age",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "ignore", count_as: null }] });
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
-      if (url.pathname.endsWith("/users")) return new Response(null, { status: 503 });
-      if (url.pathname.endsWith("/channels")) return Response.json({ data: url.searchParams.getAll("broadcaster_id")
-        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) });
-      return Response.json({ data: [] });
-    }));
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
+      { path: "/helix/channels", body: { data: [channelId, userId]
+        .map((id) => ({ broadcaster_id: id, game_id: "fixture-game", game_name: "Game" })) } },
+      { path: "/helix/users", status: 503 }
+    ]);
     await instance.ingest("channel.raid", "1", "unreached-age-failure", Date.now(),
       fixtureFor("channel.raid", { broadcasterId: channelId, actorId: userId }));
     await instance.processPendingEvaluationsForTest();
@@ -4282,7 +4356,7 @@ describe("scene configuration and frame-aware alerts", () => {
 
   it("sends a framed scene to the overlay while legacy alerts omit scene placement", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -4318,7 +4392,7 @@ describe("scene configuration and frame-aware alerts", () => {
 
   it("uses tts.text when present, honors viewer-text policy, and allows speech without a main layer", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -4360,7 +4434,7 @@ describe("scene configuration and frame-aware alerts", () => {
 
   it("uses the rule text override ahead of tts.text", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -4398,7 +4472,7 @@ describe("scene configuration and frame-aware alerts", () => {
 
   it("uses accepted AI text ahead of the rule override and tts.text", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -4474,7 +4548,7 @@ describe("ChannelObject alarm", () => {
     const channelId = syntheticTwitchId();
     const pendingUserId = syntheticTwitchId();
     const alertUserId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
@@ -4494,38 +4568,35 @@ describe("ChannelObject alarm", () => {
     });
     await instance.ingest("channel.raid", "1", "ready-while-pending", Date.now(),
       fixtureFor("channel.raid", { broadcasterId: channelId, actorId: alertUserId }), { isTest: true });
-    const pendingGate: { release?: () => void } = {};
-    let markPendingStarted: (() => void) | null = null;
-    const pendingStarted = new Promise<void>((resolve) => { markPendingStarted = resolve; });
-    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const pendingGate = createAbortAwareGate<Response>();
+    let pendingFetchStarted = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
       if (url.pathname.endsWith("/users") && url.searchParams.getAll("id").includes(pendingUserId)) {
-        markPendingStarted?.();
-        return await new Promise<Response>((resolve) => { pendingGate.release = () => resolve(Response.json({ data: [{
-          id: pendingUserId, created_at: new Date(Date.now() - 86_400_000).toISOString()
-        }] })); });
+        pendingFetchStarted = true;
+        return pendingGate.wait(init.signal);
       }
       return Response.json({ data: [] });
     });
     vi.stubGlobal("fetch", fetcher);
-    await instance.scheduleAlarmForTest(Date.now());
-    const alarm = runDurableObjectAlarm(stub);
-    await pendingStarted;
-    const deliveredBeforeEnrichment = await Promise.race([
-      vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true), { timeout: 500 })
-        .then(() => true).catch(() => false),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500))
-    ]);
-    pendingGate.release?.();
+    await instance.deleteAlarmForTest();
+    const alarm = instance.runAlarmForTest();
+    await vi.waitFor(() => expect(pendingFetchStarted).toBe(true));
+    const deliveredBeforeEnrichment = await vi.waitFor(() =>
+      expect(messages.some((message) => message.t === "alert")).toBe(true), { timeout: 500 })
+      .then(() => true).catch(() => false);
+    await runInDurableObject(stub, () => pendingGate.release(Response.json({ data: [{
+      id: pendingUserId, created_at: new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString()
+    }] })));
     await alarm;
-
     expect(deliveredBeforeEnrichment).toBe(true);
+    overlay.close();
   });
 
   it("drains more than ten pending evaluations across real alarms and stops waking immediately", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
@@ -4574,7 +4645,7 @@ describe("ChannelObject alarm", () => {
 
   it("fails malformed pending rows and continues to later rows on the next alarm", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
@@ -4615,7 +4686,7 @@ describe("ChannelObject alarm", () => {
   });
 
   it("does not hot-loop an undeliverable queued alert", async () => {
-    const stub = env.CHANNEL.getByName("6004");
+    const stub = trackedChannelStub("6004");
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate("6004");
     await instance.ingest("channel.raid", "1", "queued-without-overlay", Date.now(), {
@@ -4631,7 +4702,7 @@ describe("ChannelObject alarm", () => {
   });
 
   it("advances expired queue and holder rows without leaving a due alarm loop", async () => {
-    const stub = env.CHANNEL.getByName("alarm-expiry");
+    const stub = trackedChannelStub("alarm-expiry");
     const instance = stub as unknown as ChannelTestStub;
     const now = Date.now();
     const expiredQueue = await instance.insertFixtureEvents({
@@ -4661,7 +4732,7 @@ describe("ChannelObject alarm", () => {
       { name: "delegated", status: "delegated", phase: "delegated", startedSeen: false, expected: "delegated" }
     ];
     for (const fixture of cases) {
-      const stub = env.CHANNEL.getByName(`alarm-${fixture.name}`);
+      const stub = trackedChannelStub(`alarm-${fixture.name}`);
       const instance = stub as unknown as ChannelTestStub;
       const now = Date.now();
       const result = await instance.insertFixtureEvents({
@@ -4679,7 +4750,7 @@ describe("ChannelObject alarm", () => {
 describe("ChannelObject action execution", () => {
   it("sends a chat reply through the injected fetcher at the Durable Object boundary", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4717,7 +4788,7 @@ describe("ChannelObject action execution", () => {
 
   it("runs Claude replies, renders the fallback on model failure, and records the failure reason", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4755,7 +4826,7 @@ describe("ChannelObject action execution", () => {
   ])("includes the raider category in greetings after Helix lookup $label", async ({ status, category, expectedCategory }) => {
     const channelId = syntheticChannelId();
     const raiderId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -4799,7 +4870,7 @@ describe("ChannelObject action execution", () => {
 
   it("sends safe Claude text and omits all viewer text from blocked prompts", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4836,7 +4907,7 @@ describe("ChannelObject action execution", () => {
 
   it("does not send Claude replies without a fallback and stores Twitch rejection reasons", async () => {
     const claudeId = syntheticChannelId();
-    const claudeStub = env.CHANNEL.getByName(claudeId);
+    const claudeStub = trackedChannelStub(claudeId);
     const claude = claudeStub as unknown as ChannelTestStub;
     await claude.activate(claudeId);
     await claude.storeUserToken(claudeId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4854,7 +4925,7 @@ describe("ChannelObject action execution", () => {
       .resolves.toMatchObject({ render: expect.stringContaining('"state":"failed"') });
 
     const rejectedId = syntheticChannelId();
-    const rejectedStub = env.CHANNEL.getByName(rejectedId);
+    const rejectedStub = trackedChannelStub(rejectedId);
     const rejected = rejectedStub as unknown as ChannelTestStub;
     await rejected.activate(rejectedId);
     await rejected.storeUserToken(rejectedId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4871,7 +4942,7 @@ describe("ChannelObject action execution", () => {
 
   it("reuses persisted Claude text after the action deadline without another request", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
@@ -4904,7 +4975,7 @@ describe("ChannelObject action execution", () => {
 
   it("drops blocked fixed-chat placeholders before sending and omits reply parenting on non-chat events", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
@@ -4933,7 +5004,7 @@ describe("ChannelObject action execution", () => {
       ["chat-max-chars", "A sufficiently long reply", { data: [{ is_sent: true }] }, "done", "", 12]
     ] as const) {
       const channelId = syntheticChannelId();
-      const stub = env.CHANNEL.getByName(channelId);
+      const stub = trackedChannelStub(channelId);
       const instance = stub as unknown as ChannelTestStub;
       await instance.activate(channelId);
       await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -4968,7 +5039,7 @@ describe("ChannelObject action execution", () => {
 
   it("arms loop protection during an in-flight send and after an unknown send", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -5006,7 +5077,7 @@ describe("ChannelObject action execution", () => {
 
   it("fails chat actions on missing credentials or token refresh errors", async () => {
     const missingId = syntheticChannelId();
-    const missingStub = env.CHANNEL.getByName(missingId);
+    const missingStub = trackedChannelStub(missingId);
     const missing = missingStub as unknown as ChannelTestStub;
     await missing.activate(missingId);
     await missing.storeUserToken(missingId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -5021,7 +5092,7 @@ describe("ChannelObject action execution", () => {
       .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining("chat_unconfigured") });
 
     const refreshId = syntheticChannelId();
-    const refreshStub = env.CHANNEL.getByName(refreshId);
+    const refreshStub = trackedChannelStub(refreshId);
     const refresh = refreshStub as unknown as ChannelTestStub;
     await refresh.activate(refreshId);
     await refresh.storeUserToken(refreshId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
@@ -5056,6 +5127,8 @@ describe("ChannelObject action execution", () => {
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "webhook", target_id: target.targetId, template: "hello" }
     ]);
+    await instance.cancelAndDrainAlarmForTest();
+    await instance.drainBackgroundWorkForTest();
     const globalFetch = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", globalFetch);
     await instance.setFetchFixturesForTest([{ body: { fixture: "must not be used" } }]);
@@ -5096,44 +5169,81 @@ describe("ChannelObject action execution", () => {
   });
 
   it("does not let an active alarm deadline throttle a concurrent API lookup", async () => {
-    vi.useFakeTimers();
     const channelId = syntheticTwitchId();
     const actorId = syntheticTwitchId();
     const instance = channel(channelId);
-    const stub = env.CHANNEL.getByName(channelId);
     await instance.activate(channelId);
+    await instance.deleteAlarmForTest();
     await instance.suppressPendingEvalAlarmForTest(true);
     await createRule(instance, { eventType: "channel.raid", name: "Alarm scoped category lookup",
       conditions: [{ field: "ctx.same_game", op: "eq", value: true }],
       actions: [{ type: "ignore", count_as: null }] });
     await instance.setFetchFixturesForTest([
-      { path: "/helix/channels", delayMs: 100,
+      { path: "/helix/channels", delayMs: 10_000,
         body: { data: [{ broadcaster_id: channelId, game_id: "alarm-game", game_name: "Alarm Game" },
           { broadcaster_id: actorId, game_id: "alarm-game", game_name: "Alarm Game" }] } },
       { path: "/helix/users", body: { data: [{ id: "1234", login: "concurrent_viewer", display_name: "Concurrent Viewer" }] } }
     ]);
     await instance.ingest("channel.raid", "1", "scoped-alarm-request", Date.now(),
       fixtureFor("channel.raid", { broadcasterId: channelId, actorId }));
-    await instance.scheduleAlarmForTest(Date.now());
-    const alarm = runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/channels")).toBe(true));
-    vi.setSystemTime(new Date(Date.now() + 9_000));
-
+    await instance.deleteAlarmForTest();
+    vi.useFakeTimers();
+    await instance.deferFetchRequestForTest("/helix/channels");
+    const alarm = instance.runAlarmForTest(8_000);
+    let alarmSettled = false;
+    void alarm.then(() => { alarmSettled = true; }, () => { alarmSettled = true; });
+    await instance.waitForFetchRequestForTest();
+    const joinedAlarm = instance.runAlarmForTest(8_000);
+    vi.setSystemTime(new Date(Date.now() + 8_001));
+    await Promise.resolve();
+    expect(alarmSettled).toBe(false);
     await expect(instance.getUserByLogin("concurrent_viewer"))
       .resolves.toMatchObject({ id: "1234", login: "concurrent_viewer" });
+    expect(alarmSettled).toBe(false);
 
-    await vi.advanceTimersByTimeAsync(100);
-    await alarm;
+    await instance.cancelAndDrainAlarmForTest();
+    await Promise.all([alarm, joinedAlarm]);
   });
 
-  it("keeps an API token fetch independent while an alarm token fetch is deadline scoped", async () => {
-    vi.useFakeTimers();
+  it("joins a running manual alarm so cancellation drains its work", async () => {
     const channelId = syntheticTwitchId();
     const actorId = syntheticTwitchId();
     const instance = channel(channelId);
-    const stub = env.CHANNEL.getByName(channelId);
     await instance.activate(channelId);
+    await instance.deleteAlarmForTest();
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createRule(instance, { eventType: "channel.raid", name: "Serialized alarm lookup",
+      conditions: [{ field: "ctx.same_game", op: "eq", value: true }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels", body: { data: [
+      { broadcaster_id: channelId, game_id: "alarm-game", game_name: "Alarm Game" },
+      { broadcaster_id: actorId, game_id: "alarm-game", game_name: "Alarm Game" }
+    ] } }]);
+    await instance.ingest("channel.raid", "1", "serialized-alarm-request", Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: channelId, actorId }));
+    await instance.deleteAlarmForTest();
+    await instance.deferFetchRequestForTest("/helix/channels");
+    const first = instance.runAlarmForTest(8_000);
+    let second = Promise.resolve();
+    try {
+      await instance.waitForFetchRequestForTest();
+      second = instance.runAlarmForTest(8_000);
+      await instance.cancelAndDrainAlarmForTest();
+      await expect(instance.fetchRequestAbortedForTest()).resolves.toBe(true);
+      await Promise.all([first, second]);
+    } finally {
+      await instance.resumeFetchRequestForTest();
+      await instance.cancelAndDrainAlarmForTest();
+      await Promise.all([first, second]);
+    }
+  });
+
+  it("keeps an API token fetch independent while an alarm token fetch is deadline scoped", async () => {
+    const channelId = syntheticTwitchId();
+    const actorId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.deleteAlarmForTest();
     await instance.suppressPendingEvalAlarmForTest(true);
     await createRule(instance, { eventType: "channel.raid", name: "Alarm token scope",
       conditions: [{ field: "ctx.category_id", op: "eq", value: "alarm-token-category" }],
@@ -5143,13 +5253,12 @@ describe("ChannelObject action execution", () => {
       body: { access_token: "alarm-token", expires_in: 3600 } }]);
     await instance.ingest("channel.raid", "1", "alarm-token-scope", Date.now(),
       { ...fixtureFor("channel.raid", { broadcasterId: channelId, actorId }), id: "alarm-token-scope" });
-    await instance.scheduleAlarmForTest(Date.now());
-    const alarm = runDurableObjectAlarm(stub);
+    await instance.deleteAlarmForTest();
+    const alarm = instance.runAlarmForTest(200);
     await vi.waitFor(async () => expect(await instance.tokenRequestsForTest()).toBe(1));
 
     await expect(instance.getAppAccessToken()).resolves.toBe("fixture-app-access-token");
     expect(await instance.tokenRequestsForTest()).toBe(2);
-    await vi.advanceTimersByTimeAsync(8_001);
     await alarm;
     await expect(instance.eventByMessageIdForTest("alarm-token-scope"))
       .resolves.toMatchObject({ status: "pending_eval" });
@@ -5157,7 +5266,7 @@ describe("ChannelObject action execution", () => {
 
   it("sends webhooks after persisting running state and stores only the allowed host", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
@@ -5197,7 +5306,7 @@ describe("ChannelObject action execution", () => {
 
   it("fails webhooks for rate limits, unsafe viewer text, and tampered stored URLs without retrying", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
@@ -5218,7 +5327,7 @@ describe("ChannelObject action execution", () => {
     expect(await instance.fetchCallsForTest()).toHaveLength(1);
 
     const blockedId = syntheticChannelId();
-    const blockedStub = env.CHANNEL.getByName(blockedId);
+    const blockedStub = trackedChannelStub(blockedId);
     const blocked = blockedStub as unknown as ChannelTestStub;
     await blocked.activate(blockedId);
     await blocked.setUserAccessTokenForTest("fixture-user-token");
@@ -5237,7 +5346,7 @@ describe("ChannelObject action execution", () => {
     expect(JSON.parse((await blocked.fetchCallsForTest())[0]!.body).content).toBe("Thanks:");
 
     const tamperedId = syntheticChannelId();
-    const tamperedStub = env.CHANNEL.getByName(tamperedId);
+    const tamperedStub = trackedChannelStub(tamperedId);
     const tampered = tamperedStub as unknown as ChannelTestStub;
     await tampered.activate(tamperedId);
     await tampered.setUserAccessTokenForTest("fixture-user-token");
@@ -5278,7 +5387,7 @@ describe("ChannelObject action execution", () => {
 
   it("resolves amount counters for cheers, bits, gifts, and raids at the DO boundary", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const cases = [
@@ -5299,7 +5408,7 @@ describe("ChannelObject action execution", () => {
 
   it("keeps counter state and fx state atomic, simulates skipped tests, and displays side effects", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
 
@@ -5363,7 +5472,7 @@ describe("ChannelObject action execution", () => {
 
   it("pushes goal updates only to sockets subscribed to that counter", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.updateCounter("one", { label: "One", goal: 2 });
@@ -5389,7 +5498,7 @@ describe("ChannelObject action execution", () => {
 
   it("fails OBS without an owner and waits for an explicit failed acknowledgement before continuing", async () => {
     const unavailableId = syntheticChannelId();
-    const unavailableStub = env.CHANNEL.getByName(unavailableId);
+    const unavailableStub = trackedChannelStub(unavailableId);
     const unavailable = unavailableStub as unknown as ChannelTestStub;
     await unavailable.activate(unavailableId);
     await runTestFx(unavailableStub as unknown as Parameters<typeof openSocket>[0], unavailable, "channel.raid", "1",
@@ -5399,7 +5508,7 @@ describe("ChannelObject action execution", () => {
       .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"overlay_unavailable"') });
 
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
@@ -5429,7 +5538,7 @@ describe("ChannelObject action execution", () => {
   it("ignores OBS acknowledgements from non-owners and turns late running actions unknown without resending", async () => {
     const start = Date.now();
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const formerOwner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     formerOwner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
@@ -5487,7 +5596,7 @@ describe("ChannelObject action execution", () => {
 
   it("enforces the five-action alarm budget and fails throwing actions without an alarm loop", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
@@ -5549,7 +5658,7 @@ describe("ChannelObject action execution", () => {
 
   it("runs fx work after alert failure and continues side effects after an alert has expired", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -5603,7 +5712,7 @@ describe("ChannelObject action execution", () => {
 
   it("skips Claude and Google TTS when the selected composition has no main text layer", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -5648,7 +5757,7 @@ describe("ChannelObject action execution", () => {
 
   it("applies the rule TTS viewer-text override while building the alert scene", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -5710,7 +5819,7 @@ describe("ChannelObject action execution", () => {
 
   it("never synthesizes speech for a neutral blocked alert", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -5737,7 +5846,7 @@ describe("ChannelObject action execution", () => {
   it("renders named unsupported Cheer fallbacks normally and anonymous ones neutrally", async () => {
     const channelId = syntheticChannelId();
     const actorId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
@@ -5857,7 +5966,7 @@ describe("ChannelObject action execution", () => {
 
   it("uses the overlay reconnect budget after a Topfi fallback POST", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -5910,7 +6019,7 @@ describe("ChannelObject action execution", () => {
 
   it("runs a counter action once, pushes its goal, and resets the value", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "subs");
     const messages: Array<Record<string, unknown>> = [];
@@ -5956,7 +6065,7 @@ describe("ChannelObject action execution", () => {
 
   it("dispatches OBS through the overlay and accepts only the persisted action acknowledgement", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
@@ -6053,7 +6162,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("reports overlay socket count, queued alerts, and the latest real alert time and type", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
@@ -6076,7 +6185,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("replays a stored scene through the normal stage queue without running side effects", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
@@ -6348,7 +6457,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("preserves action results when scene preparation fails", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
@@ -6379,7 +6488,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("preserves completed side effects when an overlay owner changes during scene preparation", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
@@ -6418,7 +6527,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("refreshes replay media tokens after overlay-link rotation and sanitizes only media URLs", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const oldToken = await instance.overlayMediaTokenForTest();
@@ -6459,7 +6568,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("prefetches the next queued alert after a replay is dispatched", async () => {
     const channelId = syntheticTwitchId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     const source = await replaySource(instance, channelId, "replay-prefetch-source", "viewer-prefetch");
@@ -6558,7 +6667,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("persists owner and delivery before playback, then accepts matching started and done acknowledgements", async () => {
     const channelId = "6005";
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
@@ -6593,7 +6702,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("stops the previous owner before requeueing an unacknowledged delivery", async () => {
     const channelId = "6006";
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const firstMessages: Array<Record<string, unknown>> = [];
@@ -6630,7 +6739,7 @@ describe("ChannelObject WebSocket roles", () => {
 
   it("requeues an unacknowledged delivery when its owner disconnects and applies the single retry limit", async () => {
     const channelId = "6024";
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const firstMessages: Array<Record<string, unknown>> = [];
@@ -6663,7 +6772,7 @@ describe("ChannelObject WebSocket roles", () => {
   });
 
   it("requires a valid role-specific hello before overlay or stage ownership", async () => {
-    const stub = env.CHANNEL.getByName("40001") as unknown as {
+    const stub = trackedChannelStub("40001") as unknown as {
       fetch(request: Request): Promise<Response>;
       activate(channelId: string): Promise<void>;
       ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): Promise<number | null>;
@@ -6687,7 +6796,7 @@ describe("ChannelObject WebSocket roles", () => {
   });
 
   it("closes an overlay socket when it sends a stage-only message", async () => {
-    const stub = env.CHANNEL.getByName("40002") as unknown as {
+    const stub = trackedChannelStub("40002") as unknown as {
       fetch(request: Request): Promise<Response>;
       activate(channelId: string): Promise<void>;
       ownerHelloAtForTest(role: "overlay" | "stage" | "goal"): Promise<number | null>;
@@ -6701,7 +6810,7 @@ describe("ChannelObject WebSocket roles", () => {
   });
 
   it("recomputes the alarm when a non-owner socket closes", async () => {
-    const stub = env.CHANNEL.getByName("40003") as unknown as {
+    const stub = trackedChannelStub("40003") as unknown as {
       fetch(request: Request): Promise<Response>;
       activate(channelId: string): Promise<void>;
       deleteAlarmForTest(): Promise<void>;
@@ -6725,8 +6834,9 @@ describe("ChannelObject WebSocket roles", () => {
 describe("Topfi scheduler integration", () => {
   it("sends current stage expectations to the successor when the owner disconnects", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -6793,8 +6903,9 @@ describe("Topfi scheduler integration", () => {
 
   it("sends current stage expectations across cascading owner disconnects", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -6874,8 +6985,9 @@ describe("Topfi scheduler integration", () => {
 
   it("restores a failed Topfi stage hold when the stage socket reconnects", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -6937,9 +7049,11 @@ describe("Topfi scheduler integration", () => {
   });
 
   it("recomputes the alarm after a completion relay releases the stage", async () => {
+    vi.useFakeTimers();
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -6994,6 +7108,7 @@ describe("Topfi scheduler integration", () => {
     const local = await instance.eventByMessageIdForTest(localMessageId);
     expect(local).toMatchObject({ status: "queued" });
     await instance.deleteAlarmForTest();
+    await instance.suppressAlarmsForTest(false);
 
     stage.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: delegated?.topfi_id,
       job_id: "job_relaytest1" }));
@@ -7011,8 +7126,9 @@ describe("Topfi scheduler integration", () => {
 
   it("releases an uncertain Topfi reservation when a completion relay beats the POST response", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -7064,8 +7180,9 @@ describe("Topfi scheduler integration", () => {
 
   it("releases a failed uncertain Topfi reservation when its completion relay arrives", async () => {
     const channelId = syntheticChannelId();
-    const stub = env.CHANNEL.getByName(channelId);
+    const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -7142,5 +7259,6 @@ async function openSocket(
   expect(response.status).toBe(101);
   const socket = (response as Response & { webSocket: WebSocket }).webSocket;
   socket.accept();
+  testSockets.add(socket);
   return socket;
 }

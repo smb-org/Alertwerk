@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAbortAwareGate } from "../abort-aware-gate";
 import {
   createAppAccessToken,
   EVENTSUB_DEFINITIONS,
@@ -352,9 +353,8 @@ describe("Twitch Helix and EventSub helpers", () => {
     const calls: string[] = [];
     let current = true;
     let createStarted!: () => void;
-    let finishCreate!: () => void;
     const started = new Promise<void>((resolve) => { createStarted = resolve; });
-    const createGate = new Promise<void>((resolve) => { finishCreate = resolve; });
+    const createGate = createAbortAwareGate<void>();
     const persisted = vi.fn();
     const fetcher = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
@@ -362,7 +362,7 @@ describe("Twitch Helix and EventSub helpers", () => {
       if (method === "GET") return Response.json({ data: [] });
       if (method === "POST") {
         createStarted();
-        await createGate;
+        await createGate.wait(init.signal);
         return Response.json({ data: [{ id: "stale-type-subscription" }] }, { status: 202 });
       }
       return new Response(null, { status: 204 });
@@ -375,7 +375,7 @@ describe("Twitch Helix and EventSub helpers", () => {
 
     await started;
     current = false;
-    finishCreate();
+    createGate.release();
     await expect(reconciliation).rejects.toThrow("eventsub_reconcile_superseded");
 
     expect(calls).toEqual(["GET", "POST", "DELETE"]);

@@ -3,9 +3,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { MAX_CHANNEL_MEDIA_BYTES } from "../../src/media";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 const workerEnv = env as unknown as WorkerEnvironment;
 let sequence = 0;
+const uploadChannels = new Set<ChannelAlarmStub>();
+
+function uploadChannel(channelId: string): { setMediaUsageForTest(count: number, bytes: number): Promise<void> } {
+  const stub = env.CHANNEL.getByName(channelId);
+  uploadChannels.add(stub as unknown as ChannelAlarmStub);
+  return stub as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };
+}
 
 function nextId(): string {
   sequence += 1;
@@ -22,6 +30,7 @@ async function setup(): Promise<{ channelId: string; cookie: string }> {
   await env.DIRECTORY.getByName("directory").storeIdentityToken(channelId, "fixture-identity-token", Date.now());
   const active = await activateChannel(workerEnv, channelId);
   if (!active.ok) throw new Error("channel_setup_failed");
+  uploadChannel(channelId);
   const now = Math.floor(Date.now() / 1000);
   const cookie = (await createSessionCookie(workerEnv.SESSION_KEY!, {
     uid: channelId, login, epoch: 0, exp: now + 86_400
@@ -59,6 +68,7 @@ describe("media upload API", () => {
     for (const channel of await env.DIRECTORY.getByName("directory").allChannels()) {
       if (channel.status === "active") await env.DIRECTORY.getByName("directory").setStatus(channel.channelId, "suspended");
     }
+    await cleanupWorkerTestEnvironment(uploadChannels, new Set(), new Set());
   });
 
   it("requires a known length and rejects unsupported or mismatched media", async () => {
@@ -78,10 +88,13 @@ describe("media upload API", () => {
 
   it("rejects oversized and unequal content lengths before saving metadata", async () => {
     const { channelId, cookie } = await setup();
-    const oversized = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png", 50 * 1024 * 1024 + 1), env);
+    const oversized = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png",
+      50 * 1024 * 1024 + 1), env);
     const longerBytes = new Uint8Array([...imageBytes(), 0x01]);
-    const longer = await handleRequest(uploadRequest(channelId, cookie, longerBytes, "image/png", imageBytes().byteLength), env);
-    const shorter = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png", imageBytes().byteLength + 1), env);
+    const longer = await handleRequest(uploadRequest(channelId, cookie, longerBytes, "image/png",
+      imageBytes().byteLength), env);
+    const shorter = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png",
+      imageBytes().byteLength + 1), env);
 
     expect(oversized.status).toBe(413);
     expect(await oversized.json()).toMatchObject({ error: "upload_too_large" });
@@ -252,7 +265,7 @@ describe("media upload API", () => {
 
   it("enforces the documented per-channel media count and byte quotas before writing to R2", async () => {
     const { channelId, cookie } = await setup();
-    const channel = env.CHANNEL.getByName(channelId) as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };
+    const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(100, 0);
     const response = await handleRequest(uploadRequest(channelId, cookie), env);
     expect(response.status).toBe(413);
@@ -262,7 +275,7 @@ describe("media upload API", () => {
 
   it("releases a reserved quota slot after an upload fails validation", async () => {
     const { channelId, cookie } = await setup();
-    const channel = env.CHANNEL.getByName(channelId) as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };
+    const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(99, 0);
     const invalid = await handleRequest(uploadRequest(channelId, cookie, new Uint8Array(9).fill(1)), env);
     const valid = await handleRequest(uploadRequest(channelId, cookie), env);
@@ -274,7 +287,7 @@ describe("media upload API", () => {
 
   it("reserves channel quota while an upload stream is still in progress", async () => {
     const { channelId, cookie } = await setup();
-    const channel = env.CHANNEL.getByName(channelId) as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };
+    const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(99, 0);
     let releaseBody!: () => void;
     let firstChunkSent!: () => void;
@@ -313,7 +326,7 @@ describe("media upload API", () => {
 
   it("reserves byte quota while an upload stream is still in progress", async () => {
     const { channelId, cookie } = await setup();
-    const channel = env.CHANNEL.getByName(channelId) as unknown as { setMediaUsageForTest(count: number, bytes: number): Promise<void> };
+    const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(1, MAX_CHANNEL_MEDIA_BYTES - 10);
     let releaseBody!: () => void;
     let firstChunkSent!: () => void;

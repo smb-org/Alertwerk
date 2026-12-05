@@ -7,10 +7,13 @@ import {
   topfiStageHoldDeadline, normalizeTopfiReason
 } from "../../src/topfi";
 import { uniqueTwitchId } from "./test-ids";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 const sentId = "message-for-test";
 
-afterEach(() => vi.useRealTimers());
+const topfiTestChannels = new Set<ChannelAlarmStub>();
+
+afterEach(async () => cleanupWorkerTestEnvironment(topfiTestChannels, new Set(), new Set()));
 
 function job(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -56,6 +59,9 @@ type TopfiTestChannel = {
   deferTopfiStatusResponseForTest(): Promise<void>;
   topfiStatusResponseWaitingForTest(): Promise<boolean>;
   resumeTopfiStatusResponseForTest(): Promise<void>;
+  deferTopfiPostResponseForTest(): Promise<void>;
+  topfiPostResponseWaitingForTest(): Promise<boolean>;
+  resumeTopfiPostResponseForTest(): Promise<void>;
   ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>): Promise<string>;
   processTopfiForTest(now?: number): Promise<void>;
   processTopfiStepForTest(now?: number): Promise<void>;
@@ -64,6 +70,10 @@ type TopfiTestChannel = {
   advanceDueTransitionsForTest(now: number): Promise<void>;
   setEventStatusForTest(messageId: string, status: "done" | "failed" | "expired" | "queued" | "ignored"): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
+  alarmSuppressedForTest(): Promise<boolean>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
+  drainManualOperationsForTest(): Promise<void>;
+  setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
   getStageHolder(): Promise<{ seq: number; deadline_at: number } | null>;
   setSuspended(suspended: boolean): Promise<void>;
   actionStatus(): Promise<{ queue_size: number }>;
@@ -81,9 +91,10 @@ type TopfiTestChannel = {
 };
 
 async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fallback" | "retopfi" = "fallback",
-  additionalActions: unknown[] = []) {
+  additionalActions: unknown[] = [], manualAlarms = true) {
   const channel = channelId();
-  const instance = env.CHANNEL.getByName(channel) as unknown as TopfiTestChannel;
+  const instance = topfiChannel(channel);
+  if (manualAlarms) await instance.suppressAlarmsForTest(true);
   await instance.activate(channel);
   const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
   await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
@@ -104,6 +115,17 @@ async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fall
   }));
   expect(rule.status).toBe(201);
   return { channel, instance };
+}
+
+function topfiChannel(channelId: string): TopfiTestChannel {
+  const instance = env.CHANNEL.getByName(channelId) as unknown as TopfiTestChannel;
+  topfiTestChannels.add(instance);
+  return instance;
+}
+
+async function trackTopfiChannel(instance: unknown): Promise<void> {
+  topfiTestChannels.add(instance as ChannelAlarmStub);
+  await (instance as { suppressAlarmsForTest(suppress: boolean): Promise<void> }).suppressAlarmsForTest(true);
 }
 
 describe("Topfi protocol helpers", () => {
@@ -205,6 +227,78 @@ describe("Topfi protocol helpers", () => {
 });
 
 describe("Topfi alarm delivery", () => {
+  it("releases and awaits a paused manual Topfi configuration read during cleanup", async () => {
+    const { instance } = await configuredTopfi();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+    await instance.requestTopfiCheckForTest();
+    await instance.deferTopfiConfigurationSecretReadForTest();
+    let operationSettled = false;
+    const operation = instance.processTopfiStepForTest().finally(() => { operationSettled = true; });
+    await vi.waitFor(async () => expect(await instance.topfiConfigurationSecretReadWaitingForTest()).toBe(true));
+
+    try {
+      await cleanupWorkerTestEnvironment(topfiTestChannels, new Set(), new Set());
+      expect(operationSettled).toBe(true);
+    } finally {
+      await instance.resumeTopfiConfigurationSecretReadForTest();
+      await operation;
+    }
+  });
+
+  it("keeps alarms suppressed until overlapping manual Topfi steps finish", async () => {
+    vi.useFakeTimers();
+    const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
+    const status = { ready: true, reason: null, busy: false, current_job: null, budget: { available: true } };
+    await instance.setFetchFixturesForTest(Array.from({ length: 2 }, () => ({ path: "/api/v1/status", body: status })));
+    await instance.requestTopfiCheckForTest();
+    await instance.deferTopfiStatusResponseForTest();
+    let first: Promise<void> | null = null;
+    let second: Promise<void> | null = null;
+    try {
+      first = instance.processTopfiForTest();
+      await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
+      vi.setSystemTime(new Date(Date.now() + 1));
+      await instance.requestTopfiCheckForTest();
+      await instance.deferTopfiConfigurationSecretReadForTest();
+      second = instance.processTopfiForTest();
+      await vi.waitFor(async () => expect(await instance.topfiConfigurationSecretReadWaitingForTest()).toBe(true));
+
+      await instance.resumeTopfiStatusResponseForTest();
+      await first;
+      await expect(instance.alarmSuppressedForTest()).resolves.toBe(true);
+      await instance.resumeTopfiConfigurationSecretReadForTest();
+      await second;
+      await expect(instance.alarmSuppressedForTest()).resolves.toBe(false);
+    } finally {
+      await instance.resumeTopfiStatusResponseForTest();
+      await instance.resumeTopfiConfigurationSecretReadForTest();
+      await Promise.allSettled([first, second].filter((operation): operation is Promise<void> => operation !== null));
+    }
+  });
+
+  it("releases every paused manual Topfi status request during cleanup", async () => {
+    vi.useFakeTimers();
+    const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
+    const status = { ready: true, reason: null, busy: false, current_job: null, budget: { available: true } };
+    await instance.setFetchFixturesForTest(Array.from({ length: 2 }, () => ({ path: "/api/v1/status", body: status })));
+    await instance.requestTopfiCheckForTest();
+    await instance.deferTopfiStatusResponseForTest();
+
+    const first = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
+    vi.setSystemTime(new Date(Date.now() + 1));
+    await instance.requestTopfiCheckForTest();
+    await instance.deferTopfiStatusResponseForTest();
+    const second = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
+
+    await cleanupWorkerTestEnvironment(topfiTestChannels, new Set(), new Set());
+
+    await expect(Promise.allSettled([first, second])).resolves.toHaveLength(2);
+  });
+
   it("rechecks delegation after credential validation and before sending a POST", async () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-disabled-during-dispatch-validation";
@@ -322,7 +416,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("expires a Topfi event that reaches the queue TTL after the transition sweep", async () => {
-    const { channel, instance } = await configuredTopfi();
+    const { channel, instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     const eventId = "topfi-queue-ttl-between-sweeps";
     const receivedAt = Date.now();
     const jobEndAt = receivedAt + 2 * 60 * 1_000 + 30 * 1_000;
@@ -391,7 +485,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("keeps a connection check pending until its result is persisted", async () => {
-    const { instance } = await configuredTopfi();
+    const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
     } }]);
@@ -407,7 +501,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("keeps a connection check pending when its credentials change during the request", async () => {
-    const { instance } = await configuredTopfi();
+    const { instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     const ready = { ready: true, reason: null, busy: false, current_job: null, budget: { available: true } };
     await instance.setFetchFixturesForTest([
       { path: "/api/v1/status", body: ready },
@@ -443,6 +537,7 @@ describe("Topfi alarm delivery", () => {
       widgetKey: `rotated-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiConfigurationSecretReadForTest();
     await pendingCheck;
+    await instance.processTopfiStepForTest();
 
     await vi.waitFor(async () => expect((await instance.topfiStatus()).body)
       .toMatchObject({ checking: false, last: { ready: true } }));
@@ -463,6 +558,8 @@ describe("Topfi alarm delivery", () => {
       { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
     await instance.deferTopfiPostSendForTest();
+    await instance.processTopfiForTest(occurredAt);
+    await expect(instance.eventByMessageIdForTest(eventId)).resolves.toMatchObject({ status: "delegating", phase: "posting" });
     const sending = instance.processTopfiForTest(occurredAt);
     await vi.waitFor(async () => expect(await instance.topfiPostSendWaitingForTest()).toBe(true));
     const reservations = await instance.topfiPostsForTest();
@@ -625,6 +722,7 @@ describe("Topfi alarm delivery", () => {
   it("disables legacy Topfi opt-in during migration eleven and keeps stored credentials", async () => {
     const channel = channelId();
     const instance = env.CHANNEL.getByName(channel) as unknown as TopfiTestChannel;
+    await trackTopfiChannel(instance);
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
@@ -649,11 +747,11 @@ describe("Topfi alarm delivery", () => {
       const { channel, instance } = await configuredTopfi();
       const eventId = `topfi-after-job-${reason}`;
       const occurredAt = Date.now();
+      await instance.ingest("channel.subscribe", "1", eventId, occurredAt,
+        { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
       await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
         ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
       } }]);
-      await instance.ingest("channel.subscribe", "1", eventId, occurredAt,
-        { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
       await instance.processTopfiForTest(occurredAt);
       await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
         headers: { "content-type": "application/problem+json" }, body: { reason, fallback: "after_job",
@@ -742,6 +840,7 @@ describe("Topfi alarm delivery", () => {
       getAlarmForTest(): Promise<number | null>;
       eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
     };
+    await trackTopfiChannel(instance);
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     const apiKey = `api-${crypto.randomUUID()}`;
@@ -810,6 +909,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("retries the same event after an after_busy release when retopfi is selected", async () => {
+    vi.useFakeTimers();
     const channel = channelId();
     const instance = env.CHANNEL.getByName(channel) as unknown as {
       activate(id: string): Promise<boolean>;
@@ -825,6 +925,7 @@ describe("Topfi alarm delivery", () => {
       advanceDueTransitionsForTest(now: number): Promise<void>;
       eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
     };
+    await trackTopfiChannel(instance);
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
@@ -886,6 +987,7 @@ describe("Topfi alarm delivery", () => {
       processTopfiForTest(now?: number): Promise<void>;
       eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
     };
+    await trackTopfiChannel(instance);
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
@@ -938,6 +1040,7 @@ describe("Topfi alarm delivery", () => {
       processTopfiForTest(now?: number): Promise<void>;
       eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
     };
+    await trackTopfiChannel(instance);
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
@@ -1245,15 +1348,16 @@ describe("Topfi alarm delivery", () => {
     const eventId = "topfi-post-unclear-suspended";
     const occurredAt = Date.now();
     await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
-      headers: { "content-type": "text/html" }, text: "gateway failure", delayMs: 100 }]);
+      headers: { "content-type": "text/html" }, text: "gateway failure" }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.deferTopfiPostResponseForTest();
 
     const pendingPost = instance.processTopfiForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      call.url.endsWith("/api/v1/events"))).toBe(true));
+    await vi.waitFor(async () => expect(await instance.topfiPostResponseWaitingForTest()).toBe(true));
     await instance.setSuspended(true);
+    await instance.resumeTopfiPostResponseForTest();
     await pendingPost;
 
     const retry = await instance.eventByMessageIdForTest(eventId);
@@ -1490,6 +1594,7 @@ describe("Topfi alarm delivery", () => {
 
   it("reschedules the alarm after a Topfi settings write", async () => {
     const { instance } = await configuredTopfi();
+    await instance.suppressAlarmsForTest(false);
     await instance.deleteAlarmForTest();
     const updated = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ embed: { x: 500 } })
@@ -1500,6 +1605,7 @@ describe("Topfi alarm delivery", () => {
 
   it("reschedules the alarm after Topfi credentials change", async () => {
     const { instance } = await configuredTopfi();
+    await instance.suppressAlarmsForTest(false);
     await instance.deleteAlarmForTest();
     expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `updated-${crypto.randomUUID()}`,
       widgetKey: `updated-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
@@ -1507,7 +1613,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("does not reserve a later Topfi event ahead of the ordered queue head", async () => {
-    const { channel, instance } = await configuredTopfi();
+    const { channel, instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
     const localHead = await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1,
       receivedAt: Date.now() - 10 });
     const eventId = "topfi-behind-local-event";

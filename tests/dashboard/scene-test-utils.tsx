@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
@@ -9,8 +10,13 @@ import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { SceneTarget } from "../../src/dashboard/editor/SceneView";
 import type { AlertDocument } from "../../src/shared/types";
 
+const pendingResponseReleases = new Set<() => void>();
+
 afterEach(() => {
   cleanup();
+  releasePendingAbortableGates();
+  for (const release of pendingResponseReleases) release();
+  pendingResponseReleases.clear();
   vi.unstubAllGlobals();
 });
 
@@ -128,14 +134,14 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     preview_media_id: options.topfiPreviewMediaId ?? null,
     scene_place: { scene: { w: 1920, h: 1080 }, ...(options.topfiPlace ?? { x: 64.84, y: 28.52, sw: 26.56 }) }
   };
-  let releaseAlerts: (() => void) | undefined;
-  let releaseAlertsRefetch: (() => void) | undefined;
-  let releaseConfig: (() => void) | undefined;
-  let releaseConfigPut: (() => void) | undefined;
-  let releaseTopfi: (() => void) | undefined;
-  let releaseAlertPlacementWrite: (() => void) | undefined;
-  let releaseEditorAlertSave: (() => void) | undefined;
-  let releaseAlertDetailRead: (() => void) | undefined;
+  const releaseAlerts: Array<() => void> = [];
+  const releaseAlertsRefetch: Array<() => void> = [];
+  const releaseConfig: Array<() => void> = [];
+  const releaseConfigPut: Array<() => void> = [];
+  const releaseTopfi: Array<() => void> = [];
+  const releaseAlertPlacementWrite: Array<() => void> = [];
+  const releaseEditorAlertSave: Array<() => void> = [];
+  const releaseAlertDetailRead: Array<() => void> = [];
   let deferredAlertDetailId: number | undefined;
   let detailReadAborted = false;
   let deferNextAlertsRefetch = false;
@@ -146,6 +152,21 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   let configFailureCount = options.failFirstConfig ? 1 : 0;
   let topfiFailureCount = options.failFirstTopfi ? 1 : 0;
   let topfiStatusFailureCount = 0;
+  const holdResponse = (resolvers: Array<() => void>, response: () => Response, signal?: AbortSignal | null,
+    onAbort?: () => void): Promise<Response> => {
+    const pending = new Promise<Response>((resolve) => {
+      const release = (): void => {
+        pendingResponseReleases.delete(release);
+        resolve(response());
+      };
+      resolvers.push(release);
+      pendingResponseReleases.add(release);
+    });
+    return waitForAbortableGate(pending, signal, onAbort);
+  };
+  const releaseAll = (resolvers: Array<() => void>): void => {
+    for (const release of resolvers.splice(0)) release();
+  };
   const fetcher = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -156,15 +177,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         alertsFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
       }
-      if (options.deferAlerts) return new Promise<Response>((resolve) => {
-        releaseAlerts = () => resolve(Response.json({ alerts: latestAlerts }));
-      });
+      if (options.deferAlerts) return holdResponse(releaseAlerts, () => Response.json({ alerts: latestAlerts }), init.signal);
       if (deferNextAlertsRefetch) {
         deferNextAlertsRefetch = false;
         const staleAlerts = structuredClone(latestAlerts);
-        return new Promise<Response>((resolve) => {
-          releaseAlertsRefetch = () => resolve(Response.json({ alerts: staleAlerts }));
-        });
+        return holdResponse(releaseAlertsRefetch, () => Response.json({ alerts: staleAlerts }), init.signal);
       }
       return Response.json({ alerts: latestAlerts });
     }
@@ -177,10 +194,8 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     if (url.pathname.includes("/alerts/") && method === "GET" && alertRecord) {
       if (deferredAlertDetailId === alertId) {
         deferredAlertDetailId = undefined;
-        return new Promise<Response>((resolve) => {
-          init.signal?.addEventListener("abort", () => { detailReadAborted = true; });
-          releaseAlertDetailRead = () => resolve(Response.json(alertRecord));
-        });
+        return holdResponse(releaseAlertDetailRead, () => Response.json(alertRecord), init.signal,
+          () => { detailReadAborted = true; });
       }
       return Response.json(alertRecord);
     }
@@ -201,13 +216,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       };
       if (options.deferAlertPlacementWrite && !deferredAlertPlacementWrite) {
         deferredAlertPlacementWrite = true;
-        return new Promise<Response>((resolve) => {
-        releaseAlertPlacementWrite = () => resolve(saveAlert());
-        });
+        return holdResponse(releaseAlertPlacementWrite, saveAlert, init.signal);
       }
       if (options.deferEditorAlertSave && !deferredEditorAlertSave) {
         deferredEditorAlertSave = true;
-        return new Promise<Response>((resolve) => { releaseEditorAlertSave = () => resolve(saveAlert()); });
+        return holdResponse(releaseEditorAlertSave, saveAlert, init.signal);
       }
       return saveAlert();
     }
@@ -221,7 +234,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       if (options.deferFirstConfigPut && !deferredConfigPut) {
         deferredConfigPut = true;
         const saved = structuredClone(latestConfig);
-        return new Promise<Response>((resolve) => { releaseConfigPut = () => resolve(Response.json(saved)); });
+        return holdResponse(releaseConfigPut, () => Response.json(saved), init.signal);
       }
       return Response.json(latestConfig);
     }
@@ -230,9 +243,9 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         configFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
       }
-      if (options.deferConfig && method === "GET") return new Promise<Response>((resolve) => {
-        releaseConfig = () => resolve(Response.json(latestConfig));
-      });
+      if (options.deferConfig && method === "GET") {
+        return holdResponse(releaseConfig, () => Response.json(latestConfig), init.signal);
+      }
       return Response.json(latestConfig);
     }
     if (url.pathname.endsWith("/topfi") && method === "PUT") {
@@ -273,9 +286,9 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         topfiFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
       }
-      if (options.deferTopfi && method === "GET") return new Promise<Response>((resolve) => {
-        releaseTopfi = () => resolve(Response.json(latestTopfi));
-      });
+      if (options.deferTopfi && method === "GET") {
+        return holdResponse(releaseTopfi, () => Response.json(latestTopfi), init.signal);
+      }
       return Response.json(latestTopfi);
     }
     if (url.pathname.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
@@ -316,17 +329,17 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       latestAlerts = latestAlerts.filter((item) => item.id !== id);
       client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts });
     },
-    finishAlertsLoad() { releaseAlerts?.(); },
-    finishConfigLoad() { releaseConfig?.(); },
-    finishTopfiLoad() { releaseTopfi?.(); },
-    finishAlertPlacementWrite() { releaseAlertPlacementWrite?.(); },
-    finishEditorAlertSave() { releaseEditorAlertSave?.(); },
+    finishAlertsLoad() { releaseAll(releaseAlerts); },
+    finishConfigLoad() { releaseAll(releaseConfig); },
+    finishTopfiLoad() { releaseAll(releaseTopfi); },
+    finishAlertPlacementWrite() { releaseAll(releaseAlertPlacementWrite); },
+    finishEditorAlertSave() { releaseAll(releaseEditorAlertSave); },
     deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },
-    finishAlertsRefetch() { releaseAlertsRefetch?.(); },
-    finishConfigPut() { releaseConfigPut?.(); },
+    finishAlertsRefetch() { releaseAll(releaseAlertsRefetch); },
+    finishConfigPut() { releaseAll(releaseConfigPut); },
     failNextTopfiStatus() { topfiStatusFailureCount += 1; },
     deferAlertDetailRead(id: number) { deferredAlertDetailId = id; },
-    finishAlertDetailRead() { releaseAlertDetailRead?.(); },
+    finishAlertDetailRead() { releaseAll(releaseAlertDetailRead); },
     get detailReadAborted() { return detailReadAborted; },
     recoverAlerts() { alertsFailureCount = 0; client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts }); },
     remoteUpdateTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },

@@ -26,7 +26,7 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
       onClick={() => active?.discard()}>Verwerfen</button>
     <button type="button" className="btn-primary" data-page-save hidden={hideSceneActions} disabled={!activeDirty || !active?.valid || readonly}
       data-settings-dirty={String(activeDirty)} data-rules-dirty={String(rulesDirty)}
-      data-editor-dirty={String(editorDirty)} data-active-section={activeSection}
+      data-editor-dirty={String(editorDirty)} data-active-section={activeSection} data-save-ready={String(active !== undefined)}
       onClick={() => { void active?.save().catch(() => undefined); }}>Speichern</button>
   </footer>;
 }

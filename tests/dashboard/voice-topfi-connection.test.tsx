@@ -1,5 +1,6 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
 import { keys } from "../../src/dashboard/data/keys";
@@ -7,6 +8,20 @@ import { renderDashboard } from "./test-utils";
 
 type Call = { path: string; method: string; body?: Record<string, unknown> };
 let clipboardDescriptor: PropertyDescriptor | undefined;
+const pendingTopfiReleases = new Set<() => void>();
+
+function holdTopfiResponse(releases: Array<() => void>, response: () => Response,
+  signal?: AbortSignal | null): Promise<Response> {
+  const pending = new Promise<Response>((resolve) => {
+    const release = (): void => {
+      pendingTopfiReleases.delete(release);
+      resolve(response());
+    };
+    releases.push(release);
+    pendingTopfiReleases.add(release);
+  });
+  return waitForAbortableGate(pending, signal);
+}
 
 async function setup(options: {
   path?: string;
@@ -34,8 +49,8 @@ async function setup(options: {
     last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
   };
   let topfiStatusFailure = options.topfiStatusFailure === true;
-  let releaseTopfiLoad: (() => void) | undefined;
-  let releaseTopfiPut: (() => void) | undefined;
+  const releaseTopfiLoad: Array<() => void> = [];
+  const releaseTopfiPut: Array<() => void> = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -82,12 +97,10 @@ async function setup(options: {
           latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place };
           return Response.json(latestTopfi);
         };
-        if (options.deferTopfiPut) return new Promise<Response>((resolve) => { releaseTopfiPut = () => resolve(saveTopfi()); });
+        if (options.deferTopfiPut) return holdTopfiResponse(releaseTopfiPut, saveTopfi, init.signal);
         return saveTopfi();
       }
-      if (options.deferTopfi) return new Promise<Response>((resolve) => {
-        releaseTopfiLoad = () => resolve(Response.json(latestTopfi));
-      });
+      if (options.deferTopfi) return holdTopfiResponse(releaseTopfiLoad, () => Response.json(latestTopfi), init.signal);
       return Response.json(latestTopfi);
     }
     if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] });
@@ -119,8 +132,8 @@ async function setup(options: {
       view.client.setQueryData(keys.topfi("1234"), latestTopfi);
     },
     remoteMoveTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
-    finishTopfiLoad() { releaseTopfiLoad?.(); },
-    finishTopfiPut() { releaseTopfiPut?.(); },
+    finishTopfiLoad() { for (const release of releaseTopfiLoad.splice(0)) release(); },
+    finishTopfiPut() { for (const release of releaseTopfiPut.splice(0)) release(); },
     failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
     completeTopfiCheck(at: number) {
       latestTopfiStatus = { ...latestTopfiStatus, checking: false,
@@ -130,6 +143,10 @@ async function setup(options: {
 }
 
 afterEach(() => {
+  cleanup();
+  releasePendingAbortableGates();
+  for (const release of pendingTopfiReleases) release();
+  pendingTopfiReleases.clear();
   vi.unstubAllGlobals();
   if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   else Reflect.deleteProperty(navigator, "clipboard");

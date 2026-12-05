@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { Window } from "happy-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { compositionLayerIndexFromErrorPath, fitCanvasPreview, uniqueAlertCopyName } from "../../src/composition-editor-utils";
 import { STARTER_COMPOSITIONS } from "../../src/composition-presets";
@@ -36,7 +37,12 @@ function keepTilePreviewsOffscreen(window: Window): void {
   } });
 }
 
-afterEach(() => { vi.unstubAllGlobals(); clearToast(); });
+afterEach(() => {
+  cleanup();
+  releasePendingAbortableGates();
+  vi.unstubAllGlobals();
+  clearToast();
+});
 
 function EditorRegressionShell({ active }: { active: boolean }) {
   const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules">("alerts");
@@ -70,9 +76,11 @@ function fixtureAlert(): AlertRow {
   };
 }
 
-async function initializeEditor(respond: (path: string, method: string, body?: string) => Promise<Response> | Response = () => Response.json({}),
-  configResponse?: (method: string, body?: string) => Promise<Response> | Response, alerts: AlertRow[] = [fixtureAlert()],
-  mediaResponse?: (request: number) => Promise<Response> | Response) {
+async function initializeEditor(respond: (path: string, method: string, body?: string,
+  signal?: AbortSignal | null) => Promise<Response> | Response = () => Response.json({}),
+  configResponse?: (method: string, body?: string, signal?: AbortSignal | null) => Promise<Response> | Response,
+  alerts: AlertRow[] = [fixtureAlert()],
+  mediaResponse?: (request: number, signal?: AbortSignal | null) => Promise<Response> | Response) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
   const style = window.document.createElement("style");
   style.textContent = legacyStyles;
@@ -96,18 +104,19 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
     if (url.pathname.endsWith("/alerts") && method === "GET") return Response.json({ alerts });
-    if (url.pathname.endsWith("/media") && method === "GET" && mediaResponse) return mediaResponse(++mediaRequest);
+    if (url.pathname.endsWith("/media") && method === "GET" && mediaResponse) return mediaResponse(++mediaRequest, init.signal);
     if (url.pathname.endsWith("/media") && method === "GET") return Response.json({ media: [
       { id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000,
         url: "/media/clip", used_by: [] },
       { id: 4, kind: "audio", name: "Sound", mime: "audio/ogg", bytes: 1, duration_ms: 1_000,
         url: "/media/sound", used_by: [] }
     ] });
-    if (url.pathname.endsWith("/config")) return configResponse ? configResponse(method, init.body ? String(init.body) : undefined) : Response.json({
+    if (url.pathname.endsWith("/config")) return configResponse
+      ? configResponse(method, init.body ? String(init.body) : undefined, init.signal) : Response.json({
       config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: ["baseline-term"], revision: 1
     });
     if (url.pathname.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
-    return respond(url.pathname, method, init.body ? String(init.body) : undefined);
+    return respond(url.pathname, method, init.body ? String(init.body) : undefined, init.signal);
   });
   vi.stubGlobal("fetch", fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
@@ -499,8 +508,12 @@ describe("composition editor regression behavior", () => {
     let deleteStarted!: () => void;
     const gate = new Promise<void>((resolve) => { finishDelete = resolve; });
     const started = new Promise<void>((resolve) => { deleteStarted = resolve; });
-    const { window } = await initializeEditor(async (_path, method) => {
-      if (method === "DELETE") { deleteStarted(); await gate; return new Response(null, { status: 204 }); }
+    const { window } = await initializeEditor(async (_path, method, _body, signal) => {
+      if (method === "DELETE") {
+        deleteStarted();
+        await waitForAbortableGate(gate, signal);
+        return new Response(null, { status: 204 });
+      }
       return Response.json({});
     });
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
@@ -525,11 +538,15 @@ describe("composition editor regression behavior", () => {
     const started = new Promise<void>((resolve) => { reloadStarted = resolve; });
     const first = fixtureAlert();
     const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
-    const { window } = await initializeEditor(async (path, method) => {
+    const { window } = await initializeEditor(async (path, method, _body, signal) => {
       if (method === "PUT" && path.endsWith("/alerts/1")) {
         return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
       }
-      if (method === "GET" && path.endsWith("/alerts/1")) { reloadReads++; reloadStarted(); return reloadGate; }
+      if (method === "GET" && path.endsWith("/alerts/1")) {
+        reloadReads++;
+        reloadStarted();
+        return waitForAbortableGate(reloadGate, signal);
+      }
       return Response.json({});
     }, undefined, [first, second]);
     changeValue<HTMLInputElement>(window, "[data-alert-name]", "Unsaved conflict draft");
@@ -557,8 +574,12 @@ describe("composition editor regression behavior", () => {
     const started = new Promise<void>((resolve) => { saveStarted = resolve; });
     const writes: string[] = [];
     const alert = fixtureAlert();
-    const { window } = await initializeEditor(async (path, method, body) => {
-      if (method === "PUT" && path.endsWith("/alerts/1")) { writes.push(body ?? ""); saveStarted(); return gate; }
+    const { window } = await initializeEditor(async (path, method, body, signal) => {
+      if (method === "PUT" && path.endsWith("/alerts/1")) {
+        writes.push(body ?? "");
+        saveStarted();
+        return waitForAbortableGate(gate, signal);
+      }
       return Response.json({});
     }, undefined, [alert]);
     const name = changeValue<HTMLInputElement>(window, "[data-alert-name]", "Saved once");
@@ -674,8 +695,8 @@ describe("composition editor regression behavior", () => {
     const first = fixtureAlert();
     const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
     const deletes: string[] = [];
-    const { window } = await initializeEditor((path, method) => {
-      if (method === "DELETE") { deletes.push(path); return pendingDelete; }
+    const { window } = await initializeEditor((path, method, _body, signal) => {
+      if (method === "DELETE") { deletes.push(path); return waitForAbortableGate(pendingDelete, signal); }
       return Response.json({});
     }, undefined, [first, second]);
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
@@ -697,8 +718,11 @@ describe("composition editor regression behavior", () => {
     let finishDuplicate!: (response: Response) => void;
     const pendingDuplicate = new Promise<Response>((resolve) => { finishDuplicate = resolve; });
     let duplicateRequests = 0;
-    const { window } = await initializeEditor((path, method) => {
-      if (method === "POST" && path.endsWith("/alerts")) { duplicateRequests++; return pendingDuplicate; }
+    const { window } = await initializeEditor((path, method, _body, signal) => {
+      if (method === "POST" && path.endsWith("/alerts")) {
+        duplicateRequests++;
+        return waitForAbortableGate(pendingDuplicate, signal);
+      }
       return Response.json({});
     });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
@@ -822,11 +846,11 @@ describe("composition editor regression behavior", () => {
     const oldRules = new Promise<Response>((resolve) => { releaseOld = resolve; });
     const newRules = new Promise<Response>((resolve) => { releaseNew = resolve; });
     let ruleReads = 0;
-    const { window, client } = await initializeEditor((path) => {
+    const { window, client } = await initializeEditor((path, _method, _body, signal) => {
       if (path.endsWith("/rules")) {
         ruleReads++;
         if (ruleReads === 1) return Response.json({ rules: [] });
-        return ruleReads === 2 ? oldRules : newRules;
+        return waitForAbortableGate(ruleReads === 2 ? oldRules : newRules, signal);
       }
       return Response.json({});
     });
@@ -855,12 +879,12 @@ describe("composition editor regression behavior", () => {
     const oldMedia = new Promise<Response>((resolve) => { finishOld = resolve; });
     const newMedia = new Promise<Response>((resolve) => { finishNew = resolve; });
     let mediaReads = 0;
-    const { window, client } = await initializeEditor(() => Response.json({}), undefined, [fixtureAlert()], (request) => {
+    const { window, client } = await initializeEditor(() => Response.json({}), undefined, [fixtureAlert()], (request, signal) => {
       mediaReads = request;
       if (request === 1) return Response.json({ media: [
         { id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/clip", used_by: [] }
       ] });
-      return request === 2 ? oldMedia : newMedia;
+      return waitForAbortableGate(request === 2 ? oldMedia : newMedia, signal);
     });
     await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Clip"));
     const oldRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" });
@@ -1009,13 +1033,13 @@ describe("composition editor regression behavior", () => {
     let submittedDoc: AlertDocument | undefined;
     const placementResponse = new Promise<Response>((resolve) => { finishPlacement = resolve; });
     const started = new Promise<void>((resolve) => { placementStarted = resolve; });
-    const { window } = await initializeEditor(async (path, method, body) => {
+    const { window } = await initializeEditor(async (path, method, body, signal) => {
       if (path === "/api/c/1234/topfi" && method === "GET") return Response.json({ enabled: false,
         preview_media_id: null, embed: { subtitles: true }, scene_place: { x: 64, y: 28, sw: 26 } });
       if (path === "/api/c/1234/alerts/1" && method === "PUT" && body) {
         submittedDoc = (JSON.parse(body) as { doc: AlertDocument }).doc;
         placementStarted();
-        return placementResponse;
+        return waitForAbortableGate(placementResponse, signal);
       }
       return Response.json({});
     }, undefined, [alert]);
@@ -1064,11 +1088,14 @@ describe("composition editor regression behavior", () => {
   it("forces an Alert-Box reload past an in-flight stale config read", async () => {
     let configReads = 0;
     let finishStaleRead!: (response: Response) => void;
-    const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
+    const { window, client } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
       if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 4 }, { status: 409 });
       configReads += 1;
       if (configReads === 1) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
-      if (configReads === 2) return new Promise<Response>((resolve) => { finishStaleRead = resolve; });
+      if (configReads === 2) {
+        const staleRead = new Promise<Response>((resolve) => { finishStaleRead = resolve; });
+        return waitForAbortableGate(staleRead, signal);
+      }
       return Response.json({ config: { alert_box: { preset: "9:16", w: 1080, h: 1920 } }, revision: 4 });
     });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
@@ -1095,8 +1122,8 @@ describe("composition editor regression behavior", () => {
     let finishSave!: (response: Response) => void;
     let saveStarted = false;
     const pendingSave = new Promise<Response>((resolve) => { finishSave = resolve; });
-    const { window } = await initializeEditor(() => Response.json({}), (method) => {
-      if (method === "PUT") { saveStarted = true; return pendingSave; }
+    const { window } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
+      if (method === "PUT") { saveStarted = true; return waitForAbortableGate(pendingSave, signal); }
       return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 });
     });
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
@@ -1117,10 +1144,11 @@ describe("composition editor regression behavior", () => {
     let configGets = 0;
     let finishReload!: (response: Response) => void;
     const pendingReload = new Promise<Response>((resolve) => { finishReload = resolve; });
-    const { window } = await initializeEditor(() => Response.json({}), (method) => {
+    const { window } = await initializeEditor(() => Response.json({}), (method, _body, signal) => {
       if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
       configGets++;
-      return configGets === 1 ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 }) : pendingReload;
+      return configGets === 1 ? Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, revision: 1 })
+        : waitForAbortableGate(pendingReload, signal);
     });
     query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
     query<HTMLButtonElement>(window.document, '[data-section="scene"]')!.click();
@@ -1224,8 +1252,11 @@ describe("composition editor regression behavior", () => {
     let finishDelete!: (response: Response) => void;
     let deleteStarted = false;
     const pendingDelete = new Promise<Response>((resolve) => { finishDelete = resolve; });
-    const { window } = await initializeEditor((path, method) => {
-      if (path.endsWith("/alerts/1") && method === "DELETE") { deleteStarted = true; return pendingDelete; }
+    const { window } = await initializeEditor((path, method, _body, signal) => {
+      if (path.endsWith("/alerts/1") && method === "DELETE") {
+        deleteStarted = true;
+        return waitForAbortableGate(pendingDelete, signal);
+      }
       return Response.json({});
     });
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });

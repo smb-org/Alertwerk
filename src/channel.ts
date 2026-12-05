@@ -599,6 +599,16 @@ interface TickFetchBudget {
   deadlineAt: number;
   activeConnections: number;
   connectionWaiters: Array<() => void>;
+  cancelSignal?: AbortSignal;
+}
+
+interface TestFetchRequestGate {
+  path: string;
+  entered: Promise<void>;
+  resolveEntered(): void;
+  enteredState: boolean;
+  release: Promise<void>;
+  resolveRelease(): void;
 }
 
 type ActionFetcher = (input: RequestInfo | URL, init?: RequestInit,
@@ -814,10 +824,15 @@ export class ChannelObject extends DurableObject<Env> {
   private readonly appTokenOnly: boolean;
   private fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
     text?: string; error?: string; delayMs?: number }> = [];
+  private readonly testFetchRequestGates: TestFetchRequestGate[] = [];
+  private testFetchRequestGateAborted = false;
+  private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
   private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string;
     redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }> = [];
   private userCacheCleanupRowsExamined = 0;
   private lastTickRequestCount = 0;
+  private activeAlarmController: AbortController | null = null;
+  private activeAlarmWork: Promise<void> | null = null;
   private testTokenRequestCount = 0;
   private actionEnvOverrides: Record<string, string | null> = {};
   private throwNextFxActionForTest = false;
@@ -825,20 +840,28 @@ export class ChannelObject extends DurableObject<Env> {
   private topfiPostSecretLookup = false;
   private topfiPostSecretPauseEnabledForTest = false;
   private topfiPostSecretPauseEnteredForTest = false;
-  private topfiPostSecretPauseResolveForTest: (() => void) | null = null;
+  private readonly topfiPostSecretPauseResolversForTest: Array<() => void> = [];
   private topfiConfigurationSecretPauseEnabledForTest = false;
   private topfiConfigurationSecretPauseEnteredForTest = false;
-  private topfiConfigurationSecretPauseResolveForTest: (() => void) | null = null;
+  private readonly topfiConfigurationSecretPauseResolversForTest: Array<() => void> = [];
   private topfiPostSendPauseEnabledForTest = false;
   private topfiPostSendPauseEnteredForTest = false;
-  private topfiPostSendPauseResolveForTest: (() => void) | null = null;
+  private readonly topfiPostSendPauseResolversForTest: Array<() => void> = [];
   private topfiConnectionSaturatedForTest = false;
-  private topfiConnectionBudgetForTest: TickFetchBudget | null = null;
+  private readonly topfiConnectionBudgetsForTest = new Set<TickFetchBudget>();
   private topfiStatusPauseEnabledForTest = false;
   private topfiStatusPauseEnteredForTest = false;
-  private topfiStatusPauseResolveForTest: (() => void) | null = null;
+  private readonly topfiStatusPauseResolversForTest: Array<() => void> = [];
+  private topfiPostResponsePauseEnabledForTest = false;
+  private topfiPostResponsePauseEnteredForTest = false;
+  private readonly topfiPostResponsePauseResolversForTest: Array<() => void> = [];
   private userAccessTokenOverrideForTest: string | null = null;
   private readonly earlyTopfiMessages = new Map<string, { at: number; value: Record<string, unknown> }>();
+  private readonly pendingBackgroundWork = new Set<Promise<unknown>>();
+  private readonly pendingManualTestWork = new Set<Promise<unknown>>();
+  private readonly manualTestAbortControllers = new Map<Promise<unknown>, AbortController>();
+  private testAlarmSuppressionCount = 0;
+  private testAlarmSuppressionSetForTest = false;
   private fetcher: ActionFetcher = (input, init, beforeDispatch) =>
     this.fetchActionNetwork(input, init, undefined, beforeDispatch);
 
@@ -1371,7 +1394,7 @@ export class ChannelObject extends DurableObject<Env> {
       }
       return value;
     });
-    if (invalidate) this.ctx.waitUntil(this.nextWake());
+    if (invalidate) this.trackBackgroundWork(this.nextWake());
     return result;
   }
 
@@ -1431,7 +1454,7 @@ export class ChannelObject extends DurableObject<Env> {
     });
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
     if (beforeTypes.split("\0").includes("channel.chat.message") !==
         afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
@@ -1471,7 +1494,7 @@ export class ChannelObject extends DurableObject<Env> {
       ));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
     if (beforeTypes.split("\0").includes("channel.chat.message") !==
         afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
     return apiJson(this.readRule(id));
@@ -1497,7 +1520,7 @@ export class ChannelObject extends DurableObject<Env> {
     });
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.ctx.waitUntil(this.queueEventSubReconcile());
+    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
     if (beforeTypes.split("\0").includes("channel.chat.message") !==
         afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
     return new Response(null, { status: 204, headers: noStoreHeaders() });
@@ -2304,15 +2327,37 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
-      activeConnections: 0, connectionWaiters: [] };
+    await this.runAlarmWithDeadline(8_000);
+  }
+
+  private runAlarmWithDeadline(deadlineMs: number): Promise<void> {
+    if (this.activeAlarmWork) return this.activeAlarmWork;
+    const controller = new AbortController();
+    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + deadlineMs,
+      activeConnections: 0, connectionWaiters: [], cancelSignal: controller.signal };
     const fetcher: ActionFetcher = (input, init, beforeDispatch) =>
       this.fetchActionNetwork(input, init, budget, beforeDispatch);
-    try { await this.alarmTick(fetcher, budget); }
-    finally { this.lastTickRequestCount = budget.requestCount; }
+    const work = this.alarmTick(fetcher, budget).finally(() => {
+      this.lastTickRequestCount = budget.requestCount;
+      if (this.activeAlarmController === controller) this.activeAlarmController = null;
+      if (this.activeAlarmWork === work) this.activeAlarmWork = null;
+    });
+    this.activeAlarmController = controller;
+    this.activeAlarmWork = work;
+    return work;
+  }
+
+  private trackBackgroundWork(work: Promise<unknown>): void {
+    this.pendingBackgroundWork.add(work);
+    void work.then(() => this.pendingBackgroundWork.delete(work), () => this.pendingBackgroundWork.delete(work));
+    this.ctx.waitUntil(work);
   }
 
   private async alarmTick(fetcher: ActionFetcher, budget: TickFetchBudget): Promise<void> {
+    if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     const now = Date.now();
     const invalidationComplete = await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
@@ -2382,14 +2427,14 @@ export class ChannelObject extends DurableObject<Env> {
     if (!isRecord(value) || value.t !== "hello") {
       if (attachment.role === "overlay") {
         if (this.handleOverlayAck(socket, value as Record<string, unknown>)) {
-          this.ctx.waitUntil(this.nextWake());
+          this.trackBackgroundWork(this.nextWake());
           return;
         }
         if (!this.isOwner(socket, attachment.role)) {
           closeSocket(socket, "not_owner");
           return;
         }
-        this.ctx.waitUntil(this.nextWake());
+        this.trackBackgroundWork(this.nextWake());
         return;
       }
       if (attachment.role !== "stage" || !this.isOwner(socket, attachment.role)) {
@@ -2397,7 +2442,7 @@ export class ChannelObject extends DurableObject<Env> {
         return;
       }
       this.handleTopfiRelay(value as Record<string, unknown>);
-      this.ctx.waitUntil(this.nextWake());
+      this.trackBackgroundWork(this.nextWake());
       return;
     }
     const latestHello = this.getWebSockets(attachment.role)
@@ -2416,10 +2461,12 @@ export class ChannelObject extends DurableObject<Env> {
     if (attachment.role === "stage" && this.isOwner(socket, "stage")) this.sendStageState(socket);
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
-    this.ctx.waitUntil(this.nextWake());
+    this.trackBackgroundWork(this.nextWake());
   }
 
   webSocketClose(socket: WebSocket): void {
+    if (this.handledWebSocketCloses.has(socket)) return;
+    this.handledWebSocketCloses.add(socket);
     const attachment = readAttachment(socket);
     if (attachment.role === "overlay") this.requeueStoppedPlayback(attachment.ownerGen);
     if (attachment.role === "stage") {
@@ -2429,12 +2476,12 @@ export class ChannelObject extends DurableObject<Env> {
         this.sendStageState(successor);
       }
     }
-    this.ctx.waitUntil(this.nextWake());
+    this.trackBackgroundWork(this.nextWake());
   }
 
   webSocketError(socket: WebSocket): void {
     try { socket.close(1011, "socket_error"); } catch { /* The socket may already be closed. */ }
-    this.ctx.waitUntil(this.nextWake());
+    this.trackBackgroundWork(this.nextWake());
   }
 
   async getStageHolder(): Promise<StageHolderRow | null> {
@@ -2541,31 +2588,48 @@ export class ChannelObject extends DurableObject<Env> {
     await this.advanceDueTransitions(now, this.fetcher);
   }
 
-  async processTopfiForTest(now = Date.now()): Promise<void> {
+  processTopfiForTest(now = Date.now()): Promise<void> {
     this.requireTestMode();
-    await this.ctx.storage.deleteAlarm();
-    const saturated = this.topfiConnectionSaturatedForTest;
-    this.topfiConnectionSaturatedForTest = false;
-    if (!saturated) {
-      try { await this.processTopfi(now, this.fetcher); }
-      finally { await this.ctx.storage.deleteAlarm(); }
-      return;
-    }
-    const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
-      activeConnections: REMOTE_FETCH_CONCURRENCY, connectionWaiters: [] };
-    this.topfiConnectionBudgetForTest = budget;
-    const fetcher: ActionFetcher = (input, init, beforeDispatch) =>
-      this.fetchActionNetwork(input, init, budget, beforeDispatch);
-    try { await this.processTopfi(now, fetcher); }
-    finally {
-      this.topfiConnectionBudgetForTest = null;
+    return this.startManualTestWork((signal) => this.processTopfiForTestWork(now, signal));
+  }
+
+  private async processTopfiForTestWork(now: number, signal: AbortSignal): Promise<void> {
+    this.testAlarmSuppressionCount += 1;
+    this.writeKv("test_alarm_suppressed", "true");
+    try {
+      const activeAlarm = this.activeAlarmWork;
+      if (activeAlarm) {
+        this.activeAlarmController?.abort(new Error("manual_topfi_step"));
+        this.resumeTestPauses();
+        await activeAlarm.catch(() => undefined);
+      }
       await this.ctx.storage.deleteAlarm();
+      const saturated = this.topfiConnectionSaturatedForTest;
+      this.topfiConnectionSaturatedForTest = false;
+      const manualFetcher = this.createManualTestFetcher(signal);
+      if (!saturated) {
+        await this.processTopfi(now, manualFetcher);
+        return;
+      }
+      const budget: TickFetchBudget = { requestCount: 0, deadlineAt: Date.now() + 8_000,
+        activeConnections: REMOTE_FETCH_CONCURRENCY, connectionWaiters: [] };
+      this.topfiConnectionBudgetsForTest.add(budget);
+      const fetcher: ActionFetcher = (input, init, beforeDispatch) =>
+        this.fetchActionNetwork(input, this.withManualTestSignal(input, init, signal), budget, beforeDispatch);
+      try { await this.processTopfi(now, fetcher); }
+      finally { this.topfiConnectionBudgetsForTest.delete(budget); }
+    } finally {
+      try { await this.ctx.storage.deleteAlarm(); }
+      finally {
+        this.testAlarmSuppressionCount = Math.max(0, this.testAlarmSuppressionCount - 1);
+        this.writeKv("test_alarm_suppressed", this.testAlarmSuppressionCount > 0 ? "true" : "false");
+      }
     }
   }
 
-  async processTopfiStepForTest(now = Date.now()): Promise<void> {
+  processTopfiStepForTest(now = Date.now()): Promise<void> {
     this.requireTestMode();
-    await this.processTopfiStep(now, this.fetcher);
+    return this.startManualTestWork((signal) => this.processTopfiStep(now, this.createManualTestFetcher(signal)));
   }
 
   async requestTopfiCheckForTest(): Promise<void> {
@@ -2580,12 +2644,13 @@ export class ChannelObject extends DurableObject<Env> {
 
   async topfiConnectionWaitingForTest(): Promise<boolean> {
     this.requireTestMode();
-    return this.topfiConnectionBudgetForTest?.connectionWaiters.length === 1;
+    return [...this.topfiConnectionBudgetsForTest].some((budget) => budget.connectionWaiters.length > 0);
   }
 
   async resumeTopfiConnectionForTest(): Promise<void> {
     this.requireTestMode();
-    this.topfiConnectionBudgetForTest?.connectionWaiters.shift()?.();
+    [...this.topfiConnectionBudgetsForTest].find((budget) => budget.connectionWaiters.length > 0)
+      ?.connectionWaiters.shift()?.();
   }
 
   async deferTopfiPostSecretReadForTest(): Promise<void> {
@@ -2601,8 +2666,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   async resumeTopfiPostSecretReadForTest(): Promise<void> {
     this.requireTestMode();
-    this.topfiPostSecretPauseResolveForTest?.();
-    this.topfiPostSecretPauseResolveForTest = null;
+    this.releaseTestPauseResolvers(this.topfiPostSecretPauseResolversForTest);
     this.topfiPostSecretPauseEnabledForTest = false;
   }
 
@@ -2619,8 +2683,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   async resumeTopfiConfigurationSecretReadForTest(): Promise<void> {
     this.requireTestMode();
-    this.topfiConfigurationSecretPauseResolveForTest?.();
-    this.topfiConfigurationSecretPauseResolveForTest = null;
+    this.releaseTestPauseResolvers(this.topfiConfigurationSecretPauseResolversForTest);
     this.topfiConfigurationSecretPauseEnabledForTest = false;
   }
 
@@ -2637,8 +2700,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   async resumeTopfiPostSendForTest(): Promise<void> {
     this.requireTestMode();
-    this.topfiPostSendPauseResolveForTest?.();
-    this.topfiPostSendPauseResolveForTest = null;
+    this.releaseTestPauseResolvers(this.topfiPostSendPauseResolversForTest);
     this.topfiPostSendPauseEnabledForTest = false;
   }
 
@@ -2655,9 +2717,25 @@ export class ChannelObject extends DurableObject<Env> {
 
   async resumeTopfiStatusResponseForTest(): Promise<void> {
     this.requireTestMode();
-    this.topfiStatusPauseResolveForTest?.();
-    this.topfiStatusPauseResolveForTest = null;
+    this.releaseTestPauseResolvers(this.topfiStatusPauseResolversForTest);
     this.topfiStatusPauseEnabledForTest = false;
+  }
+
+  async deferTopfiPostResponseForTest(): Promise<void> {
+    this.requireTestMode();
+    this.topfiPostResponsePauseEnabledForTest = true;
+    this.topfiPostResponsePauseEnteredForTest = false;
+  }
+
+  async topfiPostResponseWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.topfiPostResponsePauseEnteredForTest;
+  }
+
+  async resumeTopfiPostResponseForTest(): Promise<void> {
+    this.requireTestMode();
+    this.releaseTestPauseResolvers(this.topfiPostResponsePauseResolversForTest);
+    this.topfiPostResponsePauseEnabledForTest = false;
   }
 
   async processQueuedAlertForTest(now = Date.now()): Promise<void> {
@@ -4971,6 +5049,48 @@ export class ChannelObject extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(at);
   }
 
+  async runAlarmForTest(deadlineMs = 8_000): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 8_000) {
+      throw new TypeError("invalid_alarm_deadline_fixture");
+    }
+    await this.runAlarmWithDeadline(deadlineMs);
+  }
+
+  async deferFetchRequestForTest(path: string): Promise<void> {
+    this.requireTestMode();
+    if (!path.startsWith("/")) throw new TypeError("invalid_fetch_gate_path");
+    let resolveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { resolveEntered = resolve; });
+    let resolveRelease!: () => void;
+    const release = new Promise<void>((resolve) => { resolveRelease = resolve; });
+    this.testFetchRequestGates.push({ path, entered, resolveEntered, enteredState: false, release, resolveRelease });
+    if (this.testFetchRequestGates.length === 1) this.testFetchRequestGateAborted = false;
+  }
+
+  async waitForFetchRequestForTest(): Promise<void> {
+    this.requireTestMode();
+    const gate = this.testFetchRequestGates.find((candidate) => !candidate.enteredState) ??
+      this.testFetchRequestGates.at(-1);
+    if (!gate) throw new Error("fetch_gate_not_configured");
+    await gate.entered;
+  }
+
+  async fetchRequestAbortedForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.testFetchRequestGateAborted;
+  }
+
+  async alarmSuppressedForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.readKv("test_alarm_suppressed") === "true";
+  }
+
+  async resumeFetchRequestForTest(): Promise<void> {
+    this.requireTestMode();
+    for (const gate of this.testFetchRequestGates) gate.resolveRelease();
+  }
+
   async getAlarmForTest(): Promise<number | null> {
     this.requireTestMode();
     return this.ctx.storage.getAlarm();
@@ -4987,6 +5107,106 @@ export class ChannelObject extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
+  async cancelAndDrainAlarmForTest(): Promise<void> {
+    this.requireTestMode();
+    this.activeAlarmController?.abort(new Error("test_cleanup"));
+    this.resumeTestPauses();
+    const work = this.activeAlarmWork;
+    if (work) await work.catch(() => undefined);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  closeSocketsForTest(): void {
+    this.requireTestMode();
+    for (const socket of this.ctx.getWebSockets()) {
+      closeSocket(socket, "test_cleanup");
+      this.webSocketClose(socket);
+    }
+  }
+
+  private resumeTestPauses(): void {
+    this.topfiConnectionSaturatedForTest = false;
+    for (const budget of this.topfiConnectionBudgetsForTest) {
+      this.releaseTestPauseResolvers(budget.connectionWaiters);
+    }
+    this.topfiPostSecretPauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.topfiPostSecretPauseResolversForTest);
+    this.topfiConfigurationSecretPauseEnabledForTest = false;
+    for (const gate of this.testFetchRequestGates.splice(0)) {
+      gate.resolveEntered();
+      gate.resolveRelease();
+    }
+    this.releaseTestPauseResolvers(this.topfiConfigurationSecretPauseResolversForTest);
+    this.topfiPostSendPauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.topfiPostSendPauseResolversForTest);
+    this.topfiStatusPauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.topfiStatusPauseResolversForTest);
+    this.topfiPostResponsePauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.topfiPostResponsePauseResolversForTest);
+  }
+
+  private releaseTestPauseResolvers(resolvers: Array<() => void>): void {
+    for (const resolve of resolvers.splice(0)) resolve();
+  }
+
+  private waitForTestPause(resolvers: Array<() => void>, signal?: AbortSignal | null): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => signal?.removeEventListener("abort", onAbort);
+      const resume = (): void => { cleanup(); resolve(); };
+      const onAbort = (): void => {
+        const index = resolvers.indexOf(resume);
+        if (index >= 0) resolvers.splice(index, 1);
+        cleanup();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error("request_aborted"));
+      };
+      if (signal?.aborted) { onAbort(); return; }
+      resolvers.push(resume);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private startManualTestWork<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const work = operation(controller.signal);
+    this.pendingManualTestWork.add(work);
+    this.manualTestAbortControllers.set(work, controller);
+    const forget = (): void => {
+      this.pendingManualTestWork.delete(work);
+      this.manualTestAbortControllers.delete(work);
+    };
+    void work.then(forget, forget);
+    return work;
+  }
+
+  private createManualTestFetcher(signal: AbortSignal): ActionFetcher {
+    return (input, init, beforeDispatch) => this.fetcher(input,
+      this.withManualTestSignal(input, init, signal), beforeDispatch);
+  }
+
+  private withManualTestSignal(input: RequestInfo | URL, init: RequestInit | undefined,
+    signal: AbortSignal): RequestInit {
+    const sourceSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return { ...init, signal: sourceSignal ? AbortSignal.any([sourceSignal, signal]) : signal };
+  }
+
+  async drainBackgroundWorkForTest(): Promise<void> {
+    this.requireTestMode();
+    while (this.pendingBackgroundWork.size > 0) {
+      await Promise.allSettled([...this.pendingBackgroundWork]);
+    }
+  }
+
+  async drainManualOperationsForTest(): Promise<void> {
+    this.requireTestMode();
+    for (const controller of this.manualTestAbortControllers.values()) {
+      controller.abort(new Error("test_cleanup"));
+    }
+    this.resumeTestPauses();
+    while (this.pendingManualTestWork.size > 0) {
+      await Promise.allSettled([...this.pendingManualTestWork]);
+    }
+  }
+
   async suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void> {
     this.requireTestMode();
     this.writeKv("test_pending_eval_alarm_suppressed", suppress ? "true" : "false");
@@ -4995,6 +5215,21 @@ export class ChannelObject extends DurableObject<Env> {
   async suppressFxAlarmForTest(suppress: boolean): Promise<void> {
     this.requireTestMode();
     this.writeKv("test_fx_alarm_suppressed", suppress ? "true" : "false");
+  }
+
+  async suppressAlarmsForTest(suppress: boolean): Promise<void> {
+    this.requireTestMode();
+    await this.setAlarmSuppressionForTest(suppress);
+    if (suppress) await this.cancelAndDrainAlarmForTest();
+  }
+
+  async setAlarmSuppressionForTest(suppress: boolean): Promise<void> {
+    this.requireTestMode();
+    if (suppress !== this.testAlarmSuppressionSetForTest) {
+      this.testAlarmSuppressionSetForTest = suppress;
+      this.testAlarmSuppressionCount = Math.max(0, this.testAlarmSuppressionCount + (suppress ? 1 : -1));
+    }
+    this.writeKv("test_alarm_suppressed", this.testAlarmSuppressionCount > 0 ? "true" : "false");
   }
 
   async expireCategoryCacheForTest(): Promise<void> {
@@ -5945,10 +6180,14 @@ export class ChannelObject extends DurableObject<Env> {
         await this.nextWake();
       });
     this.subSnapshotTask = task;
-    this.ctx.waitUntil(task);
+    this.trackBackgroundWork(task);
   }
 
   private async nextWake(now = Date.now()): Promise<void> {
+    if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     if (this.isSuspended()) {
       if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(now + EVENTSUB_RECONCILE_DELAYS[0]!);
       else if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
@@ -7399,7 +7638,7 @@ export class ChannelObject extends DurableObject<Env> {
   private async readTopfiSecret(deferConfigurationSecretReadForTest = false): Promise<TopfiSecret | null> {
     if (this.topfiPostSecretLookup && this.topfiPostSecretPauseEnabledForTest) {
       this.topfiPostSecretPauseEnteredForTest = true;
-      await new Promise<void>((resolve) => { this.topfiPostSecretPauseResolveForTest = resolve; });
+      await new Promise<void>((resolve) => { this.topfiPostSecretPauseResolversForTest.push(resolve); });
     }
     const parsed = parseJson(this.readKv("topfi_secret"));
     if (!isRecord(parsed) || typeof parsed.kid !== "string" || typeof parsed.iv !== "string" ||
@@ -7414,7 +7653,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (deferConfigurationSecretReadForTest && this.topfiConfigurationSecretPauseEnabledForTest) {
       this.topfiConfigurationSecretPauseEnabledForTest = false;
       this.topfiConfigurationSecretPauseEnteredForTest = true;
-      await new Promise<void>((resolve) => { this.topfiConfigurationSecretPauseResolveForTest = resolve; });
+      await new Promise<void>((resolve) => { this.topfiConfigurationSecretPauseResolversForTest.push(resolve); });
     }
     return secret;
   }
@@ -7890,11 +8129,15 @@ export class ChannelObject extends DurableObject<Env> {
       }
       const sourceSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       const deadlineSignal = AbortSignal.timeout(Math.max(1, remaining));
-      init = { ...init, signal: sourceSignal ? AbortSignal.any([sourceSignal, deadlineSignal]) : deadlineSignal };
+      const signals = [deadlineSignal, budget.cancelSignal, sourceSignal].filter((signal): signal is AbortSignal =>
+        signal !== undefined && signal !== null);
+      init = { ...init, signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) };
     }
     try {
       const dispatchGuard = await prepareDispatch?.();
+      if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException("The operation was aborted", "AbortError");
       dispatchGuard?.();
+      if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException("The operation was aborted", "AbortError");
       return await this.performActionNetwork(input, init);
     }
     finally { release?.(); }
@@ -7947,9 +8190,37 @@ export class ChannelObject extends DurableObject<Env> {
         : this.fetchFixtures.findIndex((item) => item.path === undefined) >= 0
           ? this.fetchFixtures.splice(this.fetchFixtures.findIndex((item) => item.path === undefined), 1)[0]
           : undefined;
+    const fetchGate = this.testFetchRequestGates.find((gate) => gate.path === requestPath && !gate.enteredState);
+    if (fetchGate) {
+      fetchGate.enteredState = true;
+      fetchGate.resolveEntered();
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = (): void => signal?.removeEventListener("abort", abort);
+          const abort = (): void => {
+            this.testFetchRequestGateAborted = true;
+            cleanup();
+            reject(signal?.reason instanceof Error ? signal.reason : new Error("request_aborted"));
+          };
+          if (signal?.aborted) { abort(); return; }
+          signal?.addEventListener("abort", abort, { once: true });
+          void fetchGate.release.then(() => { cleanup(); resolve(); }, (error: unknown) => { cleanup(); reject(error); });
+        });
+      } finally {
+        const gateIndex = this.testFetchRequestGates.indexOf(fetchGate);
+        if (gateIndex >= 0) this.testFetchRequestGates.splice(gateIndex, 1);
+      }
+    }
     if (requestPath === "/api/v1/status" && this.topfiStatusPauseEnabledForTest) {
       this.topfiStatusPauseEnteredForTest = true;
-      await new Promise<void>((resolve) => { this.topfiStatusPauseResolveForTest = resolve; });
+      await this.waitForTestPause(this.topfiStatusPauseResolversForTest,
+        init?.signal ?? (input instanceof Request ? input.signal : undefined));
+    }
+    if (requestPath === "/api/v1/events" && this.topfiPostResponsePauseEnabledForTest) {
+      this.topfiPostResponsePauseEnteredForTest = true;
+      await this.waitForTestPause(this.topfiPostResponsePauseResolversForTest,
+        init?.signal ?? (input instanceof Request ? input.signal : undefined));
     }
     if (isTokenRequest && !fixture) {
       const bodyValue = init?.body ?? (request ? request.body : null);
@@ -8603,7 +8874,7 @@ export class ChannelObject extends DurableObject<Env> {
                  next_try_at = ?, plan = ?, render = ? WHERE seq = ? AND status = 'queued'`,
               cheerNeedsSinglePost ? "retry" : "status", deadlineAt, now,
               JSON.stringify(currentPlan), JSON.stringify(render), currentQueued.seq);
-            return result.rowsWritten === 1;
+            return result.rowsWritten > 0;
           });
           if (!reserved) return;
           this.sendStageExpect(topfiId, null);
@@ -8744,7 +9015,7 @@ export class ChannelObject extends DurableObject<Env> {
     let current = prepared.row;
     if (this.topfiPostSendPauseEnabledForTest) {
       this.topfiPostSendPauseEnteredForTest = true;
-      await new Promise<void>((resolve) => { this.topfiPostSendPauseResolveForTest = resolve; });
+      await new Promise<void>((resolve) => { this.topfiPostSendPauseResolversForTest.push(resolve); });
     }
     await this.nextWake(now);
     const sendRevalidation = await this.revalidateTopfiRequest(configuration, current);

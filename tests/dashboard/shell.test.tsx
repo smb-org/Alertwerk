@@ -208,6 +208,8 @@ describe("settings shell", () => {
   it("discards only the active section and recomputes the save bar when returning to Alerts", () => {
     renderDashboard(<SaveBarHarness />);
 
+    expect(screen.getByRole("button", { name: "Speichern" })).toHaveAttribute("data-save-ready", "true");
+
     fireEvent.change(screen.getByRole("textbox", { name: "alerts" }), { target: { value: "alert draft" } });
     fireEvent.change(screen.getByRole("textbox", { name: "lists" }), { target: { value: "list draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Listen" }));

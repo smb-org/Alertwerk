@@ -9,7 +9,9 @@ import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { EVENT_TYPES } from "../../src/shared/types";
 import type { AlertDocument } from "../../src/shared/types";
 import { fixtureFor } from "../../src/fixtures";
+import { waitForAbortableGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface DirectoryFixtureRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
@@ -42,6 +44,7 @@ interface DirectoryFixtureRpc {
 
 interface ChannelFixtureRpc {
   fetch(request: Request): Promise<Response>;
+  deleteAlarmForTest(): Promise<void>;
   activate(channelId: string): Promise<boolean>;
   setSuspended(suspended: boolean): Promise<void>;
   eventSubTypes(): Promise<string[]>;
@@ -112,7 +115,16 @@ async function addActiveChannel(ownerId = nextNumericId()): Promise<{ channelId:
   });
   const activated = await activateChannel(testEnv, ownerId);
   if (!activated.ok) throw new Error(`test_channel_activation_failed:${activated.error}`);
+  trackedWorkerChannel(ownerId);
   return { channelId: ownerId, login };
+}
+
+const workerChannelStubs = new Set<ChannelAlarmStub>();
+
+function trackedWorkerChannel(channelId: string) {
+  const stub = env.CHANNEL.getByName(channelId);
+  workerChannelStubs.add(stub as unknown as ChannelAlarmStub);
+  return stub;
 }
 
 afterEach(async () => {
@@ -120,7 +132,7 @@ afterEach(async () => {
   for (const channel of await store.allChannels()) {
     if (channel.status === "active") await store.setStatus(channel.channelId, "suspended");
   }
-  vi.unstubAllGlobals();
+  await cleanupWorkerTestEnvironment(workerChannelStubs, new Set(), new Set());
 });
 
 beforeEach(async () => {
@@ -170,7 +182,7 @@ describe("multichannel Worker routes", () => {
   it("records the authenticated session actor on a replay, ignoring a forged actor header", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
-    const channel = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channel = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const messageId = "replay-actor-source";
     const event = fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-replay-actor" });
     expect(await channel.ingest("channel.follow", "2", messageId, Date.now(), event, { isTest: true })).toBe("accepted");
@@ -253,7 +265,7 @@ describe("multichannel Worker routes", () => {
     expect(attemptedTypes).toContain("channel.follow");
     expect(attemptedTypes).toContain("channel.raid");
     expect(attemptedTypes.slice(0, 2)).toEqual(["stream.online", "stream.offline"]);
-    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channelObject = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     expect(await channelObject.eventSubTypes()).toContain("channel.follow");
     const firstRetry = await channelObject.eventSubRetryForTest();
     expect(firstRetry).toMatchObject({ attempt: 0, reason: "partial_create" });
@@ -262,7 +274,7 @@ describe("multichannel Worker routes", () => {
 
     vi.setSystemTime(new Date(Number(firstRetry?.nextAt)));
     await channelObject.scheduleAlarmForTest(Number(firstRetry?.nextAt));
-    expect(await runDurableObjectAlarm(env.CHANNEL.getByName(channelId))).toBe(true);
+    expect(await runDurableObjectAlarm(trackedWorkerChannel(channelId))).toBe(true);
     expect(attemptedTypes.filter((type) => type === "channel.follow")).toHaveLength(2);
     const nextRetry = await channelObject.eventSubRetryForTest();
     expect(Number(nextRetry?.nextAt)).toBeGreaterThan(Date.now());
@@ -278,6 +290,7 @@ describe("multichannel Worker routes", () => {
     })).toEqual({ ok: true });
     expect(await directory().setStatus(channelId, "active")).toEqual({ ok: true });
     const activated = await activateChannel(testEnv, channelId);
+    trackedWorkerChannel(channelId);
 
     const response = await handleRequest(sessionRequest(`/auth/authorize?c=${channelId}`,
       await sessionCookie(channelId, login)), env);
@@ -607,7 +620,7 @@ describe("multichannel Worker routes", () => {
   it("refreshes persisted EventSub coverage after verification-pending subscriptions are enabled", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
-    const channelStub = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channelStub = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const remote = new Map<string, Record<string, unknown>>();
     let sequence = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -685,8 +698,8 @@ describe("multichannel Worker routes", () => {
       headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${oldToken}` }
     }), env);
 
-    await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).activate(channelId);
-    await (env.CHANNEL.getByName(channelId) as unknown as {
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).activate(channelId);
+    await (trackedWorkerChannel(channelId) as unknown as {
       rotateLink(role: "overlay"): Promise<number | null>
     }).rotateLink("overlay");
     const overlay = await handleRequest(request(`/o/${oldToken}`), env);
@@ -776,7 +789,7 @@ describe("multichannel Worker routes", () => {
     await directory().touchUser(memberId, "suspended_member");
     await directory().addMember(channelId, memberId, "suspended_member", "manager", channelId);
     const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
-    await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
     await directory().setStatus(channelId, "suspended");
 
     const api = await handleRequest(sessionRequest(`/api/c/${channelId}`, await sessionCookie(memberId, "suspended_member")), env);
@@ -1016,8 +1029,10 @@ describe("multichannel Worker routes", () => {
   });
 
   it("limits Topfi status checks to six per channel per minute", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2099-01-01T00:00:00.000Z"));
     const { channelId, login } = await addActiveChannel();
-    await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).setTopfiSecret({
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setTopfiSecret({
       origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret"
     });
     const ownerCookie = await sessionCookie(channelId, login);
@@ -1030,7 +1045,7 @@ describe("multichannel Worker routes", () => {
     expect(statuses.filter((status) => status === 202)).toHaveLength(6);
     expect(statuses.filter((status) => status === 429)).toHaveLength(1);
     expect(statuses.every((status) => status === 202 || status === 429)).toBe(true);
-    expect(await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).fetchCallsForTest()).toEqual([]);
+    expect(await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).fetchCallsForTest()).toEqual([]);
   });
 
   it("serves nonced Goal and overlay styles allowed by their Content Security Policies", async () => {
@@ -1239,7 +1254,7 @@ describe("multichannel Worker routes", () => {
 
   it("runs the Topfi status probe from the channel object and never returns its key", async () => {
     const { channelId, login } = await addActiveChannel();
-    const topfi = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     await topfi.setTopfiSecret({ origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret" });
     await topfi.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -1468,7 +1483,7 @@ describe("multichannel Worker routes", () => {
     expect(referencedAlert.status).toBe(409);
     expect(await referencedAlert.json()).toMatchObject({ error: "in_use", used_by: [expect.objectContaining({ kind: "rule" })] });
 
-    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channelObject = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const forcedEvent = await handleRequest(jsonRequest(`/api/c/${channelId}/test`, "POST", {
       type: "alertwerk.test", force_rule_id: savedAlertRule.id
     }), env);
@@ -1745,7 +1760,7 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(createRule.status).toBe(201);
 
-    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channelObject = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const makeChat = (text: string, chatterId = "1234"): Record<string, unknown> => ({
       broadcaster_user_id: channelId, broadcaster_user_login: login, broadcaster_user_name: login,
       chatter_user_id: chatterId, chatter_user_login: "fixture_chatter", chatter_user_name: "Fixture Chatter",
@@ -1789,7 +1804,7 @@ describe("multichannel Worker routes", () => {
       method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify(body)
     });
-    const channelObject = env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc;
+    const channelObject = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const initialTypes = await channelObject.eventSubTypes();
     expect(initialTypes).toContain("stream.online");
     expect(initialTypes).toContain("stream.offline");
@@ -1863,7 +1878,7 @@ describe("multichannel Worker routes", () => {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify(body)
     });
-    const channelObject = env.CHANNEL.getByName(first.channelId) as unknown as ChannelFixtureRpc;
+    const channelObject = trackedWorkerChannel(first.channelId) as unknown as ChannelFixtureRpc;
     const before = await channelObject.rowCountsForTest();
     const fallbackResponse = await handleRequest(sessionRequest(`${firstPath}/rules?event_type=channel.raid`, managerCookie), env);
     const fallbackRules = await fallbackResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
@@ -2047,7 +2062,7 @@ describe("multichannel Worker routes", () => {
     await directory().bumpEpoch(managerId);
     const revoked = await handleRequest(sessionRequest(`${firstPath}/rules`, managerCookie), env);
     expect(revoked.status).toBe(401);
-    await (env.CHANNEL.getByName(second.channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
+    await (trackedWorkerChannel(second.channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
     await directory().setStatus(second.channelId, "suspended");
     expect((await handleRequest(sessionRequest(`${secondPath}/rules`, secondOwnerCookie), env)).status).toBe(404);
   });
@@ -2104,7 +2119,7 @@ describe("multichannel Worker routes", () => {
             return Response.json({ rules: rule ? [fallback, rule] : [fallback] });
           }
           if (url.pathname === "/rules" && request.method === "POST") {
-            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await gate.wait; }
+            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await waitForAbortableGate(gate.wait, request.signal); }
             const body = await request.json() as Record<string, unknown>;
             const created = { ...body, id: 2, record_id: `record-${channelId}`, revision: 1, is_fallback: false };
             setRule(created);
@@ -2112,7 +2127,7 @@ describe("multichannel Worker routes", () => {
           }
           const update = url.pathname.match(/^\/rules\/2$/u);
           if (update && request.method === "PUT" && rule) {
-            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await gate.wait; }
+            if (writeGate) { const gate = writeGate; writeGate = null; gate.started(); await waitForAbortableGate(gate.wait, request.signal); }
             const body = await request.json() as Record<string, unknown>;
             const updated = { ...rule, ...body, id: 2, record_id: `record-${channelId}`,
               revision: Number(rule.revision) + 1, is_fallback: false };
@@ -2238,12 +2253,16 @@ describe("multichannel Worker routes", () => {
       body: JSON.stringify({ ...first.body, name: "Concurrent rename", expected_revision: createdRule.revision,
         expected_record_id: createdRule.record_id })
     }), fakeEnv);
-    await reconcileRace.started;
-    expect(await directory().chatSlotReserved(channels[0]!.channelId)).toBe(true);
-    expect(await directory().syncChatSlot(channels[0]!.channelId, false, 1)).toBe(true);
-    expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(false);
-    expect((await createChatRule(channels[2]!)).response.status).toBe(409);
-    reconcileRace.release();
+    try {
+      await reconcileRace.started;
+      expect(await directory().chatSlotReserved(channels[0]!.channelId)).toBe(true);
+      expect(await directory().syncChatSlot(channels[0]!.channelId, false, 1)).toBe(true);
+      expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(false);
+      expect((await createChatRule(channels[2]!)).response.status).toBe(409);
+    } finally {
+      reconcileRace.release();
+      await racedUpdate.catch(() => undefined);
+    }
     const racedUpdateResponse = await racedUpdate;
     expect(racedUpdateResponse.status).toBe(200);
     expect(await directory().chatSlotCommitted(channels[0]!.channelId)).toBe(true);
@@ -2292,7 +2311,7 @@ describe("multichannel Worker routes", () => {
     expect(valid.status).toBe(201);
     expect(invalid.status).toBe(400);
     expect(await directory().chatSlotEnabled(channelId)).toBe(true);
-    const state = await (env.CHANNEL.getByName(channelId) as unknown as ChannelFixtureRpc).chatRuleState();
+    const state = await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).chatRuleState();
     expect(await directory().syncChatSlot(channelId, false, state.revision - 1)).toBe(true);
     expect(await directory().chatSlotEnabled(channelId)).toBe(true);
     await directory().releaseChatSlot(channelId);

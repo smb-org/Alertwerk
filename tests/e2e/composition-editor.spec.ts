@@ -468,21 +468,27 @@ test("edits made while an alert save is pending remain dirty in the editor", asy
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 
-  let releaseRequest: (() => void) | undefined;
+  const releaseRequests: Array<() => void> = [];
   await page.route("**/api/c/4567/alerts/*", async (route) => {
     if (route.request().method() === "PUT") {
-      await new Promise<void>((resolve) => { releaseRequest = resolve; });
+      await new Promise<void>((resolve) => { releaseRequests.push(resolve); });
     }
     await route.continue();
   });
-  await page.locator("[data-alert-name]").fill(uniqueName("Submitted name"));
-  await page.locator("[data-page-save]").click();
-  await expect(page.locator("[data-toast]")).toContainText("Speichere");
-  await property("text").fill("Edited during request");
-  releaseRequest?.();
-  await expect(page.locator("[data-toast]")).toContainText("Weitere Änderungen sind noch ungespeichert.");
-  await expect(property("text")).toHaveValue("Edited during request");
-  await expect(page.locator("[data-page-save]")).toBeEnabled();
+  try {
+    await page.locator("[data-alert-name]").fill(uniqueName("Submitted name"));
+    await page.locator("[data-page-save]").click();
+    await expect(page.locator("[data-toast]")).toContainText("Speichere");
+    await expect.poll(() => releaseRequests.length).toBeGreaterThan(0);
+    await property("text").fill("Edited during request");
+    for (const release of releaseRequests.splice(0)) release();
+    await expect(page.locator("[data-toast]")).toContainText("Weitere Änderungen sind noch ungespeichert.");
+    await expect(property("text")).toHaveValue("Edited during request");
+    await expect(page.locator("[data-page-save]")).toBeEnabled();
+  } finally {
+    for (const release of releaseRequests.splice(0)) release();
+    await page.unroute("**/api/c/4567/alerts/*");
+  }
 });
 
 test("editor preview and live overlay render the saved composition with matching rectangles", async ({ page }) => {

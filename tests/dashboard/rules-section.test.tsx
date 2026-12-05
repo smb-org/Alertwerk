@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { useState } from "react";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
@@ -75,6 +76,7 @@ function discardRules(target: Document = document) {
 describe("rules page editor", () => {
   afterEach(() => {
     cleanup();
+    releasePendingAbortableGates();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -82,9 +84,11 @@ describe("rules page editor", () => {
   it("reserves the rules list while three loading skeleton rows are replaced by rules", async () => {
     let resolveRules!: (response: Response) => void;
     const rulesResponse = new Promise<Response>((resolve) => { resolveRules = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
-      if (url.pathname.endsWith("/rules") && !url.pathname.endsWith("/rules/counts")) return rulesResponse;
+      if (url.pathname.endsWith("/rules") && !url.pathname.endsWith("/rules/counts")) {
+        return waitForAbortableGate(rulesResponse, init.signal);
+      }
       if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
       return Response.json({ rules: [] });
@@ -329,37 +333,38 @@ describe("rules page editor", () => {
   });
 
   it("ignores an older list load after switching event types", async () => {
-    let releaseRaid: ((response: Response) => void) | null = null;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const releaseRaid: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.searchParams.get("event_type") === "channel.raid") {
-        return new Promise<Response>((resolve) => { releaseRaid = resolve; });
+        const pending = new Promise<Response>((resolve) => { releaseRaid.push(resolve); });
+        return waitForAbortableGate(pending, init.signal);
       }
       return Response.json({ rules: [{ ...roundTripRule, event_type: "channel.follow", name: "Follow row" }] });
     });
     const window = await mountRules(fetchMock);
-    await vi.waitFor(() => expect(releaseRaid).not.toBeNull());
+    await vi.waitFor(() => expect(releaseRaid.length).toBeGreaterThan(0));
 
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as unknown as HTMLButtonElement);
     expect(window.document.querySelector("#rules [data-rule-id='77']")).toBeNull();
     await vi.waitFor(() => expect(window.document.querySelector("#rules strong")?.textContent).toBe("Follow row"));
-    releaseRaid!(Response.json({ rules: [roundTripRule] }));
+    for (const release of releaseRaid.splice(0)) release(Response.json({ rules: [roundTripRule] }));
     await act(async () => { await Promise.resolve(); });
     expect(window.document.querySelectorAll("#rules strong")).toHaveLength(1);
     expect(window.document.querySelector("#rules strong")?.textContent).toBe("Follow row");
   });
 
   it("removes the previous event's interactive rule rows while the next list is loading", async () => {
-    let releaseFollow!: (response: Response) => void;
-    const followList = new Promise<Response>((resolve) => { releaseFollow = resolve; });
+    const releaseFollow: Array<(response: Response) => void> = [];
+    const followList = new Promise<Response>((resolve) => { releaseFollow.push(resolve); });
     let followRowsPending = true;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.searchParams.get("event_type") === "channel.follow" && followRowsPending) {
         followRowsPending = false;
-        return followList;
+        return waitForAbortableGate(followList, init.signal);
       }
       if (url.searchParams.get("event_type") === "channel.follow") {
         return Response.json({ rules: [{ ...roundTripRule, event_type: "channel.follow", name: "Follow" }] });
@@ -370,7 +375,9 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as unknown as HTMLButtonElement);
     expect(window.document.querySelectorAll("#rules [data-rule-id]")).toHaveLength(0);
-    releaseFollow(Response.json({ rules: [{ ...roundTripRule, event_type: "channel.follow", name: "Follow" }] }));
+    for (const release of releaseFollow.splice(0)) {
+      release(Response.json({ rules: [{ ...roundTripRule, event_type: "channel.follow", name: "Follow" }] }));
+    }
     await vi.waitFor(() => expect(window.document.querySelector("#rules strong")?.textContent).toBe("Follow"));
   });
 
@@ -482,7 +489,7 @@ describe("rules page editor", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }, { id: 4, name: "Alert 4" }] });
-      if (init.method === "PUT") { saveStarted(); return gate; }
+      if (init.method === "PUT") { saveStarted(); return waitForAbortableGate(gate, init.signal); }
       return Response.json({ rules: [roundTripRule, otherRule] });
     });
     const window = await mountRules(fetchMock);
@@ -511,7 +518,7 @@ describe("rules page editor", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }, { id: 4, name: "Alert 4" }] });
-      if (init.method === "PUT") { saveStarted(); return gate; }
+      if (init.method === "PUT") { saveStarted(); return waitForAbortableGate(gate, init.signal); }
       return Response.json({ rules: [roundTripRule, otherRule] });
     });
     const window = await mountRules(fetchMock);
@@ -775,7 +782,7 @@ describe("rules page editor", () => {
       const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.pathname.endsWith("/rules") && init.method === "POST") {
-        requests.push({ method: "POST", body }); saveStarted(); return gate;
+        requests.push({ method: "POST", body }); saveStarted(); return waitForAbortableGate(gate, init.signal);
       }
       return Response.json({ rules: [] });
     });
@@ -810,7 +817,7 @@ describe("rules page editor", () => {
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.pathname.endsWith("/rules") && init.method === "POST") {
         creates++;
-        if (creates === 1) return createGate;
+        if (creates === 1) return waitForAbortableGate(createGate, init.signal);
         createdRule = { ...roundTripRule, ...body, id: 89, record_id: "created-89", revision: 1 } as typeof roundTripRule;
         return Response.json(createdRule, { status: 201 });
       }
@@ -898,7 +905,7 @@ describe("rules page editor", () => {
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (init.method === "PUT" && url.pathname.endsWith("/rules/77")) {
         toggleRequests++;
-        return pendingToggle;
+        return waitForAbortableGate(pendingToggle, init.signal);
       }
       return Response.json({ rules: [roundTripRule] });
     });
@@ -1069,10 +1076,10 @@ describe("rules page editor", () => {
     let finishPreview!: (response: Response) => void;
     const previewGate = new Promise<Response>((resolve) => { finishPreview = resolve; });
     const secondRule = { ...roundTripRule, id: 78, name: "Second rule", revision: 1 };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      if (url.pathname.endsWith("/77/preview")) return previewGate;
+      if (url.pathname.endsWith("/77/preview")) return waitForAbortableGate(previewGate, init.signal);
       if (url.pathname.endsWith("/78/preview")) return Response.json({ matched: true,
         conditions: [{ field: "twitch.viewers", matched: true }], text: "Second rule result" });
       return Response.json({ rules: [roundTripRule, secondRule] });
@@ -1188,7 +1195,7 @@ describe("rules page editor", () => {
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (init.method === "PUT") {
         puts++;
-        return puts === 1 ? firstSave : Response.json({ ...secondRule, revision: 2 });
+        return puts === 1 ? waitForAbortableGate(firstSave, init.signal) : Response.json({ ...secondRule, revision: 2 });
       }
       return Response.json({ rules: [roundTripRule, secondRule] });
     });
@@ -1221,7 +1228,7 @@ describe("rules page editor", () => {
       }
       if (url.pathname.endsWith("/rules") && url.searchParams.get("event_type") === "channel.raid") {
         staleReadCount += 1;
-        if (staleReadCount === 2) return staleRead;
+        if (staleReadCount === 2) return waitForAbortableGate(staleRead, init.signal);
         return Response.json({ rules: currentRules });
       }
       return Response.json({ rules: [] });
@@ -1305,9 +1312,9 @@ describe("rules page editor", () => {
   it("loads the selected rules list while aggregate counts are still pending", async () => {
     let releaseCounts!: (response: Response) => void;
     const countsGate = new Promise<Response>((resolve) => { releaseCounts = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
-      if (url.pathname.endsWith("/rules/counts")) return countsGate;
+      if (url.pathname.endsWith("/rules/counts")) return waitForAbortableGate(countsGate, init.signal);
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
       return Response.json({ rules: [roundTripRule] });
     });
@@ -1325,12 +1332,12 @@ describe("rules page editor", () => {
     let listReads = 0;
     let releaseRefresh!: (response: Response) => void;
     const refreshGate = new Promise<Response>((resolve) => { releaseRefresh = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.pathname.endsWith("/rules") && url.searchParams.get("event_type") === "channel.raid") {
         listReads += 1;
-        return listReads === 1 ? Response.json({ rules: [roundTripRule, second] }) : refreshGate;
+        return listReads === 1 ? Response.json({ rules: [roundTripRule, second] }) : waitForAbortableGate(refreshGate, init.signal);
       }
       return Response.json({ rules: [] });
     });
@@ -1352,12 +1359,12 @@ describe("rules page editor", () => {
     const client = testClient();
     client.setQueryData(keys.rules("1234", "channel.raid"), { rules: [roundTripRule] });
     client.setQueryData(keys.ruleCounts("1234"), { counts: { "channel.raid": 1 } });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }, { id: 4, name: "Alert 4" }] });
       if (url.pathname.endsWith("/rules") && url.searchParams.get("event_type") === "channel.raid") {
         listReads += 1;
-        return listReads === 1 ? refreshGate : Response.json({ rules: [roundTripRule] });
+        return listReads === 1 ? waitForAbortableGate(refreshGate, init.signal) : Response.json({ rules: [roundTripRule] });
       }
       return Response.json({ rules: [] });
     });
@@ -1384,7 +1391,7 @@ describe("rules page editor", () => {
       if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         currentRule = { ...currentRule, ...body, enabled: true, revision: 5 } as typeof roundTripRule;
-        return toggleGate;
+        return waitForAbortableGate(toggleGate, init.signal);
       }
       if (url.pathname.endsWith("/rules") && url.searchParams.get("event_type") === "channel.raid") {
         return Response.json({ rules: [currentRule] });
@@ -1416,10 +1423,10 @@ describe("rules page editor", () => {
     let finishTest!: (response: Response) => void;
     const testGate = new Promise<Response>((resolve) => { finishTest = resolve; });
     let testRequests = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }, { id: 4, name: "Alert 4" }] });
-      if (url.pathname.endsWith("/test")) { testRequests += 1; return testGate; }
+      if (url.pathname.endsWith("/test")) { testRequests += 1; return waitForAbortableGate(testGate, init.signal); }
       return Response.json({ rules: [roundTripRule] });
     });
     const window = mountRules(fetchMock);
@@ -1534,10 +1541,10 @@ describe("rules page editor", () => {
   it("ignores rule-check results after the draft changes", async () => {
     let finishPreview!: (response: Response) => void;
     const previewGate = new Promise<Response>((resolve) => { finishPreview = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      if (url.pathname.endsWith("/preview")) return previewGate;
+      if (url.pathname.endsWith("/preview")) return waitForAbortableGate(previewGate, init.signal);
       return Response.json({ rules: [roundTripRule] });
     });
     const window = mountRules(fetchMock);
@@ -1557,10 +1564,12 @@ describe("rules page editor", () => {
     const firstPreview = new Promise<Response>((resolve) => { finishFirst = resolve; });
     const secondPreview = new Promise<Response>((resolve) => { finishSecond = resolve; });
     let requests = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      if (url.pathname.endsWith("/preview")) return ++requests === 1 ? firstPreview : secondPreview;
+      if (url.pathname.endsWith("/preview")) {
+        return waitForAbortableGate(++requests === 1 ? firstPreview : secondPreview, init.signal);
+      }
       return Response.json({ rules: [roundTripRule] });
     });
     const window = mountRules(fetchMock);

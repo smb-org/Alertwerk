@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import type { EventType, RuleCondition } from "../../src/shared/types";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface ConditionsChannel {
   activate(channelId: string): Promise<boolean>;
@@ -16,8 +17,12 @@ interface ConditionsChannel {
   setLegacyRuleConditionsForTest(ruleId: number, conditions: { v: 1; all: RuleCondition[] }): Promise<void>;
 }
 
+const conditionChannels = new Set<ChannelAlarmStub>();
+
 function channel(id: string): ConditionsChannel {
-  return env.CHANNEL.getByName(id) as unknown as ConditionsChannel;
+  const stub = env.CHANNEL.getByName(id);
+  conditionChannels.add(stub as unknown as ChannelAlarmStub);
+  return stub as unknown as ConditionsChannel;
 }
 
 async function addRule(instance: ConditionsChannel, type: EventType, conditions: RuleCondition[] = [],
@@ -40,7 +45,7 @@ function context(row: Record<string, unknown> | null): Record<string, unknown> {
   return plan(row).ctx as Record<string, unknown>;
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(async () => cleanupWorkerTestEnvironment(conditionChannels, new Set(), new Set()));
 
 describe("ingest-time condition snapshots", () => {
   it("captures first_sub, raid_count, session totals, and is_live in real decisions", async () => {

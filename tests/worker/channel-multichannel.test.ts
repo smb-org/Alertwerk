@@ -1,8 +1,9 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { encryptAesGcm, signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 import { decryptTopfiSecret, parseAllowedHttpsOrigin } from "../../src/channel";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
@@ -26,9 +27,16 @@ interface ChannelRpc {
   processTopfiForTest(now: number): Promise<void>;
 }
 
+const channelStubs = new Set<ChannelAlarmStub>();
+const testSockets = new Set<WebSocket>();
+
 function channel(channelId: string): ChannelRpc {
-  return env.CHANNEL.getByName(channelId) as unknown as ChannelRpc;
+  const stub = env.CHANNEL.getByName(channelId);
+  channelStubs.add(stub as unknown as ChannelAlarmStub);
+  return stub as unknown as ChannelRpc;
 }
+
+afterEach(async () => cleanupWorkerTestEnvironment(channelStubs, new Set(), testSockets));
 
 describe("ChannelObject multichannel RPCs", () => {
   it("stores link generations, rotates per role, and rejects suspended channel links", async () => {
@@ -86,6 +94,7 @@ describe("ChannelObject multichannel RPCs", () => {
     }));
     const socket = (upgraded as Response & { webSocket: WebSocket }).webSocket;
     socket.accept();
+    testSockets.add(socket);
 
     expect(await object.rotateLink("overlay")).toBe(1);
 
@@ -178,6 +187,7 @@ describe("ChannelObject multichannel RPCs", () => {
     }));
     const socket = (upgraded as Response & { webSocket: WebSocket }).webSocket;
     socket.accept();
+    testSockets.add(socket);
     await object.scheduleAlarmForTest(Date.now() + 60_000);
 
     await object.setSuspended(true);

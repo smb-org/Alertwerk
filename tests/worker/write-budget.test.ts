@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { EVENT_VERSIONS } from "../../src/channel";
 import { EVENT_TYPES, type EventType, type RuleCondition } from "../../src/shared/types";
+import { cleanupWorkerTestEnvironment } from "./test-lifecycle";
 
 interface BudgetChannel {
   activate(channelId: string): Promise<boolean>;
+  drainManualOperationsForTest(): Promise<void>;
+  setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
+  deleteAlarmForTest(): Promise<void>;
   setConfigForTest(patch: Record<string, unknown>): Promise<void>;
   suppressPendingEvalAlarmForTest(suppressed: boolean): Promise<void>;
   setUserAccessTokenForTest(token: string): Promise<void>;
@@ -27,8 +31,12 @@ interface BudgetChannel {
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string }>): Promise<void>;
 }
 
+const budgetChannels = new Set<BudgetChannel>();
+
 function channel(id: string): BudgetChannel {
-  return env.CHANNEL.getByName(id) as unknown as BudgetChannel;
+  const instance = env.CHANNEL.getByName(id) as unknown as BudgetChannel;
+  budgetChannels.add(instance);
+  return instance;
 }
 
 async function createRule(instance: BudgetChannel, type: EventType, conditions: RuleCondition[] = [], cooldown = 0): Promise<void> {
@@ -52,7 +60,7 @@ function chat(channelId: string, actorId: string, message: string, login = "budg
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(async () => cleanupWorkerTestEnvironment(budgetChannels, new Set(), new Set()));
 
 describe("event write budget", () => {
   it("measures bounded row deltas for every event type while unmatched chat stays write-free", async () => {

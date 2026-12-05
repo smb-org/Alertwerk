@@ -4,6 +4,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { EVENTSUB_DEFINITIONS } from "../../src/twitch";
 import { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, SUB_SNAPSHOT_RETRY_MS, SUB_SWITCH_GRACE_MS } from "../../src/channel";
 import { env } from "cloudflare:test";
+import { cleanupWorkerTestEnvironment } from "./test-lifecycle";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 
@@ -59,6 +60,10 @@ interface UpgradeChannel {
   processPendingEvaluationsForTest(now?: number): Promise<void>;
   suppressPendingEvalAlarmForTest(suppress: boolean): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
+  scheduleAlarmForTest(at: number): Promise<void>;
+  drainManualOperationsForTest(): Promise<void>;
+  setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
+  deleteAlarmForTest(): Promise<void>;
   barrierEdgesForTest(): Promise<Array<{ dependentSeq: number; predecessorSeq: number }>>;
   arrivalSequencesForTest(): Promise<{ seen: number[]; events: number[]; reconciliations: number[];
     invalidEventReferences: number }>;
@@ -229,8 +234,7 @@ afterEach(async () => {
       expectArrivalSequencesValid(await instance.arrivalSequencesForTest());
     }
   } finally {
-    upgradeTestChannels.clear();
-    vi.useRealTimers();
+    await cleanupWorkerTestEnvironment(upgradeTestChannels, new Set(), new Set());
   }
 });
 
@@ -1032,6 +1036,8 @@ describe("subscription upgrade derivation", () => {
     vi.setSystemTime(new Date(snapshotAt));
     const stub = env.CHANNEL.getByName("sub-eventsub-required-coverage-failure");
     const instance = stub as unknown as UpgradeChannel;
+    upgradeTestChannels.add(instance);
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     await addUpgradeRule(instance);
@@ -1055,7 +1061,9 @@ describe("subscription upgrade derivation", () => {
       { path: "/helix/eventsub/subscriptions", body: { data: current, pagination: {} } },
       { path: "/helix/eventsub/subscriptions", status: 503, body: {} }
     ]);
+    await instance.setAlarmSuppressionForTest(false);
     await instance.setEventSubRetryForTest(0, 0);
+    await instance.scheduleAlarmForTest(Date.now());
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 

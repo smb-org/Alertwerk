@@ -1,12 +1,13 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, keepPreviousData } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 type Call = { url: URL; method: string; body: unknown };
-type Responder = (call: Call) => Response | Promise<Response>;
+type Responder = (call: Call, signal?: AbortSignal | null) => Response | Promise<Response>;
 
 function eventLog(respond: Responder, client?: QueryClient) {
   const calls: Call[] = [];
@@ -16,7 +17,7 @@ function eventLog(respond: Responder, client?: QueryClient) {
     if (typeof init.body === "string") body = JSON.parse(init.body) as unknown;
     const call = { url, method: init.method ?? "GET", body };
     calls.push(call);
-    return respond(call);
+    return respond(call, init.signal);
   });
   vi.stubGlobal("fetch", fetcher);
   const view = renderDashboard(<><Toasts /><EventLogSection channelId="1234" active /></>, client);
@@ -31,6 +32,8 @@ const event = { seq: 41, received_at: 1_735_812_000_000, type: "channel.follow",
   summary: "followed", status: "done", is_test: true };
 
 afterEach(() => {
+  cleanup();
+  releasePendingAbortableGates();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -43,13 +46,13 @@ describe("Event-Log", () => {
     const client = new QueryClient({ defaultOptions: { queries: {
       retry: false, gcTime: 0, placeholderData: keepPreviousData
     } } });
-    eventLog((call) => {
+    eventLog((call, signal) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [
         { ...event, seq: 41 }, { ...event, seq: 42, user_name: "Second Viewer" }
       ], next_before: null });
       if (call.url.pathname.endsWith("/events/41")) return Response.json({ event: { ...event, seq: 41 },
         playback: { scene: {} }, trace: { rules: [] }, history: [], actions: [] });
-      if (call.url.pathname.endsWith("/events/42")) return secondDetail;
+      if (call.url.pathname.endsWith("/events/42")) return waitForAbortableGate(secondDetail, signal);
       return Response.json({});
     }, client);
     await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(2));
@@ -281,9 +284,9 @@ describe("Event-Log", () => {
   it("clears selected details on refresh and ignores a stale detail response", async () => {
     let finishDetail!: (response: Response) => void;
     const detailResponse = new Promise<Response>((resolve) => { finishDetail = resolve; });
-    const { calls } = eventLog((call) => {
+    const { calls } = eventLog((call, signal) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
-      if (call.url.pathname.endsWith("/events/41")) return detailResponse;
+      if (call.url.pathname.endsWith("/events/41")) return waitForAbortableGate(detailResponse, signal);
       return Response.json({});
     });
     await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
