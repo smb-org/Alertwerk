@@ -1072,6 +1072,30 @@ describe("rules page editor", () => {
     });
   });
 
+  it("explains when a saved rule refers to a deleted counter", async () => {
+    const counterRule = { ...roundTripRule,
+      always_actions: [{ type: "counter", counter: "deleted-counter", delta: 1 }], choices: [] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") return Response.json({ error: "validation_failed", fields: [
+        { field: "always_actions[0].counter", code: "counter_deleted" }
+      ] }, { status: 400 });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
+    const counter = window.document.querySelector("[data-action-counter]") as unknown as HTMLInputElement;
+    fireEvent.change(counter, { target: { value: "deleted-counter" } });
+    fireEvent.change(window.document.getElementById("name") as unknown as HTMLInputElement,
+      { target: { value: "Updated rule" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent)
+      .toContain("Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion."));
+  });
+
   it("clears rule-check results and ignores a late response after selecting another rule", async () => {
     let finishPreview!: (response: Response) => void;
     const previewGate = new Promise<Response>((resolve) => { finishPreview = resolve; });

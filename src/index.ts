@@ -113,9 +113,16 @@ interface ChannelRpc {
   addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
   deleteWebhookTarget(id: string): Promise<{ ok: boolean; error?: string }>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
+  createCounter(label: string): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }>;
+  patchCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }>;
   updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
+  deleteCounter(name: string): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
   resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
     error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }>;
@@ -873,7 +880,19 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       headers: noStoreHeaders()
     });
   }
-  if (counterMatch && request.method === "PUT") {
+  if (channelPath === "/counters" && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 2_048);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    if (!isRecord(parsed.value) || Object.keys(parsed.value).some((key) => key !== "label") ||
+        typeof parsed.value.label !== "string") return errorResponse("invalid_counter", 400);
+    const result = await env.CHANNEL.getByName(channelId).createCounter(parsed.value.label);
+    return result.ok ? Response.json(result.counter, { status: 201, headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "invalid_counter",
+        result.error === "counter_limit" || result.error === "counter_label_taken" ? 409 : 400);
+  }
+  if (counterMatch && (request.method === "PATCH" || request.method === "PUT")) {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const parsed = await readJson(request, 2_048);
@@ -886,9 +905,25 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const input: { label?: string; goal?: number | null } = {};
     if (typeof parsed.value.label === "string") input.label = parsed.value.label;
     if (typeof parsed.value.goal === "number" || parsed.value.goal === null) input.goal = parsed.value.goal;
-    const result = await env.CHANNEL.getByName(channelId).updateCounter(counterMatch[1]!, input);
+    if (request.method === "PATCH" && Object.keys(parsed.value).length === 0) return errorResponse("invalid_counter", 400);
+    const channel = env.CHANNEL.getByName(channelId);
+    const result = request.method === "PATCH"
+      ? await channel.patchCounter(counterMatch[1]!, input)
+      : await channel.updateCounter(counterMatch[1]!, input);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter", 400);
+      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+        result.error === "counter_label_taken" ? 409 : 400);
+  }
+
+  if (counterMatch && request.method === "DELETE") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!);
+    if (result.ok) return new Response(null, { status: 204, headers: noStoreHeaders() });
+    if (result.error === "counter_in_use") return Response.json({ error: "counter_in_use", rules: result.rules ?? [] }, {
+      status: 409, headers: noStoreHeaders()
+    });
+    return errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
   }
 
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
@@ -897,7 +932,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter", 400);
+      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
   }
 
   if (channelPath === "/links" && request.method === "GET") {

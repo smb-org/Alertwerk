@@ -93,11 +93,12 @@ describe("settings shell", () => {
 
     expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
     const tabs = within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab");
-    expect(tabs).toHaveLength(9);
+    expect(tabs).toHaveLength(10);
     const sectionIds = tabs.map((tab) => tab.getAttribute("data-section"));
     expect(sectionIds.indexOf("scene")).toBe(sectionIds.indexOf("alerts") + 1);
+    expect(sectionIds.indexOf("counters")).toBe(sectionIds.indexOf("lists") + 1);
     expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("data-section", "scene");
-    for (const section of ["rules", "alerts", "scene", "lists", "media", "voice", "topfi", "connection", "event-log"]) {
+    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
     expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");

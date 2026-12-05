@@ -31,7 +31,7 @@ export interface UseWriteOptions<TVariables, TData> {
   queue?: boolean;
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, variables: TVariables) => void;
 }
 
 export function useWrite<TVariables, TData>({ channelId, resource, queue = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
@@ -54,9 +54,9 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
       onSaved?.(data, variables);
       await invalidateWriteDependents(queryClient, channelId, resource);
     },
-    onError: (error) => {
+    onError: (error, variables) => {
       if (onError) {
-        onError(error);
+        onError(error, variables);
         return;
       }
       if (error instanceof ApiError && error.status === 409 &&

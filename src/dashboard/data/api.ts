@@ -73,6 +73,9 @@ export function displayError(error: unknown): string {
   };
   if (messages[code]) return messages[code]!;
   const firstField = apiError?.data?.fields?.[0];
+  if (firstField?.code === "counter_deleted") {
+    return "Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion.";
+  }
   if (firstField?.code === "range") return "Ein Zahlenwert liegt außerhalb des erlaubten Bereichs.";
   if (firstField?.code === "text") return "Bitte prüfe den Namen oder Text.";
   return "Die Änderung konnte nicht gespeichert werden.";
