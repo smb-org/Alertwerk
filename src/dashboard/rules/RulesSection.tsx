@@ -1,8 +1,9 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleAction,
+import { RULE_EVENT_TYPES, type ConditionOperator, type RuleEventType, type Rule, type RuleAction,
   type RuleCondition } from "../../shared/types";
+import { concreteSubType } from "../../shared/subscription";
 import type { FieldDescriptor } from "../../shared/catalog";
 import { TOPFI_TYPES } from "../../topfi";
 import { request } from "../data/api";
@@ -14,18 +15,19 @@ import { toast } from "../shell/toast";
 import { Icon } from "../editor/AlertOverview";
 import { topfiStatusLabel, useTopfiStatus } from "../editor/topfi-status";
 
-const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
+const eventTypes = RULE_EVENT_TYPES;
 interface AlertChoice { id: number; name: string }
 interface RuleList { rules: Rule[] }
 interface RuleCounts { counts: Record<string, number> }
+interface CounterOption { name: string; label: string; value: number; goal: number | null }
 const noAlerts: AlertChoice[] = [];
 const noRules: Rule[] = [];
 type ActionDraft = { type: string; [key: string]: unknown };
 type MutationVariables =
-  | { kind: "save"; eventType: EventType; event_type: EventType; draft: Rule }
-  | { kind: "toggle"; eventType: EventType; event_type: EventType; rule: Rule; body: Record<string, unknown> }
-  | { kind: "delete"; eventType: EventType; event_type: EventType; rule: Rule }
-  | { kind: "reorder"; eventType: EventType; event_type: EventType; ids: number[]; expectedRevisions: Record<string, number>;
+  | { kind: "save"; eventType: RuleEventType; event_type: RuleEventType; draft: Rule }
+  | { kind: "toggle"; eventType: RuleEventType; event_type: RuleEventType; rule: Rule; body: Record<string, unknown> }
+  | { kind: "delete"; eventType: RuleEventType; event_type: RuleEventType; rule: Rule }
+  | { kind: "reorder"; eventType: RuleEventType; event_type: RuleEventType; ids: number[]; expectedRevisions: Record<string, number>;
       expectedRecordIds: Record<string, string | undefined> };
 interface MutationResult { saved?: Rule; rules?: Rule[] }
 
@@ -33,7 +35,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   channelId: string; active?: boolean; asideMount?: HTMLElement | null; onPreviewCaption?: (caption: string | null) => void;
 }) {
   const queryClient = useQueryClient();
-  const [eventType, setEventType] = useState<EventType>("channel.raid");
+  const [eventType, setEventType] = useState<RuleEventType>("channel.raid");
   const [selectedRuleState, setSelectedRuleState] = useState<Rule | null>(null);
   const [creating, setCreating] = useState(false);
   const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
@@ -66,6 +68,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     queryFn: ({ signal }) => request<{ alerts: AlertChoice[] }>(api + "/alerts", { signal }),
     enabled: active
   });
+  const countersQuery = useQuery<{ counters: CounterOption[] }>({
+    queryKey: keys.counters(channelId),
+    queryFn: ({ signal }) => request<{ counters: CounterOption[] }>(api + "/counters", { signal }),
+    enabled: active
+  });
   useEffect(() => {
     if (!rulesQuery.isPending) return;
     const timer = window.setTimeout(() => setRulesLoadingAnnounced(true), 0);
@@ -74,6 +81,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   const rules = rulesQuery.data?.rules ?? noRules;
   const alerts = alertsQuery.data?.alerts ?? noAlerts;
+  const counters = countersQuery.data?.counters ?? [];
   const topfiStatusQuery = useTopfiStatus(channelId, active);
   const topfiLabel = topfiStatusLabel(topfiStatusQuery.data, topfiStatusQuery.isPending, topfiStatusQuery.error);
   const selectedRule = useMemo(() => {
@@ -165,7 +173,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setStatus("");
   }
 
-  function switchType(next: EventType): void {
+  function switchType(next: RuleEventType): void {
     if (next === eventType) return;
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
@@ -202,7 +210,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   function addCondition(condition?: RuleCondition): void {
-    if (draft.conditions.all.length >= 12) return;
+    if (draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)) return;
     const descriptor = fields[0];
     const next = condition ?? { field: descriptor?.field ?? "ctx.blocked", op: descriptor?.operators[0] ?? "eq", value: "" };
     updateDraft({ conditions: { ...draft.conditions, all: [...draft.conditions.all, next] } });
@@ -213,32 +221,26 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   function addAlwaysAction(): void {
-    const hasPlayback = draft.always_actions.some(isPlaybackAction) ||
-      draft.choices.some((choice) => choice.actions.some(isPlaybackAction));
-    updateDraft({ always_actions: [...draft.always_actions, hasPlayback
-      ? { type: "ignore", count_as: null } : { type: "alert", alert_id: alerts[0]?.id ?? 0 }] });
+    updateDraft({ always_actions: [...draft.always_actions, { type: "ignore", count_as: null }] });
   }
 
   function addChoice(): void {
-    const hasAlwaysPlayback = draft.always_actions.some(isPlaybackAction);
-    updateDraft({ choices: [...draft.choices, { weight_pct: 0, actions: [hasAlwaysPlayback
-      ? { type: "ignore", count_as: null } : { type: "alert", alert_id: alerts[0]?.id ?? 0 }] }] });
+    updateDraft({ choices: [...draft.choices, { weight_pct: 0, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] }] });
   }
 
   function addChoiceAction(choiceIndex: number): void {
     const choice = draft.choices[choiceIndex]!;
-    const hasPlayback = draft.always_actions.some(isPlaybackAction) || choice.actions.some(isPlaybackAction);
     updateChoice(choiceIndex, {
-      actions: [...choice.actions, hasPlayback ? { type: "ignore", count_as: null }
+      actions: [...choice.actions, choice.actions.some(isPlaybackAction) ? { type: "ignore", count_as: null }
         : { type: "alert", alert_id: alerts[0]?.id ?? 0 }]
     });
   }
 
   function makeTemplate(kind: string): boolean {
     if (kind === "Stammraider" && eventType !== "channel.raid") return false;
-    if (kind === "Erster Sub" && eventType !== "channel.subscribe") return false;
-    if (kind === "Upgrade" && eventType !== "channel.subscribe") return false;
-    if (kind === "Topfi teilweise" && eventType !== "channel.subscribe") return false;
+    if (kind === "Erster Sub" && eventType !== "alertwerk.sub") return false;
+    if (kind === "Upgrade" && eventType !== "alertwerk.sub") return false;
+    if (kind === "Topfi teilweise" && eventType !== "alertwerk.sub") return false;
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
     const next = makeBlankRule(eventType, alerts[0]?.id ?? 0);
     next.name = kind;
@@ -247,10 +249,17 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       next.always_actions = [{ type: "ignore", count_as: null }];
       next.choices = [];
     } else if (kind === "Erster Sub") {
-      next.conditions.all = [{ field: "ctx.first_sub", op: "eq", value: true }];
+      next.conditions.all = [
+        { field: "ctx.sub_kind", op: "eq", value: "new" },
+        { field: "ctx.first_sub", op: "eq", value: true }
+      ];
     } else if (kind === "Upgrade") {
-      next.conditions.all = [{ field: "ctx.upgrade", op: "eq", value: true }];
+      next.conditions.all = [
+        { field: "ctx.sub_kind", op: "eq", value: "new" },
+        { field: "ctx.upgrade", op: "eq", value: true }
+      ];
     } else if (kind === "Topfi teilweise") {
+      next.conditions.all = [{ field: "ctx.sub_kind", op: "eq", value: "new" }];
       next.always_actions = [];
       next.choices = [
         { weight_pct: 30, actions: [{ type: "topfi", fallback_alert_id: alerts[0]?.id ?? 0, after_busy: "fallback" }] },
@@ -271,7 +280,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   async function moveRule(rule: Rule, offset: -1 | 1): Promise<void> {
     if (write.isPending) return;
     const currentRules = queryClient.getQueryData<RuleList>(keys.rules(channelId, eventType))?.rules ?? rules;
-    const movable = currentRules.filter((item) => !item.is_fallback);
+    const movable = currentRules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
     const index = movable.findIndex((item) => item.id === rule.id);
     const target = index + offset;
     if (index < 0 || target < 0 || target >= movable.length) return;
@@ -307,7 +316,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       ...rule, event_type: eventType, enabled: !rule.enabled,
       expected_revision: rule.revision, expected_record_id: rule.record_id
     };
-    for (const key of ["id", "record_id", "position", "is_fallback", "needs_remote", "updated_at", "revision"]) delete body[key];
+    for (const key of ["id", "record_id", "position", "is_fallback", "is_legacy_fallback", "needs_remote",
+      "updated_at", "revision"]) delete body[key];
     await write.run({ kind: "toggle", eventType, event_type: eventType, rule, body });
   }
 
@@ -334,7 +344,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     try {
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
         conditions: Array<{ field: string; matched: boolean }>; text?: string }>(
-        api + "/rules/" + ruleId + "/preview", { method: "POST", body: choice });
+        api + "/rules/" + ruleId + "/preview", {
+          method: "POST", body: { ...choice, fields: ruleTestFields(selectedSaved, fields) }
+        });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId) return;
       setPreview({ conditions: result.conditions ?? [], text: result.text ?? "Keine passende Variante", matched: result.matched });
@@ -357,8 +369,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
     if (runActions && !window.confirm("Die Aktionen können echte Nebenwirkungen auslösen. Test senden?")) return;
+    const fields = ruleTestFields(selectedSaved, catalog[eventType]);
+    const incomingType = eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
     const body: Record<string, unknown> = {
-      type: eventType, fields: ruleTestFields(selectedSaved, fields), run_fx: runActions, force_rule_id: selectedSaved.id
+      type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id
     };
     if (forceChoice !== "") body.force_choice = Number(forceChoice);
     testInFlight.current.add(ruleId);
@@ -432,7 +446,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                   data-template-kind={kind}
                   disabled={(kind === "Stammraider" && eventType !== "channel.raid") ||
                     ((kind === "Erster Sub" || kind === "Upgrade" || kind === "Topfi teilweise") &&
-                      eventType !== "channel.subscribe")}
+                      eventType !== "alertwerk.sub")}
                   onClick={(event) => {
                     if (makeTemplate(kind)) {
                       const menu = event.currentTarget.closest<HTMLElement>("[data-rule-template-menu]");
@@ -516,7 +530,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
               />)}
             </div>
             <button type="button" className="btn-quiet" id="add-condition" hidden={Boolean(selectedSaved?.is_fallback)}
-              disabled={draft.conditions.all.length >= 12} onClick={() => addCondition()}>+ Bedingung</button>
+              disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
+              onClick={() => addCondition()}>+ Bedingung</button>
           </div>
           <div className="rule-section">
             <h3>Immer ausführen</h3>
@@ -525,10 +540,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 key={(selectedSaved?.id ?? "new") + ":" + eventType + ":always:" + index}
                 action={toActionDraft(action)}
                 alerts={alerts}
+                counters={counters}
                 eventType={eventType}
+                allowPlayback={false}
                 playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
-                hasPlaybackAction={draft.always_actions.some((candidate, at) => at !== index && isPlaybackAction(candidate)) ||
-                  draft.choices.some((choice) => choice.actions.some(isPlaybackAction))}
+                hasPlaybackAction={false}
                 topfiStatus={topfiLabel}
                 onChange={(next) => updateAction("always_actions", index, next)}
                 onRemove={() => updateDraft({ always_actions: draft.always_actions.filter((_, at) => at !== index) })}
@@ -564,7 +580,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                       key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex + ":action:" + actionIndex}
                       action={toActionDraft(action)}
                       alerts={alerts}
+                      counters={counters}
                       eventType={eventType}
+                      allowPlayback
                       playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
                       hasPlaybackAction={draft.always_actions.some(isPlaybackAction) ||
                         choice.actions.some((candidate, at) => at !== actionIndex && isPlaybackAction(candidate))}
@@ -643,7 +661,9 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
   onDelete: () => void;
   onMove: (offset: -1 | 1) => void;
 }) {
-  const movable = rules.filter((item) => !item.is_fallback);
+  const isLegacyFallback = rule.is_legacy_fallback === true;
+  const isPinned = rule.is_fallback || isLegacyFallback;
+  const movable = rules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
   const index = movable.findIndex((item) => item.id === rule.id);
   const actions = [
     ...(rule.always_actions ?? []).map((action) => actionSummary(action, alerts)),
@@ -661,33 +681,38 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
     .some((action) => action.type === "topfi");
 
   return <article className={"rule-row" + (selected ? " is-selected" : "") +
-    (rule.is_fallback ? " fallback-row" : "")} data-rule-id={rule.id}>
-    <button type="button" className="rule-edit" aria-label="Verschieben" disabled={rule.is_fallback || busy}
+    (rule.is_fallback ? " fallback-row" : isLegacyFallback ? " legacy-fallback-row" : "")} data-rule-id={rule.id}>
+    <button type="button" className="rule-edit" aria-label="Verschieben" disabled={isPinned || busy}
       onKeyDown={(event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         onMove(event.key === "ArrowUp" ? -1 : 1);
         event.preventDefault();
-      }}>{rule.is_fallback ? "" : "⠿"}</button>
+      }}>{isPinned ? "" : "⠿"}</button>
     {!rule.is_fallback && <button type="button" className="rule-toggle" role="switch"
       aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + " aktivieren"} disabled={busy}
       onClick={onToggle} />}
     <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}>
-      <strong>{rule.is_fallback ? "Sonst" : rule.name}</strong>
+      <strong>{rule.is_fallback ? "Sonst" : isLegacyFallback ? "Alle Verlängerungen" : rule.name}</strong>
       <span className="rule-sentence">{rule.is_fallback
         ? "In allen anderen Fällen: " + (actions.join(" · ") || "Keine Aktionen") + "."
+        : isLegacyFallback
+          ? "Aus der Umstellung: alle Verlängerungen. " + (actions.join(" · ") || "Keine Aktionen") + "."
         : "Wenn " + (conditions.length ? conditions.join(" und ") : "ohne zusätzliche Bedingungen") + ": " +
           (actions.join(" · ") || "Keine Aktionen") + "."}</span>
     </button>
     <div className="rule-tags">
       {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>
+        {isLegacyFallback && <span className="chip">Umstellung</span>}
         {rule.priority === 1 && <span className="chip">Priorität hoch</span>}
         {rule.cooldown_s > 0 && <span className="chip">Cooldown {rule.cooldown_s} s</span>}
         {topfi && <span className="chip">Topfi</span>}
         <button type="button" className="rule-edit" onClick={onSelect}>Bearbeiten</button>
-        <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
-          onClick={() => onMove(-1)}>↑</button>
-        <button type="button" className="rule-edit" aria-label="Nach unten verschieben"
-          disabled={index === movable.length - 1 || busy} onClick={() => onMove(1)}>↓</button>
+        {!isLegacyFallback && <>
+          <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
+            onClick={() => onMove(-1)}>↑</button>
+          <button type="button" className="rule-edit" aria-label="Nach unten verschieben"
+            disabled={index === movable.length - 1 || busy} onClick={() => onMove(1)}>↓</button>
+        </>}
         <button type="button" className="rule-edit" aria-label="Regel löschen" disabled={busy} onClick={onDelete}>Löschen</button>
       </>}
     </div>
@@ -773,10 +798,13 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
   </div>;
 }
 
-function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackConflictTitle, topfiStatus, onChange, onRemove }: {
+function ActionEditor({ action, alerts, counters, eventType, allowPlayback, hasPlaybackAction, playbackConflictTitle,
+  topfiStatus, onChange, onRemove }: {
   action: ActionDraft;
   alerts: AlertChoice[];
-  eventType: EventType;
+  counters: CounterOption[];
+  eventType: RuleEventType;
+  allowPlayback: boolean;
   hasPlaybackAction: boolean;
   playbackConflictTitle: string;
   topfiStatus: string;
@@ -786,9 +814,10 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
   const [unchanged, setUnchanged] = useState(true);
   const type = action.type;
   const choices: Array<[string, string]> = [
-    ["alert", "Alert abspielen"],
     ["ignore", "Ignorieren"],
-    ...(TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]) ? [["topfi", "An Topfi geben"] as [string, string]] : []),
+    ...(allowPlayback ? [["alert", "Alert abspielen"] as [string, string]] : []),
+    ...(allowPlayback && (eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]))
+      ? [["topfi", "An Topfi geben"] as [string, string]] : []),
     ...(eventType === "channel.chat.message" ? [["chat_reply", "Chat-Antwort"] as [string, string]] : [])
   ];
   const supported = choices.some(([value]) => value === type);
@@ -815,7 +844,8 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
           const blocked = hasPlaybackAction && (value === "alert" || value === "topfi");
           return <option value={value} key={value} disabled={blocked} title={blocked ? playbackConflictTitle : undefined}>{label}</option>;
         })}
-        {!supported && <option value={type} disabled={type === "topfi"}>{actionLabels[type] ?? "Aktion"}</option>}
+        {!supported && <option value={type} disabled={type === "topfi" || (!allowPlayback &&
+          (type === "alert" || type === "topfi"))}>{actionLabels[type] ?? "Aktion"}</option>}
       </select>
       <span className="action-config">
         {type === "alert" && <select aria-label="Alert" data-action-alert value={String(action.alert_id ?? "")}
@@ -849,8 +879,13 @@ function ActionEditor({ action, alerts, eventType, hasPlaybackAction, playbackCo
         {type === "obs_scene" && <input data-action-scene placeholder="Szenenname" value={String(action.scene ?? "")}
           onChange={(event) => setField("scene", event.currentTarget.value)} />}
         {type === "counter" && <>
-          <input data-action-counter placeholder="Zählername" value={String(action.counter ?? "")}
-            onChange={(event) => setField("counter", event.currentTarget.value)} />
+          <select data-action-counter aria-label="Zähler" value={String(action.counter ?? "")}
+            onChange={(event) => setField("counter", event.currentTarget.value)}>
+            <option value="">Zähler wählen</option>
+            {typeof action.counter === "string" && !counters.some((counter) => counter.name === action.counter) &&
+              <option value={String(action.counter)}>{String(action.counter)}</option>}
+            {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+          </select>
           <input data-action-delta aria-label="Änderung oder {amount}" type="text" placeholder="Änderung oder {amount}"
             value={String(action.delta ?? 1)} onChange={(event) => {
               const value = event.currentTarget.value.trim();
@@ -919,7 +954,7 @@ function applyWriteResult(previous: RuleList | undefined, variables: MutationVar
   if (variables.kind === "delete") return { rules: rules.filter((rule) => rule.id !== variables.rule.id) };
   if (variables.kind === "save" && result.saved) {
     const withoutSaved = rules.filter((rule) => rule.id !== result.saved!.id);
-    const fallback = withoutSaved.findIndex((rule) => rule.is_fallback);
+    const fallback = withoutSaved.findIndex((rule) => rule.is_fallback || rule.is_legacy_fallback);
     const position = Number.isSafeInteger(result.saved.position)
       ? Math.min(Math.max(result.saved.position, 0), withoutSaved.length)
       : fallback < 0 ? withoutSaved.length : fallback;
@@ -933,7 +968,7 @@ function applyWriteResult(previous: RuleList | undefined, variables: MutationVar
   return { rules };
 }
 
-function makeBlankRule(eventType: EventType, alertId: number): Rule {
+function makeBlankRule(eventType: RuleEventType, alertId: number): Rule {
   return {
     id: 0, event_type: eventType, position: 0, enabled: true, name: "",
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", priority: 0,
@@ -974,34 +1009,77 @@ function actionSummary(action: RuleAction, alerts: AlertChoice[]): string {
 
 function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
-  if (rule.event_type === "channel.subscribe") {
-    Object.assign(values, { "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
+  const explicitFields = new Set<string>();
+  const conditions = rule.conditions?.all ?? [];
+  const subKindConditions = rule.event_type === "alertwerk.sub"
+    ? conditions.filter((condition) => condition.field === "ctx.sub_kind") : [];
+  const renewalFixture = rule.event_type === "alertwerk.sub" &&
+    concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } }) === "channel.subscription.message";
+  const kindMatches = (condition: typeof subKindConditions[number], kind: string): boolean => {
+    if (condition.op === "eq") return condition.value === kind;
+    if (condition.op === "neq") return condition.value !== kind;
+    if (condition.op === "in") return Array.isArray(condition.value) && condition.value.includes(kind);
+    if (condition.op === "nin") return Array.isArray(condition.value) && !condition.value.includes(kind);
+    return true;
+  };
+  const eligibleKinds = ["new", "renewal"].filter((kind) => subKindConditions.every((condition) =>
+    kindMatches(condition, kind)));
+  const preferredKind = renewalFixture ? "renewal" : "new";
+  const fixtureKind = eligibleKinds.includes(preferredKind) ? preferredKind : eligibleKinds[0] ?? preferredKind;
+  if (rule.event_type === "alertwerk.sub") {
+    Object.assign(values, { "ctx.sub_kind": fixtureKind, "ctx.sub_months": 1,
+      "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
       "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
   }
-  for (const condition of rule.conditions?.all ?? []) {
+  for (const condition of conditions) {
+    if (condition.op === "in_list" || condition.op === "not_in_list") continue;
     const isTwitchField = condition.field.startsWith("twitch.");
-    const isUpgradeField = rule.event_type === "channel.subscribe" &&
+    const isUpgradeField = rule.event_type === "alertwerk.sub" && condition.field !== "ctx.sub_kind" &&
       ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"].includes(condition.field);
-    if (!isTwitchField && !isUpgradeField) continue;
+    const isSubField = rule.event_type === "alertwerk.sub" &&
+      ["ctx.sub_kind", "ctx.sub_months", "ctx.sub_streak_months"].includes(condition.field);
+    if (!isTwitchField && !isUpgradeField && !isSubField) continue;
     const descriptor = fields.find((item) => item.field === condition.field);
     let value = condition.value;
     if (Array.isArray(value)) value = value[0] ?? "";
+    const enumAlternative = descriptor?.type === "enum"
+      ? descriptor.enumValues?.find((item) => !((condition.op === "neq" ? [condition.value] :
+        Array.isArray(condition.value) ? condition.value : [condition.value]).includes(item)))
+      : undefined;
+    if (condition.field === "ctx.sub_kind") {
+      explicitFields.add(condition.field);
+      continue;
+    }
     if (condition.op === "neq" && isUpgradeField) {
       if (condition.field === "ctx.upgrade") value = condition.value !== true;
-      else if (descriptor?.type === "enum") value = descriptor.enumValues?.find((item) => item !== condition.value) ?? value;
+      else if (descriptor?.type === "enum") value = enumAlternative ?? value;
       else value = typeof value === "number" ? value + 1 : value;
     } else if (condition.op === "neq") {
-      value = typeof value === "number" ? value + 1 : String(value) === "Preview" ? "Preview 2" : "Preview";
+      value = descriptor?.type === "enum" ? enumAlternative ?? value
+        : typeof value === "number" ? value + 1 : String(value) === "Preview" ? "Preview 2" : "Preview";
     }
     else if ((condition.op === "gte" || condition.op === "lte") && Number.isFinite(Number(value))) value = Number(value);
-    else if (condition.op === "between" && Array.isArray(condition.value)) {
-      const low = Number(condition.value[0]);
-      const high = Number(condition.value[1]);
+    else if (condition.op === "between") {
+      if (descriptor?.type !== "int" || !Array.isArray(condition.value) ||
+          !condition.value.every((item) => Number.isSafeInteger(item))) continue;
+      const low = condition.value[0] as number;
+      const high = condition.value[1] as number;
       value = Math.min(Math.floor(high), Math.max(Math.ceil(low), Math.ceil(low)));
     } else if (condition.op === "in" && Array.isArray(condition.value)) value = condition.value[0] ?? "";
-    else if (condition.op === "nin") value = descriptor?.type === "int" ? 999 : "Preview";
+    else if (condition.op === "nin") value = descriptor?.type === "int" ? 999
+      : descriptor?.type === "enum" ? enumAlternative ?? value : "Preview";
     else if (condition.op === "contains") value = String(value || "Preview");
-    values[isTwitchField ? condition.field.slice(7) : condition.field] = value;
+    const fixtureField = isTwitchField ? condition.field.slice(7) : condition.field;
+    values[fixtureField] = value;
+    explicitFields.add(fixtureField);
+  }
+  if (rule.event_type === "alertwerk.sub" && values["ctx.sub_kind"] === "renewal") {
+    if (Object.hasOwn(values, "ctx.sub_months") && !explicitFields.has("cumulative_months")) {
+      values.cumulative_months = values["ctx.sub_months"];
+    }
+    if (Object.hasOwn(values, "ctx.sub_streak_months") && !explicitFields.has("streak_months")) {
+      values.streak_months = values["ctx.sub_streak_months"];
+    }
   }
   if (values["ctx.upgrade"] === false) {
     values["ctx.upgrade_kind"] = "none";
@@ -1078,6 +1156,7 @@ function ruleError(error: unknown): string {
     weights_sum: "Die Varianten müssen zusammen 100 % ergeben.",
     actions_required: "Füge mindestens eine Aktion hinzu.",
     multiple_alert_actions: "Pro Variante ist nur eine Alert- oder Topfi-Aktion möglich.",
+    always_playback_not_allowed: "Alert und Topfi gehören in eine Variante, nicht zu „Immer ausführen“.",
     invalid_event_type: "Dieser Ereignistyp ist nicht verfügbar.",
     revision_conflict: "Die Regel wurde zwischenzeitlich geändert. Lade sie neu.",
     record_identity_conflict: "Die Regel wurde zwischenzeitlich ersetzt. Lade sie neu.",

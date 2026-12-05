@@ -384,8 +384,9 @@ test("event log filters a test event, opens its trace, and replays its stored sc
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.test", name: `Event Log Replay ${Date.now()}`,
         enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
-        cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }],
-        choices: [], expected_revision: 0 })
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
+        expected_revision: 0 })
     });
     const rule = await ruleResponse.json() as { id?: number; error?: string };
     const linksResponse = await fetch("/api/c/4567/links");

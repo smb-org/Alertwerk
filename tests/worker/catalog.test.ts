@@ -3,7 +3,7 @@ import { parseEvent, parsePersistedEvent, readEventField } from "../../src/event
 import { fixtureFor } from "../../src/fixtures";
 import { evaluate, type EvalEnv } from "../../src/rules";
 import { EVENT_FIELDS, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
-import { EVENT_TYPES, type EventType, type Rule } from "../../src/shared/types";
+import { EVENT_TYPES, ruleEventTypeFor, type EventType, type Rule, type RuleEventType } from "../../src/shared/types";
 
 interface EventFixture { event_type: EventType; version: string; event: Record<string, unknown> }
 const fixtures = import.meta.glob("../fixtures/eventsub/*.json", { eager: true, import: "default" }) as
@@ -67,7 +67,7 @@ function uncovered(type: EventType, path: string): boolean {
 }
 
 function snapshotRule(type: EventType, field: string, op: "eq" | "gte", value: unknown): Rule {
-  return { id: 1, event_type: type, position: 0, enabled: true, name: "Catalog fixture",
+  return { id: 1, event_type: ruleEventTypeFor(type) ?? (type as unknown as RuleEventType), position: 0, enabled: true, name: "Catalog fixture",
     conditions: { v: 1, all: [{ field, op, value }] }, text_override: null, cooldown_s: 0,
     cooldown_scope: "rule", priority: 0, is_fallback: false,
     always_actions: [{ type: "ignore", count_as: null }], choices: [], needs_remote: false,

@@ -115,8 +115,9 @@ async function seedEventLogDemoEvent(page: Page): Promise<void> {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.raid", name: "Mara willkommen heißen",
           enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
-          cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: alertsPayload.alerts?.[0]?.id }],
-          choices: [], expected_revision: 0 })
+          cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+          choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertsPayload.alerts?.[0]?.id }] }],
+          expected_revision: 0 })
       });
       const rule = await ruleResponse.json() as { id?: number };
       ruleId = rule.id;
@@ -574,7 +575,7 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
     const ruleResponse = await fetch("/api/c/4567/rules", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Drei gewichtete Varianten", enabled: true, priority: 0,
+        event_type: "alertwerk.sub", name: "Drei gewichtete Varianten", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
         tts_user_text: null, always_actions: [{ type: "counter", counter: "chat_gesamt", delta: 1 }],
         choices: [
@@ -594,7 +595,7 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
   expect(seeded.rule.id).toBeTruthy();
 
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
-  await page.locator('[data-rule-tabs] [data-event="channel.subscribe"]').click();
+  await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
   const rule = page.locator(`#rules [data-rule-id="${String(seeded.rule.id)}"]`);
   await expect(rule).toBeVisible();
   await rule.locator(".rule-info").click();

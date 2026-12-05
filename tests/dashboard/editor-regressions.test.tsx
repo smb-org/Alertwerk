@@ -255,6 +255,48 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("maps a combined Sub rule to a concrete composition preview and test event", async () => {
+    const rules = [{ event_type: "alertwerk.sub", name: "Sub", always_actions: [{ type: "alert", alert_id: 1 }] }];
+    const testEvents: string[] = [];
+    const { window, client } = await initializeEditor((path, method, body) => {
+      if (path.endsWith("/rules")) return Response.json({ rules });
+      if (path.endsWith("/test") && method === "POST") {
+        testEvents.push((JSON.parse(body ?? "{}") as { type: string }).type);
+      }
+      return Response.json({});
+    }, undefined, [fixtureAlert()], undefined, { waitForRules: true, skipInitialOpen: true });
+
+    expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
+      .toBe("alertwerk.sub");
+    query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
+    const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+    expect(previewType.value).toBe("channel.subscribe");
+    query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+    await vi.waitFor(() => expect(testEvents).toEqual(["channel.subscribe"]));
+    await window.happyDOM.abort();
+  });
+
+  it("maps a renewal-specific combined Sub rule to a renewal preview and test event", async () => {
+    const rules = [{ event_type: "alertwerk.sub", name: "Sub",
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] },
+      always_actions: [{ type: "alert", alert_id: 1 }] }];
+    const testEvents: string[] = [];
+    const { window } = await initializeEditor((path, method, body) => {
+      if (path.endsWith("/rules")) return Response.json({ rules });
+      if (path.endsWith("/test") && method === "POST") {
+        testEvents.push((JSON.parse(body ?? "{}") as { type: string }).type);
+      }
+      return Response.json({});
+    }, undefined, [fixtureAlert()], undefined, { waitForRules: true, skipInitialOpen: true });
+
+    query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
+    const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+    expect(previewType.value).toBe("channel.subscription.message");
+    query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+    await vi.waitFor(() => expect(testEvents).toEqual(["channel.subscription.message"]));
+    await window.happyDOM.abort();
+  });
+
   it("opens an alert immediately and updates its preview when rules load", async () => {
     const rules = [{ event_type: "channel.subscription.message", name: "Resub",
       always_actions: [{ type: "alert", alert_id: 1 }] }];

@@ -1,4 +1,5 @@
-import { EVENT_TYPES, type ConditionOperator, type EventType, type FieldType } from "./types";
+import { EVENT_TYPES, type ConditionOperator, type EventType, type FieldType,
+  type RuleEventType, ruleEventTypeFor } from "./types";
 
 export type FieldGroup = "Häufig" | "Alle Felder" | "Kontext";
 export type FieldSource = "local" | "remote";
@@ -53,6 +54,9 @@ const broadcaster = (name = "Kanal"): FieldDescriptor[] => [
 const enumField = (path: string, label: string, values: string[], frequent = false) =>
   field(path, label, "enum", frequent, values);
 const giftTier = ["1000", "2000", "3000"];
+export const SUB_UPGRADE_CONTEXT_FIELDS = [
+  "ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"
+] as const;
 
 export const CONTEXT_FIELDS: FieldDescriptor[] = [
   context("blocked", "Auf Sperrliste", "bool"),
@@ -76,6 +80,12 @@ export const CONTEXT_FIELDS: FieldDescriptor[] = [
   context("same_game", "Gleiches Spiel", "bool", "remote"),
   context("session_count", "Events in dieser Session", "int"),
   context("session_amount", "Summe in dieser Session", "int")
+];
+
+const SUB_RULE_CONTEXT_FIELDS: FieldDescriptor[] = [
+  context("sub_kind", "Art", "enum", "local", ["eq", "neq", "in", "nin"], ["new", "renewal"]),
+  context("sub_months", "Monate dabei", "int"),
+  context("sub_streak_months", "Monate am Stück", "int")
 ];
 
 export const EVENT_FIELDS: Record<EventType, FieldDescriptor[]> = {
@@ -239,6 +249,19 @@ export function fieldsForEvent(eventType: EventType): FieldDescriptor[] {
   return [...EVENT_FIELDS[eventType], ...contexts];
 }
 
-export function fieldForCondition(eventType: EventType, fieldName: string): FieldDescriptor | undefined {
-  return fieldsForEvent(eventType).find((candidate) => candidate.field === fieldName);
+export function fieldsForRuleEvent(eventType: RuleEventType): FieldDescriptor[] {
+  if (eventType !== "alertwerk.sub") return fieldsForEvent(eventType as EventType);
+  const combined = [...fieldsForEvent("channel.subscribe"), ...fieldsForEvent("channel.subscription.message")];
+  const unique = new Map<string, FieldDescriptor>();
+  for (const descriptor of [...combined, ...SUB_RULE_CONTEXT_FIELDS]) {
+    unique.set(descriptor.field, descriptor);
+  }
+  return [...unique.values()];
+}
+
+export function fieldForCondition(eventType: EventType | RuleEventType, fieldName: string): FieldDescriptor | undefined {
+  if (eventType === "alertwerk.sub") return fieldsForRuleEvent(eventType).find((candidate) => candidate.field === fieldName);
+  const ruleType = ruleEventTypeFor(eventType as EventType);
+  const fields = ruleType === "alertwerk.sub" ? fieldsForRuleEvent(ruleType) : fieldsForEvent(eventType as EventType);
+  return fields.find((candidate) => candidate.field === fieldName);
 }

@@ -227,7 +227,7 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     await page.setViewportSize(viewport);
     await page.goto(`${origin}/settings/4567`);
     await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
-    await page.locator('[data-rule-tabs] [data-event="channel.subscribe"]').click();
+    await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
     await page.locator("[data-rule-template]").click();
     await page.locator('[data-template-kind="Topfi teilweise"]').click();
     await expect(page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]').first())

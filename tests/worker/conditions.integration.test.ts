@@ -27,10 +27,16 @@ function channel(id: string): ConditionsChannel {
 
 async function addRule(instance: ConditionsChannel, type: EventType, conditions: RuleCondition[] = [],
   name = "Snapshot fixture"): Promise<number> {
+  const isSub = type === "channel.subscribe" || type === "channel.subscription.message";
+  const ruleType = isSub ? "alertwerk.sub" : type;
+  const ruleName = isSub && name === "Snapshot fixture"
+    ? `${name} ${type === "channel.subscribe" ? "new" : "renewal"}` : name;
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ event_type: type, name, enabled: true, priority: 0,
-      conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    body: JSON.stringify({ event_type: ruleType, name: ruleName, enabled: true, priority: 0,
+      conditions: { v: 1, all: isSub ? [{ field: "ctx.sub_kind", op: "eq",
+        value: type === "channel.subscribe" ? "new" : "renewal" }, ...conditions] : conditions },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
       always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
   }));
   if (response.status !== 201) throw new Error(`rule_fixture_failed:${response.status}:${await response.text()}`);

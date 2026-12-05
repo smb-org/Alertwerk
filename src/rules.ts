@@ -1,7 +1,8 @@
-import { fieldForCondition } from "./shared/catalog";
+import { fieldForCondition, SUB_UPGRADE_CONTEXT_FIELDS } from "./shared/catalog";
 import type {
-  ConditionOperator, CtxSnapshot, EventType, Rule, RuleAction, RuleCondition, RuleConditions
+  ConditionOperator, CtxSnapshot, Rule, RuleAction, RuleCondition, RuleConditions, RuleEventType
 } from "./shared/types";
+import { RULE_EVENT_TYPES, ruleEventTypeFor } from "./shared/types";
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
 import { TOPFI_TYPES } from "./topfi";
 
@@ -47,7 +48,7 @@ export type RemoteResult =
 
 export interface EvalEnv {
   now: number;
-  rulesFor(type: EventType): Rule[];
+  rulesFor(type: RuleEventType): Rule[];
   random(): number;
   snapshot(event: ParsedEvent): CtxSnapshot;
   inBlocklist(userId: string | null): boolean;
@@ -99,7 +100,9 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     return { kind: "silent", trace: finishTrace() };
   }
   const snapshot = opts.snapshot ?? env.snapshot(event);
-  const rules = [...env.rulesFor(event.type)].filter((rule) => rule.enabled || rule.id === opts.forceRuleId)
+  const eventRuleType = ruleEventTypeFor(event.type);
+  const rules = eventRuleType === null ? [] : [...env.rulesFor(eventRuleType)]
+    .filter((rule) => rule.enabled || rule.id === opts.forceRuleId)
     .sort((left, right) => left.position - right.position || left.id - right.id);
 
   for (const rule of rules) {
@@ -108,12 +111,17 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
     const ruleTrace: DecisionTrace["rules"][number] = { id: rule.id, name: rule.name, position: rule.position,
       conditions: [], outcome: "miss" };
     trace.rules.push(ruleTrace);
-    if (opts.forceRuleId == null || opts.skipConditions === false) {
+    const evaluateConditions = opts.forceRuleId == null || opts.skipConditions === false;
+    if (evaluateConditions && !subUpgradeConditionsApply(event, conditions)) {
+      ruleTrace.outcome = "miss";
+      continue;
+    }
+    if (evaluateConditions) {
       const remoteConditions = conditions.filter((condition) =>
-        fieldForCondition(event.type, condition.field)?.source === "remote");
+        fieldForCondition(eventRuleType!, condition.field)?.source === "remote");
       let localFailed = false;
       const local = conditions.map((condition) => {
-        if (fieldForCondition(event.type, condition.field)?.source === "remote" || localFailed) {
+        if (fieldForCondition(eventRuleType!, condition.field)?.source === "remote" || localFailed) {
           return { condition, evaluation: null };
         }
         const evaluation = conditionEvaluation(condition, event, snapshot, env);
@@ -134,7 +142,7 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
           const missing = new Set(remote.fields.length > 0 ? remote.fields : remoteConditions.map((condition) => condition.field));
           ruleTrace.conditions = conditions.map((condition, index) => {
             const current = ruleTrace.conditions[index];
-            if (fieldForCondition(event.type, condition.field)?.source !== "remote") return current ?? {
+            if (fieldForCondition(eventRuleType!, condition.field)?.source !== "remote") return current ?? {
               field: condition.field, op: condition.op, result: "not_checked" as const, actual: null
             };
             if (remote.values && Object.hasOwn(remote.values, condition.field)) {
@@ -158,7 +166,7 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
         const remoteValues = remote.state === "ok" ? remote.values : remote.state === "missing" ? remote.values ?? {} : {};
         const missing = new Set(remote.state === "missing" ? remote.fields : []);
         const remoteResults = conditions.map((condition) => {
-          if (fieldForCondition(event.type, condition.field)?.source !== "remote") return null;
+          if (fieldForCondition(eventRuleType!, condition.field)?.source !== "remote") return null;
           const hasValue = Object.hasOwn(remoteValues, condition.field);
           const evaluated = hasValue ? conditionEvaluation(condition, event, snapshot, env, remoteValues) : null;
           const result: TraceConditionResult = remote.state === "failed" ? "failed" : evaluated
@@ -233,18 +241,29 @@ export function evaluate(event: ParsedEvent, env: EvalEnv, opts: EvaluateOptions
 }
 
 export function matchesLocal(conditions: RuleCondition[], event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv): boolean {
-  return conditions.filter((condition) => fieldForCondition(event.type, condition.field)?.source !== "remote")
+  if (!subUpgradeConditionsApply(event, conditions)) return false;
+  const ruleType = ruleEventTypeFor(event.type);
+  return conditions.filter((condition) => ruleType === null || fieldForCondition(ruleType, condition.field)?.source !== "remote")
     .every((condition) => matchesCondition(condition, event, snapshot, env));
+}
+
+function subUpgradeConditionsApply(event: ParsedEvent, conditions: RuleCondition[]): boolean {
+  if (ruleEventTypeFor(event.type) !== "alertwerk.sub" || event.derived["ctx.sub_kind"] === "new") return true;
+  return !conditions.some((condition) => SUB_UPGRADE_CONTEXT_FIELDS.includes(
+    condition.field as typeof SUB_UPGRADE_CONTEXT_FIELDS[number]
+  ));
 }
 
 export function remoteFieldsForEvaluation(event: ParsedEvent, rules: Rule[], snapshot: CtxSnapshot,
   env: EvalEnv): string[] {
+  const ruleType = ruleEventTypeFor(event.type);
+  if (ruleType === null) return [];
   const fields = new Set<string>();
   for (const rule of [...rules].filter((item) => item.enabled)
     .sort((left, right) => left.position - right.position || left.id - right.id)) {
     if (!matchesLocal(rule.conditions.all, event, snapshot, env)) continue;
     const conditions = rule.conditions.all.filter((condition) =>
-      fieldForCondition(event.type, condition.field)?.source === "remote");
+      fieldForCondition(ruleType, condition.field)?.source === "remote");
     if (conditions.length === 0) continue;
     const result = env.remote(rule, event);
     if (result.state === "failed") continue;
@@ -265,7 +284,8 @@ export function matchesCondition(condition: RuleCondition, event: ParsedEvent, s
 
 function conditionEvaluation(condition: RuleCondition, event: ParsedEvent, snapshot: CtxSnapshot, env: EvalEnv,
   remoteValues: Record<string, unknown> = {}): { actual: unknown; matches: boolean } {
-  const descriptor = fieldForCondition(event.type, condition.field);
+  const ruleType = ruleEventTypeFor(event.type);
+  const descriptor = ruleType === null ? undefined : fieldForCondition(ruleType, condition.field);
   if (!descriptor || !descriptor.operators.includes(condition.op)) return { actual: null, matches: false };
   let actual: unknown;
   if (descriptor.source === "remote") {
@@ -403,7 +423,7 @@ function boundTraceValue(value: unknown, depth = 0): unknown {
   return Object.fromEntries(Object.entries(value).slice(0, 8).map(([key, item]) => [key.slice(0, 40), boundTraceValue(item, depth + 1)]));
 }
 
-export function validateRule(value: unknown, eventType?: EventType): ValidationIssue[] {
+export function validateRule(value: unknown, eventType?: RuleEventType): ValidationIssue[] {
   const errors: ValidationIssue[] = [];
   const add = (field: string, code: string): void => { errors.push({ field, code }); };
   if (!isRecord(value)) return [{ field: "$", code: "object_required" }];
@@ -429,7 +449,8 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
     add("conditions", "shape");
   } else {
     rejectUnknownKeys(value.conditions, ["v", "all"], "conditions", add);
-    if (value.conditions.all.length > 12) add("conditions.all", "too_many");
+    const conditionLimit = type === "alertwerk.sub" ? 13 : 12;
+    if (value.conditions.all.length > conditionLimit) add("conditions.all", "too_many");
     if (value.is_fallback === true && value.conditions.all.length > 0) add("conditions.all", "fallback_empty");
     if (type) value.conditions.all.forEach((condition, index) => {
       const path = `conditions.all[${index}]`;
@@ -498,7 +519,10 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
       choices.forEach((choice, index) => {
         if (!isRecord(choice) || !Array.isArray(choice.actions)) { add(`choices[${index}].actions`, "array"); return; }
         rejectUnknownKeys(choice, ["weight_pct", "actions"], `choices[${index}]`, add);
-        if (choice.actions.length > 8) add(`choices[${index}].actions`, "too_many");
+        const playbackCount = choice.actions.filter((action) => isRecord(action) && isAlertAction(action)).length;
+        if (choice.actions.length - playbackCount > 8 || choice.actions.length > 8 && playbackCount !== 1) {
+          add(`choices[${index}].actions`, "too_many");
+        }
         choice.actions.forEach((action, actionIndex) => validateAction(action,
           `choices[${index}].actions[${actionIndex}]`, add, type));
       });
@@ -507,11 +531,12 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
   if (type === "channel.chat.message" && Number.isSafeInteger(value.cooldown_s) && (value.cooldown_s as number) < 5) {
     add("cooldown_s", "chat_minimum");
   }
-  const alwaysAlerts = Array.isArray(value.always_actions)
-    ? value.always_actions.filter(isRecord).filter(isAlertAction).length : 0;
+  if (Array.isArray(value.always_actions)) value.always_actions.forEach((action, index) => {
+    if (isRecord(action) && isAlertAction(action)) add(`always_actions[${index}]`, "always_playback_not_allowed");
+  });
   const maxChoiceAlerts = Array.isArray(value.choices) ? Math.max(0, ...value.choices.map((choice) =>
     isRecord(choice) && Array.isArray(choice.actions) ? choice.actions.filter(isRecord).filter(isAlertAction).length : 0)) : 0;
-  if (alwaysAlerts + maxChoiceAlerts > 1) add("choices", "multiple_alert_actions");
+  if (maxChoiceAlerts > 1) add("choices", "multiple_alert_actions");
   const combinedEmpty = alwaysActions(value).length === 0 &&
     (!Array.isArray(value.choices) || value.choices.every((choice) => !isRecord(choice) ||
       !Array.isArray(choice.actions) || choice.actions.length === 0));
@@ -519,7 +544,7 @@ export function validateRule(value: unknown, eventType?: EventType): ValidationI
   return errors;
 }
 
-export function ruleNeedsRemote(type: EventType, conditions: RuleConditions): boolean {
+export function ruleNeedsRemote(type: RuleEventType, conditions: RuleConditions): boolean {
   return conditions.all.some((condition) => fieldForCondition(type, condition.field)?.source === "remote" &&
     condition.field !== "ctx.is_live");
 }
@@ -560,7 +585,7 @@ function validScalar(value: unknown, type: string, enumValues?: string[]): boole
 }
 
 function validateAction(value: unknown, path: string, add: (field: string, code: string) => void,
-  eventType: EventType | null): void {
+  eventType: RuleEventType | null): void {
   if (!isRecord(value) || typeof value.type !== "string") { add(path, "shape"); return; }
   const keysByType: Record<string, string[]> = {
     alert: ["type", "alert_id"], topfi: ["type", "fallback_alert_id", "after_busy"],
@@ -581,7 +606,7 @@ function validateAction(value: unknown, path: string, add: (field: string, code:
       if (value.after_busy !== undefined && value.after_busy !== "fallback" && value.after_busy !== "retopfi") {
         add(`${path}.after_busy`, "enum");
       }
-      if (!eventType || !TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number])) {
+      if (!eventType || eventType !== "alertwerk.sub" && !TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number])) {
         add(`${path}.type`, "topfi_unsupported_type");
       }
       break;
@@ -703,11 +728,8 @@ function isIsoTimestamp(value: unknown): value is string {
 }
 function clockNumber(value: string): number { return Number(value.slice(0, 2)) * 60 + Number(value.slice(3)); }
 function positiveInteger(value: unknown): value is number { return Number.isSafeInteger(value) && (value as number) > 0; }
-function isEventType(value: unknown): value is EventType {
-  return typeof value === "string" && Object.hasOwn(requireEventTypeSet, value);
-}
-function isRuleEventType(value: unknown): value is EventType {
-  return isEventType(value) && value !== "stream.online" && value !== "stream.offline";
+function isRuleEventType(value: unknown): value is RuleEventType {
+  return typeof value === "string" && (RULE_EVENT_TYPES as readonly string[]).includes(value);
 }
 function rejectUnknownKeys(value: Record<string, unknown>, allowed: string[], path: string,
   add: (field: string, code: string) => void): void {
@@ -715,14 +737,6 @@ function rejectUnknownKeys(value: Record<string, unknown>, allowed: string[], pa
     add(path ? `${path}.${key}` : key, "unknown_key");
   }
 }
-const requireEventTypeSet: Record<string, true> = {
-  "channel.raid": true, "channel.follow": true, "stream.online": true, "stream.offline": true,
-  "channel.subscribe": true, "channel.subscription.gift": true, "channel.subscription.message": true,
-  "channel.cheer": true, "channel.bits.use": true, "channel.channel_points_custom_reward_redemption.add": true,
-  "channel.shoutout.create": true, "channel.shoutout.receive": true, "channel.hype_train.begin": true,
-  "channel.hype_train.progress": true, "channel.hype_train.end": true, "channel.chat.message": true,
-  "alertwerk.test": true, "alertwerk.follow_wave": true
-};
 function isAlertAction(action: Record<string, unknown>): boolean { return action.type === "alert" || action.type === "topfi"; }
 function alwaysActions(value: Record<string, unknown>): unknown[] {
   return Array.isArray(value.always_actions) ? value.always_actions : [];

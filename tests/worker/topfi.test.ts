@@ -105,11 +105,19 @@ async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fall
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
   }));
   expect(enabled.status).toBe(200);
+  const ruleEventType = eventType === "channel.subscribe" || eventType === "channel.subscription.message"
+    ? "alertwerk.sub" : eventType;
+  const subKind = eventType === "channel.subscription.message" ? "renewal" : "new";
   const rule = await instance.fetch(new Request("https://channel.internal/rules", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-      event_type: eventType, name: "Topfi regression", enabled: true, priority: 1,
-      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-      always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: afterBusy }, ...additionalActions], choices: [],
+      event_type: ruleEventType, name: "Topfi regression", enabled: true, priority: 1,
+      conditions: { v: 1, all: eventType === "channel.subscribe" || eventType === "channel.subscription.message"
+        ? [{ field: "ctx.sub_kind", op: "eq", value: subKind }] : [] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [
+        { type: "topfi", fallback_alert_id: 1, after_busy: afterBusy }, ...additionalActions
+      ] }],
       expected_revision: 0
     })
   }));
@@ -854,9 +862,10 @@ describe("Topfi alarm delivery", () => {
     expect(enabled.status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi test", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi test", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -938,9 +947,10 @@ describe("Topfi alarm delivery", () => {
     expect(enabled.status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi busy retry", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "retopfi" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi busy retry", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "retopfi" }] }],
         expected_revision: 0
       })
     }));
@@ -1002,7 +1012,8 @@ describe("Topfi alarm delivery", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi cheer", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -1052,9 +1063,10 @@ describe("Topfi alarm delivery", () => {
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi status fallback", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi status fallback", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -1548,7 +1560,8 @@ describe("Topfi alarm delivery", () => {
 
     const event = await instance.eventByMessageIdForTest(eventId);
     expect(event).toMatchObject({ status: "delegated" });
-    expect(JSON.parse(event?.plan as string).actions[1]).toMatchObject({ state: "done" });
+    expect(JSON.parse(event?.plan as string).actions.find((action: { type?: string }) => action.type === "counter"))
+      .toMatchObject({ state: "done" });
     expect(JSON.parse(event?.render as string).fx).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "counter", state: "done" })
     ]));
@@ -1642,8 +1655,8 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest();
     const event = await instance.eventByMessageIdForTest(eventId);
     const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(event?.seq)}`));
-    expect(await detail.json()).toMatchObject({ actions: [expect.objectContaining({ type: "topfi",
-      reason: "unsupported_type", fallback: true })] });
+    expect(await detail.json()).toMatchObject({ actions: expect.arrayContaining([expect.objectContaining({ type: "topfi",
+      reason: "unsupported_type", fallback: true })]) });
   });
 
   it("records the current HTTP status after a retry is allowed to fall back", async () => {

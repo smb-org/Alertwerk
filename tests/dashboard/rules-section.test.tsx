@@ -8,6 +8,8 @@ import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { keys } from "../../src/dashboard/data/keys";
 import { Aside, HeaderOverlayStatus } from "../../src/dashboard/sections/Aside";
+import { validateRule } from "../../src/rules";
+import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 
 const roundTripRule = {
@@ -79,6 +81,44 @@ describe("rules page editor", () => {
     releasePendingAbortableGates();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("offers one combined Sub rule tab", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]'))
+      .not.toBeNull());
+
+    expect(window.document.querySelectorAll('[data-rule-tabs] [data-event="alertwerk.sub"]')).toHaveLength(1);
+    expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')).toHaveTextContent("Sub");
+    expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')).toBeNull();
+    expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscription.message"]')).toBeNull();
+  });
+
+  it("shows a migrated renewal fallback directly above Sonst with its migration note", async () => {
+    const migratedRenewal = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      name: "Sonst resub", position: 0, is_fallback: false, is_legacy_fallback: true,
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] } };
+    const fallback = { ...roundTripRule, id: 78, event_type: "alertwerk.sub", enabled: true,
+      name: "Sonst", position: 1, is_fallback: true, conditions: { v: 1, all: [] }, choices: [] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub"
+        ? [migratedRenewal, fallback] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelectorAll("#rules .rule-row")).toHaveLength(2));
+
+    const rows = [...window.document.querySelectorAll<HTMLElement>("#rules .rule-row")];
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Alle Verlängerungen", "Sonst"]);
+    expect(rows[0]!.querySelector(".rule-sentence")).toHaveTextContent("Aus der Umstellung: alle Verlängerungen");
+    expect(rows[0]!.querySelector("[aria-label='Nach oben verschieben']")).toBeNull();
   });
 
   it("reserves the rules list while three loading skeleton rows are replaced by rules", async () => {
@@ -233,16 +273,16 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
-    const blockedPlaybackOption = within(window.document.querySelector("[data-always-actions]")!).getByRole("option", { name: "Alert abspielen" });
-    expect(blockedPlaybackOption).toBeDisabled();
-    expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+    const alwaysActions = within(window.document.querySelector("[data-always-actions]")!);
+    expect(alwaysActions.queryByRole("option", { name: "Alert abspielen" })).toBeNull();
+    expect(alwaysActions.queryByRole("option", { name: "An Topfi geben" })).toBeNull();
   });
 
   it("describes the playback limit when a variant action conflicts with an always action", async () => {
     const rule = {
       ...roundTripRule,
-      always_actions: [{ type: "alert", alert_id: 3 }],
-      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }]
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }, { type: "ignore", count_as: null }] }]
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -253,7 +293,9 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
-    const blockedPlaybackOption = within(window.document.querySelector("[data-choice-actions]")!).getByRole("option", { name: "Alert abspielen" });
+    const secondAction = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")[1]!
+      .closest("[data-action-editor-item]") as HTMLElement;
+    const blockedPlaybackOption = within(secondAction).getByRole("option", { name: "Alert abspielen" });
     expect(blockedPlaybackOption).toBeDisabled();
     expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
   });
@@ -261,23 +303,25 @@ describe("rules page editor", () => {
   it("disables Topfi when another playback action already exists", async () => {
     const rule = {
       ...roundTripRule,
-      event_type: "channel.subscribe",
-      always_actions: [{ type: "alert", alert_id: 3 }],
-      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }]
+      event_type: "alertwerk.sub",
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }, { type: "ignore", count_as: null }] }]
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      return Response.json({ rules: url.searchParams.get("event_type") === "channel.subscribe" ? [rule] : [] });
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [rule] : [] });
     });
     const window = mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
       ?.getAttribute("aria-pressed")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
-    const topfiOption = within(window.document.querySelector("[data-choice-actions]")!).getByRole("option", {
+    const secondAction = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")[1]!
+      .closest("[data-action-editor-item]") as HTMLElement;
+    const topfiOption = within(secondAction).getByRole("option", {
       name: "An Topfi geben"
     });
     expect(topfiOption).toBeDisabled();
@@ -567,7 +611,8 @@ describe("rules page editor", () => {
         alertReads += 1;
         return Response.json({ alerts: [{ id: 3, name: alertReads === 1 ? "Alert 3" : "Fresh alert" }] });
       }
-      return Response.json({ rules: [{ ...roundTripRule, always_actions: [{ type: "alert", alert_id: 3 }], choices: [] }] });
+      return Response.json({ rules: [{ ...roundTripRule, always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] }] });
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Alert 3"));
@@ -661,23 +706,25 @@ describe("rules page editor", () => {
     fireEvent.click(follow);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]')?.getAttribute("aria-pressed")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Stammraider"]') as unknown as HTMLButtonElement).disabled).toBe(true);
-    const sub = window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as unknown as HTMLButtonElement;
+    const sub = window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as unknown as HTMLButtonElement;
     fireEvent.click(sub);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-pressed")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Erster Sub"]') as unknown as HTMLButtonElement).disabled).toBe(false);
     expect((window.document.querySelector('[data-template-kind="Upgrade"]') as unknown as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(window.document.querySelector("[data-new-rule]") as unknown as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
-    const subAction = window.document.querySelector("[data-always-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
+    const alwaysSelect = window.document.querySelector("[data-always-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
+    expect([...alwaysSelect.options].map((item) => item.value)).not.toContain("topfi");
+    const subAction = window.document.querySelector("[data-choice-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
     expect([...subAction.options].map((item) => item.value)).toContain("topfi");
     fireEvent.change(subAction, { target: { value: "topfi" } });
-    const fallbackAlert = within(window.document.querySelector("[data-always-actions]")!)
+    const fallbackAlert = within(window.document.querySelector("[data-choice-actions]")!)
       .getByRole("combobox", { name: "Ersatz-Alert" });
     expect(fallbackAlert.closest("label")).toHaveTextContent("Ersatz-Alert");
     expect([...fallbackAlert.querySelectorAll("option")].map((option) => option.textContent))
       .toContain("Alert 3");
-    const afterBusy = window.document.querySelector('[data-always-actions] [data-topfi-after-busy]') as unknown as HTMLSelectElement;
-    expect(within(window.document.querySelector("[data-always-actions]")!)
+    const afterBusy = window.document.querySelector('[data-choice-actions] [data-topfi-after-busy]') as unknown as HTMLSelectElement;
+    expect(within(window.document.querySelector("[data-choice-actions]")!)
       .getByRole("combobox", { name: "Wenn Topfi belegt" })).toBe(afterBusy);
     expect(afterBusy.closest("label")).toHaveTextContent("Wenn Topfi belegt");
     expect([...afterBusy.options].map((option) => option.textContent)).toEqual(["Lokaler Alert", "Erneut Topfi"]);
@@ -697,6 +744,59 @@ describe("rules page editor", () => {
       .getByRole("combobox", { name: "Ersatz-Alert" })).toBeInTheDocument();
   });
 
+  it.each([
+    { name: "Bot-Schutz", eventType: "channel.raid" },
+    { name: "Stammraider", eventType: "channel.raid" },
+    { name: "Erster Sub", eventType: "alertwerk.sub" },
+    { name: "Upgrade", eventType: "alertwerk.sub" },
+    { name: "Topfi teilweise", eventType: "alertwerk.sub" }
+  ] as const)("saves the $name template as a valid $eventType rule", async ({ name, eventType }) => {
+    let submitted: Record<string, unknown> | undefined;
+    let saved: Record<string, unknown> | undefined;
+    let validationIssues: unknown;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules") && init.method === "POST") {
+        submitted = body;
+        const issues = validateRule(body, body?.event_type as RuleEventType);
+        if (issues.length > 0) {
+          validationIssues = issues;
+          return Response.json({ error: "validation_failed", fields: issues }, { status: 400 });
+        }
+        saved = { ...body, id: 8, record_id: "created-rule", position: 0, revision: 1,
+          needs_remote: false, updated_at: 100, is_fallback: false };
+        return Response.json(saved, { status: 201 });
+      }
+      return Response.json({ rules: saved ? [saved] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    await vi.waitFor(() => expect(window.document.querySelector('[data-action-alert] option[value="3"]')).not.toBeNull());
+    await vi.waitFor(() => expect(window.document.querySelector(`[data-rule-tabs] [data-event="${eventType}"]`))
+      .not.toBeNull());
+    if (eventType !== "channel.raid") {
+      fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${eventType}"]`) as HTMLButtonElement);
+      await vi.waitFor(() => expect(window.document.querySelector(`[data-rule-tabs] [data-event="${eventType}"]`)
+        ?.getAttribute("aria-pressed")).toBe("true"));
+    }
+    fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector(`[data-template-kind="${name}"]`) as HTMLButtonElement);
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(saved, JSON.stringify(validationIssues)).toBeDefined();
+    expect(submitted?.event_type).toBe(eventType);
+    expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Regel gespeichert");
+    const alwaysActions = submitted?.always_actions as Array<{ type: string }>;
+    const choices = submitted?.choices as Array<{ weight_pct: number; actions: Array<{ type: string }> }>;
+    expect(alwaysActions.some((action) => action.type === "alert" || action.type === "topfi")).toBe(false);
+    expect(choices.reduce((sum, choice) => sum + choice.weight_pct, 0)).toBe(choices.length === 0 ? 0 : 100);
+    expect(choices.some((choice) => choice.actions.some((action) => action.type === "alert" || action.type === "topfi")))
+      .toBe(name !== "Bot-Schutz");
+  });
+
   it("shows the German subscription-upgrade conditions and their enum values", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -705,8 +805,8 @@ describe("rules page editor", () => {
     });
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
       ?.getAttribute("aria-pressed")).toBe("true"));
     fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("#add-condition") as HTMLButtonElement);
@@ -714,8 +814,11 @@ describe("rules page editor", () => {
     const field = window.document.querySelector("#conditions [aria-label='Feld']") as unknown as HTMLSelectElement;
     const labels = [...field.options].map((option) => option.textContent);
     expect(labels).toEqual(expect.arrayContaining([
-      "Ist ein Upgrade", "Upgrade-Art", "Vorherige Stufe", "Monate im Voraus"
+      "Art", "Monate dabei", "Monate am Stück", "Ist ein Upgrade", "Upgrade-Art", "Vorherige Stufe", "Monate im Voraus"
     ]));
+    fireEvent.change(field, { target: { value: "ctx.sub_kind" } });
+    const subKind = window.document.querySelector("#conditions [aria-label='Wert']") as unknown as HTMLSelectElement;
+    expect([...subKind.options].map((option) => option.textContent)).toEqual(["neu", "verlängert"]);
 
     fireEvent.change(field, { target: { value: "ctx.upgrade_kind" } });
     let value = window.document.querySelector("#conditions [aria-label='Wert']") as unknown as HTMLSelectElement;
@@ -738,16 +841,18 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect((window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
       ?.getAttribute("aria-pressed")).toBe("true"));
     fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement);
 
-    expect(window.document.querySelector("#conditions [aria-label='Feld']")).toHaveValue("ctx.upgrade");
-    expect(window.document.querySelector("#conditions [aria-label='Operator']")).toHaveValue("eq");
-    expect(window.document.querySelector("#conditions [aria-label='Wert']")).toHaveValue("true");
+    expect(window.document.querySelectorAll("#conditions [aria-label='Feld']")[0]).toHaveValue("ctx.sub_kind");
+    expect(window.document.querySelectorAll("#conditions [aria-label='Wert']")[0]).toHaveValue("new");
+    expect(window.document.querySelectorAll("#conditions [aria-label='Feld']")[1]).toHaveValue("ctx.upgrade");
+    expect(window.document.querySelectorAll("#conditions [aria-label='Operator']")[1]).toHaveValue("eq");
+    expect(window.document.querySelectorAll("#conditions [aria-label='Wert']")[1]).toHaveValue("true");
   });
 
   it("keeps a saved no-action variant empty when only the rule name changes", async () => {
@@ -991,8 +1096,43 @@ describe("rules page editor", () => {
     expect((zeroRequests[0]!.fields as { viewers: number }).viewers).toBe(0);
   });
 
+  it("uses supported enum values for neq and nin subscription test fixtures", async () => {
+    const enumRules = [
+      { ...roundTripRule, event_type: "alertwerk.sub", enabled: true, name: "Different tier", conditions: { v: 1, all: [
+        { field: "twitch.tier", op: "neq", value: "1000" }
+      ] } },
+      { ...roundTripRule, id: 78, record_id: "rule-record-78", event_type: "alertwerk.sub", enabled: true,
+        name: "Tier outside list", conditions: { v: 1, all: [
+          { field: "twitch.tier", op: "nin", value: ["1000", "2000"] }
+        ] } }
+    ];
+    const submissions: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) {
+        submissions.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return Response.json({ ok: true });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? enumRules : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelectorAll("#rules [data-rule-id]")).toHaveLength(2));
+
+    for (const [index, ruleId] of [77, 78].entries()) {
+      fireEvent.click(window.document.querySelector(`#rules [data-rule-id='${ruleId}'] .rule-info`) as HTMLButtonElement);
+      const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      fireEvent.click(send);
+      await vi.waitFor(() => expect(submissions).toHaveLength(index + 1));
+    }
+
+    expect(submissions.map((submission) => (submission.fields as { tier: string }).tier)).toEqual(["2000", "3000"]);
+  });
+
   it("sends synthetic upgrade fields when testing a saved subscription rule", async () => {
-    const primeRule = { ...roundTripRule, event_type: "channel.subscribe", enabled: true,
+    const primeRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
       conditions: { v: 1, all: [
         { field: "ctx.upgrade_kind", op: "eq", value: "prime" },
         { field: "ctx.previous_tier", op: "eq", value: "1000" }
@@ -1006,8 +1146,8 @@ describe("rules page editor", () => {
       return Response.json({ rules: [primeRule] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
       ?.getAttribute("aria-pressed")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
@@ -1017,12 +1157,13 @@ describe("rules page editor", () => {
 
     await vi.waitFor(() => expect(submitted).toBeDefined());
     expect(submitted!.type).toBe("channel.subscribe");
-    expect(submitted!.fields).toMatchObject({ "ctx.upgrade": true, "ctx.upgrade_kind": "prime",
+    expect(submitted!.fields).toMatchObject({ "ctx.sub_kind": "new", "ctx.sub_months": 1,
+      "ctx.upgrade": true, "ctx.upgrade_kind": "prime",
       "ctx.previous_tier": "1000", "ctx.duration_months": 1 });
   });
 
   it("sends consistent fields when testing a non-upgrade subscription rule", async () => {
-    const nonUpgradeRule = { ...roundTripRule, event_type: "channel.subscribe", enabled: true,
+    const nonUpgradeRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
       conditions: { v: 1, all: [{ field: "ctx.upgrade", op: "eq", value: false }] } };
     let submitted: Record<string, unknown> | undefined;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -1033,8 +1174,8 @@ describe("rules page editor", () => {
       return Response.json({ rules: [nonUpgradeRule] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
       ?.getAttribute("aria-pressed")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
@@ -1047,13 +1188,147 @@ describe("rules page editor", () => {
       "ctx.previous_tier": null, "ctx.duration_months": 1 });
   });
 
-  it("keeps counter amount mode visible and preserves it when another counter field changes", async () => {
-    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "Bits", delta: "{amount}" }], choices: [] };
+  it("tests renewal month conditions with the underlying resub event fields", async () => {
+    const renewalRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_kind", op: "eq", value: "renewal" },
+        { field: "ctx.sub_months", op: "gte", value: 5 },
+        { field: "ctx.sub_streak_months", op: "gte", value: 3 }
+      ] } };
     let submitted: Record<string, unknown> | undefined;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [renewalRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscription.message");
+    expect(submitted!.fields).toMatchObject({ "ctx.sub_kind": "renewal", cumulative_months: 5, streak_months: 3 });
+  });
+
+  it("generates and sends a renewal fixture for a month-only Sub rule", async () => {
+    const renewalRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      conditions: { v: 1, all: [{ field: "ctx.sub_months", op: "gte", value: 5 }] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [renewalRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscription.message");
+    expect(submitted!.fields).toMatchObject({ "ctx.sub_kind": "renewal", "ctx.sub_months": 5,
+      cumulative_months: 5 });
+  });
+
+  it("keeps an explicit cumulative-month fixture value for a renewal rule", async () => {
+    const renewalRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_kind", op: "eq", value: "renewal" },
+        { field: "twitch.cumulative_months", op: "gte", value: 12 }
+      ] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [renewalRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscription.message");
+    expect(submitted!.fields).toMatchObject({ cumulative_months: 12 });
+  });
+
+  it("generates a renewal fixture for a streak-only Sub rule", async () => {
+    const renewalRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      conditions: { v: 1, all: [{ field: "ctx.sub_streak_months", op: "gte", value: 3 }] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [renewalRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscription.message");
+    expect(submitted!.fields).toMatchObject({ "ctx.sub_kind": "renewal", streak_months: 3 });
+  });
+
+  it("chooses a renewal value accepted by broad Sub kind conditions", async () => {
+    const renewalRule = { ...roundTripRule, event_type: "alertwerk.sub", enabled: true,
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_streak_months", op: "gte", value: 3 },
+        { field: "ctx.sub_kind", op: "in", value: ["new", "renewal"] }
+      ] } };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test")) { submitted = body; return Response.json({ ok: true }); }
+      return Response.json({ rules: [renewalRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.type).toBe("channel.subscription.message");
+    expect(submitted!.fields).toMatchObject({ "ctx.sub_kind": "renewal", streak_months: 3 });
+  });
+
+  it("keeps counter amount mode visible and preserves it when another counter field changes", async () => {
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "old-bits", delta: "{amount}" }], choices: [] };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [{
+        name: "bits", label: "Bits total", value: 0, goal: null
+      }] });
       if (init.method === "PUT") { submitted = body; return Response.json({ ...counterRule, ...body, revision: 5 }); }
       return Response.json({ rules: [counterRule] });
     });
@@ -1063,12 +1338,13 @@ describe("rules page editor", () => {
     const delta = window.document.querySelector("[data-action-delta]") as unknown as HTMLInputElement;
     expect(delta.value).toBe("{amount}");
     expect(delta.type).toBe("text");
-    const name = window.document.querySelector("[data-action-counter]") as unknown as HTMLInputElement;
-    fireEvent.change(name, { target: { value: "Bits total" } });
+    const name = window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement;
+    expect([...name.options].map((option) => option.textContent)).toContain("Bits total");
+    fireEvent.change(name, { target: { value: "bits" } });
     saveRules(window.document);
     await vi.waitFor(() => expect(submitted).toBeDefined());
     expect((submitted!.always_actions as Array<Record<string, unknown>>)[0]).toEqual({
-      type: "counter", counter: "Bits total", delta: "{amount}"
+      type: "counter", counter: "bits", delta: "{amount}"
     });
   });
 
@@ -1144,21 +1420,51 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("[data-rule-check-hint]")).not.toBeNull();
   });
 
+  it("keeps valid fixture fields for list membership and timestamp range checks", async () => {
+    const followRule = { ...roundTripRule, event_type: "channel.follow", enabled: true,
+      conditions: { v: 1, all: [
+        { field: "twitch.user_id", op: "in_list", value: { list_id: 2 } },
+        { field: "twitch.followed_at", op: "between", value: [
+          "2025-01-01T00:00:00.000Z", "2025-12-31T23:59:59.000Z"
+        ] }
+      ] } };
+    let previewFields: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/77/preview")) {
+        previewFields = (JSON.parse(String(init.body)) as { fields: Record<string, unknown> }).fields;
+        return Response.json({ matched: true, conditions: [], text: "Fixture accepted" });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "channel.follow" ? [followRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
+
+    await vi.waitFor(() => expect(previewFields).toBeDefined());
+    expect(previewFields).not.toHaveProperty("user_id");
+    expect(previewFields).not.toHaveProperty("followed_at");
+  });
+
   it("shows the Topfi fallback preview and explains that the matching rule delegates", async () => {
-    const topfiRule = { ...roundTripRule, event_type: "channel.subscribe", always_actions: [
-      { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }
-    ], choices: [] };
+    const topfiRule = { ...roundTripRule, event_type: "alertwerk.sub",
+      always_actions: [{ type: "ignore", count_as: null }], choices: [{ weight_pct: 100, actions: [
+        { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }
+      ] }] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Fallback" }] });
       if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
       if (url.pathname.endsWith("/77/preview")) return Response.json({ matched: true, conditions: [],
         text: "ALERT: Fixture Viewer", delegated_to_topfi: true });
-      return Response.json({ rules: url.searchParams.get("event_type") === "channel.subscribe" ? [topfiRule] : [] });
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [topfiRule] : [] });
     });
     const window = mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.subscribe"]')?.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-pressed")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
 
     fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);

@@ -230,7 +230,17 @@ export function parseEvent(type: EventType, version: string, value: unknown): Pa
       derived: {
         "ctx.message": message,
         "ctx.command": commandMatch?.[1] ?? null,
-        "ctx.command_args": commandMatch?.[2]?.trim() ?? ""
+        "ctx.command_args": commandMatch?.[2]?.trim() ?? "",
+        ...(type === "channel.subscribe" ? {
+          "ctx.sub_kind": "new",
+          "ctx.sub_months": 1,
+          "ctx.sub_streak_months": null
+        } : {}),
+        ...(type === "channel.subscription.message" ? {
+          "ctx.sub_kind": "renewal",
+          "ctx.sub_months": numeric(value.cumulative_months),
+          "ctx.sub_streak_months": numeric(value.streak_months)
+        } : {})
       }
     }
   };
