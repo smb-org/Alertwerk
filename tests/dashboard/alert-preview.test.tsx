@@ -56,6 +56,39 @@ it("fits framed alert previews inside their scene placement", async () => {
   expect(canvas.querySelector(".aw-layer")?.getAttribute("style")).toContain("font-size: 16px");
 });
 
+it("fills name placeholders in the Follow-Welle sidebar preview", async () => {
+  const alert = sceneAlert({ name: "Follow-Welle" });
+  const main = alert.doc.layers.find((layer) => layer.type === "text");
+  if (main?.type !== "text") throw new Error("Fixture must contain a text layer.");
+  main.text = "{count} neue Follower von {name}";
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path.endsWith("/alerts")) return Response.json({ alerts: [alert] });
+    if (path.endsWith("/media")) return Response.json({ media: [] });
+    if (path.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+    if (path.endsWith("/rules")) return Response.json({ rules: [] });
+    return Response.json({});
+  }));
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 320 : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
+  } });
+
+  const view = renderDashboard(<AlertPreview channelId="preview-channel" />);
+  const text = await waitFor(() => {
+    const element = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas] [data-layer-id=main] span");
+    expect(element?.textContent).toBe("12 neue Follower von Mara");
+    return element;
+  }, { timeout: 1000 });
+
+  expect(text).not.toBeNull();
+  view.unmount();
+});
+
 it("renders saved effects at the fixed frame and disposes them when the sidebar preview unmounts", async () => {
   const alert = sceneAlert();
   const main = alert.doc.layers.find((layer) => layer.type === "text");

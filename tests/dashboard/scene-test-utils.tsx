@@ -298,6 +298,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   };
   vi.stubGlobal("fetch", fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
+  client.setQueryData(keys.rules("scene-channel"), { rules: [] });
   const appView = (active: boolean) => <QueryClientProvider client={client}>
     <Toasts />
     <SceneTestShell active={active} selectedTarget={options.selectedTarget} onOpenTopfiSettings={options.onOpenTopfiSettings} />

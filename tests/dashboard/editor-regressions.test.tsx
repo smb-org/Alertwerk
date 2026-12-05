@@ -44,8 +44,8 @@ afterEach(() => {
   clearToast();
 });
 
-function EditorRegressionShell({ active }: { active: boolean }) {
-  const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules">("alerts");
+function EditorRegressionShell({ active, initialSection = "alerts" }: { active: boolean; initialSection?: "alerts" | "scene" | "rules" }) {
+  const [activeSection, setActiveSection] = useState<"alerts" | "scene" | "rules">(initialSection);
   return <>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
@@ -76,16 +76,30 @@ function fixtureAlert(): AlertRow {
   };
 }
 
+function followWaveAlert(): AlertRow {
+  const alert = fixtureAlert();
+  alert.name = "Follow-Welle";
+  alert.doc.layers.push({
+    id: "count", name: "Follower", type: "text", x: 10, y: 55, w: 80, h: 20, z: 2, opacity: 1,
+    states: ["normal"], enter: { type: "none", delay_ms: 0, duration_ms: 0 },
+    exit: { type: "none", delay_ms: 0, duration_ms: 0 }, text: "{count} neue Follower von {name}|{unknown}",
+    role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff",
+    stroke: null, shadow: null, align: "center", valign: "middle", max_lines: 2, bg: null
+  });
+  return alert;
+}
+
 async function initializeEditor(respond: (path: string, method: string, body?: string,
   signal?: AbortSignal | null) => Promise<Response> | Response = () => Response.json({}),
   configResponse?: (method: string, body?: string, signal?: AbortSignal | null) => Promise<Response> | Response,
   alerts: AlertRow[] = [fixtureAlert()],
-  mediaResponse?: (request: number, signal?: AbortSignal | null) => Promise<Response> | Response) {
+  mediaResponse?: (request: number, signal?: AbortSignal | null) => Promise<Response> | Response,
+  options: { waitForRules?: boolean; skipInitialOpen?: boolean; initialSection?: "alerts" | "scene" | "rules" } = {}) {
   const window = new Window({ url: "https://alertwerk.test/settings/1234" });
   const style = window.document.createElement("style");
   style.textContent = legacyStyles;
   window.document.head.append(style);
-  window.document.body.dataset.activeSection = "alerts";
+  window.document.body.dataset.activeSection = options.initialSection ?? "alerts";
   Object.defineProperty(window, "structuredClone", { value: structuredClone, configurable: true });
   Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
   Object.defineProperty(window.HTMLElement.prototype, "click", { configurable: true, value(this: HTMLElement) {
@@ -122,7 +136,7 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
   const tree = (active = true) => <QueryClientProvider client={client}>
     <Toasts />
-    <EditorRegressionShell active={active} />
+    <EditorRegressionShell active={active} initialSection={options.initialSection} />
   </QueryClientProvider>;
   const rendered = render(tree(), { container: container as unknown as HTMLElement });
   const rectangle = (width: number, height: number): DOMRect => ({
@@ -140,8 +154,11 @@ async function initializeEditor(respond: (path: string, method: string, body?: s
   stageArea.style.padding = "24px";
   const stage = window.document.querySelector("[data-canvas-stage]") as unknown as HTMLElement;
   Object.defineProperty(stage, "offsetHeight", { get: () => Number.parseFloat(stage.style.height) || 450, configurable: true });
+  if (options.waitForRules) {
+    await vi.waitFor(() => expect(client.getQueryData<{ rules?: unknown[] }>(keys.rules("1234"))?.rules).toBeDefined());
+  }
   await vi.waitFor(() => expect(window.document.querySelector("[data-alert-open]")).not.toBeNull());
-  query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
+  if (!options.skipInitialOpen) query<HTMLButtonElement>(window.document, "[data-alert-open]")!.click();
   await vi.waitFor(() => expect(window.document.querySelector('[data-layer-list] [data-layer-id="clip"]')).not.toBeNull());
   return { window, client, leaveEditor: () => rendered.rerender(tree(false)), returnToAlerts: () => rendered.rerender(tree()) };
 }
@@ -203,6 +220,213 @@ describe("composition editor regression behavior", () => {
     expect(second.length).toBeLessThanOrEqual(80);
     expect(first.endsWith(" Kopie")).toBe(true);
     expect(second.endsWith(" Kopie 2")).toBe(true);
+  });
+
+  it("shows example count and name values when a count layer previews as Resub", async () => {
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [followWaveAlert()]);
+    changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.subscription.message");
+
+    expect(query<HTMLElement>(window.document, '[data-canvas-stage] [data-layer-id="count"] span')?.textContent)
+      .toBe("12 neue Follower von Mara|");
+    await window.happyDOM.abort();
+  });
+
+  it("opens a Follow-Welle alert with Follow-Welle selected and event-specific chips", async () => {
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [followWaveAlert()]);
+    const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+
+    expect(previewType.value).toBe("alertwerk.follow_wave");
+    expect(previewType.querySelector('option[value="alertwerk.follow_wave"]')?.textContent).toBe("Follow-Welle");
+    const chips = query<HTMLElement>(window.document, "[data-alert-text-chips]")?.textContent ?? "";
+    expect(chips).toContain("{count}");
+    expect(chips).not.toContain("{name}");
+    await window.happyDOM.abort();
+  });
+
+  it("uses the first matching rule event type as the editor's initial preview", async () => {
+    const rules = [
+      { event_type: "channel.subscription.message", name: "Resub", always_actions: [{ type: "alert", alert_id: 1 }] },
+      { event_type: "channel.follow", name: "Follow", always_actions: [{ type: "alert", alert_id: 1 }] }
+    ];
+    const { window } = await initializeEditor((path) => path.endsWith("/rules")
+      ? Response.json({ rules }) : Response.json({}), undefined, [followWaveAlert()], undefined, { waitForRules: true });
+
+    expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")?.value).toBe("channel.subscription.message");
+    await window.happyDOM.abort();
+  });
+
+  it("opens an alert immediately and updates its preview when rules load", async () => {
+    const rules = [{ event_type: "channel.subscription.message", name: "Resub",
+      always_actions: [{ type: "alert", alert_id: 1 }] }];
+    let releaseRules: (() => void) | undefined;
+    let rulesStarted: (() => void) | undefined;
+    const rulesStartedPromise = new Promise<void>((resolve) => { rulesStarted = resolve; });
+    const pendingRules = new Promise<Response>((resolve) => {
+      releaseRules = () => resolve(Response.json({ rules }));
+    });
+    const { window } = await initializeEditor((path) => {
+      if (path.endsWith("/rules")) { rulesStarted?.(); return pendingRules; }
+      return Response.json({});
+    }, undefined, [followWaveAlert()]);
+
+    try {
+      await rulesStartedPromise;
+      const workspace = query<HTMLElement>(window.document, "[data-editor-workspace]")!;
+      const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+      expect(workspace.hidden).toBe(false);
+      expect(previewType.value).toBe("alertwerk.follow_wave");
+      releaseRules?.();
+      await vi.waitFor(() => expect(previewType.value).toBe("channel.subscription.message"));
+      expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")).toBe(previewType);
+    } finally {
+      releaseRules?.();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps the Sub starter preview selected when rules finish loading", async () => {
+    let releaseRules: (() => void) | undefined;
+    let rulesStarted: (() => void) | undefined;
+    const rulesStartedPromise = new Promise<void>((resolve) => { rulesStarted = resolve; });
+    const pendingRules = new Promise<Response>((resolve) => {
+      releaseRules = () => resolve(Response.json({ rules: [{ event_type: "channel.subscription.message", name: "Resub",
+        always_actions: [{ type: "alert", alert_id: 1 }] }] }));
+    });
+    const testEvents: string[] = [];
+    const { window, client } = await initializeEditor((path, method, body) => {
+      if (path.endsWith("/rules")) { rulesStarted?.(); return pendingRules; }
+      if (path.endsWith("/test") && method === "POST") testEvents.push((JSON.parse(body ?? "{}") as { type: string }).type);
+      return Response.json({});
+    }, undefined, [followWaveAlert()]);
+
+    try {
+      await rulesStartedPromise;
+      changeValue<HTMLSelectElement>(window, "[data-starter-composition]", "sub");
+      query<HTMLButtonElement>(window.document, "[data-starter-import]")!.click();
+      const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+      expect(previewType.value).toBe("channel.subscribe");
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{duration_months}"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{months}"]')).toBeNull();
+
+      releaseRules?.();
+      await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
+        .toBe("channel.subscription.message"));
+      await vi.waitFor(() => expect(previewType.value).toBe("channel.subscribe"));
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(testEvents).toEqual(["channel.subscribe"]));
+    } finally {
+      releaseRules?.();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("opens a scene alert immediately while rules load", async () => {
+    const rules = [{ event_type: "channel.subscription.message", name: "Resub",
+      always_actions: [{ type: "alert", alert_id: 1 }] }];
+    let releaseRules: (() => void) | undefined;
+    let rulesStarted: (() => void) | undefined;
+    const rulesStartedPromise = new Promise<void>((resolve) => { rulesStarted = resolve; });
+    const pendingRules = new Promise<Response>((resolve) => {
+      releaseRules = () => resolve(Response.json({ rules }));
+    });
+    const { window } = await initializeEditor((path) => {
+      if (path.endsWith("/rules")) { rulesStarted?.(); return pendingRules; }
+      return Response.json({});
+    }, undefined, [followWaveAlert()], undefined, { skipInitialOpen: true, initialSection: "scene" });
+
+    try {
+      await rulesStartedPromise;
+      query<HTMLButtonElement>(window.document, '[data-scene-open="1"]')!.click();
+      expect(query<HTMLButtonElement>(window.document, '[data-section="alerts"]')?.getAttribute("aria-selected")).toBe("true");
+      expect(query<HTMLElement>(window.document, "[data-editor-workspace]")?.hidden).toBe(false);
+      expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")?.value).toBe("alertwerk.follow_wave");
+      releaseRules?.();
+      await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")?.value)
+        .toBe("channel.subscription.message"));
+    } finally {
+      releaseRules?.();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps a manually selected preview type when refreshed rules arrive", async () => {
+    let releaseRules: (() => void) | undefined;
+    let rulesStarted: (() => void) | undefined;
+    let rulesRequests = 0;
+    const rulesStartedPromise = new Promise<void>((resolve) => { rulesStarted = resolve; });
+    const pendingRules = new Promise<Response>((resolve) => {
+      releaseRules = () => resolve(Response.json({ rules: [{ event_type: "channel.follow", name: "Follow",
+        always_actions: [{ type: "alert", alert_id: 1 }] }] }));
+    });
+    const { window, client } = await initializeEditor((path) => {
+      if (path.endsWith("/rules")) {
+        rulesRequests += 1;
+        if (rulesRequests === 1) return Response.json({ rules: [{ event_type: "channel.subscription.message", name: "Resub",
+          always_actions: [{ type: "alert", alert_id: 1 }] }] });
+        rulesStarted?.();
+        return pendingRules;
+      }
+      return Response.json({});
+    }, undefined, [followWaveAlert()], undefined, { waitForRules: true });
+
+    try {
+      const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
+      expect(previewType.value).toBe("channel.subscription.message");
+      changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.raid");
+      act(() => { void client.invalidateQueries({ queryKey: keys.rules("1234") }); });
+      await rulesStartedPromise;
+      releaseRules?.();
+      await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
+        .toBe("channel.follow"));
+      expect(previewType.value).toBe("channel.raid");
+    } finally {
+      releaseRules?.();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps preview inference pending when discarding edits on the same open alert", async () => {
+    let releaseRules: (() => void) | undefined;
+    let rulesStarted: (() => void) | undefined;
+    const rulesStartedPromise = new Promise<void>((resolve) => { rulesStarted = resolve; });
+    const pendingRules = new Promise<Response>((resolve) => {
+      releaseRules = () => resolve(Response.json({ rules: [{ event_type: "channel.subscription.message", name: "Resub",
+        always_actions: [{ type: "alert", alert_id: 1 }] }] }));
+    });
+    const { window } = await initializeEditor((path) => {
+      if (path.endsWith("/rules")) { rulesStarted?.(); return pendingRules; }
+      return Response.json({});
+    }, undefined, [followWaveAlert()]);
+
+    try {
+      await rulesStartedPromise;
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Unsaved name");
+      const discardButton = query<HTMLButtonElement>(window.document, "[data-page-discard]")!;
+      await vi.waitFor(() => expect(discardButton.disabled).toBe(false));
+      discardButton.click();
+
+      expect(query<HTMLElement>(window.document, "[data-editor-workspace]")?.hidden).toBe(false);
+      expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value).toBe("Follow-Welle");
+      releaseRules?.();
+      await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, "[data-preview-type]")?.value)
+        .toBe("channel.subscription.message"));
+    } finally {
+      releaseRules?.();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("uses shared raid samples when the main text is excluded from the normal scene", async () => {
+    const alert = followWaveAlert();
+    const main = alert.doc.layers.find((layer) => layer.type === "text");
+    if (main?.type !== "text") throw new Error("Fixture must contain a text layer.");
+    main.states = ["neutral"];
+    main.text = "{name} {event}";
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+
+    expect(query<HTMLElement>(window.document, "[data-alert-text-preview] > span:first-child")?.textContent)
+      .toBe("Beispiel: Raider42 raidet mit 24 Zuschauern");
+    await window.happyDOM.abort();
   });
 
   it("parses bracketed and dotted server paths into their layer indexes", () => {
@@ -735,6 +959,41 @@ describe("composition editor regression behavior", () => {
     finishDuplicate(Response.json({ ...fixtureAlert(), id: 2, record_id: "duplicate-record", name: "Fixture alert Kopie" }));
     await vi.waitFor(() => expect(window.document.querySelectorAll(".alert-tile")).toHaveLength(2));
     await window.happyDOM.abort();
+  });
+
+  it("opens an unrelated alert while another alert is duplicated and deleted", async () => {
+    let finishDuplicate!: (response: Response) => void;
+    let duplicateStarted!: () => void;
+    const duplicateGate = new Promise<Response>((resolve) => { finishDuplicate = resolve; });
+    const duplicateStartedPromise = new Promise<void>((resolve) => { duplicateStarted = resolve; });
+    const first = fixtureAlert();
+    const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
+    const { window } = await initializeEditor(async (path, method, _body, signal) => {
+      if (method === "POST" && path.endsWith("/alerts")) {
+        duplicateStarted();
+        return waitForAbortableGate(duplicateGate, signal);
+      }
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json({});
+    }, undefined, [first, second]);
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    query<HTMLButtonElement>(window.document, '[data-alert-duplicate="1"]')!.click();
+    await duplicateStartedPromise;
+    const deleteSecond = query<HTMLButtonElement>(window.document, '[data-alert-delete="2"]')!;
+    deleteSecond.click();
+    await vi.waitFor(() => expect(deleteSecond.disabled).toBe(true));
+
+    try {
+      const openFirst = query<HTMLButtonElement>(window.document, '[data-alert-open="1"]')!;
+      expect(openFirst.disabled).toBe(false);
+      openFirst.click();
+      expect(query<HTMLElement>(window.document, "[data-editor-workspace]")?.hidden).toBe(false);
+      expect(query<HTMLInputElement>(window.document, "[data-alert-name]")?.value).toBe("Fixture alert");
+    } finally {
+      finishDuplicate(Response.json({ ...first, id: 3, record_id: "duplicate-record", name: "Fixture alert Kopie" }));
+      await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gelöscht"));
+      await window.happyDOM.abort();
+    }
   });
 
   it("restarts a looped preview at zero and stops the previous cycle audio", async () => {

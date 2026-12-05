@@ -16,7 +16,7 @@ import { mapTopfiWidgetStatus, type TopfiStatusResponse } from "./topfi-status";
 import type { SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
-import type { EditorAlert, EditorMedia } from "./preview";
+import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
 
 interface ConfigResponse {
@@ -30,7 +30,7 @@ interface MediaResponse { media: EditorMedia[] }
 interface VoiceResponse { voice?: string }
 interface LinksResponse { links?: { overlay?: string } }
 interface RuleAction { type?: string; alert_id?: number; fallback_alert_id?: number }
-interface RuleRow { name?: string; always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }> }
+interface RuleRow { name?: string; event_type?: string; always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }> }
 interface RulesResponse { rules?: RuleRow[] }
 interface TopfiResponse {
   enabled: boolean;
@@ -87,6 +87,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [alertReloading, setAlertReloading] = useState(false);
   const pendingIdsRef = useRef(new Set<number>());
   const deleteInFlight = useRef(false);
+  const deletingIdRef = useRef<number | null>(null);
   const generation = useRef(0);
   const discardGeneration = useRef(0);
   const saveInFlight = useRef(false);
@@ -101,6 +102,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const editorConflictToastRef = useRef<ToastSnapshot | null>(null);
   const initialAlertsLoaded = useRef(false);
   const editorOpenedByUser = useRef(false);
+  const openedPreview = useRef<{ alert: EditorAlert; rulesData: RulesResponse | undefined; manuallyChanged: boolean } | null>(null);
   const reopenKeptDraftOnAlerts = useRef(false);
   const reopenedKeptDraft = useRef(false);
   const savingToastRef = useRef<ToastSnapshot | null>(null);
@@ -174,6 +176,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
   const media = mediaQuery.data?.media ?? emptyMedia;
+  const ruleRows = rulesQuery.data?.rules ?? noRules;
   const topfiPreviewUrl = media.find((item) => item.id === topfiQuery.data?.preview_media_id && item.kind === "image")?.url;
   const voices = useMemo(() => {
     const selected = voicesQuery.data?.voice;
@@ -277,6 +280,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     store.actions.setBoxSaved({ w: box.w!, h: box.h!, preset, revision,
       blockTerms: configQuery.data.block_terms ?? current.blockTerms }, { preserveConflict: conflictStillAhead });
   }, [configQuery.data, store]);
+
+  useEffect(() => {
+    const currentOpen = openedPreview.current;
+    if (!currentOpen || !snapshot.editorOpen || currentOpen.manuallyChanged || rulesQuery.data === undefined ||
+        rulesQuery.data === currentOpen.rulesData || snapshot.alert.id !== currentOpen.alert.id ||
+        snapshot.alert.recordId !== currentOpen.alert.record_id) return;
+    currentOpen.rulesData = rulesQuery.data;
+    store.actions.setPreview({ type: initialPreviewTypeForAlert(currentOpen.alert, rulesQuery.data.rules ?? noRules) });
+  }, [rulesQuery.data, snapshot.alert.id, snapshot.alert.recordId, snapshot.editorOpen, store]);
 
   useEffect(() => {
     if (initialAlertsLoaded.current || !alertsQuery.data) return;
@@ -488,11 +500,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const discard = useCallback((): void => {
     const current = store.getSnapshot();
     const closeReopenedDraft = reopenedKeptDraft.current;
+    const selected = alerts.find((item) => item.id === current.alert.id && item.record_id === current.alert.recordId);
+    const keepOpenedPreview = Boolean(selected && current.editorOpen && !closeReopenedDraft &&
+      openedPreview.current?.alert.id === selected.id && openedPreview.current.alert.record_id === selected.record_id);
+    if (!keepOpenedPreview) openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;
     reopenedKeptDraft.current = false;
     clearEditorConflictToast();
     discardGeneration.current += 1;
-    const selected = alerts.find((item) => item.id === current.alert.id && item.record_id === current.alert.recordId);
     generation.current += 1;
     if (selected) store.actions.setDocument(selected.doc, selected.name,
       { id: selected.id, recordId: selected.record_id, revision: selected.revision }, true);
@@ -546,6 +561,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const alertDirty = Boolean(state.doc && JSON.stringify({ doc: state.doc, name: state.name }) !== state.savedSnapshot);
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
     clearEditorConflictToast();
+    openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;
     reopenedKeptDraft.current = false;
     generation.current += 1;
@@ -557,24 +573,32 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     toast("Neuer Alert. Füge eine Ebene hinzu und speichere über die feste Leiste.");
   }
 
-  function open(alert: EditorAlert): boolean {
+  function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
     if (scenePlacementBusyIdsRef.current.has(alert.id)) return false;
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
     if (alertDirty && current.alert.id === alert.id && current.alert.recordId === alert.record_id) {
+      beforeOpen?.();
       editorOpenedByUser.current = true;
       store.actions.setPreview({ playing: false });
       store.actions.setEditorOpen(true);
       return true;
     }
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Alert trotzdem wechseln?")) return false;
+    const latestAlert = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts.find((item) => item.id === alert.id);
+    if (scenePlacementBusyIdsRef.current.has(alert.id) ||
+        (deleteInFlight.current && deletingIdRef.current === alert.id) ||
+        !latestAlert || latestAlert.record_id !== alert.record_id || latestAlert.revision !== alert.revision) return false;
+    generation.current += 1;
+    editorOpenedByUser.current = true;
+    beforeOpen?.();
     clearEditorConflictToast();
     reopenKeptDraftOnAlerts.current = false;
     reopenedKeptDraft.current = false;
-    generation.current += 1;
-    editorOpenedByUser.current = true;
+    const currentRules = queryClient.getQueryData<RulesResponse>(keys.rules(channelId));
+    openedPreview.current = { alert, rulesData: currentRules, manuallyChanged: false };
     store.actions.setDocument(alert.doc, alert.name, { id: alert.id, recordId: alert.record_id, revision: alert.revision }, true);
-    store.actions.setPreview({ playing: false });
+    store.actions.setPreview({ playing: false, type: initialPreviewTypeForAlert(alert, currentRules?.rules ?? noRules) });
     store.actions.setPreviewTime(0);
     store.actions.setEditorOpen(true);
     return true;
@@ -584,6 +608,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
     if (alertDirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return;
+    openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;
     reopenedKeptDraft.current = false;
     if (alertDirty) discard();
@@ -610,6 +635,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   async function remove(alert: EditorAlert): Promise<void> {
     if (deleteInFlight.current || pendingIdsRef.current.has(alert.id) || !confirm(`Alert „${alert.name}“ löschen?`)) return;
     deleteInFlight.current = true;
+    deletingIdRef.current = alert.id;
     setDeletePending(true);
     setPending(alert.id, true);
     try {
@@ -622,7 +648,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         (error.data.used_by as Array<{ name?: string }>).map((entry) => entry.name).filter(Boolean).join(", ") : "";
       toast(error instanceof ApiError && error.code === "in_use" ? (usedBy ? `Dieser Alert wird noch verwendet: ${usedBy}` : "Dieser Alert wird noch verwendet.") :
         "Alert konnte nicht gelöscht werden.", "error");
-    } finally { deleteInFlight.current = false; setDeletePending(false); setPending(alert.id, false); }
+    } finally { deleteInFlight.current = false; deletingIdRef.current = null; setDeletePending(false); setPending(alert.id, false); }
   }
 
   async function reloadConfig(): Promise<void> {
@@ -677,7 +703,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   useEffect(() => { reloadAlertRef.current = reloadAlert; }, [reloadAlert]);
 
-  const ruleRows = rulesQuery.data?.rules ?? noRules;
   const alertsWithUsage = useMemo(() => applyUsage(alerts, ruleRows), [alerts, ruleRows]);
   const overlayUrl = linksQuery.data?.links?.overlay ?? snapshot.overlayUrl;
   const sceneBackground = configQuery.data?.config?.scene_bg;
@@ -822,11 +847,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       topfiWidgetStatus={mapTopfiWidgetStatus(topfiStatusQuery)}
       onOpenTopfiSettings={onOpenTopfiSettings}
       onOpenScene={onOpenScene}
-      onOpenSceneAlert={(alert) => { if (canOpenAlerts() && open(alert)) onOpenAlerts(); }}
+      onOpenSceneAlert={(alert) => {
+        if (!canOpenAlerts()) return;
+        void open(alert, onOpenAlerts);
+      }}
       onBackgroundChange={(value) => { void changeBackground(value); }}
       onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
       onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
       <AlertEditor store={store} media={media} voices={voices} onClose={close} onOpenScene={() => onOpenScene()}
+        onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void reloadConfig(); }}
         alertReloading={alertReloading} configReloading={configReloading}
         testSending={alertTestWrite.isPending} onSendTest={(type) => { void sendEditorTest(type); }}

@@ -5,6 +5,7 @@ import { resolveScene } from "../../shared/compose";
 import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
+import { examplePlaceholdersForType } from "../editor/preview";
 
 interface AlertRow { id: number; name: string; doc?: AlertDocument }
 interface MediaRow { id: number; kind: "image" | "video" | "audio"; url: string; duration_ms: number | null }
@@ -106,12 +107,7 @@ function resolveAlertPreview(alert: AlertRow & { doc: AlertDocument }, media: Me
   const followWave = alert.name.toLocaleLowerCase("de-DE").includes("follow-welle") ||
     alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"));
   const type = followWave ? "alertwerk.follow_wave" : "channel.raid";
-  const placeholders: Record<string, string> = followWave ? {
-    channel: "Dein Kanal", count: "12", ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
-  } : {
-    name: "Raider42", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
-    ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
-  };
+  const placeholders = examplePlaceholdersForType(type);
   const avatar = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\" fill=\"rgb(52 57 64)\"/><circle cx=\"50\" cy=\"36\" r=\"18\" fill=\"#a6a39b\"/><path d=\"M14 100c2-23 16-36 36-36s34 13 36 36\" fill=\"#a6a39b\"/></svg>";
   const soundUrl = alert.doc.sound_media_id === null ? null : media.find((item) => item.id === alert.doc.sound_media_id)?.url ?? null;
   return resolveScene(alert.doc, "normal", {
