@@ -143,6 +143,137 @@ beforeEach(async () => {
 });
 
 describe("multichannel Worker routes", () => {
+  it("returns counter identifiers and display labels from GET /counters", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const json = (path: string, method: string, body?: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method,
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const created = await handleRequest(json("/counters", "POST", { label: "Twitch Subs" }), env);
+    expect(created.status).toBe(201);
+
+    const listed = await handleRequest(json("/counters", "GET"), env);
+
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({ counters: expect.arrayContaining([
+      expect.objectContaining({ name: "twitch-subs", label: "Twitch Subs" })
+    ]) });
+  });
+
+  it("reserves deleted generated counter names against stale reset and delete requests", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const json = (path: string, method: string, body?: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method,
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const first = await handleRequest(json("/counters", "POST", { label: "Twitch Subs" }), env);
+    const firstCounter = await first.json() as { name: string };
+    expect(await handleRequest(json(`/counters/${firstCounter.name}`, "DELETE"), env)).toMatchObject({ status: 204 });
+    const replacementResponse = await handleRequest(json("/counters", "POST", { label: "Twitch Subs" }), env);
+    const replacement = await replacementResponse.json() as { name: string; label: string; value: number; goal: number | null };
+    expect(replacementResponse.status).toBe(201);
+    expect(replacement.name).toBe("twitch-subs-2");
+
+    const staleReset = await handleRequest(json(`/counters/${firstCounter.name}/reset`, "POST", {}), env);
+    const staleDelete = await handleRequest(json(`/counters/${firstCounter.name}`, "DELETE"), env);
+
+    expect(staleReset.status).toBe(404);
+    expect(await staleReset.json()).toEqual({ error: "counter_not_found" });
+    expect(staleDelete.status).toBe(404);
+    expect(await staleDelete.json()).toEqual({ error: "counter_not_found" });
+    const listed = await handleRequest(json("/counters", "GET"), env);
+    expect(await listed.json()).toMatchObject({ counters: expect.arrayContaining([replacement]) });
+  });
+
+  it("creates, updates, resets, and blocks deletion of counters used by rules", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const json = (path: string, method: string, body?: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method,
+      headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+
+    const createdResponse = await handleRequest(json("/counters", "POST", { label: "Meine Subs" }), env);
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as { name: string; label: string; value: number; goal: number | null };
+    expect(created).toEqual({ name: "meine-subs", label: "Meine Subs", value: 0, goal: null });
+    const emptyPatch = await handleRequest(json(`/counters/${created.name}`, "PATCH", {}), env);
+    expect(emptyPatch.status).toBe(400);
+    const missingPatch = await handleRequest(json("/counters/not-created", "PATCH", { goal: 9 }), env);
+    expect(missingPatch.status).toBe(404);
+    expect(await missingPatch.json()).toMatchObject({ error: "counter_not_found" });
+
+    const duplicateResponse = await handleRequest(json("/counters", "POST", { label: "  MEINE SUBS " }), env);
+    expect(duplicateResponse.status).toBe(409);
+    expect(await duplicateResponse.json()).toEqual({ error: "counter_label_taken" });
+    const slugCollisionResponse = await handleRequest(json("/counters", "POST", { label: "Meine Sübs" }), env);
+    expect(slugCollisionResponse.status).toBe(201);
+    expect(await slugCollisionResponse.json()).toMatchObject({ name: "meine-subs-2", label: "Meine Sübs" });
+
+    const renamed = await handleRequest(json(`/counters/${created.name}`, "PATCH", { label: "Abos", goal: 100 }), env);
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ name: created.name, label: "Abos", value: 0, goal: 100 });
+    const duplicateRename = await handleRequest(json(`/counters/${created.name}`, "PATCH", { label: " MEINE SÜBS " }), env);
+    expect(duplicateRename.status).toBe(409);
+    expect(await duplicateRename.json()).toEqual({ error: "counter_label_taken" });
+    const cleared = await handleRequest(json(`/counters/${created.name}`, "PATCH", { goal: null }), env);
+    expect(await cleared.json()).toMatchObject({ name: created.name, label: "Abos", goal: null });
+    const reset = await handleRequest(json(`/counters/${created.name}/reset`, "POST", {}), env);
+    expect(reset.status).toBe(200);
+
+    const firstRule = await handleRequest(json("/rules", "POST", {
+      event_type: "channel.follow", name: "Subs zählen", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "counter", counter: created.name, delta: 1 }], choices: [], expected_revision: 0
+    }), env);
+    expect(firstRule.status).toBe(201);
+    const secondRule = await handleRequest(json("/rules", "POST", {
+      event_type: "channel.cheer", name: "Cheer zählen", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "counter", counter: created.name, delta: 1 }] }],
+      expected_revision: 0
+    }), env);
+    expect(secondRule.status).toBe(201);
+    const legacyCountRule = await handleRequest(json("/rules", "POST", {
+      event_type: "channel.subscription.gift", name: "Legacy count-as zählen", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: created.name }], choices: [], expected_revision: 0
+    }), env);
+    expect(legacyCountRule.status).toBe(201);
+    const choiceCountRule = await handleRequest(json("/rules", "POST", {
+      event_type: "channel.raid", name: "Choice count-as zählen", enabled: true, priority: 0,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: null }],
+      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: created.name }] }],
+      expected_revision: 0
+    }), env);
+    expect(choiceCountRule.status).toBe(201);
+
+    const deleteWithoutJson = await handleRequest(sessionRequest(`/api/c/${channelId}/counters/${created.name}`, cookie, {
+      method: "DELETE", headers: { origin: "https://alertwerk.test" }
+    }), env);
+    expect(deleteWithoutJson.status).toBe(403);
+    const blockedDelete = await handleRequest(json(`/counters/${created.name}`, "DELETE"), env);
+    expect(blockedDelete.status).toBe(409);
+    expect(await blockedDelete.json()).toEqual({ error: "counter_in_use",
+      rules: ["Subs zählen", "Cheer zählen", "Legacy count-as zählen", "Choice count-as zählen"] });
+    const unreferencedDelete = await handleRequest(json("/counters/meine-subs-2", "DELETE"), env);
+    expect(unreferencedDelete.status).toBe(204);
+    const resetDeletedCounter = await handleRequest(json("/counters/meine-subs-2/reset", "POST", {}), env);
+    expect(resetDeletedCounter.status).toBe(404);
+    expect(await resetDeletedCounter.json()).toEqual({ error: "counter_not_found" });
+    const listedAfterStaleReset = await handleRequest(json("/counters", "GET"), env);
+    expect(await listedAfterStaleReset.json()).toMatchObject({
+      counters: expect.not.arrayContaining([expect.objectContaining({ name: "meine-subs-2" })])
+    });
+  });
+
   it("serves health, clears a session cookie, and requires Twitch configuration for OAuth", async () => {
     const health = await handleRequest(request("/health"), env);
     const logout = await handleRequest(request("/auth/logout", {

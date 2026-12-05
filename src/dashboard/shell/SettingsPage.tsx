@@ -18,11 +18,12 @@ import { Toasts } from "./Toasts";
 import { ListsSection } from "../sections/ListsSection";
 import { MediaSection } from "../sections/MediaSection";
 import { EventLogSection } from "../event-log/EventLogSection";
+import { CountersSection } from "../sections/CountersSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
 import type { SceneTarget } from "../editor/SceneView";
 
 const sections = [
-  ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["media", "Medien"],
+  ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["counters", "Zähler"], ["media", "Medien"],
   ["voice", "Stimme"], ["topfi", "Topfi"], ["connection", "Verbindung und Status"], ["event-log", "Event-Log"]
 ] as const;
 
@@ -106,6 +107,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     topfi: <TopfiSection channelId={channelId} isSuperAdmin={channel.role === "admin"} />,
     connection: <ConnectionSection channelId={channelId} />,
     lists: <ListsSection channelId={channelId} />,
+    counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
       onPreviewCaption={updateRulePreviewCaption} />,

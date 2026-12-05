@@ -110,7 +110,10 @@ test.afterEach(async ({ page }) => {
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
   const sectionTabs = page.getByRole("tablist", { name: "Einstellungsbereiche" }).getByRole("tab");
-  await expect(sectionTabs).toHaveCount(9);
+  await expect(sectionTabs).toHaveText([
+    "Regeln", "Alerts", "Szene", "Listen", "Zähler", "Medien", "Stimme", "Topfi",
+    "Verbindung und Status", "Event-Log"
+  ]);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 

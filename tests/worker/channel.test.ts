@@ -52,6 +52,7 @@ interface ChannelTestStub {
   rotateLink(role: "overlay" | "stage" | "goal"): Promise<number | null>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
   setStoredTraceForTest(messageId: string, trace: unknown): Promise<void>;
+  rewritePendingEvaluationPlanForTest(messageId: string, patch: Record<string, unknown>): Promise<void>;
   setStoredTtsTextForTest(messageId: string, text: string): Promise<void>;
   setEventPayloadForTest(messageId: string, payload: unknown): Promise<void>;
   setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void>;
@@ -155,10 +156,14 @@ interface ChannelTestStub {
     source_event_at?: number; baseline_generation?: number }>): Promise<void>;
   totalSqlRowsWrittenForTest(): Promise<number>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
+  createCounter(label: string): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }>;
   updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }
   }>;
   resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null } }>;
+  deleteCounter(name: string): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
   setLastChatReplyAtForTest(at: number): Promise<void>;
   followWaveForTest(): Promise<{ active: boolean; ignored: number; started_at: number; below_since: number | null }>;
   streamSnapshotForTest(): Promise<{
@@ -177,6 +182,7 @@ interface ChannelTestStub {
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown; error?: string;
     delayMs?: number; headers?: Record<string, string> }>): Promise<void>;
   runFxForTest(now?: number): Promise<void>;
+  simulateDeletedCounterWithPendingPlanForTest(name: string): Promise<void>;
   processPendingEvaluationsForTest(now?: number): Promise<void>;
   expireFxDeadlineForTest(messageId: string): Promise<void>;
   markFxActionRunningForTest(messageId: string, index: number): Promise<void>;
@@ -3292,6 +3298,138 @@ describe("ChannelObject schema and seed", () => {
     expect(resolved, JSON.stringify(resolved)).toMatchObject({ status: "ignored", rule_id: ruleId });
   });
 
+  it("retries pending evaluation when a competing rule changes during enrichment", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const created = await instance.createCounter("Fallback counter");
+    await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, "channel.follow"), [
+      { type: "counter", counter: created.counter!.name, delta: 1 }
+    ]);
+    const competingRuleId = await createFollowRule(instance, { name: "Remote competing rule",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 20_000 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
+    await instance.ingest("channel.follow", "2", "competing-rule-changed", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "competing_viewer", user_name: "Competing Viewer",
+      followed_at: new Date().toISOString()
+    });
+
+    const resolving = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rulesBody = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const competingRule = rulesBody.rules.find((item) => item.id === competingRuleId);
+    if (!competingRule) throw new Error("competing_rule_not_found");
+    const update = await instance.fetch(new Request(`https://channel.internal/rules/${String(competingRuleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: competingRule.name, enabled: true,
+        priority: competingRule.priority, conditions: { v: 1, all: [] }, text_override: competingRule.text_override,
+        cooldown_s: competingRule.cooldown_s, cooldown_scope: competingRule.cooldown_scope,
+        always_actions: competingRule.always_actions, choices: competingRule.choices,
+        expected_revision: competingRule.revision, expected_record_id: competingRule.record_id })
+    }));
+    expect(update.status).toBe(200);
+    await resolving;
+
+    await expect(instance.eventByMessageIdForTest("competing-rule-changed"))
+      .resolves.toMatchObject({ status: "pending_eval" });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("competing-rule-changed"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: competingRuleId });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: created.counter!.name, label: "Fallback counter", value: 0, goal: null
+    });
+  });
+
+  it("protects pending counter references and discards a stale rule revision", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const created = await instance.createCounter("Subs");
+    const counterName = created.counter!.name;
+    const ruleId = await createFollowRule(instance, { name: "Counter action during enrichment",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "counter", counter: counterName, delta: 1 }] });
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rulesBody = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const rule = rulesBody.rules.find((item) => item.id === ruleId);
+    if (!rule) throw new Error("counter_rule_not_found");
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
+    await instance.ingest("channel.follow", "2", "counter-rule-revision-race", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "counter_viewer", user_name: "Counter Viewer",
+      followed_at: new Date().toISOString()
+    });
+
+    const resolving = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    expect(await instance.deleteCounter(counterName)).toEqual({ ok: false, error: "counter_in_use",
+      rules: ["Counter action during enrichment"] });
+    const update = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: rule.name, enabled: true, priority: rule.priority,
+        conditions: rule.conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: [{ type: "ignore", count_as: null }],
+        choices: rule.choices, expected_revision: rule.revision, expected_record_id: rule.record_id })
+    }));
+    expect(update.status).toBe(200);
+    const deletionAfterRuleUpdate = await instance.deleteCounter(counterName);
+    await resolving;
+
+    expect(deletionAfterRuleUpdate).toEqual({ ok: true });
+    await expect(instance.eventByMessageIdForTest("counter-rule-revision-race"))
+      .resolves.toMatchObject({ status: "pending_eval",
+        trace: expect.stringContaining("rule_changed_during_evaluation") });
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+    await instance.processPendingEvaluationsForTest();
+
+    await expect(instance.eventByMessageIdForTest("counter-rule-revision-race"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+  });
+
+  it("releases a pending counter reference after its evaluation plan changes", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const created = await instance.createCounter("Changed plan counter");
+    const counterName = created.counter!.name;
+    const ruleId = await createFollowRule(instance, { name: "Changed pending plan",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "counter", counter: counterName, delta: 1 }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
+    await instance.ingest("channel.follow", "2", "changed-counter-plan", Date.now(), {
+      broadcaster_user_id: channelId, user_id: userId, user_login: "changed_plan_viewer",
+      user_name: "Changed Plan Viewer", followed_at: new Date().toISOString()
+    });
+
+    const resolving = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await instance.setLegacyRuleActionsForTest(ruleId, [{ type: "ignore", count_as: null }]);
+    await instance.rewritePendingEvaluationPlanForTest("changed-counter-plan", { test_marker: true });
+    await resolving;
+
+    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
+      body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("changed-counter-plan"))
+      .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+  });
+
   it("batches role lookups, resolves true and false roles, and reuses the role cache", async () => {
     const channelId = syntheticTwitchId();
     const modUserId = syntheticTwitchId();
@@ -6061,6 +6199,281 @@ describe("ChannelObject action execution", () => {
       t: "counter", name: "subs", value: 0, goal: 5
     })));
     socket.close();
+  });
+
+  it("automatically increments missing counters with unique display labels", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    for (const [label, displayLabel] of [["First", "Subs"], ["Second", "Raids"], ["Third", "raids (automatisch)"]] as const) {
+      const created = await instance.createCounter(label);
+      expect(created.ok).toBe(true);
+      expect(await instance.updateCounter(created.counter!.name, { label: displayLabel })).toMatchObject({ ok: true });
+    }
+    const ruleId = await createFollowRule(instance, { name: "Automatic counter labels", conditions: [], actions: [
+      { type: "counter", counter: "subs", delta: 1 }, { type: "counter", counter: "raids", delta: 2 }
+    ] });
+
+    expect(await instance.ingest("channel.follow", "2", "automatic-counter-labels", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await instance.runFxForTest();
+
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "subs", label: "subs (automatisch)", value: 1, goal: null
+    });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: "raids", label: "raids (automatisch) 2", value: 2, goal: null
+    });
+  });
+
+  it("skips a rule action for a deleted counter and records the reason", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.createCounter("Deleted counter");
+    const counterName = created.counter!.name;
+    const ruleId = await createFollowRule(instance, { name: "Deleted counter action", conditions: [],
+      actions: [{ type: "ignore", count_as: null }] });
+    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+    await instance.setLegacyRuleActionsForTest(ruleId, [{ type: "counter", counter: counterName, delta: 1 }]);
+
+    expect(await instance.ingest("channel.follow", "2", "deleted-counter-action", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      { isTest: true, runFx: true, forceRuleId: ruleId })).toBe("accepted");
+    await instance.runFxForTest();
+
+    await expect(instance.eventByMessageIdForTest("deleted-counter-action"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"counter_deleted"') });
+    const event = await instance.eventByMessageIdForTest("deleted-counter-action");
+    expect(String(event?.plan)).toContain('"state":"skipped"');
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+  });
+
+  it("skips an already pending counter action when its name was deleted", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
+    const created = await instance.createCounter("Pending deleted counter");
+    const counterName = created.counter!.name;
+    const ruleId = await createFollowRule(instance, { name: "Pending deleted counter action", conditions: [],
+      actions: [{ type: "counter", counter: counterName, delta: 1 }] });
+    expect(await instance.ingest("channel.follow", "2", "pending-deleted-counter-action", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() })))
+      .toBe("accepted");
+    await expect(instance.eventByMessageIdForTest("pending-deleted-counter-action"))
+      .resolves.toMatchObject({ rule_id: ruleId, fx_pending: 1 });
+
+    await instance.simulateDeletedCounterWithPendingPlanForTest(counterName);
+    await instance.runFxForTest();
+
+    const event = await instance.eventByMessageIdForTest("pending-deleted-counter-action");
+    expect(event).toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"counter_deleted"') });
+    expect(String(event?.plan)).toContain('"state":"skipped"');
+    expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+  });
+
+  it("applies pending counter actions after rule reorder and replacement without plan metadata", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressFxAlarmForTest(true);
+    const created = await instance.createCounter("Stable counter");
+    const action = { type: "counter", counter: created.counter!.name, delta: 1 };
+    const otherRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", name: "Other counter rule", enabled: false,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    expect(otherRule.status, await otherRule.clone().text()).toBe(201);
+    const ruleId = await createFollowRule(instance, { name: "Original counter rule", conditions: [], actions: [action] });
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const rulesBody = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
+    const originalRule = rulesBody.rules.find((item) => item.id === ruleId);
+    if (!originalRule) throw new Error("original_counter_rule_not_found");
+    expect(await instance.ingest("channel.follow", "2", "replaced-counter-rule", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }))).toBe("accepted");
+    const pending = await instance.eventByMessageIdForTest("replaced-counter-rule");
+    expect(pending).toMatchObject({ rule_id: ruleId, fx_pending: 1 });
+    const pendingPlan = JSON.parse(String(pending?.plan)) as Record<string, unknown>;
+    expect(pendingPlan).not.toHaveProperty("rule_record_id");
+    expect(pendingPlan).not.toHaveProperty("rule_revision");
+
+    const reorderListResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
+    const reorderList = await reorderListResponse.json() as { rules: Array<Record<string, unknown>> };
+    const movableRules = reorderList.rules.filter((item) => item.is_fallback === false);
+    const reorderedIds = movableRules.map((item) => item.id).reverse();
+    const reordered = await instance.fetch(new Request("https://channel.internal/rules/reorder", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow", ids: reorderedIds,
+        expected_revisions: Object.fromEntries(reorderList.rules.map((item) => [String(item.id), item.revision])),
+        expected_record_ids: Object.fromEntries(reorderList.rules.map((item) => [String(item.id), item.record_id])) })
+    }));
+    expect(reordered.status, await reordered.clone().text()).toBe(200);
+    const reorderedBody = await reordered.json() as { rules: Array<Record<string, unknown>> };
+    const reorderedRule = reorderedBody.rules.find((item) => item.id === ruleId);
+    if (!reorderedRule) throw new Error("reordered_counter_rule_not_found");
+
+    const removed = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: reorderedRule.revision, expected_record_id: reorderedRule.record_id })
+    }));
+    expect(removed.status).toBe(204);
+    const replacementRuleId = await createFollowRule(instance, { name: "Replacement counter rule", conditions: [],
+      actions: [action] });
+    expect(replacementRuleId).toBe(ruleId);
+    await instance.runFxForTest();
+
+    await expect(instance.eventByMessageIdForTest("replaced-counter-rule"))
+      .resolves.toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"') });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: created.counter!.name, label: "Stable counter", value: 1, goal: null
+    });
+  });
+
+  it("rejects deleted counter names in rule create and update actions", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.createCounter("Reserved counter");
+    const counterName = created.counter!.name;
+    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+
+    const ruleBody = (actions: unknown[], choices: unknown[] = []) => ({ event_type: "channel.follow",
+      name: "Deleted counter reference", enabled: true, priority: 0, conditions: { v: 1, all: [] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: actions, choices });
+    const createRule = (actions: unknown[], choices: unknown[] = []) => instance.fetch(new Request(
+      "https://channel.internal/rules", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...ruleBody(actions, choices), expected_revision: 0 }) }));
+    const createdCounterReference = await createRule([{ type: "counter", counter: counterName, delta: 1 }]);
+    expect(createdCounterReference.status).toBe(400);
+    expect(await createdCounterReference.json()).toMatchObject({ fields: [
+      { field: "always_actions[0].counter", code: "counter_deleted" }
+    ] });
+
+    const createdCountAsReference = await createRule([{ type: "ignore", count_as: null }], [
+      { weight_pct: 100, actions: [{ type: "ignore", count_as: counterName }] }
+    ]);
+    expect(createdCountAsReference.status).toBe(400);
+    expect(await createdCountAsReference.json()).toMatchObject({ fields: [
+      { field: "choices[0].actions[0].count_as", code: "counter_deleted" }
+    ] });
+
+    const baseRuleResponse = await createRule([{ type: "ignore", count_as: null }]);
+    expect(baseRuleResponse.status).toBe(201);
+    const baseRule = await baseRuleResponse.json() as Record<string, unknown>;
+    const updateRule = (actions: unknown[]) => instance.fetch(new Request(
+      `https://channel.internal/rules/${String(baseRule.id)}`, {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...ruleBody(actions), expected_revision: baseRule.revision,
+          expected_record_id: baseRule.record_id })
+      }));
+    const updatedCounterReference = await updateRule([{ type: "counter", counter: counterName, delta: 1 }]);
+    expect(updatedCounterReference.status).toBe(400);
+    expect(await updatedCounterReference.json()).toMatchObject({ fields: [
+      { field: "always_actions[0].counter", code: "counter_deleted" }
+    ] });
+    const updatedCountAsReference = await updateRule([{ type: "ignore", count_as: counterName }]);
+    expect(updatedCountAsReference.status).toBe(400);
+    expect(await updatedCountAsReference.json()).toMatchObject({ fields: [
+      { field: "always_actions[0].count_as", code: "counter_deleted" }
+    ] });
+  });
+
+  it("blocks counter deletion while a pending event plan still references it", async () => {
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const created = await instance.createCounter("Raid counter");
+    expect(created.ok).toBe(true);
+    const counter = created.counter!;
+    expect(await instance.updateCounter(counter.name, { goal: 8 })).toMatchObject({ ok: true });
+
+    const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+    const messages: Array<Record<string, unknown>> = [];
+    owner.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    owner.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+
+    const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.raid", name: "Pending counter action", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "obs_scene", scene: "Starting" },
+          { type: "counter", counter: counter.name, delta: 1 }], choices: [], expected_revision: 0 })
+    }));
+    expect(createRule.status, await createRule.clone().text()).toBe(201);
+    const rule = await createRule.json() as { id: number; revision: number; record_id: string };
+    expect(await instance.ingest("channel.raid", "1", "pending-counter-delete", Date.now(), {
+      from_broadcaster_user_id: "fixture-raider", from_broadcaster_user_login: "fixture_raider",
+      from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: channelId, viewers: 5
+    }, { isTest: true, runFx: true, forceRuleId: rule.id })).toBe("accepted");
+    await instance.runFxForTest();
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("pending-counter-delete"))
+      .toMatchObject({ fx_pending: 1 }));
+    const event = await instance.eventByMessageIdForTest("pending-counter-delete");
+    const plan = JSON.parse(String(event?.plan)) as { actions: Array<Record<string, unknown>> };
+    expect(plan.actions[0]).toMatchObject({ type: "obs_scene", state: "running" });
+    expect(plan.actions[1]).toMatchObject({ type: "counter", counter: counter.name, state: "pending" });
+
+    const removedRule = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id })
+    }));
+    expect(removedRule.status).toBe(204);
+    expect(await instance.deleteCounter(counter.name)).toEqual({ ok: false, error: "counter_in_use", rules: [] });
+    expect(await instance.listCounters()).toContainEqual({
+      name: counter.name, label: "Raid counter", value: 0, goal: 8
+    });
+
+    const action = messages.find((message) => message.t === "obs");
+    expect(action).toBeDefined();
+    owner.send(JSON.stringify({ t: "fx_result", id: action!.id, ok: true }));
+    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("pending-counter-delete"))
+      .toMatchObject({ fx_pending: 0 }));
+    await expect(instance.eventByMessageIdForTest("pending-counter-delete"))
+      .resolves.toMatchObject({ render: expect.stringContaining('"state":"done"') });
+    expect(await instance.listCounters()).toContainEqual({
+      name: counter.name, label: "Raid counter", value: 1, goal: 8
+    });
+    owner.close();
+  });
+
+  it("broadcasts counter removal to connected goal overlays", async () => {
+    const channelId = syntheticChannelId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    const created = await instance.createCounter("Stream goal");
+    expect(created.ok).toBe(true);
+    const counter = created.counter!;
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", counter.name);
+    const messages: Array<Record<string, unknown>> = [];
+    socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+    socket.send(JSON.stringify({ t: "hello", v: 1 }));
+    await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
+      t: "counter", name: counter.name, label: "Stream goal"
+    })));
+
+    expect(await instance.deleteCounter(counter.name)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(messages.slice(-2)).toEqual([
+      { t: "counter", name: counter.name, label: "", value: 0, goal: null },
+      { t: "counter_removed", name: counter.name }
+    ]));
+    socket.close();
+
+    const reconnected = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", counter.name);
+    const reconnectMessages: Array<Record<string, unknown>> = [];
+    reconnected.addEventListener("message", (message) => {
+      reconnectMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    reconnected.send(JSON.stringify({ t: "hello", v: 1 }));
+    await vi.waitFor(() => expect(reconnectMessages).toEqual([
+      { t: "counter", name: counter.name, label: "", value: 0, goal: null },
+      { t: "counter_removed", name: counter.name }
+    ]));
+    reconnected.close();
   });
 
   it("dispatches OBS through the overlay and accepts only the persisted action acknowledgement", async () => {

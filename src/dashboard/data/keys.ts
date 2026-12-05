@@ -13,6 +13,7 @@ export const keys = {
     ? ["c", channelId, "alerts"] as const
     : ["c", channelId, "alerts", alertId] as const,
   lists: (channelId: string) => ["c", channelId, "lists"] as const,
+  counters: (channelId: string) => ["c", channelId, "counters"] as const,
   listMembers: (channelId: string, listId: number | string, filters: { q?: string; cursor?: string }) =>
     ["c", channelId, "lists", listId, "members", filters] as const,
   media: (channelId: string) => ["c", channelId, "media"] as const,

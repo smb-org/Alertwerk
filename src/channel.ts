@@ -151,6 +151,14 @@ const EVENT_TYPES_TO_SEED: EventType[] = [
   "channel.hype_train.end", "channel.chat.message", "alertwerk.test", "alertwerk.follow_wave"
 ];
 const ACCEPTED_EVENT_TYPES: EventType[] = [...EVENT_TYPES_TO_SEED, "stream.online", "stream.offline"];
+
+function slugCounterLabel(label: string): string {
+  const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
+    .replace(/\p{M}/gu, "").replace(/[^a-z0-9_-]+/gu, "-").replace(/-+/gu, "-")
+    .replace(/^[-_]+|[-_]+$/gu, "");
+  return slug || "zaehler";
+}
+
 export const EVENT_VERSIONS: Record<EventType, string> = {
   "channel.raid": "1",
   "channel.follow": "2",
@@ -579,6 +587,7 @@ interface PendingEvalWork {
   snapshot: CtxSnapshot;
   options: Record<string, unknown>;
   rules: Rule[];
+  counterReferences: string[];
   fields: string[];
 }
 
@@ -1693,15 +1702,21 @@ export class ChannelObject extends DurableObject<Env> {
       isRecord(item) && Array.isArray(item.actions) ? item.actions : []) : [])];
     for (const [groupIndex, actions] of groups.entries()) for (const [actionIndex, action] of actions.entries()) {
       if (!isRecord(action)) continue;
+      const actionPath = groupIndex === 0 ? `always_actions[${actionIndex}]`
+        : `choices[${groupIndex - 1}].actions[${actionIndex}]`;
+      const counterName = action.type === "counter" ? action.counter
+        : action.type === "ignore" ? action.count_as : null;
+      if (typeof counterName === "string" && this.counterNameIsReserved(counterName)) {
+        return { field: `${actionPath}.${action.type === "counter" ? "counter" : "count_as"}`,
+          code: "counter_deleted" };
+      }
       const alertId = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : null;
       if (alertId !== null && !this.ctx.storage.sql.exec<{ id: number }>(
         "SELECT id FROM alert WHERE id = ?", alertId as number
-      ).toArray()[0]) return { field: groupIndex === 0 ? `always_actions[${actionIndex}]` :
-        `choices[${groupIndex - 1}].actions[${actionIndex}]`, code: "alert_reference" };
+      ).toArray()[0]) return { field: actionPath, code: "alert_reference" };
       if (action.type === "webhook" && (typeof action.target_id !== "string" ||
           !this.readWebhookTargetRows().some((target) => target.id === action.target_id))) {
-        return { field: groupIndex === 0 ? `always_actions[${actionIndex}].target_id` :
-          `choices[${groupIndex - 1}].actions[${actionIndex}].target_id`, code: "webhook_target_reference" };
+        return { field: `${actionPath}.target_id`, code: "webhook_target_reference" };
       }
     }
     return null;
@@ -2537,6 +2552,17 @@ export class ChannelObject extends DurableObject<Env> {
     const result = this.ctx.storage.sql.exec("UPDATE event SET trace = ? WHERE message_id = ?",
       JSON.stringify(trace), messageId);
     if (result.rowsWritten === 0) throw new TypeError("event_fixture_missing");
+  }
+
+  async rewritePendingEvaluationPlanForTest(messageId: string, patch: Record<string, unknown>): Promise<void> {
+    this.requireTestMode();
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ? AND status = 'pending_eval'", messageId
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!row || !isRecord(plan) || !isRecord(patch)) throw new TypeError("pending_eval_fixture_missing");
+    this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ? AND status = 'pending_eval'",
+      JSON.stringify({ ...plan, ...patch }), row.seq);
   }
 
   async setStoredRenderFxForTest(messageId: string, fx: unknown[]): Promise<void> {
@@ -3607,6 +3633,42 @@ export class ChannelObject extends DurableObject<Env> {
     ).toArray();
   }
 
+  async createCounter(label: string): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }> {
+    const cleanedLabel = typeof label === "string" ? label.trim() : "";
+    if (cleanedLabel.length < 1 || cleanedLabel.length > 50) return { ok: false, error: "invalid_counter" };
+    const base = slugCounterLabel(cleanedLabel);
+    let name = "";
+    let labelTaken = false;
+    this.ctx.storage.transactionSync(() => {
+      if (this.counterLabelIsTaken(cleanedLabel)) {
+        labelTaken = true;
+        return;
+      }
+      for (let suffix = 1; name.length === 0; suffix += 1) {
+        const tail = suffix === 1 ? "" : `-${String(suffix)}`;
+        if (tail.length >= 32) return;
+        const candidate = `${base.slice(0, 32 - tail.length)}${tail}`;
+        const exists = this.ctx.storage.sql.exec<{ name: string }>(
+          "SELECT name FROM counter WHERE name = ?", candidate
+        ).toArray()[0];
+        if (exists || this.counterNameIsReserved(candidate)) continue;
+        name = candidate;
+        this.ctx.storage.sql.exec(
+          "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)",
+          name, cleanedLabel, Date.now()
+        );
+        break;
+      }
+    });
+    if (labelTaken) return { ok: false, error: "counter_label_taken" };
+    if (!name) return { ok: false, error: "counter_limit" };
+    const counter = this.readCounter(name);
+    if (counter) this.broadcastCounter(counter);
+    return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
+  }
+
   async updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
@@ -3616,28 +3678,73 @@ export class ChannelObject extends DurableObject<Env> {
           (!Number.isSafeInteger(input.goal) || input.goal < 1 || input.goal > 1_000_000_000))) {
       return { ok: false, error: "invalid_counter" };
     }
-    this.ctx.storage.sql.exec(
-      `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, ?, ?)
-       ON CONFLICT(name) DO UPDATE SET label = COALESCE(?, counter.label),
-         goal = CASE WHEN ? = 1 THEN ? ELSE counter.goal END, updated_at = excluded.updated_at`,
-      name, input.label?.trim() ?? name, input.goal ?? null, Date.now(),
-      input.label?.trim() ?? null, input.goal !== undefined ? 1 : 0, input.goal ?? null
-    );
+    const label = input.label?.trim();
+    let labelTaken = false;
+    let nameReserved = false;
+    this.ctx.storage.transactionSync(() => {
+      const current = this.readCounter(name);
+      if (!current && this.counterNameIsReserved(name)) {
+        nameReserved = true;
+        return;
+      }
+      const nextLabel = label ?? current?.label ?? name;
+      if ((!current || label !== undefined) && this.counterLabelIsTaken(nextLabel, name)) {
+        labelTaken = true;
+        return;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET label = COALESCE(?, counter.label),
+           goal = CASE WHEN ? = 1 THEN ? ELSE counter.goal END, updated_at = excluded.updated_at`,
+        name, nextLabel, input.goal ?? null, Date.now(),
+        label ?? null, input.goal !== undefined ? 1 : 0, input.goal ?? null
+      );
+    });
+    if (labelTaken) return { ok: false, error: "counter_label_taken" };
+    if (nameReserved) return { ok: false, error: "counter_not_found" };
     const counter = this.readCounter(name);
     if (counter) this.broadcastCounter(counter);
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
+  async patchCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+    ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
+  }> {
+    if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
+    if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
+    return this.updateCounter(name, input);
+  }
+
   resetCounter(name: string): { ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
     error?: string } {
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
-    this.ctx.storage.sql.exec(
-      `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)
-       ON CONFLICT(name) DO UPDATE SET value = 0, updated_at = excluded.updated_at`, name, name, Date.now()
-    );
+    if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
+    this.ctx.storage.sql.exec("UPDATE counter SET value = 0, updated_at = ? WHERE name = ?", Date.now(), name);
     const counter = this.readCounter(name);
     if (counter) this.broadcastCounter(counter);
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
+  }
+
+  deleteCounter(name: string): { ok: boolean; error?: string; rules?: string[] } {
+    if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
+    let error: string | undefined;
+    let rules: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      if (!this.readCounter(name)) {
+        error = "counter_not_found";
+        return;
+      }
+      rules = this.counterRules(name);
+      if (rules.length > 0 || this.pendingEventReferencesCounter(name)) {
+        error = "counter_in_use";
+        return;
+      }
+      this.reserveCounterName(name);
+      this.ctx.storage.sql.exec("DELETE FROM counter WHERE name = ?", name);
+    });
+    if (error) return { ok: false, error, ...(error === "counter_in_use" ? { rules } : {}) };
+    this.broadcastCounterRemoved(name);
+    return { ok: true };
   }
 
   async ingest(
@@ -4973,6 +5080,15 @@ export class ChannelObject extends DurableObject<Env> {
        ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       name, name, value, Date.now()
     );
+  }
+
+  async simulateDeletedCounterWithPendingPlanForTest(name: string): Promise<void> {
+    this.requireTestMode();
+    if (!isCounterName(name) || !this.readCounter(name)) throw new TypeError("invalid_counter_fixture");
+    this.ctx.storage.transactionSync(() => {
+      this.reserveCounterName(name);
+      this.ctx.storage.sql.exec("DELETE FROM counter WHERE name = ?", name);
+    });
   }
 
   async setEventStatusForTest(messageId: string, status: EventStatus): Promise<void> {
@@ -6802,6 +6918,8 @@ export class ChannelObject extends DurableObject<Env> {
         const storedOptions = parseJson(row.opts);
         const options = isRecord(storedOptions) ? storedOptions : {};
         const rules = this.readRules(row.event_type);
+        const counterReferences = this.counterReferencesFromRules(rules,
+          typeof options.forceRuleId === "number" ? options.forceRuleId : undefined);
         const env: EvalEnv = {
           now,
           rulesFor: (type) => type === parsed.event.type ? rules : [],
@@ -6829,7 +6947,7 @@ export class ChannelObject extends DurableObject<Env> {
         const deferredEnd = deferredEndSeq === null ? null : this.ctx.storage.sql.exec<{ seq: number }>(
           "SELECT seq FROM sub_end_reconcile WHERE seq = ? AND defer_until_seq IS NOT NULL", deferredEndSeq
         ).toArray()[0];
-        works.push({ row, planJson: row.plan, event: parsed.event, snapshot, options, rules,
+        works.push({ row, planJson: row.plan, event: parsed.event, snapshot, options, rules, counterReferences,
           fields: deferredPredecessor?.status === "pending_eval" || deferredEnd
             ? [] : remoteFieldsForEvaluation(parsed.event, rules, snapshot, env) });
       } catch {
@@ -7058,7 +7176,9 @@ export class ChannelObject extends DurableObject<Env> {
     }
 
     for (const work of works) {
-      if (deferredSeqs.has(work.row.seq) || !this.pendingEvalIsCurrent(work)) continue;
+      if (deferredSeqs.has(work.row.seq) || !this.pendingEvalIsCurrent(work)) {
+        continue;
+      }
       try {
         await this.resolvePendingEval(work, resolvedAt, failures.get(work.row.seq) ?? new Set(),
           overrides.get(work.row.seq) ?? {});
@@ -7180,6 +7300,10 @@ export class ChannelObject extends DurableObject<Env> {
           .toArray()[0];
         if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
             current.payload !== work.row.payload) return;
+        if (this.pendingCounterRulesAreStale(work)) {
+          this.markPendingEvalRuleChanged(current.seq);
+          return;
+        }
         const predecessor = deferredSeq === null ? null : this.ctx.storage.sql.exec<{ status: string }>(
           "SELECT status FROM event WHERE seq = ?", deferredSeq
         ).toArray()[0];
@@ -7386,13 +7510,22 @@ export class ChannelObject extends DurableObject<Env> {
       ? await topfiEventId(row.message_id) : null;
     this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
-      if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
-          current.payload !== work.row.payload) return;
+      if (!current || current.status !== "pending_eval") return;
+      if (current.plan !== work.planJson || current.payload !== work.row.payload) {
+        return;
+      }
+      if (this.pendingCounterRulesAreStale(work)) {
+        this.markPendingEvalRuleChanged(current.seq);
+        return;
+      }
       if (decision.kind === "match" || decision.kind === "cooldown") {
         const selectedRule = this.ctx.storage.sql.exec<{ record_id: string }>(
           "SELECT record_id FROM rule WHERE id = ?", decision.rule.id
         ).toArray()[0];
-        if (!selectedRule || selectedRule.record_id !== decision.rule.record_id) return;
+        if (!selectedRule || selectedRule.record_id !== decision.rule.record_id) {
+          this.markPendingEvalRuleChanged(current.seq);
+          return;
+        }
       }
       const cooldownScope = decision.kind === "match" ? decision.cooldownWrite?.key
         : decision.kind === "cooldown" ? decision.scopeKey : undefined;
@@ -7402,7 +7535,9 @@ export class ChannelObject extends DurableObject<Env> {
       if (cooldownPredecessor) {
         const storedPlan = parseJson(current.plan);
         const plan = isRecord(storedPlan) ? storedPlan : {};
-        if (!this.addEventBarrier(plan, "cooldown_blocked_seq", current.seq, cooldownPredecessor.seq)) return;
+        if (!this.addEventBarrier(plan, "cooldown_blocked_seq", current.seq, cooldownPredecessor.seq)) {
+          return;
+        }
         this.ctx.storage.sql.exec(
           "UPDATE event SET plan = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
           JSON.stringify(plan), current.seq, current.plan
@@ -7826,6 +7961,104 @@ export class ChannelObject extends DurableObject<Env> {
       const plan = parseJson(event.plan);
       return isRecord(plan) && mentions(plan.actions);
     });
+  }
+
+  private counterRules(name: string): string[] {
+    const mentions = (value: unknown): boolean => Array.isArray(value) && value.some((action) => isRecord(action) && (
+      action.type === "counter" && action.counter === name || action.type === "ignore" && action.count_as === name));
+    const rows = this.ctx.storage.sql.exec<{
+      id: number; name: string; always_actions: string; choices: string
+    }>("SELECT id, name, always_actions, choices FROM rule ORDER BY id").toArray();
+    return rows.flatMap((rule) => {
+      const choices = parseJson(rule.choices);
+      const referenced = mentions(parseJson(rule.always_actions)) || Array.isArray(choices) && choices.some((choice) =>
+        isRecord(choice) && mentions(choice.actions));
+      return referenced ? [rule.name] : [];
+    });
+  }
+
+  private counterLabelIsTaken(label: string, exceptName?: string): boolean {
+    const normalized = label.trim().toLowerCase();
+    return this.ctx.storage.sql.exec<{ name: string; label: string }>(
+      "SELECT name, label FROM counter WHERE name <> ?", exceptName ?? ""
+    ).toArray().some((counter) => counter.label.trim().toLowerCase() === normalized);
+  }
+
+  private pendingEventReferencesCounter(name: string): boolean {
+    const mentions = (value: unknown): boolean => Array.isArray(value) && value.some((action) =>
+      isRecord(action) && (action.type === "counter" && action.counter === name ||
+        action.type === "ignore" && action.count_as === name));
+    const events = this.ctx.storage.sql.exec<{ plan: string | null }>(
+      "SELECT plan FROM event WHERE (fx_pending = 1 OR status = 'pending_eval') AND plan IS NOT NULL"
+    ).toArray();
+    return events.some((event) => {
+      const plan = parseJson(event.plan);
+      return isRecord(plan) && mentions(plan.actions);
+    });
+  }
+
+  private ruleSnapshotIsCurrent(eventType: string, rules: Rule[]): boolean {
+    const current = this.ctx.storage.sql.exec<{ id: number; record_id: string; revision: number; enabled: number }>(
+      "SELECT id, record_id, revision, enabled FROM rule WHERE event_type = ? ORDER BY position, id",
+      eventType
+    ).toArray();
+    return current.length === rules.length && current.every((row, index) => {
+      const rule = rules[index];
+      return rule !== undefined && row.id === rule.id && row.record_id === rule.record_id &&
+        row.revision === rule.revision && row.enabled === (rule.enabled ? 1 : 0);
+    });
+  }
+
+  private pendingCounterRulesAreStale(work: PendingEvalWork): boolean {
+    return work.counterReferences.length > 0 && !this.ruleSnapshotIsCurrent(work.row.event_type, work.rules);
+  }
+
+  private markPendingEvalRuleChanged(seq: number): void {
+    const row = this.ctx.storage.sql.exec<{ trace: string | null }>(
+      "SELECT trace FROM event WHERE seq = ? AND status = 'pending_eval'", seq
+    ).toArray()[0];
+    const trace = parseJson(row?.trace ?? null);
+    if (!isRecord(trace)) return;
+    trace.reason = "rule_changed_during_evaluation";
+    this.ctx.storage.sql.exec("UPDATE event SET trace = ? WHERE seq = ? AND status = 'pending_eval'",
+      JSON.stringify(trace), seq);
+  }
+
+  private counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[] {
+    const references = new Set<string>();
+    for (const rule of rules) {
+      if (!rule.enabled && rule.id !== forceRuleId) continue;
+      const actions = [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)];
+      for (const action of actions) {
+        const name = action.type === "counter" ? action.counter
+          : action.type === "ignore" ? action.count_as : null;
+        if (typeof name === "string" && isCounterName(name)) references.add(name);
+      }
+    }
+    return [...references];
+  }
+
+  private counterNameIsReserved(name: string): boolean {
+    const stored = parseJson(this.readKv("counter_name_tombstones"));
+    return Array.isArray(stored) && stored.includes(name);
+  }
+
+  private reserveCounterName(name: string): void {
+    const stored = parseJson(this.readKv("counter_name_tombstones"));
+    const names = new Set(Array.isArray(stored) ? stored.filter(isCounterName) : []);
+    names.add(name);
+    this.writeKv("counter_name_tombstones", JSON.stringify([...names].sort()));
+  }
+
+  private automaticCounterLabel(name: string): string {
+    if (!this.counterLabelIsTaken(name)) return name;
+    const base = `${name} (automatisch)`;
+    if (!this.counterLabelIsTaken(base)) return base;
+    for (let suffix = 2; ; suffix += 1) {
+      const tail = ` ${String(suffix)}`;
+      const candidate = `${base.slice(0, 50 - tail.length)}${tail}`;
+      if (!this.counterLabelIsTaken(candidate)) return candidate;
+    }
   }
 
   private readCounter(name: string): { name: string; label: string; value: number; goal: number | null } | null {
@@ -8586,18 +8819,23 @@ export class ChannelObject extends DurableObject<Env> {
     }
     let value: { name: string; label: string; value: number; goal: number | null } | null = null;
     this.ctx.storage.transactionSync(() => {
-      const existing = this.ctx.storage.sql.exec<{ value: number }>(
-        "SELECT value FROM counter WHERE name = ?", name
+      if (this.counterNameIsReserved(name)) {
+        this.updateFxActionInTransaction(row.seq, index, { state: "skipped", error: "counter_deleted" });
+        return;
+      }
+      const existing = this.ctx.storage.sql.exec<{ value: number; label: string }>(
+        "SELECT value, label FROM counter WHERE name = ?", name
       ).toArray()[0];
       const current = existing?.value ?? 0;
       if (!Number.isSafeInteger(current) || !Number.isSafeInteger(current + delta)) {
         this.updateFxActionInTransaction(row.seq, index, { state: "failed", error: "counter_overflow" });
         return;
       }
+      const label = existing?.label ?? this.automaticCounterLabel(name);
       this.ctx.storage.sql.exec(
         `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, NULL, ?)
          ON CONFLICT(name) DO UPDATE SET value = counter.value + excluded.value, updated_at = excluded.updated_at`,
-        name, name, delta, Date.now()
+        name, label, delta, Date.now()
       );
       if (this.throwCounterActionAfterValueForTest) {
         this.throwCounterActionAfterValueForTest = false;
@@ -8665,6 +8903,21 @@ export class ChannelObject extends DurableObject<Env> {
       "SELECT name, label, value, goal FROM counter WHERE name = ?", name
     ).toArray()[0];
     if (counter) send(socket, { t: "counter", ...counter });
+    else {
+      send(socket, { t: "counter", name, label: "", value: 0, goal: null });
+      send(socket, { t: "counter_removed", name });
+    }
+  }
+
+  private broadcastCounterRemoved(name: string): void {
+    const compatible = { t: "counter", name, label: "", value: 0, goal: null };
+    const message = { t: "counter_removed", name };
+    for (const socket of this.getWebSockets("goal")) {
+      if (readAttachment(socket).counter === name && socket.readyState === WebSocket.OPEN) {
+        send(socket, compatible);
+        send(socket, message);
+      }
+    }
   }
 
   private async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
