@@ -137,6 +137,20 @@ describe("alert composition", () => {
     expect(JSON.stringify(neutral)).not.toContain("Private Message");
   });
 
+  it("keeps absent placeholders empty when resolving a live event", () => {
+    const liveDoc: AlertDocument = {
+      ...doc,
+      layers: doc.layers.map((layer) => layer.type === "text" && layer.id === "event"
+        ? { ...layer, text: "{count}|{viewers}|{name}|{unknown}" }
+        : layer)
+    };
+    const scene = resolveScene(liveDoc, "normal", {
+      type: "channel.subscription.message", placeholders: {}
+    });
+
+    expect(scene.layers.find((layer) => layer.id === "event")?.text).toBe("|||");
+  });
+
   it("rejects non-positive and oversized layer dimensions at their geometry paths", () => {
     const layer = doc.layers[1]!;
     const zeroWidth = { ...doc, layers: [{ ...layer, w: 0 }] };

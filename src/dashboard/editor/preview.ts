@@ -1,4 +1,4 @@
-import { resolveScene } from "../../shared/compose";
+import { eventPhrase, renderTemplate, resolveScene } from "../../shared/compose";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene } from "../../shared/types";
 
 export interface EditorMedia {
@@ -59,17 +59,35 @@ const examples: Record<string, string> = {
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
 };
 
+export interface PreviewRuleAction {
+  type?: string;
+  alert_id?: number;
+  fallback_alert_id?: number;
+}
+
+export interface EditorPreviewRule {
+  event_type?: string;
+  always_actions?: PreviewRuleAction[];
+  choices?: Array<{ actions?: PreviewRuleAction[] }>;
+}
+
 export function placeholderNames(type: string): string[] {
   return placeholdersByEvent[type] ?? ["name", "event", "channel", "ai"];
+}
+
+export function examplePlaceholdersForType(type: string): Record<string, string> {
+  const allNames = new Set(Object.values(placeholdersByEvent).flat());
+  const placeholders = Object.fromEntries([...allNames].filter((key) => key !== "event")
+    .map((key) => [key, examples[key] ?? ""]));
+  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; }
+  return placeholders;
 }
 
 /** Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft. */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set()): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const placeholders = Object.fromEntries(placeholderNames(type).filter((key) => key !== "event")
-    .map((key) => [key, examples[key] ?? ""]));
-  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; }
+  const placeholders = examplePlaceholdersForType(type);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
     .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
@@ -83,6 +101,18 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   });
 }
 
+export function initialPreviewTypeForAlert(alert: Pick<EditorAlert, "id" | "doc">,
+  rules: readonly EditorPreviewRule[]): string {
+  const rule = rules.find((candidate) => {
+    const actions = [...(candidate.always_actions ?? []), ...(candidate.choices ?? []).flatMap((choice) => choice.actions ?? [])];
+    return actions.some((action) => action.type === "alert" && action.alert_id === alert.id ||
+      action.type === "topfi" && action.fallback_alert_id === alert.id);
+  });
+  if (rule?.event_type) return rule.event_type;
+  return alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"))
+    ? "alertwerk.follow_wave" : "channel.raid";
+}
+
 export function tilePreviewType(alert: { name: string; doc: AlertDocument }): string {
   return alert.name.toLocaleLowerCase("de-DE").includes("follow-welle") ||
     alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"))
@@ -90,8 +120,7 @@ export function tilePreviewType(alert: { name: string; doc: AlertDocument }): st
 }
 
 export function sampleTextForTemplate(value: string, type: string): string {
-  return value.replace(/\{([^}]+)\}/gu, (_whole, key: string) => {
-    if (key === "event") return eventLabels[type] ?? "Ereignis";
-    return examples[key] ?? "";
-  });
+  const placeholders = examplePlaceholdersForType(type);
+  placeholders.event = renderTemplate(eventPhrase(type, placeholders), placeholders);
+  return renderTemplate(value, placeholders);
 }

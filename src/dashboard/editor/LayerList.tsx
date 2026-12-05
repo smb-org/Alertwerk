@@ -12,13 +12,14 @@ import type { EditorStore } from "./store";
 interface LayerListProps {
   store: EditorStore;
   media: readonly EditorMedia[];
+  onPreviewTypeChange: () => void;
 }
 
 const kindLabels: Record<CompositionLayer["type"], string> = {
   video: "Video", image: "Bild", text: "Text", avatar: "Avatar", speaking: "Sprechanzeige", shape: "Form"
 };
 
-export function LayerList({ store, media }: LayerListProps) {
+export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
@@ -111,6 +112,7 @@ export function LayerList({ store, media }: LayerListProps) {
     if (starter.doc.layers.length > 24) { toast("Dieses Beispiel überschreitet die Grenze von 24 Ebenen.", "error"); return; }
     store.actions.mutate((next) => { next.layers = structuredClone(starter.doc.layers); });
     store.actions.setSelectedLayer(starter.doc.layers[0]?.id ?? null);
+    onPreviewTypeChange();
     store.actions.setPreview({ type: starter.previewType });
     toast(`${starter.label} importiert. Änderungen speichern.`);
   }

@@ -17,6 +17,7 @@ interface AlertEditorProps {
   voices: readonly string[];
   onClose: () => void;
   onOpenScene: () => void;
+  onPreviewTypeChange: () => void;
   onReloadAlert: () => void;
   onReloadConfig: () => void;
   alertReloading: boolean;
@@ -33,7 +34,7 @@ interface AlertEditorProps {
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 export function AlertEditor({ store, media, voices, onClose, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
-  testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
+  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
@@ -127,7 +128,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       <button type="button" className="btn-small" data-editor-redo aria-label="Wiederholen" disabled={!canRedo}
         onClick={() => store.actions.redo()}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 4 3.5 3.5L10 11M13 7.5H7a4 4 0 1 0 0 8" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg></button>
       <label className="preview-type">Vorschau<select className="preview-type-select" data-preview-type value={preview.type}
-        onChange={(event) => store.actions.setPreview({ type: event.currentTarget.value })}>
+        onChange={(event) => { onPreviewTypeChange(); store.actions.setPreview({ type: event.currentTarget.value }); }}>
         {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type] ?? type}</option>)}
       </select></label>
       <div className="segmented" aria-label="Zustand">
@@ -142,7 +143,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       <button type="button" disabled={alertReloading} onClick={onReloadAlert}>Neu laden und vergleichen</button>
     </div>
     <div className="editor-layout">
-      <LayerList store={store} media={media} />
+      <LayerList store={store} media={media} onPreviewTypeChange={onPreviewTypeChange} />
       <section className="editor-column canvas-column">
         <div className="canvas-tools"><span data-canvas-dimensions>{doc?.frame
           ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
