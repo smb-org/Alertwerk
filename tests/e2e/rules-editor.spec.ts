@@ -66,7 +66,7 @@ test("rule variants keep a live weight sum and the rule switch persists", async 
   const weights = page.locator("[data-choice-weight]");
   await weights.nth(0).fill("60");
   await weights.nth(1).fill("40");
-  await expect(page.locator("[data-weight-sum]")).toHaveText("60 + 40 = 100");
+  await expect(page.locator("[data-weight-status]")).toHaveText("");
   await expect(page.locator("[data-weight-status]")).toHaveAttribute("data-valid", "true");
   await expect(page.locator("[data-page-save]")).toBeEnabled();
   await page.locator("[data-page-save]").click();

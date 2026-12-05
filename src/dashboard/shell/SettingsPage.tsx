@@ -110,7 +110,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
-      onPreviewCaption={updateRulePreviewCaption} />,
+      onPreviewCaption={updateRulePreviewCaption} showInternalEvents={channel.role === "admin"} />,
   };
 
   return <>

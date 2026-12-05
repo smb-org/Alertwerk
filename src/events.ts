@@ -352,6 +352,32 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   };
 }
 
+const placeholderNamesByEvent: Record<EventType, string[]> = {
+  "channel.raid": ["name", "viewers", "amount"],
+  "channel.follow": ["name"],
+  "stream.online": ["type", "category"],
+  "stream.offline": [],
+  "channel.subscribe": ["name", "tier", "months", "message", "previous_tier", "upgrade_kind", "duration_months"],
+  "channel.subscription.gift": ["name", "amount", "total_gifted", "tier"],
+  "channel.subscription.message": ["name", "tier", "months", "streak", "message", "duration_months"],
+  "channel.cheer": ["name", "amount", "total"],
+  "channel.bits.use": ["name", "amount", "type", "message"],
+  "channel.channel_points_custom_reward_redemption.add": ["name", "reward", "cost", "message"],
+  "channel.shoutout.create": ["name"],
+  "channel.shoutout.receive": ["name"],
+  "channel.hype_train.begin": ["level", "goal"],
+  "channel.hype_train.progress": ["level", "goal", "progress"],
+  "channel.hype_train.end": ["level", "goal", "progress"],
+  "channel.chat.message": ["name", "message"],
+  "alertwerk.test": [],
+  "alertwerk.follow_wave": ["count"]
+};
+
+export function eventPlaceholderNames(type: EventType): string[] {
+  const supported = new Set(Object.keys(eventPlaceholders(type, {})));
+  return placeholderNamesByEvent[type].filter((name) => supported.has(name));
+}
+
 export function readEventField(event: ParsedEvent, field: string): unknown {
   if (field.startsWith("ctx.")) return event.derived[field] ?? null;
   if (!field.startsWith("twitch.")) return null;

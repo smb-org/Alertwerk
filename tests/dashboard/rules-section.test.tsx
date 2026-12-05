@@ -4,11 +4,11 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
+import { validateRule } from "../../src/rules";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { keys } from "../../src/dashboard/data/keys";
 import { Aside, HeaderOverlayStatus } from "../../src/dashboard/sections/Aside";
-import { validateRule } from "../../src/rules";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 
@@ -191,6 +191,8 @@ describe("rules page editor", () => {
     const window = mountRules(fetchMock);
 
     await vi.waitFor(() => expect(window.document.querySelectorAll("[data-choice-row]")).toHaveLength(1));
+    expect(window.document.querySelector("[data-choice-weight-fixed]")?.textContent).toBe("100 %");
+    expect(window.document.querySelector("[data-choice-weight]")).toBeNull();
     await vi.waitFor(() => expect(window.document.querySelector('[data-action-alert] option[value="3"]')).not.toBeNull());
     expect(window.document.querySelector('[data-event="channel.raid"]')?.textContent).toContain("Raid");
     expect(window.document.querySelector('[data-event="channel.raid"]')?.textContent).not.toContain("channel.raid");
@@ -202,7 +204,7 @@ describe("rules page editor", () => {
     expect(weights).toHaveLength(2);
     fireEvent.change(weights[0]!, { target: { value: "60" } });
     fireEvent.change(weights[1]!, { target: { value: "40" } });
-    expect(window.document.querySelector("[data-weight-sum]")?.textContent).toBe("60 + 40 = 100");
+    expect(window.document.querySelector("[data-weight-status]")?.textContent).toBe("");
     expect(window.document.querySelector("[data-weight-status]")?.getAttribute("data-valid")).toBe("true");
 
     saveRules(window.document);
@@ -212,7 +214,7 @@ describe("rules page editor", () => {
       { weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] },
       { weight_pct: 40, actions: [{ type: "alert", alert_id: 3 }] }
     ]);
-    expect(body?.always_actions).toEqual([{ type: "ignore", count_as: null }]);
+    expect(body?.always_actions).toEqual([]);
     expect(window.document.querySelector('#rule-form button[type="submit"]')).toBeNull();
   });
 
@@ -228,40 +230,33 @@ describe("rules page editor", () => {
 
     const variantList = window.document.querySelector("[data-choices]")!;
     const variantRow = variantList.querySelector("[data-choice-row]")!;
-    expect(variantRow).toHaveClass("choice-card");
+    expect(variantRow).toHaveClass("satz-choice");
+    expect(variantRow.querySelector(".satz-choice-hint")).toBeNull();
     expect(variantRow.querySelector("[data-choice-title]")).toHaveTextContent("Variante 1");
-    const header = variantRow.querySelector("[data-choice-header]")!;
-    const weight = header.querySelector("[data-choice-weight]") as unknown as HTMLInputElement;
-    expect(weight.closest("label")).toHaveTextContent("Gewicht");
+    const weight = variantRow.querySelector("[data-choice-weight]") as unknown as HTMLInputElement;
+    expect(weight).toHaveAccessibleName("Anteil Zeile 1 in Prozent");
     expect(weight.closest("label")).toHaveTextContent("%");
     expect(weight.closest("label")).toHaveAttribute("data-choice-weight-group");
-    expect(within(header as HTMLElement).getByRole("spinbutton", { name: "Gewicht in Prozent" })).toBe(weight);
-    expect(within(header as HTMLElement).getByText("Gewicht", { exact: true })).toBeVisible();
-    expect(header.querySelector("[aria-label='Variante 1 entfernen'] svg")).toBeTruthy();
-    expect(header.querySelector("[aria-label='Variante 1 entfernen']")).toHaveClass("choice-card-remove");
+    expect(within(variantRow as HTMLElement).getByRole("spinbutton", { name: "Anteil Zeile 1 in Prozent" })).toBe(weight);
+    expect(variantRow.querySelector("[aria-label='Variante 1 entfernen']")).toHaveClass("satz-remove");
 
     const alwaysActions = window.document.querySelector("[data-always-actions]")!;
     const variantActions = variantRow.querySelector("[data-choice-actions]")!;
     expect(alwaysActions).toHaveClass("action-list");
     expect(variantActions).toHaveClass("action-list");
-    expect(variantActions.parentElement).toHaveAttribute("data-choice-body");
     expect(variantActions.querySelector("[data-action-row]")).not.toBeNull();
-    expect(variantActions.firstElementChild).toHaveAttribute("data-action-editor-item");
-    expect(variantActions.firstElementChild?.firstElementChild).toHaveAttribute("data-action-row");
-    expect(variantActions.nextElementSibling).toHaveAttribute("data-add-action");
-    expect(variantActions.nextElementSibling).toHaveTextContent("+ Aktion");
     expect(variantRow.querySelector("[aria-label='Variante entfernen']")).toBeNull();
     expect(alwaysActions).not.toHaveTextContent("Keine weitere Aktion");
 
     const weightStatus = window.document.querySelector("[data-weight-status]")!;
     expect(variantList.nextElementSibling).toBe(weightStatus);
-    expect(weightStatus.nextElementSibling).toBe(window.document.querySelector("[data-add-choice]"));
+    expect(weightStatus.nextElementSibling).toHaveClass("satz-links");
   });
 
   it("describes the playback limit when an always action conflicts with a variant", async () => {
     const rule = {
       ...roundTripRule,
-      always_actions: [{ type: "ignore", count_as: null }],
+      always_actions: [{ type: "counter", counter: "subs", delta: 1 }],
       choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }]
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -274,8 +269,12 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
     const alwaysActions = within(window.document.querySelector("[data-always-actions]")!);
-    expect(alwaysActions.queryByRole("option", { name: "Alert abspielen" })).toBeNull();
-    expect(alwaysActions.queryByRole("option", { name: "An Topfi geben" })).toBeNull();
+    const extraKind = alwaysActions.getByLabelText("Zusatzaktion");
+    expect(within(extraKind).queryByRole("option", { name: "Alert abspielen" })).toBeNull();
+    expect(within(extraKind).queryByRole("option", { name: "An Topfi geben" })).toBeNull();
+    expect(window.document.querySelector("[data-always-actions] [data-action-alert]")).toBeNull();
+    expect(window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")).toHaveLength(1);
+    expect(window.document.querySelector("[data-choice-actions] [data-action-alert]")).toHaveValue("3");
   });
 
   it("describes the playback limit when a variant action conflicts with an always action", async () => {
@@ -293,39 +292,53 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
-    const secondAction = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")[1]!
-      .closest("[data-action-editor-item]") as HTMLElement;
-    const blockedPlaybackOption = within(secondAction).getByRole("option", { name: "Alert abspielen" });
-    expect(blockedPlaybackOption).toBeDisabled();
-    expect(blockedPlaybackOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+    expect(window.document.querySelector("[data-always-actions] [data-action-alert]")).toBeNull();
+    const playbackControls = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']");
+    expect(playbackControls).toHaveLength(1);
+    expect(playbackControls[0]).toHaveValue("alert");
+    const variantKind = window.document.querySelector("[data-variant-kind]") as unknown as HTMLSelectElement;
+    expect(within(variantKind as unknown as HTMLElement).queryByRole("option", { name: "Alert abspielen" })).toBeNull();
+    expect(within(variantKind as unknown as HTMLElement).queryByRole("option", { name: "An Topfi geben" })).toBeNull();
   });
 
   it("disables Topfi when another playback action already exists", async () => {
     const rule = {
       ...roundTripRule,
       event_type: "alertwerk.sub",
+      conditions: { v: 1, all: [] },
       always_actions: [{ type: "ignore", count_as: null }],
       choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }, { type: "ignore", count_as: null }] }]
     };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") {
+        submitted = body;
+        return Response.json({ ...rule, ...body, revision: 5 });
+      }
       return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [rule] : [] });
     });
     const window = mountRules(fetchMock);
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
-      ?.getAttribute("aria-pressed")).toBe("true"));
+      ?.getAttribute("aria-selected")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
 
-    const secondAction = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")[1]!
-      .closest("[data-action-editor-item]") as HTMLElement;
-    const topfiOption = within(secondAction).getByRole("option", {
-      name: "An Topfi geben"
-    });
-    expect(topfiOption).toBeDisabled();
-    expect(topfiOption).toHaveAttribute("title", "Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“).");
+    const playbackControls = window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']");
+    expect(playbackControls).toHaveLength(1);
+    expect(playbackControls[0]).toHaveValue("alert");
+    expect(within(playbackControls[0] as unknown as HTMLElement).getByRole("option", { name: "Topfi spricht" })).toBeEnabled();
+    fireEvent.change(playbackControls[0] as unknown as HTMLSelectElement, { target: { value: "topfi" } });
+    expect(window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")).toHaveLength(1);
+    expect(window.document.querySelector("[data-choice-actions] [data-variant-kind]")).toHaveValue("ignore");
+    saveRules(window.document);
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect((submitted!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]!.actions)
+      .toEqual([{ type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }, { type: "ignore", count_as: null }]);
+    expect(validateRule(submitted, "alertwerk.sub")).toEqual([]);
   });
 
   it("renders Ignorieren as an action row without extra config copy", async () => {
@@ -370,7 +383,7 @@ describe("rules page editor", () => {
       enabled: false,
       text_override: "Saved override",
       choices: roundTripRule.choices,
-      always_actions: roundTripRule.always_actions,
+      always_actions: [{ type: "ignore", count_as: null }],
       expected_record_id: "rule-record-77"
     });
     expect(writes[0]!.body!.conditions).toEqual(roundTripRule.conditions);
@@ -450,7 +463,15 @@ describe("rules page editor", () => {
       fireEvent.change(field, { target: { value: fieldName } });
       const operator = row.querySelectorAll("select")[1] as unknown as HTMLSelectElement;
       fireEvent.change(operator, { target: { value: operatorName } });
-      fireEvent.change(row.querySelector("input") as HTMLInputElement, { target: { value: valueText } });
+      if (fieldName === "ctx.combo") {
+        const parsed = JSON.parse(valueText) as { n: number; minutes: number; scope: string };
+        fireEvent.change(row.querySelector("[aria-label='Anzahl']") as HTMLInputElement,
+          { target: { value: String(parsed.n) } });
+        fireEvent.change(row.querySelector("[aria-label='Minuten']") as HTMLInputElement,
+          { target: { value: String(parsed.minutes) } });
+        fireEvent.change(row.querySelector("[aria-label='Bereich']") as unknown as HTMLSelectElement,
+          { target: { value: parsed.scope } });
+      } else fireEvent.change(row.querySelector("input") as HTMLInputElement, { target: { value: valueText } });
     };
     set(rows[0]! as unknown as Element, "twitch.viewers", "in", "1, 2");
     set(rows[1]! as unknown as Element, "ctx.combo", "gte", '{"n":3,"minutes":5,"scope":"any"}');
@@ -475,7 +496,7 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules .fallback-row")).not.toBeNull());
 
     fireEvent.click(window.document.querySelector("[data-new-rule]") as unknown as HTMLButtonElement);
-    expect(window.document.querySelector("#conditions")?.closest(".rule-section")?.hasAttribute("hidden")).toBe(false);
+    expect(window.document.querySelector("#conditions")?.closest(".satz-section")?.hasAttribute("hidden")).toBe(false);
     fireEvent.click(window.document.getElementById("add-condition") as unknown as HTMLButtonElement);
     expect(window.document.querySelectorAll("#conditions .condition")).toHaveLength(1);
   });
@@ -603,6 +624,38 @@ describe("rules page editor", () => {
     expect(send.disabled).toBe(true);
   });
 
+  it("allows sending a clean rule whose saved choices array is empty", async () => {
+    const emptyChoices = { ...roundTripRule, always_actions: [{ type: "ignore", count_as: null }], choices: [] };
+    let savedRule = emptyChoices;
+    const testBodies: Array<Record<string, unknown> | undefined> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/test") && init.method === "POST") { testBodies.push(body); return Response.json({ ok: true }); }
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        savedRule = { ...emptyChoices, ...body, revision: 5 };
+        return Response.json(savedRule);
+      }
+      return Response.json({ rules: [savedRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const send = window.document.querySelector("[data-editor-test]") as HTMLButtonElement;
+    await vi.waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await vi.waitFor(() => expect(testBodies).toHaveLength(1));
+    expect(testBodies[0]).toMatchObject({ force_rule_id: 77, type: "channel.raid" });
+    expect(testBodies[0]).not.toHaveProperty("force_choice");
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
+      { target: { value: "Leere Auswahl gespeichert" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-test]")).toBeEnabled());
+    fireEvent.click(window.document.querySelector("[data-editor-test]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(testBodies).toHaveLength(2));
+  });
+
   it("refreshes alert choices and rule summaries after alerts change", async () => {
     let alertReads = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -623,7 +676,7 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(alertReads).toBeGreaterThan(initialAlertReads));
     await vi.waitFor(() => expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Fresh alert"));
     expect(window.document.querySelector("#rules .rule-sentence")?.textContent).toContain("Fresh alert");
-    expect((window.document.querySelector("[data-action-alert]") as unknown as HTMLSelectElement)?.selectedOptions[0]?.textContent)
+    expect((window.document.querySelector("[data-choice-actions] [data-action-alert]") as unknown as HTMLSelectElement)?.selectedOptions[0]?.textContent)
       .toBe("Fresh alert");
   });
 
@@ -668,21 +721,16 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.chat.message"]') as unknown as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77'] strong")?.textContent).toBe("Chat variants"));
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
-    fireEvent.click(window.document.querySelector("[data-choice-row] [data-add-action]") as unknown as HTMLButtonElement);
-    const actions = window.document.querySelectorAll("[data-choice-actions] [data-action-row]");
-    expect(actions).toHaveLength(2);
-    const kind = actions[1]!.querySelector('[aria-label="Aktion"]') as unknown as HTMLSelectElement;
+    fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
+    const kind = window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement;
     expect([...kind.options].map((item) => item.value)).toContain("chat_reply");
     fireEvent.change(kind, { target: { value: "chat_reply" } });
-    const text = actions[1]!.querySelector("[data-action-text]") as unknown as HTMLInputElement;
+    const text = window.document.querySelector("[data-action-text]") as unknown as HTMLInputElement;
     fireEvent.change(text, { target: { value: "Willkommen im Chat" } });
-    fireEvent.change(window.document.querySelector("[data-choice-weight]") as HTMLInputElement,
-      { target: { value: "100" } });
     saveRules(window.document);
     await vi.waitFor(() => expect(saved).toBeDefined());
-    expect((saved!.choices as Array<{ actions: unknown[] }>)[0]!.actions).toEqual([
-      { type: "alert", alert_id: 3 }, { type: "chat_reply", mode: "fixed", text: "Willkommen im Chat" }
-    ]);
+    expect((saved!.choices as Array<{ actions: unknown[] }>)[0]!.actions).toEqual([{ type: "alert", alert_id: 3 }]);
+    expect(saved!.always_actions).toEqual([{ type: "chat_reply", mode: "fixed", text: "Willkommen im Chat" }]);
   });
 
   it("does not offer unavailable Topfi actions and disables event-incompatible templates", async () => {
@@ -695,42 +743,43 @@ describe("rules page editor", () => {
     Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as unknown as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]')?.getAttribute("aria-selected")).toBe("true"));
     fireEvent.click(window.document.querySelector("[data-new-rule]") as unknown as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
-    const action = window.document.querySelector("[data-always-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
+    const action = window.document.querySelector("[data-always-actions] [data-extra-kind]") as unknown as HTMLSelectElement;
     expect([...action.options].map((item) => item.value)).not.toContain("topfi");
     expect((window.document.querySelector('[data-template-kind="Stammraider"]') as unknown as HTMLButtonElement).disabled).toBe(true);
     expect((window.document.querySelector('[data-template-kind="Erster Sub"]') as unknown as HTMLButtonElement).disabled).toBe(true);
     const follow = window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]') as unknown as HTMLButtonElement;
     fireEvent.click(follow);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="channel.follow"]')?.getAttribute("aria-selected")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Stammraider"]') as unknown as HTMLButtonElement).disabled).toBe(true);
     const sub = window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as unknown as HTMLButtonElement;
     fireEvent.click(sub);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-selected")).toBe("true"));
     expect((window.document.querySelector('[data-template-kind="Erster Sub"]') as unknown as HTMLButtonElement).disabled).toBe(false);
     expect((window.document.querySelector('[data-template-kind="Upgrade"]') as unknown as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(window.document.querySelector("[data-new-rule]") as unknown as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
-    const alwaysSelect = window.document.querySelector("[data-always-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
+    const alwaysSelect = window.document.querySelector("[data-always-actions] [data-extra-kind]") as unknown as HTMLSelectElement;
     expect([...alwaysSelect.options].map((item) => item.value)).not.toContain("topfi");
     const subAction = window.document.querySelector("[data-choice-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement;
     expect([...subAction.options].map((item) => item.value)).toContain("topfi");
     fireEvent.change(subAction, { target: { value: "topfi" } });
     const fallbackAlert = within(window.document.querySelector("[data-choice-actions]")!)
       .getByRole("combobox", { name: "Ersatz-Alert" });
-    expect(fallbackAlert.closest("label")).toHaveTextContent("Ersatz-Alert");
+    expect(fallbackAlert).toBeVisible();
     expect([...fallbackAlert.querySelectorAll("option")].map((option) => option.textContent))
-      .toContain("Alert 3");
+      .toContain("Ersatz: Alert 3");
     const afterBusy = window.document.querySelector('[data-choice-actions] [data-topfi-after-busy]') as unknown as HTMLSelectElement;
     expect(within(window.document.querySelector("[data-choice-actions]")!)
       .getByRole("combobox", { name: "Wenn Topfi belegt" })).toBe(afterBusy);
-    expect(afterBusy.closest("label")).toHaveTextContent("Wenn Topfi belegt");
-    expect([...afterBusy.options].map((option) => option.textContent)).toEqual(["Lokaler Alert", "Erneut Topfi"]);
+    expect([...afterBusy.options].map((option) => option.textContent)).toEqual(["Wenn belegt: Ersatz spielen", "Wenn belegt: später Topfi"]);
     expect(afterBusy).toHaveValue("fallback");
     fireEvent.change(afterBusy, { target: { value: "retopfi" } });
-    expect(window.document.querySelector("[data-topfi-action-status]")).toHaveTextContent("Nicht eingerichtet");
+    const topfiHint = window.document.querySelector("[data-topfi-after-busy]")?.closest("[data-choice-row]")
+      ?.querySelector(".satz-choice-hint");
+    expect(topfiHint).toBeVisible();
 
     fireEvent.click(window.document.querySelector("[data-rule-template]") as unknown as HTMLButtonElement);
     const topfiTemplate = window.document.querySelector('[data-template-kind="Topfi teilweise"]') as unknown as HTMLButtonElement;
@@ -779,7 +828,7 @@ describe("rules page editor", () => {
     if (eventType !== "channel.raid") {
       fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${eventType}"]`) as HTMLButtonElement);
       await vi.waitFor(() => expect(window.document.querySelector(`[data-rule-tabs] [data-event="${eventType}"]`)
-        ?.getAttribute("aria-pressed")).toBe("true"));
+        ?.getAttribute("aria-selected")).toBe("true"));
     }
     fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector(`[data-template-kind="${name}"]`) as HTMLButtonElement);
@@ -807,7 +856,7 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
-      ?.getAttribute("aria-pressed")).toBe("true"));
+      ?.getAttribute("aria-selected")).toBe("true"));
     fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("#add-condition") as HTMLButtonElement);
 
@@ -843,7 +892,7 @@ describe("rules page editor", () => {
     expect((window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
-      ?.getAttribute("aria-pressed")).toBe("true"));
+      ?.getAttribute("aria-selected")).toBe("true"));
     fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-rule-template]") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector('[data-template-kind="Upgrade"]') as HTMLButtonElement);
@@ -863,7 +912,12 @@ describe("rules page editor", () => {
       const url = new URL(String(input), "https://alertwerk.test");
       const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
-      if (init.method === "PUT") { submitted = body; return Response.json({ ...noOpVariant, ...body, revision: 5 }); }
+      if (init.method === "PUT") {
+        submitted = body;
+        const issues = validateRule(body, "channel.raid");
+        if (issues.length > 0) return Response.json({ issues }, { status: 400 });
+        return Response.json({ ...noOpVariant, ...body, revision: 5 });
+      }
       return Response.json({ rules: [noOpVariant] });
     });
     const window = await mountRules(fetchMock);
@@ -874,6 +928,68 @@ describe("rules page editor", () => {
     saveRules(window.document);
     await vi.waitFor(() => expect(submitted).toBeDefined());
     expect(submitted!.choices).toEqual([{ weight_pct: 100, actions: [] }]);
+    expect(validateRule(submitted, "channel.raid")).toEqual([]);
+  });
+
+  it("retains a counted ignore action in its original always-executed scope", async () => {
+    const countedIgnore = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [] },
+      always_actions: [{ type: "ignore", count_as: "sub_goal" }],
+      choices: [{ weight_pct: 100, actions: [] }] };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") {
+        submitted = body;
+        const issues = validateRule(body, "alertwerk.sub");
+        if (issues.length > 0) return Response.json({ issues }, { status: 400 });
+        return Response.json({ ...countedIgnore, ...body, revision: 5 });
+      }
+      return Response.json({ rules: [countedIgnore] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Zähler erhalten" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.always_actions).toEqual([{ type: "ignore", count_as: "sub_goal" }]);
+    expect(submitted!.choices).toEqual([{ weight_pct: 100, actions: [] }]);
+    expect(validateRule(submitted, "alertwerk.sub")).toEqual([]);
+  });
+
+  it("does not add an always playback action to a full variant during normalization", async () => {
+    const fullVariant = { ...roundTripRule,
+      always_actions: [{ type: "alert", alert_id: 3 }],
+      choices: [{ weight_pct: 100, actions: Array.from({ length: 8 }, () =>
+        ({ type: "counter", counter: "subs", delta: 1 })) }] };
+    let submitted: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") {
+        submitted = body;
+        const issues = validateRule(body, "channel.raid");
+        if (issues.length > 0) return Response.json({ issues }, { status: 400 });
+        return Response.json({ ...fullVariant, ...body, revision: 5 });
+      }
+      return Response.json({ rules: [fullVariant] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Acht Aktionen" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted!.always_actions).toEqual([]);
+    expect(submitted!.choices).toEqual([{ weight_pct: 100, actions: [
+      ...fullVariant.choices[0]!.actions,
+      { type: "alert", alert_id: 3 }
+    ] }]);
+    expect(validateRule(submitted, "channel.raid")).toEqual([]);
   });
 
   it("sends only one create request while a new rule save is pending and keeps editing enabled", async () => {
@@ -1029,6 +1145,35 @@ describe("rules page editor", () => {
     releaseToggle(Response.json({ ok: true }));
   });
 
+  it("moves stale always playback into variants before toggling a rule", async () => {
+    const staleRule = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [] },
+      always_actions: [{ type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }],
+      choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] };
+    let toggled: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") {
+        toggled = body;
+        const issues = validateRule(body, "alertwerk.sub");
+        if (issues.length > 0) return Response.json({ issues }, { status: 400 });
+        return Response.json({ ...staleRule, ...body, revision: 5 });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [staleRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [role='switch']") as HTMLButtonElement);
+    await vi.waitFor(() => expect(toggled).toBeDefined());
+    expect(toggled!.always_actions).toEqual([]);
+    expect(toggled!.choices).toEqual([{ weight_pct: 100, actions: [
+      { type: "ignore", count_as: null }, { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }
+    ] }]);
+    expect(validateRule(toggled, "alertwerk.sub")).toEqual([]);
+  });
+
   it("disables real-action tests while any rule edit is unsaved", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -1038,8 +1183,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
-    const alwaysAction = window.document.querySelector("[data-always-actions] [data-action-row]")!;
-    fireEvent.click(alwaysAction.querySelector('[aria-label="Aktion entfernen"]') as unknown as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-add-always]") as unknown as HTMLButtonElement);
     (window.document.querySelector("[data-run-actions]") as unknown as HTMLInputElement).checked = true;
     expect((window.document.querySelector("[data-rule-test-send]") as unknown as HTMLButtonElement).disabled).toBe(true);
   });
@@ -1148,7 +1292,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
-      ?.getAttribute("aria-pressed")).toBe("true"));
+      ?.getAttribute("aria-selected")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
@@ -1176,7 +1320,7 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')
-      ?.getAttribute("aria-pressed")).toBe("true"));
+      ?.getAttribute("aria-selected")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     const send = window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement;
@@ -1335,9 +1479,9 @@ describe("rules page editor", () => {
     const window = await mountRules(fetchMock);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
-    const delta = window.document.querySelector("[data-action-delta]") as unknown as HTMLInputElement;
-    expect(delta.value).toBe("{amount}");
-    expect(delta.type).toBe("text");
+    const delta = window.document.querySelector("[data-action-delta]") as unknown as HTMLSelectElement;
+    expect(delta.value).toBe("amount");
+    expect([...delta.options].map((option) => option.textContent)).toContain("um die Menge des Events");
     const name = window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement;
     expect([...name.options].map((option) => option.textContent)).toContain("Bits total");
     fireEvent.change(name, { target: { value: "bits" } });
@@ -1464,7 +1608,7 @@ describe("rules page editor", () => {
     });
     const window = mountRules(fetchMock);
     fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
-    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-pressed")).toBe("true"));
+    await vi.waitFor(() => expect(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]')?.getAttribute("aria-selected")).toBe("true"));
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
 
     fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
@@ -1809,10 +1953,12 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     fireEvent.change(window.document.querySelector(".condition select[aria-label='Operator']") as unknown as Element,
       { target: { value: "between" } });
-    const value = window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Wert']")!;
-    fireEvent.change(value, { target: { value: "10," } });
-    expect(value.value).toBe("10,");
-    fireEvent.change(value, { target: { value: "10,20" } });
+    const from = window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Von']")!;
+    const to = window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Bis']")!;
+    fireEvent.change(from, { target: { value: "10" } });
+    fireEvent.change(to, { target: { value: "20" } });
+    expect(from.value).toBe("10");
+    expect(to.value).toBe("20");
     fireEvent.click(window.document.querySelector("[data-page-save]") as HTMLButtonElement);
     await vi.waitFor(() => expect(saved).toBeDefined());
     expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([10, 20]);
@@ -1839,7 +1985,8 @@ describe("rules page editor", () => {
     fireEvent.change(window.document.querySelector(".condition select[aria-label='Operator']") as unknown as Element,
       { target: { value: "between" } });
 
-    expect(window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Wert']")?.value).toBe("10, 20");
+    expect(window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Von']")?.value).toBe("10");
+    expect(window.document.querySelector<HTMLInputElement>(".condition input[aria-label='Bis']")?.value).toBe("20");
     fireEvent.click(window.document.querySelector("[data-page-save]") as HTMLButtonElement);
     await vi.waitFor(() => expect(saved).toBeDefined());
     expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([10, 20]);
@@ -1866,6 +2013,72 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(saved).toBeDefined());
     expect((saved!.conditions as { all: Array<{ op: string; value: unknown }> }).all[0])
       .toMatchObject({ op: "in", value: [5] });
+  });
+
+  it("keeps numeric and text membership input raw until save", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const conditions = window.document.querySelectorAll<HTMLElement>("#conditions .condition");
+    const numericOperator = conditions[0]!.querySelector("[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(numericOperator, { target: { value: "in" } });
+    const numericValue = conditions[0]!.querySelector("[aria-label='Wert']") as HTMLInputElement;
+    expect(numericValue.type).toBe("text");
+    fireEvent.change(numericValue, { target: { value: "10, 20," } });
+    expect(numericValue.value).toBe("10, 20,");
+    fireEvent.change(numericValue, { target: { value: "10, 20" } });
+
+    const textOperator = conditions[1]!.querySelector("[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(textOperator, { target: { value: "in" } });
+    const textValue = conditions[1]!.querySelector("[aria-label='Wert']") as HTMLInputElement;
+    fireEvent.change(textValue, { target: { value: "alice, " } });
+    expect(textValue.value).toBe("alice, ");
+    fireEvent.change(textValue, { target: { value: "alice, bob" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    const savedConditions = (saved!.conditions as { all: Array<{ value: unknown }> }).all;
+    expect(savedConditions[0]?.value).toEqual([10, 20]);
+    expect(savedConditions[1]?.value).toEqual(["alice", "bob"]);
+  });
+
+  it("retains multiple enum membership values in a text list", async () => {
+    const enumRule = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [
+      { field: "twitch.tier", op: "eq", value: "1000" }
+    ] } };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [enumRule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const operator = window.document.querySelector("#conditions [aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "in" } });
+    const value = window.document.querySelector("#conditions [aria-label='Wert']") as HTMLInputElement;
+    expect(value.type).toBe("text");
+    fireEvent.change(value, { target: { value: "mod, vip," } });
+    expect(value.value).toBe("mod, vip,");
+    fireEvent.change(value, { target: { value: "mod, vip" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual(["mod", "vip"]);
   });
 
   it("ignores rule-check results after the draft changes", async () => {
@@ -1918,5 +2131,1145 @@ describe("rules page editor", () => {
       await Promise.resolve();
     });
     expect(window.document.querySelector("[data-rule-results] strong")?.getAttribute("data-match")).toBe("true");
+  });
+
+  it("renders the Satz-Editor summary, stateful switches, and keyboard-accessible menus", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+
+    expect(window.document.querySelector(".panel-intro")).toHaveTextContent("Die Regeln werden von oben nach unten geprüft.");
+    expect(window.document.querySelector(".panel-intro")).not.toHaveTextContent("Bedingungen von oben nach unten");
+    expect(window.document.querySelector("[data-summary-sentence]")).toHaveTextContent("Bei Raid");
+    expect(window.document.querySelector("[data-summary-target='when']")).toBeVisible();
+    fireEvent.click(window.document.querySelector("[data-summary-target='when']") as HTMLButtonElement);
+    expect(window.document.activeElement).toBe(window.document.getElementById("wann"));
+
+    const eventTabs = [...window.document.querySelectorAll("[data-rule-tabs] [role='tab']")];
+    expect(eventTabs.every((tab) => tab.hasAttribute("aria-selected") && !tab.hasAttribute("aria-pressed"))).toBe(true);
+    expect(window.document.querySelector('[data-event="alertwerk.test"]')).toBeNull();
+    const toggle = window.document.querySelector("#rules [role='switch']") as HTMLButtonElement;
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toHaveAccessibleName("Regel Round trip aktivieren");
+
+    const templateToggle = window.document.querySelector("[data-rule-template]") as HTMLButtonElement;
+    fireEvent.click(templateToggle);
+    expect(templateToggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(window.document, { key: "Escape" });
+    expect(templateToggle).toHaveAttribute("aria-expanded", "false");
+    expect(window.document.querySelector("[data-rule-template-menu]")).toHaveAttribute("hidden");
+
+    fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
+    expect(window.document.querySelector("[data-advanced-toggle]")).toHaveAttribute("aria-expanded", "true");
+    expect(window.document.querySelector("[data-advanced-fields]")).toBeVisible();
+  });
+
+  it("renders catalog fields with structured time, combo, list, and enum controls", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/lists")) return Response.json({ lists: [
+        { id: 2, record_id: "list-2", name: "Stammraider", system: false, revision: 1 }
+      ] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#add-condition")).toBeEnabled());
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event="alertwerk.sub"]')).toHaveAttribute("aria-selected", "true"));
+    fireEvent.click(window.document.getElementById("add-condition") as HTMLButtonElement);
+    const field = window.document.querySelector("#conditions [aria-label='Feld']") as unknown as HTMLSelectElement;
+
+    fireEvent.change(field, { target: { value: "ctx.local_time" } });
+    expect(window.document.querySelector("#conditions [aria-label='Von']")).toHaveAttribute("type", "time");
+    expect(window.document.querySelector("#conditions [aria-label='Bis']")).toHaveAttribute("type", "time");
+    expect(window.document.querySelectorAll("#conditions [data-time-day]")).toHaveLength(7);
+
+    fireEvent.change(field, { target: { value: "ctx.combo" } });
+    expect(window.document.querySelector("#conditions [aria-label='Anzahl']")).toHaveAttribute("type", "number");
+    expect(window.document.querySelector("#conditions [aria-label='Minuten']")).toHaveAttribute("type", "number");
+    expect(window.document.querySelector("#conditions [aria-label='Bereich']")).toHaveValue("any");
+
+    fireEvent.change(field, { target: { value: "twitch.user_id" } });
+    const operator = window.document.querySelector("#conditions [aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "in_list" } });
+    const list = window.document.querySelector("#conditions [aria-label='Liste']") as unknown as HTMLSelectElement;
+    await vi.waitFor(() => expect(list).toHaveValue("2"));
+    expect(list).toHaveValue("2");
+    expect(list).toHaveDisplayValue("Stammraider");
+
+    fireEvent.change(field, { target: { value: "twitch.tier" } });
+    await vi.waitFor(() => expect(field).toHaveValue("twitch.tier"));
+    expect(window.document.querySelector("#conditions [aria-label='Wert']")).toBeInstanceOf(window.HTMLSelectElement);
+  });
+
+  it("redistributes playback shares fairly and keeps the split at one hundred percent", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-choice-row]")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("[data-add-choice]") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-add-choice]") as HTMLButtonElement);
+    expect([...window.document.querySelectorAll("[data-choice-weight]")].map((item) => (item as HTMLInputElement).value))
+      .toEqual(["34", "33", "33"]);
+    expect(window.document.querySelector("[data-weight-status]")?.textContent).toBe("");
+    expect(window.document.querySelectorAll("[data-choice-split] [role='slider']")).toHaveLength(2);
+    expect(window.document.querySelector("[data-even-weights]")).toBeVisible();
+
+    fireEvent.click(window.document.querySelector("[data-even-weights]") as HTMLButtonElement);
+    expect([...window.document.querySelectorAll("[data-choice-weight]")].map((item) => (item as HTMLInputElement).value))
+      .toEqual(["34", "33", "33"]);
+    fireEvent.change(window.document.querySelector("[data-choice-weight]") as HTMLInputElement,
+      { target: { value: "10" } });
+    expect(window.document.querySelector("[data-weight-status]")?.textContent).toBe("");
+    expect(window.document.querySelector("[data-weight-status]")).toHaveAttribute("data-valid", "true");
+    expect(window.document.querySelector("[data-summary-sentence] .satz-swatch")).toBeInTheDocument();
+  });
+
+  it("loads counters and Discord targets, creates counters when supported, and previews placeholder text", async () => {
+    const requests: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      requests.push({ path: url.pathname, method: init.method ?? "GET", ...(body ? { body } : {}) });
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") {
+        return Response.json({ name: "community_goal", label: "Community-Ziel", value: 0, goal: null }, { status: 201 });
+      }
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "sub_goal", label: "Sub-Ziel", value: 4, goal: 20 }
+      ] });
+      if (url.pathname.endsWith("/webhook-targets")) return Response.json({ targets: [
+        { target_id: "news", name: "Stream-News", host: "discord.com" }
+      ] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: [
+      { name: "sub_goal", label: "Sub-Ziel", value: 4, goal: 20 }
+    ] }));
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    const counter = window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement;
+    expect(counter).toHaveDisplayValue("Sub-Ziel");
+    expect(window.document.querySelector("[data-extra-kind]")).toBeVisible();
+
+    fireEvent.change(counter, { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.path.endsWith("/counters") && item.method === "POST")).toBe(true));
+    expect(requests.find((item) => item.path.endsWith("/counters") && item.method === "POST")?.body)
+      .toEqual({ label: "Community-Ziel" });
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("community_goal"));
+
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+    const text = window.document.querySelector("[data-action-text]") as HTMLInputElement;
+    fireEvent.change(text, { target: { value: "Danke" } });
+    fireEvent.click(window.document.querySelector('[data-placeholder="name"]') as HTMLButtonElement);
+    expect(text.value).toBe("Danke {name}");
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke Mara");
+    expect(window.document.querySelector('[data-placeholder="event"]')).toBeNull();
+    expect(window.document.querySelector('[data-placeholder="channel"]')).toBeNull();
+    expect(requests.some((item) => item.path.endsWith("/webhook-targets"))).toBe(true);
+  });
+
+  it("offers event-specific placeholders and previews their runtime values", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+    let names = [...window.document.querySelectorAll<HTMLButtonElement>("[data-placeholder]")]
+      .map((button) => button.dataset.placeholder);
+    expect(names).toEqual(expect.arrayContaining(["name", "viewers", "amount"]));
+    expect(names).not.toContain("event");
+    expect(names).not.toContain("channel");
+
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event="alertwerk.sub"]')).toHaveAttribute("aria-selected", "true"));
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+    names = [...window.document.querySelectorAll<HTMLButtonElement>("[data-placeholder]")]
+      .map((button) => button.dataset.placeholder);
+    expect(names).toEqual(expect.arrayContaining(["name", "tier", "months"]));
+    const text = window.document.querySelector("[data-action-text]") as HTMLInputElement;
+    fireEvent.change(text, { target: { value: "{tier} · {months}" } });
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Stufe 1 · 6");
+  });
+
+  it("applies a counter creation response to the latest draft", async () => {
+    let finishCreate!: (response: Response) => void;
+    const createGate = new Promise<Response>((resolve) => { finishCreate = resolve; });
+    const ruleWithReply = { ...roundTripRule,
+      always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo" }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") return createGate;
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+      return Response.json({ rules: [ruleWithReply] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+
+    fireEvent.click(window.document.querySelector("[data-action-editor-item] .satz-remove") as HTMLButtonElement);
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Neuester Entwurf" } });
+    finishCreate(Response.json({ name: "community_goal", label: "Community-Ziel", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("community_goal"));
+    expect(window.document.getElementById("name")).toHaveValue("Neuester Entwurf");
+  });
+
+  it("ignores a counter creation response after switching to another rule", async () => {
+    let finishCreate!: (response: Response) => void;
+    const createGate = new Promise<Response>((resolve) => { finishCreate = resolve; });
+    const otherRule = { ...roundTripRule, id: 78, name: "Andere Regel", revision: 1 };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") return createGate;
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+      return Response.json({ rules: [roundTripRule, otherRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='78'] .rule-info") as HTMLButtonElement);
+    finishCreate(Response.json({ name: "community_goal", label: "Community-Ziel", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(window.document.getElementById("name")).toHaveValue("Andere Regel"));
+    expect(window.document.querySelector("[data-action-counter]")).toBeNull();
+  });
+
+  it("shows a clear fallback when the counter create endpoint is not available", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") return Response.json({ error: "not_found" }, { status: 404 });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/counters"))).toBe(true));
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Neuer Zähler" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-counter-create-status]")).toHaveTextContent("Bereich „Zähler“"));
+  });
+
+  it("keeps the custom cooldown unit selected while entering a duration", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[aria-label='Pause-Einheit']") as unknown as HTMLSelectElement,
+      { target: { value: "3600" } });
+    const input = window.document.querySelector("[aria-label='Eigene Pause']") as HTMLInputElement;
+    expect(window.document.querySelector("[aria-label='Pause-Einheit']")).toHaveValue("3600");
+    fireEvent.change(input, { target: { value: "2" } });
+    expect(input.value).toBe("2");
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect(saved!.cooldown_s).toBe(7200);
+  });
+
+  it("enters custom OBS scene mode even when the current scene is suggested", async () => {
+    const sceneRule = { ...roundTripRule, always_actions: [{ type: "obs_scene", scene: "Studio" }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = body;
+        return Response.json({ ...sceneRule, ...body, revision: 5 });
+      }
+      return Response.json({ rules: [sceneRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const scene = window.document.querySelector("[data-action-scene]") as unknown as HTMLSelectElement;
+    expect(scene).toHaveValue("Studio");
+    fireEvent.change(scene, { target: { value: "__other" } });
+    const custom = window.document.querySelector("[data-action-scene-other]") as HTMLInputElement;
+    expect(custom).toBeVisible();
+    fireEvent.change(custom, { target: { value: "Neuer Raum" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.always_actions as Array<Record<string, unknown>>)[0]?.scene).toBe("Neuer Raum");
+  });
+
+  it("shows and edits the actual numeric counter delta", async () => {
+    const counterRule = { ...roundTripRule,
+      always_actions: [{ type: "counter", counter: "subs", delta: 5 }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...counterRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const delta = window.document.querySelector("[data-action-delta-custom]") as HTMLInputElement;
+    expect(delta).toHaveValue(5);
+    fireEvent.change(delta, { target: { value: "7" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.always_actions as Array<Record<string, unknown>>)[0]?.delta).toBe(7);
+  });
+
+  it("keeps unresolved alert ID zero selectable after alerts load", async () => {
+    const unresolvedRule = { ...roundTripRule,
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 0 }] }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...unresolvedRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [unresolvedRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const alert = window.document.querySelector("[data-choice-actions] [data-action-alert]") as unknown as HTMLSelectElement;
+    expect(alert).toHaveValue("0");
+    expect(alert.options[alert.selectedIndex]?.textContent).toContain("Alert wählen");
+    fireEvent.change(alert, { target: { value: "3" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]?.actions[0]?.alert_id).toBe(3);
+  });
+
+  it("keeps viewer-text inclusion separate from an editable text override", async () => {
+    const ttsRule = { ...roundTripRule, tts_user_text: false, text_override: "Eigener gespeicherter Text" };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...ttsRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [ttsRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
+    const viewerText = window.document.querySelector("[aria-label='Zuschauertext']") as unknown as HTMLSelectElement;
+    const override = window.document.querySelector("[aria-label='Eigener Text']") as HTMLInputElement;
+    expect(viewerText).toHaveValue("false");
+    expect(override).toBeEnabled();
+    fireEvent.change(viewerText, { target: { value: "true" } });
+    fireEvent.change(override, { target: { value: "Unabhängiger Override" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect(saved!.tts_user_text).toBe(true);
+    expect(saved!.text_override).toBe("Unabhängiger Override");
+  });
+
+  it("shows and edits existing side effects inside variant details", async () => {
+    const sideEffects = { ...roundTripRule, event_type: "channel.chat.message", cooldown_s: 5,
+      always_actions: [], choices: [{ weight_pct: 100, actions: [
+        { type: "alert", alert_id: 3 }, { type: "counter", counter: "subs", delta: 1 },
+        { type: "chat_reply", mode: "fixed", text: "Hallo" }, { type: "obs_scene", scene: "Studio" },
+        { type: "webhook", target_id: "news", template: "Hallo {name}" }
+      ] }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      if (url.pathname.endsWith("/webhook-targets")) return Response.json({ targets: [
+        { target_id: "news", name: "News", host: "discord.com" }
+      ] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...sideEffects, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [sideEffects] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.chat.message"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const details = window.document.querySelector("[data-variant-actions-details]") as HTMLDetailsElement;
+    expect(details).toBeInTheDocument();
+    fireEvent.click(details.querySelector("summary") as HTMLElement);
+    const counterDelta = details.querySelector("[data-variant-delta]") as HTMLInputElement;
+    const reply = details.querySelector("[data-variant-chat-reply]") as HTMLInputElement;
+    const scene = details.querySelector("[data-variant-scene]") as unknown as HTMLSelectElement;
+    const webhook = details.querySelector("[data-variant-webhook-template]") as HTMLInputElement;
+    expect(counterDelta).toHaveValue("1");
+    expect(reply).toHaveValue("Hallo");
+    expect(scene).toHaveValue("Studio");
+    expect(webhook).toHaveValue("Hallo {name}");
+    fireEvent.change(counterDelta, { target: { value: "2" } });
+    fireEvent.change(reply, { target: { value: "Willkommen" } });
+    fireEvent.change(webhook, { target: { value: "News für {name}" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    const actions = (saved!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]!.actions;
+    expect(actions).toContainEqual({ type: "counter", counter: "subs", delta: 2 });
+    expect(actions).toContainEqual({ type: "chat_reply", mode: "fixed", text: "Willkommen" });
+    expect(actions).toContainEqual({ type: "obs_scene", scene: "Studio" });
+    expect(actions).toContainEqual({ type: "webhook", target_id: "news", template: "News für {name}" });
+  });
+
+  it("adds up to eight side effects to each playback variant", async () => {
+    const variantRule = { ...roundTripRule, event_type: "alertwerk.sub", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [
+        { type: "alert", alert_id: 3 },
+        ...Array.from({ length: 7 }, () => ({ type: "counter", counter: "subs", delta: 1 }))
+      ] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [variantRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const add = window.document.querySelector("[data-add-variant-action]") as HTMLButtonElement;
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    const details = window.document.querySelector("[data-variant-actions-details]")!;
+    await vi.waitFor(() => expect(details.querySelector("summary")).toHaveTextContent("Zusatzaktionen (8)"));
+    expect(add).toBeDisabled();
+  });
+
+  it("counts no-op ignore actions among the eight variant side effects", async () => {
+    const variantRule = { ...roundTripRule, always_actions: [], choices: [{ weight_pct: 100, actions: [
+      { type: "ignore", count_as: null },
+      ...Array.from({ length: 7 }, () => ({ type: "counter", counter: "subs", delta: 1 }))
+    ] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [variantRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    expect(window.document.querySelector("[data-variant-actions-details] summary")).toHaveTextContent("Zusatzaktionen (8)");
+    expect(window.document.querySelector("[data-add-variant-action]")).toBeDisabled();
+  });
+
+  it("keeps Alert and Topfi playback out of repeat actions when a rule is saved", async () => {
+    const legacyRule = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [] },
+      always_actions: [{ type: "ignore", count_as: "sub_goal" },
+        { type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }],
+      choices: [
+        { weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] },
+        { weight_pct: 40, actions: [{ type: "ignore", count_as: null }] }
+      ] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "PUT") {
+        saved = body;
+        const issues = validateRule(body, "alertwerk.sub");
+        if (issues.length > 0) return Response.json({ issues }, { status: 400 });
+        return Response.json({ ...legacyRule, ...body, revision: 5 });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [legacyRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    expect(window.document.querySelector("[data-always-actions] [data-always-alert]")).toBeNull();
+    expect(window.document.querySelectorAll("[data-choice-actions] [aria-label='Aktion']")).toHaveLength(2);
+    expect(window.document.querySelectorAll("[data-choice-actions] [data-action-alert]")).toHaveLength(2);
+    fireEvent.change(window.document.querySelector("[data-choice-actions] [data-topfi-after-busy]") as unknown as HTMLSelectElement,
+      { target: { value: "retopfi" } });
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
+      { target: { value: "Playback getrennt" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect(validateRule(saved, "alertwerk.sub")).toEqual([]);
+    expect(saved!.always_actions).toEqual([{ type: "ignore", count_as: "sub_goal" }]);
+    expect(saved!.choices).toEqual([
+      { weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] },
+      { weight_pct: 40, actions: [{ type: "ignore", count_as: null },
+        { type: "topfi", fallback_alert_id: 3, after_busy: "retopfi" }] }
+    ]);
+  });
+
+  it("retains a no-op ignore action when a new rule disables its only playback", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules") && init.method === "POST") {
+        saved = body;
+        return Response.json({ ...roundTripRule, ...body, id: 88, record_id: "created", revision: 1 });
+      }
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-choice-row]")).not.toBeNull());
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
+      { target: { value: "Ohne Wiedergabe" } });
+    fireEvent.change(window.document.querySelector("[data-choice-actions] [aria-label='Aktion']") as unknown as HTMLSelectElement,
+      { target: { value: "ignore" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]?.actions)
+      .toEqual([{ type: "ignore", count_as: null }]);
+    expect(validateRule(saved, "channel.raid")).toEqual([]);
+  });
+
+  it("preserves a missing list reference through refresh until the user replaces it", async () => {
+    let finishRefresh!: (response: Response) => void;
+    const refreshGate = new Promise<Response>((resolve) => { finishRefresh = resolve; });
+    let listReads = 0;
+    let saved: Record<string, unknown> | undefined;
+    const listRule = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [
+      { field: "twitch.user_id", op: "in_list", value: { list_id: 2 } }
+    ] } };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/lists")) {
+        listReads += 1;
+        return listReads === 1 ? Response.json({ lists: [{ id: 3, name: "Andere Liste" }] }) : refreshGate;
+      }
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = body;
+        return Response.json({ ...listRule, ...body, revision: 5 });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [listRule] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(listReads).toBe(1));
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const list = window.document.querySelector("#conditions [aria-label='Liste']") as unknown as HTMLSelectElement;
+    expect(list).toHaveValue("2");
+    expect(list.options[list.selectedIndex]?.textContent).toContain("Liste nicht gefunden");
+    const operator = window.document.querySelector("#conditions [aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "not_in_list" } });
+    let updatedOperator = window.document.querySelector("#conditions [aria-label='Operator']") as unknown as HTMLSelectElement;
+    expect(updatedOperator).toHaveValue("not_in_list");
+    let updatedList = window.document.querySelector("#conditions [aria-label='Liste']") as unknown as HTMLSelectElement;
+    expect(updatedList).toHaveValue("2");
+    expect(updatedList.options[updatedList.selectedIndex]?.textContent).toContain("Liste nicht gefunden");
+    fireEvent.change(updatedOperator, { target: { value: "in_list" } });
+    updatedOperator = window.document.querySelector("#conditions [aria-label='Operator']") as unknown as HTMLSelectElement;
+    updatedList = window.document.querySelector("#conditions [aria-label='Liste']") as unknown as HTMLSelectElement;
+    expect(updatedOperator).toHaveValue("in_list");
+    expect(updatedList).toHaveValue("2");
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement,
+      { target: { value: "Entwurf mit fehlender Liste" } });
+    await vi.waitFor(() => expect(window.document.querySelector("[data-editor-save]")).toBeDisabled());
+    expect(window.document.querySelector("[data-page-save]")).toBeDisabled();
+
+    await act(async () => { void queryClient.invalidateQueries({ queryKey: keys.lists("1234") }); });
+    await vi.waitFor(() => expect(listReads).toBe(2));
+    await vi.waitFor(() => expect(list.options[list.selectedIndex]?.textContent).toContain("wird geladen"));
+    expect(list).toHaveValue("2");
+    finishRefresh(Response.json({ lists: [{ id: 3, name: "Andere Liste" }] }));
+    await vi.waitFor(() => expect(list.options[list.selectedIndex]?.textContent).toContain("Liste nicht gefunden"));
+    expect(list).toHaveValue("2");
+
+    fireEvent.change(list, { target: { value: "3" } });
+    expect(window.document.querySelector("[data-page-save]")).toBeEnabled();
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: { list_id: number } }> }).all[0]?.value.list_id).toBe(3);
+  });
+
+  it("shows a cooldown in the selected unit and preserves seconds when switching units", async () => {
+    const cooldownRule = { ...roundTripRule, cooldown_s: 0 };
+    const savedDurations: number[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        const saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        savedDurations.push(saved.cooldown_s as number);
+        return Response.json({ ...cooldownRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [cooldownRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const unit = window.document.querySelector("[aria-label='Pause-Einheit']") as unknown as HTMLSelectElement;
+    const input = window.document.querySelector("[aria-label='Eigene Pause']") as HTMLInputElement;
+    fireEvent.change(unit, { target: { value: "1" } });
+    fireEvent.change(input, { target: { value: "120" } });
+
+    expect(unit).toHaveValue("1");
+    expect(input).toHaveValue(120);
+    saveRules(window.document);
+    await vi.waitFor(() => expect(savedDurations).toHaveLength(1));
+    expect(savedDurations[0]).toBe(120);
+
+    fireEvent.change(unit, { target: { value: "60" } });
+    expect(input).toHaveValue(120);
+    saveRules(window.document);
+    await vi.waitFor(() => expect(savedDurations).toHaveLength(2));
+    expect(savedDurations[1]).toBe(7200);
+  });
+
+  it("enters custom counter mode when changing a default increment", async () => {
+    const counterRule = { ...roundTripRule,
+      always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-delta]") as unknown as HTMLSelectElement,
+      { target: { value: "custom" } });
+
+    expect(window.document.querySelector("[data-action-delta]")).toHaveValue("custom");
+    expect(window.document.querySelector("[data-action-delta-custom]")).toHaveValue(2);
+  });
+
+  it("omits the editor placeholder variant from force-choice tests", async () => {
+    const noChoicesRule = { ...roundTripRule, always_actions: [{ type: "ignore", count_as: null }], choices: [] };
+    let previewBody: Record<string, unknown> | undefined;
+    let testBody: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/77/preview")) {
+        previewBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ matched: true, conditions: [], text: "Preview" });
+      }
+      if (url.pathname.endsWith("/test")) {
+        testBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({});
+      }
+      return Response.json({ rules: [noChoicesRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-rule-test-send]")).toBeEnabled());
+    const forceChoice = window.document.querySelector("[data-force-choice]") as unknown as HTMLSelectElement;
+    expect([...forceChoice.options].map((option) => option.value)).toEqual([""]);
+    fireEvent.click(window.document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(previewBody).toBeDefined());
+    fireEvent.click(window.document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(testBody).toBeDefined());
+
+    expect(previewBody).not.toHaveProperty("force_choice");
+    expect(testBody).not.toHaveProperty("force_choice");
+  });
+
+  it("previews raid amount with the raid viewer count", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-add-always]")).toBeEnabled());
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+    fireEvent.change(window.document.querySelector("[data-action-text]") as HTMLInputElement,
+      { target: { value: "{viewers}/{amount}" } });
+
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("42/42");
+  });
+
+  it("previews Bits placeholders from a Bits event payload", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.bits.use"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event="channel.bits.use"]')).toHaveAttribute("aria-selected", "true"));
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+    fireEvent.change(window.document.querySelector("[data-action-text]") as HTMLInputElement,
+      { target: { value: "{type}/{amount}" } });
+
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("power_up/100");
+  });
+
+  it("converts a single numeric membership value into scalar range bounds", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const operator = window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "in" } });
+    fireEvent.change(operator, { target: { value: "between" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([5, 5]);
+  });
+
+  it("parses a raw singleton membership before converting it to a range", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const operator = window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "in" } });
+    fireEvent.change(window.document.querySelector(".condition input[aria-label='Wert']") as HTMLInputElement,
+      { target: { value: "[5]" } });
+    fireEvent.change(operator, { target: { value: "between" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([5, 5]);
+  });
+
+  it("uses the outer numeric membership bounds when converting to a range", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    const operator = window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(operator, { target: { value: "in" } });
+    fireEvent.change(window.document.querySelector(".condition input[aria-label='Wert']") as HTMLInputElement,
+      { target: { value: "20, 5, 10" } });
+    fireEvent.change(window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement,
+      { target: { value: "between" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([5, 20]);
+  });
+
+  it("orders two numeric membership values when converting to a range", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement,
+      { target: { value: "in" } });
+    fireEvent.change(window.document.querySelector(".condition input[aria-label='Wert']") as HTMLInputElement,
+      { target: { value: "10, 5" } });
+    fireEvent.change(window.document.querySelector(".condition select[aria-label='Operator']") as unknown as HTMLSelectElement,
+      { target: { value: "between" } });
+    saveRules(window.document);
+
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.conditions as { all: Array<{ value: unknown }> }).all[0]?.value).toEqual([5, 10]);
+  });
+
+  it("explains that variant-specific actions still run when playback is disabled", async () => {
+    const ignoreWithCounter = { ...roundTripRule, always_actions: [], choices: [{ weight_pct: 100, actions: [
+      { type: "ignore", count_as: null }, { type: "counter", counter: "subs", delta: 1 }
+    ] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [ignoreWithCounter] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    expect(window.document.querySelector(".satz-choice-hint")).toHaveTextContent("Zusatzaktionen dieser Variante");
+  });
+
+  it("disables inline save when the draft has no name", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-pause='60']")).toBeEnabled());
+    fireEvent.click(window.document.querySelector("[data-pause='60']") as HTMLButtonElement);
+
+    expect(window.document.querySelector("[data-page-save]")).toBeDisabled();
+    expect(window.document.querySelector("[data-editor-save]")).toBeDisabled();
+  });
+
+  it("preserves raw membership values when switching from in to nin", async () => {
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...roundTripRule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const conditions = window.document.querySelectorAll<HTMLElement>("#conditions .condition");
+    const numericOperator = conditions[0]!.querySelector("[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(numericOperator, { target: { value: "in" } });
+    const numericValue = conditions[0]!.querySelector("[aria-label='Wert']") as HTMLInputElement;
+    fireEvent.change(numericValue, { target: { value: "10, 20" } });
+    fireEvent.change(numericOperator, { target: { value: "nin" } });
+    expect(numericValue.value).toBe("10, 20");
+
+    const textOperator = conditions[1]!.querySelector("[aria-label='Operator']") as unknown as HTMLSelectElement;
+    fireEvent.change(textOperator, { target: { value: "in" } });
+    const textValue = conditions[1]!.querySelector("[aria-label='Wert']") as HTMLInputElement;
+    fireEvent.change(textValue, { target: { value: "Alice, Bob" } });
+    fireEvent.change(textOperator, { target: { value: "nin" } });
+    expect(textValue.value).toBe("Alice, Bob");
+
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    const savedConditions = (saved!.conditions as { all: Array<{ op: string; value: unknown }> }).all;
+    expect(savedConditions[0]).toMatchObject({ op: "nin", value: [10, 20] });
+    expect(savedConditions[1]).toMatchObject({ op: "nin", value: ["Alice", "Bob"] });
+  });
+
+  it("allows removing a preserved counted ignore action", async () => {
+    const countedIgnore = { ...roundTripRule, event_type: "alertwerk.sub", conditions: { v: 1, all: [] },
+      always_actions: [{ type: "ignore", count_as: "sub_goal" }], choices: [{ weight_pct: 100, actions: [] }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "sub_goal", label: "Sub-Ziel", value: 4, goal: 20 }
+      ] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...countedIgnore, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: url.searchParams.get("event_type") === "alertwerk.sub" ? [countedIgnore] : [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const remove = window.document.querySelector("[data-counted-ignore] [aria-label='Ignorieraktion entfernen']") as HTMLButtonElement;
+    expect(remove).toBeInTheDocument();
+    fireEvent.click(remove);
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect(saved!.always_actions).toEqual([]);
+    expect(saved!.choices).toEqual([{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }]);
+    expect(validateRule(saved, "alertwerk.sub")).toEqual([]);
+  });
+
+  it("keeps a counter selection changed during counter creation", async () => {
+    let finishCreate!: (response: Response) => void;
+    const createGate = new Promise<Response>((resolve) => { finishCreate = resolve; });
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") return createGate;
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null },
+        { name: "bits", label: "Bits", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "bits" } });
+    finishCreate(Response.json({ name: "community_goal", label: "Community-Ziel", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: expect.arrayContaining([
+      { name: "community_goal", label: "Community-Ziel", value: 0, goal: null }
+    ]) }));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("bits"));
+  });
+
+  it("ignores a counter response after replacing its action type", async () => {
+    let finishCreate!: (response: Response) => void;
+    const createGate = new Promise<Response>((resolve) => { finishCreate = resolve; });
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") return createGate;
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null },
+        { name: "bits", label: "Bits", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+
+    const kind = window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement;
+    fireEvent.change(kind, { target: { value: "chat_reply" } });
+    fireEvent.change(kind, { target: { value: "counter" } });
+    finishCreate(Response.json({ name: "community_goal", label: "Community-Ziel", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: expect.arrayContaining([
+      { name: "community_goal", label: "Community-Ziel", value: 0, goal: null }
+    ]) }));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("subs"));
+  });
+
+  it("keeps the counter creation form with its action after removing an earlier action", async () => {
+    const counterRule = { ...roundTripRule, always_actions: [
+      { type: "ignore", count_as: "sub_goal" }, { type: "counter", counter: "subs", delta: 1 }
+    ] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "sub_goal", label: "Sub-Ziel", value: 0, goal: null },
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Community-Ziel" } });
+
+    fireEvent.click(window.document.querySelector("[data-counted-ignore] [aria-label='Ignorieraktion entfernen']") as HTMLButtonElement);
+    expect(window.document.querySelector("[data-new-counter-label]")).toBeInTheDocument();
+  });
+
+  it("applies only the latest counter creation response", async () => {
+    let finishFirst!: (response: Response) => void;
+    let finishSecond!: (response: Response) => void;
+    const firstGate = new Promise<Response>((resolve) => { finishFirst = resolve; });
+    const secondGate = new Promise<Response>((resolve) => { finishSecond = resolve; });
+    let createCount = 0;
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters") && init.method === "POST") {
+        createCount++;
+        return createCount === 1 ? firstGate : secondGate;
+      }
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-counter]") as unknown as HTMLSelectElement,
+      { target: { value: "__new" } });
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "First counter" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(createCount).toBe(1));
+
+    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
+      { target: { value: "Second counter" } });
+    fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(createCount).toBe(2));
+    finishFirst(Response.json({ name: "first_counter", label: "First counter", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: expect.arrayContaining([
+      { name: "first_counter", label: "First counter", value: 0, goal: null }
+    ]) }));
+    expect(window.document.querySelector("[data-action-counter]")).toHaveValue("subs");
+
+    finishSecond(Response.json({ name: "second_counter", label: "Second counter", value: 0, goal: null }, { status: 201 }));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("second_counter"));
+  });
+
+  it("keeps custom counter input mounted when its value is one", async () => {
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 2 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const delta = window.document.querySelector("[data-action-delta-custom]") as HTMLInputElement;
+    expect(delta).toHaveValue(2);
+    fireEvent.change(delta, { target: { value: "1" } });
+    expect(window.document.querySelector("[data-action-delta-custom]")).toHaveValue(1);
+    expect(window.document.querySelector("[data-action-delta]")).toHaveValue("custom");
+    fireEvent.change(window.document.querySelector("[data-action-delta-custom]") as HTMLInputElement,
+      { target: { value: "15" } });
+    expect(window.document.querySelector("[data-action-delta-custom]")).toHaveValue(15);
+  });
+
+  it("clears custom counter mode when discarding a counter edit", async () => {
+    const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [counterRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-action-delta]") as unknown as HTMLSelectElement,
+      { target: { value: "custom" } });
+    fireEvent.change(window.document.querySelector("[data-action-delta-custom]") as HTMLInputElement,
+      { target: { value: "5" } });
+
+    discardRules(window.document);
+    expect(window.document.querySelector("[data-action-delta]")).toHaveValue("1");
+    expect(window.document.querySelector("[data-action-delta-custom]")).toBeNull();
+  });
+
+  it("previews every runtime placeholder with case-insensitive names", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-event="channel.cheer"]')).toHaveAttribute("aria-selected", "true"));
+    fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+    fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+      { target: { value: "chat_reply" } });
+
+    const offeredNames = [...window.document.querySelectorAll<HTMLButtonElement>("[data-placeholder]")]
+      .map((button) => button.dataset.placeholder);
+    expect(offeredNames).not.toContain("message");
+    const template = window.document.querySelector("[data-action-text]") as HTMLInputElement;
+    fireEvent.change(template, { target: { value: "{MESSAGE} {AMOUNT}" } });
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke 100");
   });
 });

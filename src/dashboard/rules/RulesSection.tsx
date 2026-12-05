@@ -1,38 +1,45 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent, ReactNode, SelectHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RULE_EVENT_TYPES, type ConditionOperator, type RuleEventType, type Rule, type RuleAction,
+import { RULE_EVENT_TYPES, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
   type RuleCondition } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import type { FieldDescriptor } from "../../shared/catalog";
+import { eventPlaceholderNames, eventPlaceholders } from "../../events";
+import { renderActionTemplate } from "../../actions/template";
 import { TOPFI_TYPES } from "../../topfi";
-import { request } from "../data/api";
+import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
-import { Icon } from "../editor/AlertOverview";
-import { topfiStatusLabel, useTopfiStatus } from "../editor/topfi-status";
 
 const eventTypes = RULE_EVENT_TYPES;
 interface AlertChoice { id: number; name: string }
 interface RuleList { rules: Rule[] }
 interface RuleCounts { counts: Record<string, number> }
-interface CounterOption { name: string; label: string; value: number; goal: number | null }
+interface RuleListItem { id: number; name: string }
+interface CounterItem { name: string; label: string; value: number; goal: number | null }
+interface WebhookTarget { target_id: string; name: string; host: string }
 const noAlerts: AlertChoice[] = [];
 const noRules: Rule[] = [];
+const noLists: RuleListItem[] = [];
+const noCounters: CounterItem[] = [];
+const noTargets: WebhookTarget[] = [];
 type ActionDraft = { type: string; [key: string]: unknown };
 type MutationVariables =
-  | { kind: "save"; eventType: RuleEventType; event_type: RuleEventType; draft: Rule }
+  | { kind: "save"; eventType: RuleEventType; event_type: RuleEventType; draft: Rule; original?: Rule }
   | { kind: "toggle"; eventType: RuleEventType; event_type: RuleEventType; rule: Rule; body: Record<string, unknown> }
   | { kind: "delete"; eventType: RuleEventType; event_type: RuleEventType; rule: Rule }
   | { kind: "reorder"; eventType: RuleEventType; event_type: RuleEventType; ids: number[]; expectedRevisions: Record<string, number>;
       expectedRecordIds: Record<string, string | undefined> };
 interface MutationResult { saved?: Rule; rules?: Rule[] }
 
-export function RulesSection({ channelId, active = true, asideMount = null, onPreviewCaption }: {
+export function RulesSection({ channelId, active = true, asideMount = null, onPreviewCaption, showInternalEvents = false }: {
   channelId: string; active?: boolean; asideMount?: HTMLElement | null; onPreviewCaption?: (caption: string | null) => void;
+  showInternalEvents?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [eventType, setEventType] = useState<RuleEventType>("channel.raid");
@@ -43,13 +50,44 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const [preview, setPreview] = useState<{ conditions: Array<{ field: string; matched: boolean }>; text: string; matched: boolean } | null>(null);
   const [forceChoice, setForceChoice] = useState("");
   const [runActions, setRunActions] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [creatingCounterAt, setCreatingCounterAt] = useState<number | null>(null);
+  const [newCounterLabel, setNewCounterLabel] = useState("");
+  const [counterCreateStatus, setCounterCreateStatus] = useState("");
+  const [customCooldown, setCustomCooldown] = useState<{ selection: string; unit: number } | null>(null);
+  const [customSceneModes, setCustomSceneModes] = useState<ReadonlySet<string>>(() => new Set());
+  const [customCounterDeltas, setCustomCounterDeltas] = useState<ReadonlySet<number>>(() => new Set());
   const selectionGeneration = useRef(0);
   const ruleCheckGeneration = useRef(0);
   const testInFlight = useRef(new Set<number>());
+  const actionIdentities = useRef(new WeakMap<object, number>());
+  const counterSelectionVersions = useRef(new Map<number, number>());
+  const nextActionIdentity = useRef(0);
+  const pendingListConditions = useRef(new WeakSet<RuleCondition>());
+  const resetCounterEditorState = useCallback(() => {
+    setCreatingCounterAt(null);
+    setNewCounterLabel("");
+    setCounterCreateStatus("");
+    setCustomCounterDeltas(new Set());
+  }, []);
   const [testingRules, setTestingRules] = useState<ReadonlySet<number>>(() => new Set());
+  const dragBoundary = useRef<number | null>(null);
   const api = "/api/c/" + encodeURIComponent(channelId);
+  const visibleEventTypes: readonly RuleEventType[] = showInternalEvents ? eventTypes
+    : eventTypes.filter((type) => type !== "alertwerk.test");
 
   useEffect(() => { onPreviewCaption?.(preview?.text ?? null); }, [onPreviewCaption, preview?.text]);
+  useEffect(() => {
+    if (!templateOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setTemplateOpen(false);
+      document.querySelector<HTMLButtonElement>("[data-rule-template]")?.focus();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [templateOpen]);
 
   const rulesQuery = useQuery<RuleList>({
     queryKey: keys.rules(channelId, eventType),
@@ -68,9 +106,25 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     queryFn: ({ signal }) => request<{ alerts: AlertChoice[] }>(api + "/alerts", { signal }),
     enabled: active
   });
-  const countersQuery = useQuery<{ counters: CounterOption[] }>({
-    queryKey: keys.counters(channelId),
-    queryFn: ({ signal }) => request<{ counters: CounterOption[] }>(api + "/counters", { signal }),
+  const allRulesQuery = useQuery<RuleList>({
+    queryKey: keys.rules(channelId),
+    queryFn: ({ signal }) => request<RuleList>(api + "/rules", { signal }),
+    enabled: active,
+    staleTime: 30_000
+  });
+  const listsQuery = useQuery<{ lists: RuleListItem[] }>({
+    queryKey: keys.lists(channelId),
+    queryFn: ({ signal }) => request<{ lists: RuleListItem[] }>(api + "/lists", { signal }),
+    enabled: active
+  });
+  const countersQuery = useQuery<{ counters: CounterItem[] }>({
+    queryKey: keys.channel(channelId, "counters"),
+    queryFn: ({ signal }) => request<{ counters: CounterItem[] }>(api + "/counters", { signal }),
+    enabled: active
+  });
+  const targetsQuery = useQuery<{ targets: WebhookTarget[] }>({
+    queryKey: keys.channel(channelId, "webhook-targets"),
+    queryFn: ({ signal }) => request<{ targets: WebhookTarget[] }>(api + "/webhook-targets", { signal }),
     enabled: active
   });
   useEffect(() => {
@@ -81,9 +135,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   const rules = rulesQuery.data?.rules ?? noRules;
   const alerts = alertsQuery.data?.alerts ?? noAlerts;
-  const counters = countersQuery.data?.counters ?? [];
-  const topfiStatusQuery = useTopfiStatus(channelId, active);
-  const topfiLabel = topfiStatusLabel(topfiStatusQuery.data, topfiStatusQuery.isPending, topfiStatusQuery.error);
+  const lists = listsQuery.data?.lists ?? noLists;
+  const counters = countersQuery.data?.counters ?? noCounters;
+  const targets = targetsQuery.data?.targets ?? noTargets;
+  const sceneNames = useMemo(() => [...new Set((allRulesQuery.data?.rules ?? []).flatMap((rule) =>
+    [...rule.always_actions, ...rule.choices.flatMap((choice) => choice.actions)]
+      .filter((action): action is Extract<RuleAction, { type: "obs_scene" }> => action.type === "obs_scene")
+      .map((action) => action.scene)))], [allRulesQuery.data]);
   const selectedRule = useMemo(() => {
     if (creating) return null;
     const selected = selectedRuleState?.event_type === eventType ? selectedRuleState : null;
@@ -106,19 +164,26 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   const firstAlertId = alerts[0]?.id ?? 0;
   const blankRule = useMemo(() => makeBlankRule(eventType, firstAlertId), [eventType, firstAlertId]);
-  const serverValue = selectedRule?.event_type === eventType ? selectedRule : blankRule;
+  const serverValue = useMemo(() => normalizeRuleForSentenceEditor(
+    selectedRule?.event_type === eventType ? selectedRule : blankRule), [blankRule, eventType, selectedRule]);
   const draftController = useDraft("rules", serverValue, {
     validate: (value) => !write.isPending && value.name.trim().length > 0 &&
-      (value.choices.length === 0 || value.choices.reduce((sum, choice) => sum + choice.weight_pct, 0) === 100),
+      (value.choices.length === 0 || value.choices.reduce((sum, choice) => sum + choice.weight_pct, 0) === 100) &&
+      (!value.conditions.all.some(isListCondition) || (!listsQuery.isFetching && (!listsQuery.isSuccess ||
+        value.conditions.all.every((condition) => !isListCondition(condition) ||
+          lists.some((list) => list.id === conditionObject(condition.value).list_id))))),
+    onDiscard: resetCounterEditorState,
     save: async (submitted) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
-      const result = await write.run({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type, draft: submitted });
+      const result = await write.run({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
+        draft: submitted, ...(selectedSaved ? { original: selectedSaved } : {}) });
       if (!result?.saved) return undefined;
+      const editorSaved = normalizeRuleForSentenceEditor(result.saved);
       if (selectionGeneration.current === generation && eventType === submitted.event_type) {
         const current = draftRef.current;
         if (submitted.id === 0 && current.id === submitted.id && current.event_type === submitted.event_type) {
-          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? result.saved :
+          const adopted = JSON.stringify(current) === JSON.stringify(submitted) ? editorSaved :
             { ...current, id: result.saved.id, record_id: result.saved.record_id, revision: result.saved.revision };
           commitDraft(adopted);
         }
@@ -126,23 +191,70 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         setCreating(false);
       }
       toast("Regel gespeichert.");
-      return result.saved;
+      return editorSaved;
     }
   });
   const { draft, dirty, discard, setDraft: commitDraft } = draftController;
   const draftRef = useRef(draft);
+  const commitDraftRef = useRef(commitDraft);
   useLayoutEffect(() => { draftRef.current = draft; }, [draft]);
+  useLayoutEffect(() => { commitDraftRef.current = commitDraft; }, [commitDraft]);
   const setDraft = useCallback((next: Rule) => {
     ruleCheckGeneration.current += 1;
-    commitDraft(next);
+    commitDraftRef.current(next);
     setPreview(null);
     setStatus("");
-  }, [commitDraft]);
+  }, []);
+  useEffect(() => {
+    const firstCounter = counters[0];
+    if (!firstCounter) return;
+    const current = draftRef.current;
+    let changed = false;
+    const alwaysActions = current.always_actions.map((action) => {
+      if (action.type !== "counter" || action.counter) return action;
+      changed = true;
+      return { ...action, counter: firstCounter.name };
+    });
+    if (changed) setDraft({ ...current, always_actions: alwaysActions });
+  }, [counters, setDraft]);
+  useEffect(() => {
+    const firstTarget = targets[0];
+    if (!firstTarget) return;
+    const current = draftRef.current;
+    let changed = false;
+    const alwaysActions = current.always_actions.map((action) => {
+      if (action.type !== "webhook" || action.target_id) return action;
+      changed = true;
+      return { ...action, target_id: firstTarget.target_id };
+    });
+    if (changed) setDraft({ ...current, always_actions: alwaysActions });
+  }, [setDraft, targets]);
+  useEffect(() => {
+    if (lists.length === 0) return;
+    const current = draftRef.current;
+    let changed = false;
+    const conditions = current.conditions.all.map((condition) => {
+      if (!pendingListConditions.current.has(condition)) return condition;
+      pendingListConditions.current.delete(condition);
+      changed = true;
+      return { ...condition, value: { list_id: lists[0]!.id } };
+    });
+    if (changed) setDraft({ ...current, conditions: { ...current.conditions, all: conditions } });
+  }, [lists, setDraft]);
   const fields = catalog[eventType];
   const confirmed = rulesQuery.isSuccess && !rulesQuery.isFetching;
   const selectedSaved = selectedRule?.event_type === eventType ? selectedRule : null;
-  const choicesSaved = selectedSaved !== null && JSON.stringify(draft.choices) === JSON.stringify(selectedSaved.choices ?? []);
+  const cooldownSelectionKey = `${eventType}:${creating ? "new" : selectedSaved?.id ?? "none"}`;
+  const customCooldownUnit = customCooldown?.selection === cooldownSelectionKey
+    ? customCooldown.unit : customCooldownValue(draft.cooldown_s).unit;
+  const cooldownInputValue = cooldownValueInUnit(draft.cooldown_s, customCooldownUnit);
+  const choicesSaved = selectedSaved !== null && JSON.stringify(draft.choices) ===
+    JSON.stringify(normalizeRuleForSentenceEditor(selectedSaved).choices);
   const testReady = !dirty && confirmed && Boolean(selectedSaved && selectedSaved.id > 0) && choicesSaved;
+  const forceChoices = selectedSaved?.choices ?? draft.choices;
+  const forcedChoiceIndex = Number(forceChoice);
+  const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
+    forcedChoiceIndex >= 0 && forcedChoiceIndex < forceChoices.length;
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draft, ...patch });
   }
@@ -153,7 +265,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   function updateAction(list: "always_actions" | "choices", index: number, action: ActionDraft, choiceIndex?: number): void {
     if (list === "always_actions") {
-      updateDraft({ always_actions: draft.always_actions.map((item, at) => at === index ? toRuleAction(action) : item) });
+      const previous = draft.always_actions[index];
+      const replacement = toRuleAction(action);
+      const identity = previous ? actionIdentities.current.get(previous) : undefined;
+      if (identity !== undefined) actionIdentities.current.set(replacement, identity);
+      updateDraft({ always_actions: draft.always_actions.map((item, at) => at === index ? replacement : item) });
       return;
     }
     updateDraft({
@@ -162,6 +278,14 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         actions: choice.actions.map((item, actionAt) => actionAt === index ? toRuleAction(action) : item)
       })
     });
+  }
+
+  function getActionIdentity(action: RuleAction): number {
+    const existing = actionIdentities.current.get(action);
+    if (existing !== undefined) return existing;
+    nextActionIdentity.current += 1;
+    actionIdentities.current.set(action, nextActionIdentity.current);
+    return nextActionIdentity.current;
   }
 
   function updateChoice(index: number, patch: Partial<Rule["choices"][number]>): void {
@@ -181,6 +305,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setEventType(next);
     setSelectedRuleState(null);
     setCreating(false);
+    setCreatingCounterAt(null);
+    setCustomCooldown(null);
+    setCustomSceneModes(new Set());
+    setCustomCounterDeltas(new Set());
+    setTemplateOpen(false);
     setForceChoice("");
     clearPreview();
   }
@@ -192,8 +321,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     if (dirty) discard();
     selectionGeneration.current += 1;
     setSelectedRuleState(rule);
-    setDraft(rule);
+    setDraft(normalizeRuleForSentenceEditor(rule));
     setCreating(false);
+    setCreatingCounterAt(null);
+    setCustomCooldown(null);
+    setCustomSceneModes(new Set());
+    setCustomCounterDeltas(new Set());
     setForceChoice("");
     clearPreview();
   }
@@ -204,6 +337,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     selectionGeneration.current += 1;
     setSelectedRuleState(null);
     setCreating(true);
+    setCreatingCounterAt(null);
+    setCustomCooldown(null);
+    setCustomSceneModes(new Set());
+    setCustomCounterDeltas(new Set());
+    setTemplateOpen(false);
     setDraft(blankRule);
     setForceChoice("");
     clearPreview();
@@ -212,7 +350,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   function addCondition(condition?: RuleCondition): void {
     if (draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)) return;
     const descriptor = fields[0];
-    const next = condition ?? { field: descriptor?.field ?? "ctx.blocked", op: descriptor?.operators[0] ?? "eq", value: "" };
+    const field = descriptor?.field ?? "ctx.blocked";
+    const next = condition ?? { field, op: descriptor?.operators[0] ?? "eq",
+      value: defaultConditionValue(field, descriptor) };
     updateDraft({ conditions: { ...draft.conditions, all: [...draft.conditions.all, next] } });
   }
 
@@ -221,19 +361,153 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   function addAlwaysAction(): void {
-    updateDraft({ always_actions: [...draft.always_actions, { type: "ignore", count_as: null }] });
+    updateDraft({ always_actions: [...draft.always_actions, {
+      type: "counter", counter: counters[0]?.name ?? "", delta: 1
+    }] });
+    setCreatingCounterAt(null);
+    setNewCounterLabel("");
+    setCounterCreateStatus("");
+  }
+
+  function removeAlwaysAction(index: number): void {
+    setCustomCounterDeltas((current) => new Set([...current].flatMap((at) =>
+      at < index ? [at] : at > index ? [at - 1] : [])));
+    if (creatingCounterAt === index) {
+      setCreatingCounterAt(null);
+      setNewCounterLabel("");
+      setCounterCreateStatus("");
+    } else if (creatingCounterAt !== null && creatingCounterAt > index) {
+      setCreatingCounterAt(creatingCounterAt - 1);
+    }
+    const alwaysActions = draft.always_actions.filter((_item, at) => at !== index);
+    const hasChoiceAction = draft.choices.some((choice) => choice.actions.length > 0);
+    const fallbackIgnore: RuleAction = { type: "ignore", count_as: null };
+    const choices = alwaysActions.length > 0 || hasChoiceAction ? draft.choices : draft.choices.length > 0
+      ? draft.choices.map((choice, at) => at === 0
+        ? { ...choice, actions: [fallbackIgnore] } : choice)
+      : [{ weight_pct: 100, actions: [fallbackIgnore] }];
+    updateDraft({ always_actions: alwaysActions, choices });
   }
 
   function addChoice(): void {
-    updateDraft({ choices: [...draft.choices, { weight_pct: 0, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] }] });
+    if (draft.choices.length >= 8) return;
+    const count = draft.choices.length + 1;
+    const newShare = Math.round(100 / count);
+    const oldShares = distributeShares(draft.choices.map((choice) => choice.weight_pct), 100 - newShare);
+    const next = draft.choices.map((choice, index) => ({ ...choice, weight_pct: oldShares[index]! }));
+    next.push({ weight_pct: newShare, actions: [{ type: "alert", alert_id: alerts[0]?.id ?? 0 }] });
+    updateDraft({ choices: next });
   }
 
-  function addChoiceAction(choiceIndex: number): void {
+  function setChoiceWeight(index: number, rawValue: number): void {
+    if (draft.choices.length < 2) return;
+    const share = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawValue) ? rawValue : 0)));
+    const otherIndexes = draft.choices.map((_choice, at) => at).filter((at) => at !== index);
+    const shares = distributeShares(otherIndexes.map((at) => draft.choices[at]!.weight_pct), 100 - share);
+    updateDraft({ choices: draft.choices.map((choice, at) => at === index
+      ? { ...choice, weight_pct: share }
+      : { ...choice, weight_pct: shares[otherIndexes.indexOf(at)]! }) });
+  }
+
+  function setChoiceBoundary(index: number, desiredShare: number): void {
+    const before = draft.choices.slice(0, index).reduce((sum, choice) => sum + choice.weight_pct, 0);
+    const pair = draft.choices[index]!.weight_pct + draft.choices[index + 1]!.weight_pct;
+    const first = Math.max(0, Math.min(pair, Math.round(desiredShare - before)));
+    updateDraft({ choices: draft.choices.map((choice, at) => at === index ? { ...choice, weight_pct: first }
+      : at === index + 1 ? { ...choice, weight_pct: pair - first } : choice) });
+  }
+
+  function equalizeChoices(): void {
+    updateDraft({ choices: draft.choices.map((choice, index) => ({
+      ...choice, weight_pct: Math.floor(100 / draft.choices.length) + (index < 100 % draft.choices.length ? 1 : 0)
+    })) });
+  }
+
+  function setChoicePlayback(index: number, type: string): void {
+    const choice = draft.choices[index]!;
+    if (type === "ignore") {
+      const actions = choice.actions.filter((action) => !isPlaybackAction(action));
+      const hasAnyActions = draft.always_actions.length > 0 || draft.choices.some((item, at) =>
+        at === index ? actions.length > 0 : item.actions.length > 0);
+      updateChoice(index, { actions: hasAnyActions ? actions : [{ type: "ignore", count_as: null }] });
+      return;
+    }
+    const hasPlayback = choice.actions.some(isPlaybackAction);
+    const sideEffectCount = choice.actions.filter((action) => !isPlaybackAction(action)).length;
+    if (!hasPlayback && sideEffectCount > 8) {
+      setStatus("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.");
+      return;
+    }
+    const playback: RuleAction = type === "topfi"
+      ? { type: "topfi", fallback_alert_id: alerts[0]?.id ?? 0, after_busy: "fallback" }
+      : { type: "alert", alert_id: alerts[0]?.id ?? 0 };
+    updateChoice(index, { actions: replaceChoicePlayback(choice.actions, playback) });
+  }
+
+  function addChoiceSideEffect(choiceIndex: number): void {
     const choice = draft.choices[choiceIndex]!;
-    updateChoice(choiceIndex, {
-      actions: [...choice.actions, choice.actions.some(isPlaybackAction) ? { type: "ignore", count_as: null }
-        : { type: "alert", alert_id: alerts[0]?.id ?? 0 }]
-    });
+    if (choice.actions.filter((action) => !isPlaybackAction(action)).length >= 8) {
+      setStatus("Diese Variante nutzt alle acht Zusatzaktionen. Entferne zuerst eine Zusatzaktion.");
+      return;
+    }
+    updateChoice(choiceIndex, { actions: [...choice.actions, makeSideEffect("counter", counters, targets, sceneNames)] });
+  }
+
+  function setChoiceSideEffectType(choiceIndex: number, actionIndex: number, type: string): void {
+    const choice = draft.choices[choiceIndex]!;
+    const replacement = makeSideEffect(type, counters, targets, sceneNames);
+    updateChoice(choiceIndex, { actions: choice.actions.map((action, at) => at === actionIndex ? replacement : action) });
+  }
+
+  function setExtraType(index: number, type: string): void {
+    const base = makeSideEffect(type, counters, targets, sceneNames) as ActionDraft;
+    const previous = draft.always_actions[index];
+    if (previous?.type === "counter") {
+      const identity = getActionIdentity(previous);
+      counterSelectionVersions.current.set(identity, (counterSelectionVersions.current.get(identity) ?? 0) + 1);
+    }
+    setCustomCounterDeltas((current) => new Set([...current].filter((at) => at !== index)));
+    updateAction("always_actions", index, base);
+    setCreatingCounterAt(null);
+    setNewCounterLabel("");
+    setCounterCreateStatus("");
+  }
+
+  async function createCounter(index: number): Promise<void> {
+    const label = newCounterLabel.trim();
+    if (!label) {
+      setCounterCreateStatus("Gib einen Namen für den Zähler ein.");
+      return;
+    }
+    const generation = selectionGeneration.current;
+    const targetAction = draftRef.current.always_actions[index];
+    const targetIdentity = targetAction?.type === "counter" ? getActionIdentity(targetAction) : null;
+    const targetCounter = targetAction?.type === "counter" ? targetAction.counter : undefined;
+    const targetCounterVersion = targetIdentity === null ? 0 : (counterSelectionVersions.current.get(targetIdentity) ?? 0) + 1;
+    if (targetIdentity !== null) counterSelectionVersions.current.set(targetIdentity, targetCounterVersion);
+    try {
+      const counter = await request<CounterItem>(api + "/counters", { method: "POST", body: { label } });
+      queryClient.setQueryData<{ counters: CounterItem[] }>(keys.channel(channelId, "counters"), (current) => ({
+        counters: [...(current?.counters ?? []).filter((item) => item.name !== counter.name), counter]
+      }));
+      if (generation !== selectionGeneration.current) return;
+      const latest = draftRef.current;
+      const latestIndex = latest.always_actions.findIndex((item) => targetIdentity !== null &&
+        actionIdentities.current.get(item) === targetIdentity);
+      const action = latestIndex >= 0 ? latest.always_actions[latestIndex] : undefined;
+      if (!action || action.type !== "counter" || action.counter !== targetCounter ||
+          targetIdentity === null || (counterSelectionVersions.current.get(targetIdentity) ?? 0) !== targetCounterVersion) return;
+      setDraft({ ...latest, always_actions: latest.always_actions.map((item, at) => at === latestIndex
+        ? { ...action, counter: counter.name } : item) });
+      setCreatingCounterAt(null);
+      setNewCounterLabel("");
+      setCounterCreateStatus("");
+    } catch (error) {
+      if (generation !== selectionGeneration.current) return;
+      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+        setCounterCreateStatus("Der Zähler konnte nicht angelegt werden. Prüfe den Bereich „Zähler“.");
+      } else setCounterCreateStatus(ruleError(error));
+    }
   }
 
   function makeTemplate(kind: string): boolean {
@@ -246,8 +520,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     next.name = kind;
     if (kind === "Bot-Schutz") {
       next.conditions.all = [{ field: "ctx.blocked", op: "eq", value: true }];
-      next.always_actions = [{ type: "ignore", count_as: null }];
-      next.choices = [];
+      next.always_actions = [];
+      next.choices = [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }];
     } else if (kind === "Erster Sub") {
       next.conditions.all = [
         { field: "ctx.sub_kind", op: "eq", value: "new" },
@@ -272,6 +546,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     selectionGeneration.current += 1;
     setSelectedRuleState(null);
     setCreating(true);
+    setCreatingCounterAt(null);
+    setCustomCounterDeltas(new Set());
+    setCustomCooldown(null);
+    setCustomSceneModes(new Set());
+    setTemplateOpen(false);
     setDraft(next);
     setStatus("");
     return true;
@@ -312,8 +591,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
       discard();
     }
+    const normalizedRule = moveAlwaysPlaybackIntoChoices(rule);
     const body: Record<string, unknown> = {
-      ...rule, event_type: eventType, enabled: !rule.enabled,
+      ...normalizedRule, event_type: eventType, enabled: !rule.enabled,
       expected_revision: rule.revision, expected_record_id: rule.record_id
     };
     for (const key of ["id", "record_id", "position", "is_fallback", "is_legacy_fallback", "needs_remote",
@@ -339,7 +619,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const currentEventType = eventType;
     const generation = selectionGeneration.current;
     const checkGeneration = ++ruleCheckGeneration.current;
-    const choice = forceChoice === "" ? {} : { force_choice: Number(forceChoice) };
+    const choice = forceChoiceIsValid ? { force_choice: forcedChoiceIndex } : {};
     clearPreview();
     try {
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
@@ -374,7 +654,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const body: Record<string, unknown> = {
       type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id
     };
-    if (forceChoice !== "") body.force_choice = Number(forceChoice);
+    if (forceChoiceIsValid) body.force_choice = forcedChoiceIndex;
     testInFlight.current.add(ruleId);
     setTestingRules(new Set(testInFlight.current));
     try {
@@ -397,28 +677,77 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const choiceSum = draft.choices.reduce((sum, choice) => sum + Number(choice.weight_pct || 0), 0);
   const weightsValid = draft.choices.length === 0 || choiceSum === 100;
   const eventLabel = eventLabels[eventType] ?? "Ereignis";
+  const supportsTopfi = eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]);
+  const fallback = Boolean(selectedSaved?.is_fallback);
+  const choicePlayback = (choice: Rule["choices"][number]): RuleAction => choice.actions.find(isPlaybackAction) ??
+    choice.actions.find(isNoopIgnore) ?? { type: "ignore", count_as: null };
+  const extraSummary = (action: RuleAction): string => {
+    if (action.type === "counter") return "Zähler „" + (counters.find((item) => item.name === action.counter)?.label ?? action.counter) + "“ erhöhen";
+    if (action.type === "chat_reply") return "Im Chat antworten";
+    if (action.type === "obs_scene") return "Szene „" + action.scene + "“ wechseln";
+    if (action.type === "webhook") return "An Discord senden";
+    if (action.type === "ignore") return action.count_as ? "Zähler „" + action.count_as + "“ beim Ignorieren erhöhen" : "Ignorieren";
+    return actionLabels[action.type] ?? "Aktion";
+  };
+  const summaryToken = (target: "when" | "what" | "extra" | "pause", text: string, color?: string) =>
+    <button type="button" className="satz-summary-token" data-summary-target={target}
+      onClick={() => jumpToEditorSection(target)}>{color && <span className="satz-swatch" style={{ "--satz-color": color } as CSSProperties} />}{text}</button>;
+  const summary = <p className="satz-summary" data-summary-sentence aria-live="polite">
+    <span>{fallback ? "Sonst, wenn " : "Bei "}</span>{fallback ? summaryToken("when", "keine Regel darüber passt") : <>
+      {summaryToken("when", eventLabel)}{draft.conditions.all.map((condition, index) => <Fragment key={condition.field + ":" + index}>
+        <span>{index === 0 ? " mit " : " und "}</span>{summaryToken("when", conditionSummary(condition, fields, lists))}
+      </Fragment>)}
+    </>}
+    <span>: </span>{draft.choices.length ? draft.choices.map((choice, index) => {
+      const action = choicePlayback(choice);
+      const color = playbackColor(action, index);
+      const label = action.type === "alert" ? "Alert „" + (alerts.find((alert) => alert.id === action.alert_id)?.name ?? "Alert") + "“"
+        : action.type === "topfi" ? "Topfi spricht" : "nichts abspielen";
+      return <Fragment key={index}>{index > 0 && <span>, </span>}{summaryToken("what",
+        (draft.choices.length > 1 ? String(choice.weight_pct) + " % " : "") + label, color)}</Fragment>;
+    }) : summaryToken("what", "nichts abspielen")}
+    {draft.always_actions.length > 0 && <><span>, dazu </span>{summaryToken("extra",
+      draft.always_actions.map(extraSummary).join(", "))}</>}
+    <span>. Danach </span>{summaryToken("pause", formatCooldown(draft.cooldown_s) + (draft.cooldown_s > 0
+      ? draft.cooldown_scope === "user" ? " pro Zuschauer" : " für alle" : ""))}.
+  </p>;
+
+  function onSplitPointerDown(event: PointerEvent<HTMLDivElement>): void {
+    const handle = (event.target as HTMLElement).closest<HTMLElement>("[data-split-handle]");
+    if (!handle) return;
+    dragBoundary.current = Number(handle.dataset.splitHandle);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onSplitPointerMove(event: PointerEvent<HTMLDivElement>): void {
+    if (dragBoundary.current === null) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0) return;
+    setChoiceBoundary(dragBoundary.current, Math.max(0, Math.min(100, (event.clientX - bounds.left) / bounds.width * 100)));
+  }
+
+  function onSplitPointerUp(): void { dragBoundary.current = null; }
 
   const form = <>
     <div>
       <h1 className="panel-title" data-panel-heading="rules">Regeln</h1>
-      <p className="panel-intro">Jede Regel prüft ihre Bedingungen von oben nach unten. Die erste passende spielt, sonst greift „Sonst“.</p>
+      <p className="panel-intro">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
     </div>
     <div className="rule-layout">
       <div className="event-tabs" role="tablist" aria-label="Ereignistypen" data-rule-tabs>
-        {eventTypes.map((type) => <button
+        {visibleEventTypes.map((type) => <button
           key={type}
           type="button"
           role="tab"
           data-event={type}
-          aria-pressed={type === eventType}
           aria-selected={type === eventType}
           tabIndex={type === eventType ? 0 : -1}
           onClick={() => switchType(type)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-            const index = eventTypes.indexOf(type);
+            const index = visibleEventTypes.indexOf(type);
             const offset = event.key === "ArrowRight" ? 1 : -1;
-            const next = eventTypes[(index + offset + eventTypes.length) % eventTypes.length]!;
+            const next = visibleEventTypes[(index + offset + visibleEventTypes.length) % visibleEventTypes.length]!;
             document.querySelector<HTMLButtonElement>('[data-rule-tabs] [data-event="' + next + '"]')?.focus();
             switchType(next);
             event.preventDefault();
@@ -428,18 +757,16 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         </span></button>)}
       </div>
       <select id="event-type" defaultValue={eventType} hidden aria-hidden="true">
-        {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type]}</option>)}
+        {visibleEventTypes.map((type) => <option key={type} value={type}>{eventLabels[type]}</option>)}
       </select>
       <section className="card rules-list">
         <div className="card-head">
           <h2 data-rule-event-label>{eventLabel}</h2>
           <div className="action-row">
             <div className="rule-template-control">
-              <button type="button" className="btn-small" data-rule-template onClick={(event) => {
-                const menu = event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-rule-template-menu]");
-                if (menu) menu.hidden = !menu.hidden;
-              }}>Aus Vorlage</button>
-              <div className="rule-template-menu" data-rule-template-menu hidden>
+              <button type="button" className="btn-small" data-rule-template aria-expanded={templateOpen}
+                onClick={() => setTemplateOpen((open) => !open)}>Aus Vorlage</button>
+              <div className="rule-template-menu" data-rule-template-menu hidden={!templateOpen}>
                 {["Bot-Schutz", "Stammraider", "Erster Sub", "Upgrade", "Topfi teilweise"].map((kind) => <button
                   key={kind}
                   type="button"
@@ -447,10 +774,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                   disabled={(kind === "Stammraider" && eventType !== "channel.raid") ||
                     ((kind === "Erster Sub" || kind === "Upgrade" || kind === "Topfi teilweise") &&
                       eventType !== "alertwerk.sub")}
-                  onClick={(event) => {
+                  onClick={() => {
                     if (makeTemplate(kind)) {
-                      const menu = event.currentTarget.closest<HTMLElement>("[data-rule-template-menu]");
-                      if (menu) menu.hidden = true;
+                      setTemplateOpen(false);
                     }
                   }}
                 >{kind}</button>)}
@@ -487,127 +813,415 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             <p className="muted rules-message rules-empty-message">Noch keine Regeln für diesen Ereignistyp.</p>}
         </div>
       </section>
-      <section className="card rule-editor">
+      <section className="rule-editor satz-editor">
         <form id="rule-form" noValidate data-dirty={String(dirty)} onSubmit={(event) => event.preventDefault()}>
           <input id="rule-id" type="hidden" value={selectedSaved?.id ?? ""} readOnly />
           <input id="revision" type="hidden" value={draft.revision} readOnly />
-          <div className="rule-editor-head">
-            <h2 data-rule-editor-title>{editorTitle}</h2>
-            <span className="mono muted" data-rule-revision>{selectedSaved ? "Revision " + String(draft.revision) : ""}</span>
+          <div className="satz-head">
+            <label className="satz-rule-name"><span className="sr-only">Name der Regel</span>
+              <input id="name" maxLength={80} required value={draft.name} disabled={fallback}
+                aria-label="Name der Regel" placeholder="Name der Regel"
+                onChange={(event) => updateField("name", event.currentTarget.value)} />
+            </label>
+            <span className="satz-event-label" data-rule-editor-event>{eventLabel}</span>
+            <button type="button" className="satz-advanced-toggle" data-advanced-toggle aria-expanded={advancedOpen}
+              aria-controls="erweitert" onClick={() => setAdvancedOpen((open) => !open)}>Erweitert</button>
+            <h2 className="sr-only" data-rule-editor-title>{editorTitle}</h2>
+            <span className="sr-only" data-rule-revision>{selectedSaved ? "Revision " + String(draft.revision) : ""}</span>
           </div>
-          <div className="rule-fields">
-            <label className="name-field">Name<input id="name" maxLength={80} required value={draft.name}
-              onChange={(event) => updateField("name", event.currentTarget.value)} /></label>
-            <div className="cooldown-pair">
-              <label>Cooldown (s)<input id="cooldown" type="number" min="0" max="86400" value={draft.cooldown_s}
-                className="mono" onChange={(event) => updateField("cooldown_s", Number(event.currentTarget.value))} /></label>
-              <label>Gilt je<select id="cooldown-scope" value={draft.cooldown_scope}
-                onChange={(event) => updateField("cooldown_scope", event.currentTarget.value as Rule["cooldown_scope"])}>
-                <option value="rule">Regel</option><option value="user">Nutzer</option>
-              </select></label>
-            </div>
-            <label>Priorität<select id="priority" value={draft.priority}
-              onChange={(event) => updateField("priority", Number(event.currentTarget.value) as Rule["priority"])}>
-              <option value="0">Normal</option><option value="1">Hoch</option>
-            </select></label>
-            <label>Text vorlesen<select id="tts-user-text" value={draft.tts_user_text == null ? "" : String(draft.tts_user_text)}
-              onChange={(event) => updateField("tts_user_text", event.currentTarget.value === ""
-                ? null : event.currentTarget.value === "true")}>
-              <option value="">Wie im Alert</option><option value="true">Ja</option><option value="false">Nein</option>
-            </select></label>
-            <label>Eigener Text<input id="text-override" maxLength={500} value={draft.text_override ?? ""}
-              onChange={(event) => updateField("text_override", event.currentTarget.value || null)} /></label>
-          </div>
-          <div className="rule-section" hidden={Boolean(selectedSaved?.is_fallback)}>
-            <h3>Bedingungen · alle müssen zutreffen</h3>
-            <div id="conditions" className="conditions">
-              {draft.conditions.all.map((condition, index) => <ConditionEditor
-                key={(selectedSaved?.id ?? "new") + ":" + eventType + ":" + index}
-                condition={condition}
-                fields={fields}
-                onChange={(next) => updateCondition(index, next)}
-                onRemove={() => removeCondition(index)}
-              />)}
-            </div>
-            <button type="button" className="btn-quiet" id="add-condition" hidden={Boolean(selectedSaved?.is_fallback)}
-              disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
-              onClick={() => addCondition()}>+ Bedingung</button>
-          </div>
-          <div className="rule-section">
-            <h3>Immer ausführen</h3>
-            <div className="action-list" data-always-actions>
-              {draft.always_actions.map((action, index) => <ActionEditor
-                key={(selectedSaved?.id ?? "new") + ":" + eventType + ":always:" + index}
-                action={toActionDraft(action)}
-                alerts={alerts}
-                counters={counters}
-                eventType={eventType}
-                allowPlayback={false}
-                playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
-                hasPlaybackAction={false}
-                topfiStatus={topfiLabel}
-                onChange={(next) => updateAction("always_actions", index, next)}
-                onRemove={() => updateDraft({ always_actions: draft.always_actions.filter((_, at) => at !== index) })}
-              />)}
-            </div>
-            <button type="button" className="btn-quiet" data-add-always onClick={addAlwaysAction}>+ Aktion</button>
-          </div>
-          <div className="rule-section">
-            <h3>Varianten</h3>
-            <div className="choice-list" data-choices>
-              {draft.choices.map((choice, choiceIndex) => <div className="choice-row choice-card" data-choice-row data-choice-card
-                key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
-                <div className="choice-card-header" data-choice-header>
-                  <strong data-choice-title>{"Variante " + String(choiceIndex + 1)}</strong>
-                  <label className="choice-weight" data-choice-weight-group>
-                    <span>Gewicht</span>
-                    <span className="choice-weight-control">
-                      <input type="number" min="0" max="100" className="mono" aria-label="Gewicht in Prozent"
+          {summary}
+          <section className="satz-section" id="wann" tabIndex={-1} aria-labelledby="wann-heading">
+            <h2 id="wann-heading">Wann?<small>{fallback ? "feste Regel am Ende" : "alle Bedingungen müssen passen"}</small></h2>
+            {fallback ? <p className="satz-fixed">Immer, wenn keine Regel darüber passt. Diese Regel steht fest ganz unten.</p> : <>
+              <div id="conditions" className="satz-conditions">
+                {draft.conditions.all.map((condition, index) => <ConditionEditor
+                  key={(selectedSaved?.id ?? "new") + ":" + eventType + ":" + index}
+                  condition={condition} fields={fields} lists={lists} listsLoading={listsQuery.isFetching}
+                  onChange={(next) => {
+                    const wasPending = pendingListConditions.current.has(condition);
+                    if (wasPending) pendingListConditions.current.delete(condition);
+                    const nextListId = conditionObject(next.value).list_id;
+                    if ((wasPending && isListCondition(next) && nextListId === 0) ||
+                        (!isListCondition(condition) && isListCondition(next) && lists.length === 0 && nextListId === 0)) {
+                      pendingListConditions.current.add(next);
+                    }
+                    updateCondition(index, next);
+                  }} onRemove={() => removeCondition(index)} />)}
+              </div>
+              {draft.conditions.all.length === 0 && <p className="satz-fixed">Bei jedem {eventLabel}, ohne weitere Bedingung.</p>}
+              <button type="button" className="satz-link" id="add-condition"
+                disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
+                onClick={() => addCondition()}>+ Bedingung</button>
+            </>}
+          </section>
+          <section className="satz-section" id="was" tabIndex={-1} aria-labelledby="was-heading">
+            <h2 id="was-heading">Was passiert?<small>{draft.choices.length > 1 ? "zufällig nach Anteil" : "jedes Mal dasselbe"}
+              {!supportsTopfi && " · Topfi gibt es nur bei Sub, verschenkten Subs und Cheer"}</small></h2>
+            {draft.choices.length > 1 && <div className="satz-split" data-choice-split role="group" aria-label="Anteile verteilen"
+              onPointerDown={onSplitPointerDown} onPointerMove={onSplitPointerMove} onPointerUp={onSplitPointerUp}
+              onPointerCancel={onSplitPointerUp}>
+              {draft.choices.map((choice, index) => <span key={index} style={{ width: String(choice.weight_pct) + "%",
+                "--satz-color": playbackColor(choicePlayback(choice), index) } as CSSProperties} />)}
+              {draft.choices.slice(0, -1).map((_choice, index) => {
+                const left = draft.choices.slice(0, index + 1).reduce((sum, item) => sum + item.weight_pct, 0);
+                return <span key={index} className="satz-split-handle" data-split-handle={index}
+                  style={{ left: String(left) + "%" }} role="slider" tabIndex={0}
+                  aria-label={`Grenze zwischen Variante ${String(index + 1)} und ${String(index + 2)}`}
+                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={left}
+                  onKeyDown={(event) => {
+                    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                    event.preventDefault();
+                    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                    setChoiceBoundary(index, event.key === "Home" ? 0 : event.key === "End" ? 100 : left + step);
+                  }} />;
+              })}
+            </div>}
+            <div className="satz-choices" data-choices>
+              {draft.choices.map((choice, choiceIndex) => {
+                const playback = choicePlayback(choice);
+                const isTopfi = playback.type === "topfi";
+                const alertId = playback.type === "alert" ? playback.alert_id : isTopfi ? playback.fallback_alert_id : 0;
+                const playbackIndex = choice.actions.findIndex(isPlaybackAction);
+                const extraActions = choice.actions.map((action, actionIndex) => ({ action, actionIndex }))
+                  .filter(({ action, actionIndex }) => actionIndex !== playbackIndex && !isPlaybackAction(action));
+                const hasVariantSideEffects = extraActions.some(({ action }) =>
+                  action.type !== "ignore" || action.count_as !== null);
+                const playbackTypes = ["alert", ...(supportsTopfi ? ["topfi"] : []), "ignore"];
+                return <div className="satz-choice" data-choice-row key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex}>
+                  <span className="satz-choice-swatch" aria-hidden="true"
+                    style={{ "--satz-color": playbackColor(playback, choiceIndex) } as CSSProperties} />
+                  <label className="satz-weight" data-choice-weight-group>
+                    <span className="sr-only">Anteil in Prozent</span>
+                    {draft.choices.length === 1 ? <span className="satz-weight-fixed" data-choice-weight-fixed>100 %</span> : <>
+                      <input type="number" min="0" max="100" className="mono" aria-label={`Anteil Zeile ${String(choiceIndex + 1)} in Prozent`}
                         data-choice-weight value={choice.weight_pct}
-                        onChange={(event) => updateChoice(choiceIndex, { weight_pct: Number(event.currentTarget.value) })} />
+                        onChange={(event) => setChoiceWeight(choiceIndex, Number(event.currentTarget.value))} />
                       <span aria-hidden="true">%</span>
-                    </span>
+                    </>}
                   </label>
-                  <button type="button" className="choice-card-remove" aria-label={`Variante ${String(choiceIndex + 1)} entfernen`}
-                    title={`Variante ${String(choiceIndex + 1)} entfernen`}
-                    onClick={() => updateDraft({ choices: draft.choices.filter((_, at) => at !== choiceIndex) })}>
-                    <Icon name="remove" />
-                  </button>
-                </div>
-                <div className="choice-card-body" data-choice-body>
-                  <div className="action-list choice-actions" data-choice-actions>
-                    {choice.actions.map((action, actionIndex) => <ActionEditor
-                      key={(selectedSaved?.id ?? "new") + ":" + eventType + ":choice:" + choiceIndex + ":action:" + actionIndex}
-                      action={toActionDraft(action)}
-                      alerts={alerts}
-                      counters={counters}
-                      eventType={eventType}
-                      allowPlayback
-                      playbackConflictTitle="Pro Variante ist nur eine Abspiel-Aktion möglich (zusammen mit „Immer ausführen“)."
-                      hasPlaybackAction={draft.always_actions.some(isPlaybackAction) ||
-                        choice.actions.some((candidate, at) => at !== actionIndex && isPlaybackAction(candidate))}
-                      topfiStatus={topfiLabel}
-                      onChange={(next) => updateAction("choices", actionIndex, next, choiceIndex)}
-                      onRemove={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_, at) => at !== actionIndex) })}
-                    />)}
+                  <div className="satz-choice-playback action-list" data-choice-actions>
+                    <span className="sr-only" data-choice-title>Variante {String(choiceIndex + 1)}</span>
+                    <ControlSelect aria-label="Aktion" value={playback.type === "ignore" ? "ignore" : playback.type}
+                      onChange={(type) => setChoicePlayback(choiceIndex, type)}>
+                      {playbackTypes.map((type) => <option value={type} key={type}>{type === "alert" ? "Alert abspielen"
+                        : type === "topfi" ? "Topfi spricht" : "Nichts abspielen"}</option>)}
+                    </ControlSelect>
+                    <div className="satz-playback-config" data-action-row>
+                      {playback.type === "alert" && <ControlSelect aria-label="Alert" data-action-alert value={String(alertId)}
+                        onChange={(value) => updateChoice(choiceIndex, { actions: replaceChoicePlayback(choice.actions,
+                          { type: "alert", alert_id: Number(value) }) })}>
+                        {alertId === 0 ? <option value="0">Alert wählen</option> : !alerts.some((alert) => alert.id === alertId) &&
+                          <option value={String(alertId)}>Unbekannter Alert ({String(alertId)})</option>}
+                        {alerts.map((alert) => <option value={String(alert.id)} key={alert.id}>{alert.name}</option>)}
+                      </ControlSelect>}
+                      {isTopfi && <>
+                        <ControlSelect aria-label="Ersatz-Alert" data-action-alert value={String(alertId)}
+                          onChange={(value) => updateChoice(choiceIndex, { actions: replaceChoicePlayback(choice.actions,
+                            { ...playback, fallback_alert_id: Number(value) }) })}>
+                          {alertId === 0 ? <option value="0">Alert wählen</option> : !alerts.some((alert) => alert.id === alertId) &&
+                            <option value={String(alertId)}>Unbekannter Alert ({String(alertId)})</option>}
+                          {alerts.map((alert) => <option value={String(alert.id)} key={alert.id}>Ersatz: {alert.name}</option>)}
+                        </ControlSelect>
+                        <ControlSelect aria-label="Wenn Topfi belegt" data-topfi-after-busy
+                          value={playback.type === "topfi" ? playback.after_busy ?? "fallback" : "fallback"}
+                          onChange={(value) => updateChoice(choiceIndex, { actions: replaceChoicePlayback(choice.actions,
+                            { ...playback, after_busy: value as "fallback" | "retopfi" }) })}>
+                          <option value="fallback">Wenn belegt: Ersatz spielen</option>
+                          <option value="retopfi">Wenn belegt: später Topfi</option>
+                        </ControlSelect>
+                      </>}
+                    </div>
+                    {(isTopfi || playback.type === "ignore") && <div className="satz-choice-hint" aria-live="polite">
+                      {isTopfi ? "Ist Topfi nicht bereit, spielt der Ersatz-Alert."
+                        : hasVariantSideEffects
+                          ? "In diesem Anteil wird nichts abgespielt. Die Zusatzaktionen dieser Variante" +
+                            (draft.always_actions.length > 0 ? " und „Zusätzlich jedes Mal“" : "") + " laufen mit."
+                          : draft.always_actions.length > 0 ? "In diesem Anteil läuft nur „Zusätzlich jedes Mal“."
+                            : "In diesem Anteil wird nichts abgespielt."}
+                    </div>}
+                    {extraActions.length > 0 && <details className="satz-variant-actions" data-variant-actions-details>
+                      <summary>Zusatzaktionen ({String(extraActions.length)})</summary>
+                      <div className="satz-variant-extra-list">
+                        {extraActions.map(({ action, actionIndex }) => {
+                          const changeAction = (next: ActionDraft) => updateChoice(choiceIndex, { actions: choice.actions.map(
+                            (item, at) => at === actionIndex ? toRuleAction(next) : item) });
+                          return <div className="satz-variant-extra" data-variant-action key={String(actionIndex)}>
+                            <ControlSelect aria-label="Variantenzusatzaktion" data-variant-kind value={action.type}
+                              onChange={(value) => setChoiceSideEffectType(choiceIndex, actionIndex, value)}>
+                              <option value="counter">Zähler erhöhen</option>
+                              <option value="chat_reply">Im Chat antworten</option>
+                              <option value="obs_scene">OBS-Szene wechseln</option>
+                              <option value="webhook">An Discord senden</option>
+                              <option value="ignore">Ignorieren</option>
+                            </ControlSelect>
+                            {action.type === "counter" && <>
+                              <ControlSelect aria-label="Variantenzähler" data-variant-counter value={String(action.counter)}
+                                onChange={(value) => changeAction({ ...action, counter: value })}>
+                                {!counters.some((counter) => counter.name === action.counter) &&
+                                  <option value={action.counter}>{action.counter}</option>}
+                                {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+                              </ControlSelect>
+                              <input className="satz-control satz-number" aria-label="Variantenzähleränderung"
+                                data-variant-delta type="text" value={String(action.delta)}
+                                onChange={(event) => changeAction({ ...action, delta: event.currentTarget.value === "{amount}"
+                                  ? "{amount}" : event.currentTarget.value.trim() === "" ? 0 : Number(event.currentTarget.value) })} />
+                            </>}
+                            {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Variant Chat-Antwort"
+                              value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
+                              dataAttribute="data-variant-chat-reply"
+                              onChange={(value) => changeAction({ ...action,
+                                [action.mode === "claude" ? "prompt" : "text"]: value })} />}
+                            {action.type === "obs_scene" && <input className="satz-control" aria-label="Variant OBS-Szene"
+                              data-variant-scene value={action.scene} onChange={(event) => changeAction({ ...action,
+                                scene: event.currentTarget.value })} />}
+                            {action.type === "webhook" && <>
+                              <ControlSelect aria-label="Variant Discord-Ziel" data-variant-target value={action.target_id}
+                                onChange={(value) => changeAction({ ...action, target_id: value })}>
+                                {!targets.some((target) => target.target_id === action.target_id) &&
+                                  <option value={action.target_id}>{action.target_id}</option>}
+                                {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
+                              </ControlSelect>
+                              <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Variant Discord-Nachricht"
+                                value={action.template} dataActionText dataAttribute="data-variant-webhook-template"
+                                onChange={(value) => changeAction({ ...action, template: value })} />
+                            </>}
+                            {action.type === "ignore" && (action.count_as === null ?
+                              <span>Diese zusätzliche Ignorieren-Aktion bleibt erhalten.</span> : <ControlSelect
+                                aria-label="Variantenzähler bei Ignorieren" value={action.count_as}
+                                onChange={(value) => changeAction({ ...action, count_as: value || null })}>
+                                {!counters.some((counter) => counter.name === action.count_as) &&
+                                  <option value={action.count_as}>{action.count_as}</option>}
+                                {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+                              </ControlSelect>)}
+                            <button type="button" className="satz-remove" aria-label="Zusatzaktion entfernen"
+                              onClick={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_item, at) => at !== actionIndex) })}>×</button>
+                          </div>;
+                        })}
+                      </div>
+                    </details>}
+                    <button type="button" className="satz-link" data-add-variant-action
+                      disabled={choice.actions.filter((action) => !isPlaybackAction(action)).length >= 8}
+                      onClick={() => addChoiceSideEffect(choiceIndex)}>+ Zusatzaktion</button>
                   </div>
-                  <button type="button" className="btn-quiet choice-add-action" data-add-action
-                    onClick={() => addChoiceAction(choiceIndex)}>+ Aktion</button>
-                </div>
-              </div>)}
+                  {draft.choices.length > 1 ? <button type="button" className="satz-remove"
+                    aria-label={`Variante ${String(choiceIndex + 1)} entfernen`}
+                    onClick={() => {
+                      const remaining = draft.choices.filter((_item, at) => at !== choiceIndex);
+                      const shares = distributeShares(remaining.map((item) => item.weight_pct), 100);
+                      updateDraft({ choices: remaining.map((item, index) => ({ ...item, weight_pct: shares[index]! })) });
+                    }}>×</button> : <span className="satz-remove-space" />}
+                </div>;
+              })}
             </div>
-            <div className="weight-status" data-weight-status data-empty={String(draft.choices.length === 0)}
+            <div className="satz-weight-status" data-weight-status data-empty={String(draft.choices.length === 0)}
               data-valid={String(weightsValid)} aria-live="polite">
-              <span data-weight-sum>{draft.choices.length
-                ? draft.choices.map((choice) => String(Number(choice.weight_pct || 0))).join(" + ") + " = " + String(choiceSum)
-                : "Keine Varianten"}</span>
-              <button type="button" className="btn-quiet" data-balance-weights onClick={() => {
-                if (!draft.choices.length) return;
-                const before = draft.choices.slice(0, -1).reduce((sum, choice) => sum + Number(choice.weight_pct || 0), 0);
-                updateChoice(draft.choices.length - 1, { weight_pct: Math.max(0, 100 - before) });
-              }}>Gewichte angleichen</button>
+              <span data-weight-message>{weightsValid ? "" : "Die Anteile müssen zusammen 100 % ergeben."}</span>
             </div>
-            <button type="button" className="btn-quiet" data-add-choice onClick={addChoice}>+ Variante</button>
+            <div className="satz-links">
+              <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 8}
+                onClick={addChoice}>+ Abwechslung</button>
+              {draft.choices.length >= 3 && <button type="button" className="satz-link" data-even-weights data-balance-weights
+                onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
+            </div>
+          </section>
+          <section className="satz-section" id="extra" tabIndex={-1} aria-labelledby="extra-heading">
+            <h2 id="extra-heading">Zusätzlich jedes Mal<small>läuft immer mit, spielt nichts ab</small></h2>
+            <div className="satz-extras action-list" data-always-actions>
+              {draft.always_actions.map((action, index) => ({ action, index }))
+                .filter(({ action }) => !isPlaybackAction(action) && action.type !== "ignore")
+                .map(({ action, index }) => {
+                const type = action.type;
+                const customDelta = action.type === "counter" &&
+                  ((typeof action.delta === "number" && action.delta !== 1) || customCounterDeltas.has(index));
+                const sceneModeKey = `${selectedSaved?.id ?? "new"}:${eventType}:always:${String(index)}`;
+                const sceneName = action.type === "obs_scene" ? action.scene : "";
+                const customScene = customSceneModes.has(sceneModeKey) || !sceneNames.includes(sceneName);
+                const showExtraMeta = (type === "obs_scene" && (allRulesQuery.isError || sceneNames.length === 0)) ||
+                  (type === "webhook" && targets.length === 0) || (type === "counter" && Boolean(counterCreateStatus));
+                return <div className="satz-extra" data-action-editor-item key={(selectedSaved?.id ?? "new") + ":extra:" + index}>
+                  <div className="satz-extra-row" data-action-row>
+                    <ControlSelect aria-label="Zusatzaktion" data-extra-kind value={type}
+                      onChange={(value) => setExtraType(index, value)}>
+                      <option value="counter">Zähler erhöhen</option>
+                      <option value="chat_reply">Im Chat antworten</option>
+                      <option value="obs_scene">OBS-Szene wechseln</option>
+                      <option value="webhook">An Discord senden</option>
+                    </ControlSelect>
+                    {type === "counter" && <>
+                      <ControlSelect aria-label="Zähler" data-action-counter value={String(action.counter ?? "")}
+                        onChange={(value) => {
+                          const identity = getActionIdentity(action);
+                          counterSelectionVersions.current.set(identity, (counterSelectionVersions.current.get(identity) ?? 0) + 1);
+                          if (value === "__new") { setCreatingCounterAt(index); setCounterCreateStatus(""); return; }
+                          setCreatingCounterAt(null);
+                          updateAction("always_actions", index, { ...action, counter: value });
+                        }}>
+                        {counters.length === 0 && <option value="">Zähler wählen</option>}
+                        {action.counter && !counters.some((counter) => counter.name === action.counter) &&
+                          <option value={String(action.counter)}>{String(action.counter)}</option>}
+                        {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+                        <option value="__new">+ Neuen Zähler anlegen …</option>
+                      </ControlSelect>
+                      <ControlSelect aria-label="Erhöhen um" data-action-delta
+                        value={action.delta === "{amount}" ? "amount" : customDelta ? "custom" : "1"}
+                        onChange={(value) => {
+                          setCustomCounterDeltas((current) => {
+                            const next = new Set(current);
+                            if (value === "custom") next.add(index);
+                            else next.delete(index);
+                            return next;
+                          });
+                          updateAction("always_actions", index, { ...action, delta: value === "amount" ? "{amount}" : value === "custom"
+                            ? typeof action.delta === "number" && action.delta !== 1 ? action.delta : 2 : 1 });
+                        }}>
+                        <option value="1">um 1</option>
+                        {(COUNTER_AMOUNT_TYPES.includes(eventType as EventType) || action.delta === "{amount}") &&
+                          <option value="amount">um die Menge des Events</option>}
+                        <option value="custom">Eigener Wert</option>
+                      </ControlSelect>
+                      {customDelta && typeof action.delta === "number" && <input className="satz-control satz-number"
+                        aria-label="Eigene Zähleränderung" data-action-delta-custom type="number" step="1" value={action.delta}
+                        onChange={(event) => {
+                          setCustomCounterDeltas((current) => new Set(current).add(index));
+                          updateAction("always_actions", index, { ...action, delta: Number(event.currentTarget.value) });
+                        }} />}
+                    </>}
+                    {type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Chat-Antwort"
+                      value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
+                      onChange={(value) => updateAction("always_actions", index,
+                        { ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}
+                    {type === "obs_scene" && <>
+                      <ControlSelect aria-label="OBS-Szene" data-action-scene
+                        value={customScene ? "__other" : sceneName}
+                        onChange={(value) => {
+                          if (value === "__other") {
+                            setCustomSceneModes((current) => new Set(current).add(sceneModeKey));
+                            return;
+                          }
+                          setCustomSceneModes((current) => { const next = new Set(current); next.delete(sceneModeKey); return next; });
+                          updateAction("always_actions", index, { ...action, scene: value });
+                        }}>
+                        {sceneNames.map((scene) => <option value={scene} key={scene}>{scene}</option>)}
+                        <option value="__other">Andere Szene …</option>
+                      </ControlSelect>
+                      {customScene &&
+                        <input className="satz-control" aria-label="Andere OBS-Szene" data-action-scene-other
+                          value={sceneName} placeholder="Szenenname"
+                          onChange={(event) => updateAction("always_actions", index, { ...action, scene: event.currentTarget.value })} />}
+                    </>}
+                    {type === "webhook" && <>
+                      <ControlSelect aria-label="Discord-Ziel" data-action-target value={String(action.target_id ?? "")}
+                        onChange={(value) => updateAction("always_actions", index, { ...action, target_id: value })}>
+                        {!action.target_id && <option value="">Kein gespeichertes Ziel vorhanden</option>}
+                        {action.target_id && !targets.some((target) => target.target_id === action.target_id) &&
+                          <option value={String(action.target_id)}>{String(action.target_id)}</option>}
+                        {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
+                      </ControlSelect>
+                      <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Discord-Nachricht" value={String(action.template ?? "")} dataActionText
+                        onChange={(value) => updateAction("always_actions", index, { ...action, template: value })} />
+                    </>}
+                    <button type="button" className="satz-remove" aria-label="Zusatzaktion entfernen"
+                      onClick={() => removeAlwaysAction(index)}>×</button>
+                  </div>
+                  {type === "counter" && creatingCounterAt === index && <div className="satz-create-counter">
+                    <label className="sr-only" htmlFor="new-counter-label">Name des neuen Zählers</label>
+                    <input id="new-counter-label" className="satz-control" data-new-counter-label value={newCounterLabel}
+                      placeholder="Name des neuen Zählers" aria-label="Name des neuen Zählers"
+                      onChange={(event) => setNewCounterLabel(event.currentTarget.value)} />
+                    <button type="button" className="satz-small-button" data-create-counter
+                      onClick={() => { void createCounter(index); }}>Anlegen</button>
+                  </div>}
+                  {showExtraMeta && <div className="satz-extra-meta" aria-live="polite">
+                    {type === "obs_scene" && (allRulesQuery.isError || sceneNames.length === 0) &&
+                      <span>Szenen lassen sich hier über „Andere Szene …“ eintragen.</span>}
+                    {type === "webhook" && targets.length === 0 && <span>Wähle ein gespeichertes Discord-Ziel aus.</span>}
+                    {type === "counter" && counterCreateStatus && <span data-counter-create-status role="status">{counterCreateStatus}</span>}
+                  </div>}
+                </div>;
+              })}
+              {draft.always_actions.map((action, index) => {
+                if (action.type !== "ignore") return null;
+                if (action.count_as === null) return <div className="satz-preserved-action" data-preserved-action key={`ignore:${String(index)}`}>
+                  <strong>Ignorieren</strong><span>Diese gespeicherte Aktion bleibt unter „Immer ausführen“ erhalten.</span>
+                  <button type="button" className="satz-remove" aria-label="Ignorieraktion entfernen"
+                    onClick={() => removeAlwaysAction(index)}>×</button>
+                </div>;
+                return <div className="satz-preserved-action" data-counted-ignore key={`counted-ignore:${String(index)}`}>
+                  <strong>Ignorieren und Zähler erhöhen</strong>
+                  <ControlSelect aria-label="Zähler bei ignoriertem Ereignis" data-count-ignore-counter value={action.count_as ?? ""}
+                    onChange={(value) => updateAction("always_actions", index, { ...action, count_as: value || null })}>
+                    {!counters.some((counter) => counter.name === action.count_as) &&
+                      <option value={String(action.count_as)}>{String(action.count_as)}</option>}
+                    {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+                  </ControlSelect>
+                  <span>Wird in diesem Ausführungsschritt mitgezählt.</span>
+                  <button type="button" className="satz-remove" aria-label="Ignorieraktion entfernen"
+                    onClick={() => removeAlwaysAction(index)}>×</button>
+                </div>;
+              })}
+            </div>
+            {draft.always_actions.some((action) => action.type === "counter") &&
+              <p className="satz-extra-section-meta">Zähler findest du außerdem unter „Zähler“.</p>}
+            <button type="button" className="satz-link" data-add-always onClick={addAlwaysAction}>+ Zusatzaktion</button>
+          </section>
+          <section className="satz-section" id="pause" tabIndex={-1} aria-labelledby="pause-heading">
+            <h2 id="pause-heading">Pause danach</h2>
+            <div className="satz-pause-row">
+              <div className="satz-segmented" role="group" aria-label="Pause danach">
+                {[["0", "Keine"], ["60", "1 Min"], ["3600", "1 Std"], ["86400", "1× pro Tag"]].map(([value, label]) =>
+                  <button type="button" key={value} data-pause={value} aria-pressed={String(draft.cooldown_s) === value}
+                    onClick={() => updateDraft({ cooldown_s: Number(value) })}>{label}</button>)}
+              </div>
+              <div className="satz-custom-pause">
+                <input id="cooldown" className="satz-control satz-number" aria-label="Eigene Pause" type="number" min="1" max="86400"
+                  value={cooldownInputValue} placeholder="Eigene Pause"
+                  onChange={(event) => updateDraft({ cooldown_s: Number(event.currentTarget.value) * customCooldownUnit })} />
+                <ControlSelect aria-label="Pause-Einheit" value={String(customCooldownUnit)}
+                  onChange={(value) => {
+                    const unit = Number(value);
+                    setCustomCooldown({ selection: cooldownSelectionKey, unit });
+                    updateDraft({ cooldown_s: Number(cooldownInputValue || 1) * unit });
+                  }}>
+                  <option value="1">Sek</option><option value="60">Min</option><option value="3600">Std</option><option value="86400">Tage</option>
+                </ControlSelect>
+              </div>
+              {draft.cooldown_s > 0 && <div className="satz-segmented" role="group" aria-label="Pause gilt">
+                <button type="button" data-pause-scope="rule" aria-pressed={draft.cooldown_scope === "rule"}
+                  onClick={() => updateField("cooldown_scope", "rule")}>für alle</button>
+                <button type="button" data-pause-scope="user" aria-pressed={draft.cooldown_scope === "user"}
+                  onClick={() => updateField("cooldown_scope", "user")}>pro Zuschauer</button>
+              </div>}
+            </div>
+          </section>
+          <section className="satz-section" id="erweitert" tabIndex={-1} aria-labelledby="erweitert-heading" hidden={!advancedOpen}>
+            <h2 id="erweitert-heading">Erweitert</h2>
+            <div className="satz-advanced-fields" data-advanced-fields>
+              <label>Vorrang in der Warteschlange<ControlSelect aria-label="Vorrang" value={String(draft.priority)}
+                onChange={(value) => updateField("priority", Number(value) as Rule["priority"])}>
+                <option value="0">Normal</option><option value="1">Hoch</option>
+              </ControlSelect></label>
+              <label>Zuschauertext<ControlSelect id="tts-user-text" aria-label="Zuschauertext"
+                value={draft.tts_user_text === null ? "default" : String(draft.tts_user_text)}
+                onChange={(value) => updateField("tts_user_text", value === "default" ? null : value === "true")}>
+                <option value="default">Wie im Alert eingestellt</option><option value="true">Mit vorlesen</option>
+                <option value="false">Nicht ergänzen</option>
+              </ControlSelect></label>
+              <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Eigener Text" value={draft.text_override ?? ""
+                }
+                onChange={(value) => updateField("text_override", value || null)} /></div>
+              <p className="satz-tts-note">Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.</p>
+            </div>
+          </section>
+          <div className="satz-save-row">
+            <span className="satz-save-status" data-editor-save-status>{dirty ? "Ungespeicherte Änderungen" : ""}</span>
+            <div className="satz-save-actions">
+              <button type="button" className="satz-small-button" data-editor-discard disabled={!dirty} onClick={discard}>Verwerfen</button>
+              <button type="button" className="satz-small-button" data-editor-test disabled={!testReady || write.isPending}
+                onClick={() => { void sendRuleTest(); }}>Test senden</button>
+              <button type="button" className="satz-small-button satz-primary" data-editor-save
+                disabled={!dirty || !weightsValid || !draftController.valid || write.isPending}
+                onClick={() => document.querySelector<HTMLButtonElement>("[data-page-save]")?.click()}>Speichern</button>
+            </div>
           </div>
           <div className="editor-error" id="status" role="status" aria-live="polite">{status}</div>
         </form>
@@ -625,9 +1239,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         </div>;
       })}
     </div>
-    <label>Variante erzwingen<select data-force-choice value={forceChoice} onChange={(event) => setForceChoice(event.currentTarget.value)}>
+    <label>Variante erzwingen<select data-force-choice value={forceChoiceIsValid ? forceChoice : ""}
+      onChange={(event) => setForceChoice(event.currentTarget.value)}>
       <option value="">Zufällig wählen</option>
-      {draft.choices.map((choice, index) => <option key={index} value={index}>
+      {forceChoices.map((choice, index) => <option key={index} value={index}>
         {"Variante " + String(index + 1) + " (" + String(choice.weight_pct) + " %)"}
       </option>)}
     </select></label>
@@ -689,7 +1304,7 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
         event.preventDefault();
       }}>{isPinned ? "" : "⠿"}</button>
     {!rule.is_fallback && <button type="button" className="rule-toggle" role="switch"
-      aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + " aktivieren"} disabled={busy}
+      aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + (rule.enabled ? " deaktivieren" : " aktivieren")} disabled={busy}
       onClick={onToggle} />}
     <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}>
       <strong>{rule.is_fallback ? "Sonst" : isLegacyFallback ? "Alle Verlängerungen" : rule.name}</strong>
@@ -719,56 +1334,172 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
   </article>;
 }
 
-function ConditionEditor({ condition, fields, onChange, onRemove }: {
-  condition: RuleCondition;
-  fields: FieldDescriptor[];
-  onChange: (condition: RuleCondition) => void;
-  onRemove: () => void;
+type ControlSelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, "onChange"> & {
+  onChange: (value: string) => void;
+};
+
+function ControlSelect({ children, onChange, ...props }: ControlSelectProps) {
+  return <span className="satz-select">
+    <select {...props} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
+    <span className="satz-chevron" aria-hidden="true" />
+  </span>;
+}
+
+function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onRemove }: {
+  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean;
+  onChange: (condition: RuleCondition) => void; onRemove: () => void;
 }) {
   const descriptor = fields.find((field) => field.field === condition.field);
   const operators = descriptor?.operators ?? [condition.op];
-  const valueText = displayConditionValue(condition.value);
-  const valueSelect = descriptor?.type === "bool" ||
-    (descriptor?.type === "enum" && !["in", "nin"].includes(condition.op));
-  const valueType = descriptor?.type === "int" && condition.field !== "ctx.combo" &&
-    !["in", "nin", "between"].includes(condition.op) ? "number" : "text";
+  const value = conditionObject(condition.value);
+  const isCombo = condition.field === "ctx.combo";
+  const isLocalTime = condition.field === "ctx.local_time";
+  const isList = condition.op === "in_list" || condition.op === "not_in_list";
+  const isEnum = descriptor?.type === "enum";
+  const isBool = descriptor?.type === "bool";
+  const isBetween = condition.op === "between";
+  const isMembership = condition.op === "in" || condition.op === "nin";
+  const savedListId = isRecordValue(condition.value) && Object.hasOwn(condition.value, "list_id")
+    ? condition.value.list_id : undefined;
+  const selectedListId = savedListId === undefined ? "" : String(savedListId);
+  const unresolvedList = savedListId !== undefined && !lists.some((list) => String(list.id) === selectedListId);
 
-  function changeValue(value: string): void {
-    const keepsRawText = ["in", "nin", "between"].includes(condition.op) &&
-      condition.field !== "ctx.combo" && condition.field !== "ctx.local_time";
-    onChange({ ...condition, value: keepsRawText ? value : parseConditionValue(condition, value, descriptor) });
+  function updateField(fieldName: string): void {
+    const next = fields.find((field) => field.field === fieldName);
+    const op = next?.operators[0] ?? "eq";
+    onChange({ field: fieldName, op, value: defaultConditionValue(fieldName, next) });
   }
 
-  function changeField(fieldName: string): void {
-    const nextDescriptor = fields.find((field) => field.field === fieldName);
-    onChange({
-      field: fieldName,
-      op: (nextDescriptor?.operators[0] ?? "eq") as ConditionOperator,
-      value: nextDescriptor?.type === "bool" ? false : nextDescriptor?.type === "int" ? 0
-        : nextDescriptor?.type === "enum" ? nextDescriptor.enumValues?.[0] ?? "" : ""
-    });
-  }
-
-  function changeOperator(operator: ConditionOperator): void {
-    const wasList = isListConditionOperator(condition.op);
-    const becomesList = isListConditionOperator(operator);
-    let value = condition.value;
-    if (!wasList && becomesList) {
-      value = operator === "between" || value === "" || value === null ||
-        (typeof value === "number" && Number.isNaN(value)) ? [] : [value];
-    } else if (wasList && !becomesList) {
-      value = Array.isArray(value) ? value[0] ?? emptyConditionValue(descriptor) : value;
+  function updateOperator(operator: ConditionOperator): void {
+    let nextValue = condition.value;
+    if (operator === "in_list" || operator === "not_in_list") {
+      nextValue = isListCondition(condition) ? condition.value : { list_id: lists[0]?.id ?? 0 };
     } else if (operator === "between") {
-      const parsed = typeof value === "string" ? parseConditionValue({ ...condition, op: operator }, value, descriptor) : value;
-      value = Array.isArray(parsed) && parsed.length === 2 ? parsed : [];
+      if (Array.isArray(condition.value) && condition.value.length === 2) {
+        nextValue = rangeFromValues(condition.value, descriptor);
+      } else if (Array.isArray(condition.value)) {
+        nextValue = rangeFromValues(condition.value, descriptor);
+      } else if (typeof condition.value === "string" &&
+          (isMembership || condition.value.includes(",") || condition.value.trim().startsWith("["))) {
+        const parsed = parseConditionValue({ ...condition, op: "between" }, condition.value, descriptor);
+        nextValue = rangeFromValues(Array.isArray(parsed) ? parsed : [parsed], descriptor);
+      } else {
+        const bound = normalizeRangeBound(condition.value, descriptor);
+        nextValue = [bound, bound];
+      }
+    } else if (operator === "in" || operator === "nin") {
+      nextValue = isMembership && typeof condition.value === "string" ? condition.value
+        : Array.isArray(condition.value) ? condition.value : [condition.value];
+    } else if (Array.isArray(condition.value)) {
+      nextValue = condition.value[0] ?? defaultConditionValue(condition.field, descriptor);
     }
-    onChange({ ...condition, op: operator, value });
+    onChange({ ...condition, op: operator, value: nextValue });
   }
 
-  return <div className="condition" data-dirty="true">
-    <select aria-label="Feld" value={condition.field} onChange={(event) => changeField(event.currentTarget.value)}>
+  function updateScalar(raw: string): void {
+    let nextValue: unknown;
+    if (isBool) nextValue = raw === "true";
+    else if (isMembership) nextValue = raw;
+    else if (isEnum) nextValue = raw;
+    else nextValue = parseConditionValue(condition, raw, descriptor);
+    onChange({ ...condition, value: nextValue });
+  }
+
+  function updateRange(index: number, raw: string): void {
+    const current = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
+    current[index] = descriptor?.type === "int" ? Number(raw) : raw;
+    onChange({ ...condition, value: current });
+  }
+
+  function updateTimeRange(index: number, raw: string): void {
+    const current = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
+    current[index] = raw ? new Date(raw).toISOString() : "";
+    onChange({ ...condition, value: current });
+  }
+
+  function updateLocalTime(key: "from" | "to", raw: string): void {
+    onChange({ ...condition, value: { ...value, [key]: raw } });
+  }
+
+  function updateCombo(key: "n" | "minutes" | "scope", raw: string): void {
+    onChange({ ...condition, value: { ...value, [key]: key === "scope" ? raw : Number(raw) } });
+  }
+
+  const options = ["Häufig", "Alle Felder", "Kontext"] as const;
+  const timeDays = Array.isArray(value.days) ? value.days.filter((day): day is number => typeof day === "number") : [1, 2, 3, 4, 5, 6, 7];
+  const range = Array.isArray(condition.value) ? condition.value : ["", ""];
+
+  let valueControl: ReactNode;
+  if (isCombo) valueControl = <div className="satz-structured satz-combo">
+    <label>Anzahl<input className="satz-control satz-number" aria-label="Anzahl" type="number" min="1" max="5000"
+      value={String(value.n ?? 2)} onChange={(event) => updateCombo("n", event.currentTarget.value)} /></label>
+    <label>Minuten<input className="satz-control satz-number" aria-label="Minuten" type="number" min="1" max="1440"
+      value={String(value.minutes ?? 5)} onChange={(event) => updateCombo("minutes", event.currentTarget.value)} /></label>
+    <label>Bereich<ControlSelect aria-label="Bereich" value={String(value.scope ?? "any")}
+      onChange={(next) => updateCombo("scope", next)}>
+      <option value="any">alle</option><option value="same_user">pro Zuschauer</option>
+    </ControlSelect></label>
+  </div>;
+  else if (isLocalTime) valueControl = <div className="satz-time-window">
+    <div className="satz-time-range">
+      <label>Von<input className="satz-control" type="time" aria-label="Von" value={String(value.from ?? "20:00")}
+        onChange={(event) => updateLocalTime("from", event.currentTarget.value)} /></label>
+      <span>bis</span>
+      <label>Bis<input className="satz-control" type="time" aria-label="Bis" value={String(value.to ?? "23:00")}
+        onChange={(event) => updateLocalTime("to", event.currentTarget.value)} /></label>
+    </div>
+    <div className="satz-days" role="group" aria-label="Wochentage">
+      {["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((day, index) => {
+        const number = index + 1;
+        return <button type="button" data-time-day key={day} aria-pressed={timeDays.includes(number)}
+          onClick={() => onChange({ ...condition, value: { ...value, days: timeDays.includes(number)
+            ? timeDays.filter((item) => item !== number) : [...timeDays, number].sort((a, b) => a - b) } })}>{day}</button>;
+      })}
+    </div>
+  </div>;
+  else if (isList) valueControl = <ControlSelect aria-label="Liste" value={selectedListId} data-condition-value
+    onChange={(next) => onChange({ ...condition, value: { list_id: Number(next) } })}>
+    {unresolvedList && <option value={selectedListId}>{listsLoading ? "wird geladen" :
+      "Liste nicht gefunden (" + selectedListId + ")"}</option>}
+    {lists.length === 0 && !unresolvedList && <option value="">{listsLoading ? "wird geladen" : "Keine Listen vorhanden"}</option>}
+    {lists.map((list) => <option value={String(list.id)} key={list.id}>{list.name}</option>)}
+  </ControlSelect>;
+  else if (isEnum && isMembership) valueControl = <input className="satz-control" aria-label="Wert" type="text"
+    value={displayConditionValue(condition.value)} placeholder={conditionPlaceholder(condition, descriptor)}
+    data-condition-value onChange={(event) => updateScalar(event.currentTarget.value)} />;
+  else if (isEnum || isBool) valueControl = <ControlSelect aria-label="Wert" value={displayConditionValue(
+    Array.isArray(condition.value) ? condition.value[0] : condition.value)} data-condition-value onChange={updateScalar}>
+    {isBool ? <><option value="true">Ja</option><option value="false">Nein</option></> :
+      (descriptor?.enumValues ?? []).map((item) => <option key={item} value={item}>{enumValueLabels[item] ?? item}</option>)}
+  </ControlSelect>;
+  else if (descriptor?.type === "time" && isBetween) valueControl = <div className="satz-time-range">
+    <label>Von<input className="satz-control" type="datetime-local" aria-label="Von" value={isoToLocalDateTime(range[0])}
+      onChange={(event) => updateTimeRange(0, event.currentTarget.value)} /></label>
+    <span>bis</span>
+    <label>Bis<input className="satz-control" type="datetime-local" aria-label="Bis" value={isoToLocalDateTime(range[1])}
+      onChange={(event) => updateTimeRange(1, event.currentTarget.value)} /></label>
+  </div>;
+  else if (descriptor?.type === "int" && isBetween) valueControl = <div className="satz-time-range">
+    <label>Mindestens<input className="satz-control satz-number" type="number" aria-label="Von"
+      value={String(range[0] ?? "")} onChange={(event) => updateRange(0, event.currentTarget.value)} /></label>
+    <span>bis</span>
+    <label>Höchstens<input className="satz-control satz-number" type="number" aria-label="Bis"
+      value={String(range[1] ?? "")} onChange={(event) => updateRange(1, event.currentTarget.value)} /></label>
+  </div>;
+  else if (descriptor?.type === "time") valueControl = <input className="satz-control" type="datetime-local" aria-label="Wert"
+    value={isoToLocalDateTime(condition.value)} onChange={(event) => updateScalar(event.currentTarget.value
+      ? new Date(event.currentTarget.value).toISOString() : "")} />;
+  else valueControl = <div className="satz-number-value">
+    <input className="satz-control" aria-label="Wert" type={descriptor?.type === "int" && !isMembership ? "number" : "text"}
+      step={descriptor?.type === "int" ? "1" : undefined} value={displayConditionValue(condition.value)}
+      placeholder={conditionPlaceholder(condition, descriptor)} onChange={(event) => updateScalar(event.currentTarget.value)} />
+    {descriptor?.type === "int" && <span className="satz-unit">{conditionUnit(descriptor)}</span>}
+  </div>;
+
+  return <div className="condition satz-condition-row" data-dirty="true">
+    <ControlSelect aria-label="Feld" value={condition.field} onChange={updateField}>
       {!descriptor && <option value={condition.field}>Bedingung</option>}
-      {(["Häufig", "Alle Felder", "Kontext"] as const).map((group) => {
+      {options.map((group) => {
         const items = fields.filter((field) => field.group === group);
         if (!items.length) return null;
         const sections = [...new Set(items.map((field) => field.section)
@@ -780,123 +1511,74 @@ function ConditionEditor({ condition, fields, onChange, onRemove }: {
             <option value={field.field} key={field.field}>{field.label}</option>)}
         </optgroup>;
       })}
-    </select>
-    <select aria-label="Operator" value={condition.op}
-      onChange={(event) => changeOperator(event.currentTarget.value as ConditionOperator)}>
+    </ControlSelect>
+    <ControlSelect aria-label="Operator" value={condition.op} onChange={(next) => updateOperator(next as ConditionOperator)}>
       {operators.map((operator) => <option key={operator} value={operator}>{operatorLabels[operator] ?? "ist"}</option>)}
-    </select>
-    {valueSelect ? <select aria-label="Wert" value={valueText}
-      onChange={(event) => changeValue(event.currentTarget.value)} data-condition-value>
-      {descriptor?.type === "bool" ? <>
-        <option value="true">Ja</option><option value="false">Nein</option>
-      </> : (descriptor?.enumValues ?? []).map((value) => <option key={value} value={value}>
-        {enumValueLabels[value] ?? value}
-      </option>)}
-    </select> : <input aria-label="Wert" type={valueType} step="1" value={valueText}
-      placeholder={conditionPlaceholder(condition, descriptor)} onChange={(event) => changeValue(event.currentTarget.value)} />}
-    <button type="button" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
+    </ControlSelect>
+    <div className="satz-condition-value">{valueControl}
+      <div className="satz-condition-hint">{isList && lists.length === 0 ? "Lege zuerst eine Liste unter „Listen“ an." : ""}</div>
+    </div>
+    <button type="button" className="satz-remove" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
   </div>;
 }
 
-function ActionEditor({ action, alerts, counters, eventType, allowPlayback, hasPlaybackAction, playbackConflictTitle,
-  topfiStatus, onChange, onRemove }: {
-  action: ActionDraft;
-  alerts: AlertChoice[];
-  counters: CounterOption[];
-  eventType: RuleEventType;
-  allowPlayback: boolean;
-  hasPlaybackAction: boolean;
-  playbackConflictTitle: string;
-  topfiStatus: string;
-  onChange: (action: ActionDraft) => void;
-  onRemove: () => void;
+function TextTemplateEditor({ eventType, conditions, ariaLabel, value, onChange, dataActionText = false, disabled = false,
+  dataAttribute }: {
+  eventType: RuleEventType; conditions: Rule["conditions"]; ariaLabel: string; value: string; onChange: (value: string) => void;
+  dataActionText?: boolean; disabled?: boolean; dataAttribute?: "data-variant-chat-reply" | "data-variant-webhook-template";
 }) {
-  const [unchanged, setUnchanged] = useState(true);
-  const type = action.type;
-  const choices: Array<[string, string]> = [
-    ["ignore", "Ignorieren"],
-    ...(allowPlayback ? [["alert", "Alert abspielen"] as [string, string]] : []),
-    ...(allowPlayback && (eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]))
-      ? [["topfi", "An Topfi geben"] as [string, string]] : []),
-    ...(eventType === "channel.chat.message" ? [["chat_reply", "Chat-Antwort"] as [string, string]] : [])
-  ];
-  const supported = choices.some(([value]) => value === type);
-
-  function replaceType(nextType: string): void {
-    setUnchanged(false);
-    if (nextType === "alert") onChange({ type: nextType, alert_id: alerts[0]?.id ?? 0 });
-    else if (nextType === "topfi") onChange({ type: nextType, fallback_alert_id: alerts[0]?.id ?? 0,
-      after_busy: "fallback" });
-    else if (nextType === "ignore") onChange({ type: nextType, count_as: null });
-    else if (nextType === "chat_reply") onChange({ type: nextType, mode: "fixed", text: "" });
-    else onChange({ type: nextType });
+  const inputRef = useRef<HTMLInputElement>(null);
+  function insertPlaceholder(placeholder: string): void {
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? value.length;
+    const end = input?.selectionEnd ?? start;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const prefix = before && !/\s$/.test(before) ? " " : "";
+    const suffix = after && !/^\s/.test(after) ? " " : "";
+    const insertion = prefix + placeholder + suffix;
+    const next = before + insertion + after;
+    onChange(next);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(start + insertion.length, start + insertion.length);
+    });
   }
-
-  function setField(name: string, value: unknown): void {
-    setUnchanged(false);
-    onChange({ ...action, [name]: value });
-  }
-
-  return <div className="action-editor-item" data-action-editor-item>
-    <div className="action-chip" data-action-row data-unchanged={String(unchanged)}>
-      <select aria-label="Aktion" value={type} onChange={(event) => replaceType(event.currentTarget.value)}>
-        {choices.map(([value, label]) => {
-          const blocked = hasPlaybackAction && (value === "alert" || value === "topfi");
-          return <option value={value} key={value} disabled={blocked} title={blocked ? playbackConflictTitle : undefined}>{label}</option>;
-        })}
-        {!supported && <option value={type} disabled={type === "topfi" || (!allowPlayback &&
-          (type === "alert" || type === "topfi"))}>{actionLabels[type] ?? "Aktion"}</option>}
-      </select>
-      <span className="action-config">
-        {type === "alert" && <select aria-label="Alert" data-action-alert value={String(action.alert_id ?? "")}
-          onChange={(event) => setField("alert_id", Number(event.currentTarget.value))}>
-          <option value="">Alert wählen</option>
-          {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
-        </select>}
-        {type === "topfi" && <>
-          <label className="topfi-action-field" data-topfi-action-field>
-            <span>Ersatz-Alert</span>
-            <select aria-label="Ersatz-Alert" data-action-alert value={String(action.fallback_alert_id ?? "")}
-              onChange={(event) => setField("fallback_alert_id", Number(event.currentTarget.value))}>
-              <option value="">Alert wählen</option>
-              {alerts.map((alert) => <option value={alert.id} key={alert.id}>{alert.name}</option>)}
-            </select>
-          </label>
-          <label className="topfi-action-field" data-topfi-action-field>
-            <span>Wenn Topfi belegt</span>
-            <select aria-label="Wenn Topfi belegt" data-topfi-after-busy
-              value={String(action.after_busy ?? "fallback")}
-              onChange={(event) => setField("after_busy", event.currentTarget.value)}>
-              <option value="fallback">Lokaler Alert</option>
-              <option value="retopfi">Erneut Topfi</option>
-            </select>
-          </label>
-          <span className="topfi-action-status" data-topfi-action-status aria-live="polite">{topfiStatus}</span>
-        </>}
-        {type === "chat_reply" && <input data-action-text placeholder={action.mode === "claude" ? "KI-Antwort-Prompt" : "Chat-Antwort"}
-          value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")}
-          onChange={(event) => setField(action.mode === "claude" ? "prompt" : "text", event.currentTarget.value)} />}
-        {type === "obs_scene" && <input data-action-scene placeholder="Szenenname" value={String(action.scene ?? "")}
-          onChange={(event) => setField("scene", event.currentTarget.value)} />}
-        {type === "counter" && <>
-          <select data-action-counter aria-label="Zähler" value={String(action.counter ?? "")}
-            onChange={(event) => setField("counter", event.currentTarget.value)}>
-            <option value="">Zähler wählen</option>
-            {typeof action.counter === "string" && !counters.some((counter) => counter.name === action.counter) &&
-              <option value={String(action.counter)}>{String(action.counter)}</option>}
-            {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
-          </select>
-          <input data-action-delta aria-label="Änderung oder {amount}" type="text" placeholder="Änderung oder {amount}"
-            value={String(action.delta ?? 1)} onChange={(event) => {
-              const value = event.currentTarget.value.trim();
-              setField("delta", value === "{amount}" ? value : value === "" ? 0 : Number(value));
-            }} />
-        </>}
-        {type === "webhook" && <span className="muted">Webhook-Ziel bleibt gespeichert</span>}
-      </span>
-      <button type="button" aria-label="Aktion entfernen" onClick={onRemove}>×</button>
+  const previewEventType: EventType = eventType === "alertwerk.sub"
+    ? concreteSubType({ conditions }) : eventType;
+  const placeholders = eventPlaceholderNames(previewEventType);
+  const previewValues = eventPlaceholders(previewEventType, samplePlaceholderEvent(previewEventType), {
+    id: "sample-user", login: "mara", name: "Mara"
+  });
+  const preview = renderActionTemplate(value, previewValues);
+  return <div className="satz-template-field">
+    <input ref={inputRef} className="satz-control" aria-label={ariaLabel} data-action-text={dataActionText ? "" : undefined}
+      {...(dataAttribute ? { [dataAttribute]: "" } : {})} disabled={disabled}
+      value={value} placeholder={ariaLabel} onChange={(event) => onChange(event.currentTarget.value)} />
+    <div className="satz-placeholder-chips" aria-label="Platzhalter">
+      {placeholders.map((name) => <button type="button" key={name}
+        data-placeholder={name} disabled={disabled} onClick={() => insertPlaceholder("{" + name + "}")}>{"{" + name + "}"}</button>)}
+    </div>
+    <div className="satz-text-preview" aria-live="polite"><span className="satz-preview-label">Vorschau</span>
+      <span data-text-preview>{preview || "—"}</span>
     </div>
   </div>;
+}
+
+function samplePlaceholderEvent(type: EventType): Record<string, unknown> {
+  const shared: Record<string, unknown> = {
+    reward: { title: "Belohnung", cost: 50 }, message: { text: "Danke" }, user_input: "Danke",
+    tier: "1000", cumulative_months: 6, streak_months: 3, goal: 10, progress: 5, count: 7,
+    category_name: "Spiel", level: 1,
+    alertwerk_sub: { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 }
+  };
+  switch (type) {
+    case "channel.raid": return { ...shared, type: "live", viewers: 42 };
+    case "channel.cheer": return { ...shared, type: "cheer", bits: 100 };
+    case "channel.bits.use": return { ...shared, type: "power_up", bits: 100 };
+    case "channel.subscription.gift": return { ...shared, type: "subscription_gift", total: 12, cumulative_total: 24 };
+    default: return { ...shared, type: "live", viewers: 42 };
+  }
 }
 
 async function performRuleWrite(api: string, variables: MutationVariables): Promise<MutationResult> {
@@ -905,7 +1587,7 @@ async function performRuleWrite(api: string, variables: MutationVariables): Prom
     const draft = variables.draft;
     const saved = await request<Rule>(draft.id > 0 ? api + "/rules/" + draft.id : api + "/rules", {
       method: draft.id > 0 ? "PUT" : "POST",
-      body: rulePayload(draft)
+      body: rulePayload(draft, variables.original)
     });
     try {
       const data = await request<RuleList>(listPath);
@@ -972,13 +1654,13 @@ function makeBlankRule(eventType: RuleEventType, alertId: number): Rule {
   return {
     id: 0, event_type: eventType, position: 0, enabled: true, name: "",
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", priority: 0,
-    is_fallback: false, always_actions: [{ type: "ignore", count_as: null }],
+    is_fallback: false, always_actions: [],
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 0
   };
 }
 
-function rulePayload(rule: Rule): Record<string, unknown> {
+function rulePayload(rule: Rule, original?: Rule): Record<string, unknown> {
   const conditions = {
     ...rule.conditions,
     all: rule.conditions.all.map((condition) => {
@@ -990,11 +1672,15 @@ function rulePayload(rule: Rule): Record<string, unknown> {
         : condition;
     })
   };
+  const preserveOriginalChoices = original && !original.always_actions.some(isPlaybackAction) &&
+    JSON.stringify(rule.choices) === JSON.stringify(normalizeRuleForSentenceEditor(original).choices) &&
+    (rule.always_actions.length > 0 || original.choices.some((choice) => choice.actions.length > 0));
   return {
     event_type: rule.event_type, name: rule.name.trim(), enabled: rule.enabled, priority: rule.priority,
     conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
     cooldown_scope: rule.cooldown_scope, tts_user_text: rule.tts_user_text,
-    always_actions: rule.always_actions, choices: rule.choices,
+    always_actions: rule.always_actions,
+    choices: preserveOriginalChoices ? original.choices : rule.choices,
     expected_revision: rule.id > 0 ? rule.revision : 0,
     ...(rule.id > 0 && rule.record_id ? { expected_record_id: rule.record_id } : {})
   };
@@ -1011,21 +1697,9 @@ function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, u
   const values: Record<string, unknown> = {};
   const explicitFields = new Set<string>();
   const conditions = rule.conditions?.all ?? [];
-  const subKindConditions = rule.event_type === "alertwerk.sub"
-    ? conditions.filter((condition) => condition.field === "ctx.sub_kind") : [];
-  const renewalFixture = rule.event_type === "alertwerk.sub" &&
-    concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } }) === "channel.subscription.message";
-  const kindMatches = (condition: typeof subKindConditions[number], kind: string): boolean => {
-    if (condition.op === "eq") return condition.value === kind;
-    if (condition.op === "neq") return condition.value !== kind;
-    if (condition.op === "in") return Array.isArray(condition.value) && condition.value.includes(kind);
-    if (condition.op === "nin") return Array.isArray(condition.value) && !condition.value.includes(kind);
-    return true;
-  };
-  const eligibleKinds = ["new", "renewal"].filter((kind) => subKindConditions.every((condition) =>
-    kindMatches(condition, kind)));
-  const preferredKind = renewalFixture ? "renewal" : "new";
-  const fixtureKind = eligibleKinds.includes(preferredKind) ? preferredKind : eligibleKinds[0] ?? preferredKind;
+  const fixtureType = rule.event_type === "alertwerk.sub"
+    ? concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } }) : null;
+  const fixtureKind = fixtureType === "channel.subscription.message" ? "renewal" : "new";
   if (rule.event_type === "alertwerk.sub") {
     Object.assign(values, { "ctx.sub_kind": fixtureKind, "ctx.sub_months": 1,
       "ctx.upgrade": true, "ctx.upgrade_kind": "tier",
@@ -1094,6 +1768,177 @@ function displayConditionValue(value: unknown): string {
   return String(value ?? "");
 }
 
+const COUNTER_AMOUNT_TYPES: EventType[] = ["channel.cheer", "channel.bits.use", "channel.subscription.gift", "channel.raid"];
+
+function distributeShares(shares: number[], target: number): number[] {
+  if (shares.length === 0) return [];
+  const total = shares.reduce((sum, share) => sum + Math.max(0, share), 0);
+  const exact = total > 0 ? shares.map((share) => Math.max(0, share) / total * target)
+    : shares.map(() => target / shares.length);
+  const result = exact.map(Math.floor);
+  let remainder = target - result.reduce((sum, share) => sum + share, 0);
+  const order = exact.map((share, index) => ({ index, fraction: share - Math.floor(share) }))
+    .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
+  for (const item of order) {
+    if (remainder <= 0) break;
+    result[item.index]! += 1;
+    remainder -= 1;
+  }
+  return result;
+}
+
+function normalizeRuleForSentenceEditor(rule: Rule): Rule {
+  const migrated = moveAlwaysPlaybackIntoChoices(rule);
+  if (migrated.choices.length > 0) return migrated;
+  return { ...migrated, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] };
+}
+
+function moveAlwaysPlaybackIntoChoices(rule: Rule): Rule {
+  const playback = rule.always_actions.find(isPlaybackAction);
+  const always_actions = playback
+    ? rule.always_actions.filter((action) => !isPlaybackAction(action))
+    : rule.always_actions;
+  const choices: Rule["choices"] = playback
+    ? rule.choices.length === 0
+      ? [{ weight_pct: 100, actions: [playback] }]
+      : rule.choices.map((choice) => choice.actions.some(isPlaybackAction)
+        ? choice : { ...choice, actions: [...choice.actions, playback] })
+    : rule.choices;
+  return always_actions === rule.always_actions && choices === rule.choices
+    ? rule : { ...rule, always_actions, choices };
+}
+
+function customCooldownValue(seconds: number): { value: string; unit: number } {
+  if (seconds === 0 || [60, 3_600, 86_400].includes(seconds)) return { value: "", unit: 60 };
+  for (const unit of [86_400, 3_600, 60, 1]) {
+    if (seconds % unit === 0) return { value: String(seconds / unit), unit };
+  }
+  return { value: String(seconds), unit: 1 };
+}
+
+function cooldownValueInUnit(seconds: number, unit: number): string {
+  return seconds === 0 ? "" : String(seconds / unit);
+}
+
+function isListCondition(condition: RuleCondition): boolean {
+  return condition.op === "in_list" || condition.op === "not_in_list";
+}
+
+function normalizeRangeBound(value: unknown, descriptor?: FieldDescriptor): unknown {
+  const scalar = Array.isArray(value) ? value[0] : value;
+  if (descriptor?.type === "int" && typeof scalar === "string" && scalar.trim() !== "") {
+    const number = Number(scalar);
+    return Number.isFinite(number) ? number : scalar;
+  }
+  return scalar ?? 0;
+}
+
+function rangeFromValues(values: unknown[], descriptor?: FieldDescriptor): unknown[] {
+  const normalized = values.map((value) => normalizeRangeBound(value, descriptor));
+  if (normalized.length === 0) return normalized;
+  if (normalized.length === 1) return [normalized[0], normalized[0]];
+  const comparable = normalized.map((value) => {
+    if (descriptor?.type === "int" && typeof value === "number" && Number.isFinite(value)) return value;
+    if (descriptor?.type === "time" && typeof value === "string") return Date.parse(value);
+    return Number.NaN;
+  });
+  if (comparable.some((value) => !Number.isFinite(value))) return normalized;
+  const first = comparable.reduce((minimum, value, index) => value < comparable[minimum]! ? index : minimum, 0);
+  const last = comparable.reduce((maximum, value, index) => value > comparable[maximum]! ? index : maximum, 0);
+  return [normalized[first], normalized[last]];
+}
+
+function formatCooldown(seconds: number): string {
+  if (seconds === 0) return "ohne Pause";
+  if (seconds === 86_400) return "höchstens 1× pro Tag";
+  if (seconds % 86_400 === 0) return String(seconds / 86_400) + " Tage Pause";
+  if (seconds % 3_600 === 0) return String(seconds / 3_600) + " Std Pause";
+  if (seconds % 60 === 0) return String(seconds / 60) + " Min Pause";
+  return String(seconds) + " Sek Pause";
+}
+
+function playbackColor(action: RuleAction, index: number): string {
+  if (action.type === "topfi") return "var(--ui-ok)";
+  if (action.type === "ignore") return "var(--ui-line)";
+  return ["var(--ui-accent)", "#8fa3ff", "#d98fd0", "#c9b27a"][index % 4]!;
+}
+
+function conditionSummary(condition: RuleCondition, fields: FieldDescriptor[], lists: RuleListItem[]): string {
+  const descriptor = fields.find((field) => field.field === condition.field);
+  const op = operatorLabels[condition.op] ?? "ist";
+  if (condition.field === "ctx.local_time") {
+    const value = conditionObject(condition.value);
+    return "Uhrzeit " + String(value.from ?? "20:00") + " bis " + String(value.to ?? "23:00");
+  }
+  if (condition.field === "ctx.combo") {
+    const value = conditionObject(condition.value);
+    return "Ereigniskombination " + String(value.n ?? 2) + "× in " + String(value.minutes ?? 5) + " Min";
+  }
+  if (condition.op === "in_list" || condition.op === "not_in_list") {
+    const listId = isRecordValue(condition.value) ? condition.value.list_id : null;
+    return (descriptor?.label ?? "Nutzer") + " " + op + " „" + (lists.find((list) => list.id === listId)?.name ?? "Liste") + "“";
+  }
+  const current = Array.isArray(condition.value) ? condition.value.join(" bis ") : displayConditionValue(condition.value);
+  const label = descriptor?.type === "enum" ? enumValueLabels[current] ?? current
+    : descriptor?.type === "int" ? current + " " + conditionUnit(descriptor) : current;
+  return (descriptor?.label ?? "Bedingung") + " " + op + " " + label;
+}
+
+function conditionUnit(descriptor: FieldDescriptor): string {
+  const field = descriptor.field.toLowerCase();
+  if (field.includes("month")) return "Monate";
+  if (field.includes("day") || field.includes("age")) return "Tage";
+  if (field.includes("minute")) return "Minuten";
+  if (field.includes("second")) return "Sekunden";
+  if (field.includes("bit")) return "Bits";
+  if (field.includes("viewer") || field.includes("contribution")) return "Zuschauer";
+  if (field.includes("cost") || field.includes("point")) return "Punkte";
+  if (field.includes("level")) return "Level";
+  return "Events";
+}
+
+function conditionObject(value: unknown): Record<string, unknown> {
+  if (isRecordValue(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return isRecordValue(parsed) ? parsed : {};
+    } catch { return {}; }
+  }
+  return {};
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function defaultConditionValue(field: string, descriptor: FieldDescriptor | undefined): unknown {
+  if (field === "ctx.combo") return { n: 2, minutes: 5, scope: "any" };
+  if (field === "ctx.local_time") return { from: "20:00", to: "23:00", days: [1, 2, 3, 4, 5, 6, 7] };
+  if (descriptor?.type === "bool") return false;
+  if (descriptor?.type === "int") return 0;
+  if (descriptor?.type === "enum") return descriptor.enumValues?.[0] ?? "";
+  if (descriptor?.type === "id") return "";
+  return "";
+}
+
+function isoToLocalDateTime(value: unknown): string {
+  if (typeof value !== "string" || value === "") return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (part: number): string => String(part).padStart(2, "0");
+  return String(date.getFullYear()) + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+    "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
+
+function jumpToEditorSection(target: "when" | "what" | "extra" | "pause"): void {
+  const id = target === "when" ? "wann" : target === "what" ? "was" : target;
+  const section = document.getElementById(id);
+  section?.scrollIntoView?.({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    block: "start" });
+  section?.focus();
+}
+
 function parseConditionValue(condition: RuleCondition, text: string, descriptor?: FieldDescriptor): unknown {
   if (condition.field === "ctx.combo" || condition.field === "ctx.local_time" ||
       condition.op === "in_list" || condition.op === "not_in_list") {
@@ -1114,14 +1959,6 @@ function parseConditionValue(condition: RuleCondition, text: string, descriptor?
   return text;
 }
 
-function isListConditionOperator(operator: ConditionOperator): boolean {
-  return operator === "in" || operator === "nin" || operator === "between";
-}
-
-function emptyConditionValue(descriptor?: FieldDescriptor): unknown {
-  return descriptor?.type === "bool" ? false : descriptor?.type === "int" ? Number.NaN : "";
-}
-
 function conditionPlaceholder(condition: RuleCondition, descriptor?: FieldDescriptor): string {
   if (condition.field === "ctx.local_time") return "Zeitfenster und Wochentage";
   if (condition.field === "ctx.combo") return "Ereignisanzahl, Minuten und Bereich";
@@ -1130,16 +1967,30 @@ function conditionPlaceholder(condition: RuleCondition, descriptor?: FieldDescri
   return descriptor?.type === "time" ? "ISO-Zeitstempel" : "Wert";
 }
 
-function toActionDraft(action: RuleAction): ActionDraft {
-  return action as unknown as ActionDraft;
-}
-
 function toRuleAction(action: ActionDraft): RuleAction {
   return action as unknown as RuleAction;
 }
 
+function makeSideEffect(type: string, counters: CounterItem[], targets: WebhookTarget[], sceneNames: string[]): RuleAction {
+  if (type === "counter") return { type, counter: counters[0]?.name ?? "", delta: 1 };
+  if (type === "chat_reply") return { type, mode: "fixed", text: "" };
+  if (type === "obs_scene") return { type, scene: sceneNames[0] ?? "" };
+  if (type === "ignore") return { type, count_as: null };
+  return { type: "webhook", target_id: targets[0]?.target_id ?? "", template: "" };
+}
+
 function isPlaybackAction(action: { type: string }): boolean {
   return action.type === "alert" || action.type === "topfi";
+}
+
+function isNoopIgnore(action: RuleAction): boolean {
+  return action.type === "ignore" && action.count_as === null;
+}
+
+function replaceChoicePlayback(actions: RuleAction[], playback: RuleAction): RuleAction[] {
+  const index = actions.findIndex(isPlaybackAction);
+  if (index < 0) return [...actions, playback];
+  return actions.flatMap((action, at) => isPlaybackAction(action) ? at === index ? [playback] : [] : [action]);
 }
 
 function isRule(value: unknown): value is Rule {

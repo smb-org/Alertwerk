@@ -577,14 +577,14 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
       body: JSON.stringify({
         event_type: "alertwerk.sub", name: "Drei gewichtete Varianten", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-        tts_user_text: null, always_actions: [{ type: "counter", counter: "chat_gesamt", delta: 1 }],
+        tts_user_text: null, always_actions: [
+          { type: "counter", counter: "chat_gesamt", delta: 1 },
+          { type: "counter", counter: "sub_30", delta: 1 },
+          { type: "counter", counter: "sub_50", delta: 1 }
+        ],
         choices: [
-          { weight_pct: 30, actions: [
-            { type: "alert", alert_id: alertId }, { type: "counter", counter: "sub_30", delta: 1 }
-          ] },
-          { weight_pct: 50, actions: [
-            { type: "alert", alert_id: alertId }, { type: "counter", counter: "sub_50", delta: 1 }
-          ] },
+          { weight_pct: 30, actions: [{ type: "alert", alert_id: alertId }] },
+          { weight_pct: 50, actions: [{ type: "alert", alert_id: alertId }] },
           { weight_pct: 20, actions: [{ type: "ignore", count_as: null }] }
         ], expected_revision: 0
       })
@@ -600,7 +600,7 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
   await expect(rule).toBeVisible();
   await rule.locator(".rule-info").click();
   await expect(page.locator("[data-choice-row]")).toHaveCount(3);
-  await expect(page.locator("[data-choice-row]").first().locator("[data-action-row]")).toHaveCount(2);
+  await expect(page.locator("[data-choice-row]").first().locator("[data-action-row]")).toHaveCount(1);
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 360, height: 740 }]) {
     await page.setViewportSize(viewport);
@@ -621,51 +621,39 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
     const dimensions = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(dimensions.scroll, `variant editor at ${viewport.width}px`).toBeLessThanOrEqual(dimensions.viewport);
     const firstVariant = page.locator("[data-choice-row]").first();
-    const title = await firstVariant.locator("[data-choice-title]").boundingBox();
+    const swatch = await firstVariant.locator(".satz-choice-swatch").boundingBox();
     const weight = await firstVariant.locator("[data-choice-weight-group]").boundingBox();
-    const action = await firstVariant.locator("[data-action-row]").first().boundingBox();
-    const actionType = await firstVariant.locator("[data-action-row]").first().locator('[aria-label="Aktion"]').boundingBox();
-    const actionRemove = await firstVariant.locator("[data-action-row]").first().getByRole("button", { name: "Aktion entfernen" }).boundingBox();
-    const actionConfig = await firstVariant.locator("[data-action-row]").first().locator(".action-config").boundingBox();
-    const addAction = await firstVariant.locator("[data-add-action]").boundingBox();
+    const actionType = await firstVariant.locator('[aria-label="Aktion"]').boundingBox();
+    const actionConfig = await firstVariant.locator(".satz-playback-config").boundingBox();
     const remove = await firstVariant.getByRole("button", { name: "Variante 1 entfernen" }).boundingBox();
     const row = await firstVariant.boundingBox();
-    expect(title).not.toBeNull();
+    expect(swatch).not.toBeNull();
     expect(weight).not.toBeNull();
-    expect(action).not.toBeNull();
     expect(actionType).not.toBeNull();
-    expect(actionRemove).not.toBeNull();
     expect(actionConfig).not.toBeNull();
-    expect(addAction).not.toBeNull();
     expect(remove).not.toBeNull();
     expect(row).not.toBeNull();
     if (viewport.width === 360) {
-      expect(Math.abs((title!.y + title!.height / 2) - (remove!.y + remove!.height / 2)),
-        "mobile variant trash aligns with the title").toBeLessThanOrEqual(1);
-      expect(weight!.y, "mobile weight sits below the variant title").toBeGreaterThan(title!.y);
-      expect(actionType!.y, "mobile action trash stays beside its type select").toBe(actionRemove!.y);
-      expect(Math.abs(actionType!.x + actionType!.width + 8 - actionRemove!.x),
-        "mobile action type fills the first line before its remove button").toBeLessThanOrEqual(1);
-      expect(actionConfig!.y, "mobile action configuration sits below the first line").toBeGreaterThan(actionType!.y);
-      expect(Math.abs(actionConfig!.x - actionType!.x), "mobile action configuration uses the full row width")
+      expect(Math.abs((weight!.y + weight!.height / 2) - (remove!.y + remove!.height / 2)),
+        "mobile variant remove aligns with the share control").toBeLessThanOrEqual(1);
+      expect(actionType!.y, "mobile playback select sits below the share row").toBeGreaterThan(weight!.y);
+      expect(actionConfig!.y, "mobile playback details sit below the first row").toBeGreaterThan(actionType!.y);
+      expect(Math.abs(actionConfig!.x - weight!.x), "mobile playback details use the full row width")
         .toBeLessThanOrEqual(1);
-      expect(Math.abs(actionConfig!.width - (row!.width - 26)), "mobile action configuration spans the card content width")
+      expect(Math.abs(actionConfig!.width - (row!.width - 24)), "mobile action configuration spans the card content width")
         .toBeLessThanOrEqual(1);
       expect(Math.abs(remove!.x + remove!.width - (row!.x + row!.width - 12)), "mobile remove button sits at the card's right edge")
         .toBeLessThanOrEqual(1);
     } else {
-      expect(Math.abs((title!.y + title!.height / 2) - (weight!.y + weight!.height / 2)),
-        "desktop title and weight share the card header row").toBeLessThanOrEqual(2);
-      expect(Math.abs((title!.y + title!.height / 2) - (remove!.y + remove!.height / 2)),
-        "desktop trash stays at the right of the card header").toBeLessThanOrEqual(1);
-      expect(action!.y, "desktop actions sit below the card header").toBeGreaterThan(title!.y);
-      expect(actionType!.y, "desktop action controls share a row").toBe(actionRemove!.y);
-      expect(actionType!.y, "desktop action configuration shares the row").toBe(actionConfig!.y);
-      expect(addAction!.y, "desktop add-action stays after the action list").toBeGreaterThan(action!.y);
+      expect(Math.abs((swatch!.y + swatch!.height / 2) - (weight!.y + weight!.height / 2)),
+        "desktop swatch and share share the variant row").toBeLessThanOrEqual(2);
+      expect(Math.abs((weight!.y + weight!.height / 2) - (remove!.y + remove!.height / 2)),
+        "desktop remove stays at the right of the variant row").toBeLessThanOrEqual(1);
+      expect(actionType!.y, "desktop playback controls share one row").toBe(actionConfig!.y);
       expect(remove!.x + remove!.width, "desktop variant trash stays at the card's right edge")
         .toBeLessThanOrEqual(row!.x + row!.width - 12);
-      expect(actionRemove!.x - (actionConfig!.x + actionConfig!.width), "desktop remove stays after the config fields")
-        .toBeLessThanOrEqual(14);
+      expect(actionType!.x + actionType!.width, "desktop details follow the playback select")
+        .toBeLessThan(actionConfig!.x);
     }
     await page.mouse.move(0, 0);
     await captureAndCompare(page, output, `settings-rules-variants-${viewport.width}x${viewport.height}.png`);

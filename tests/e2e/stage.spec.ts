@@ -230,16 +230,16 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     await page.locator('[data-rule-tabs] [data-event="alertwerk.sub"]').click();
     await page.locator("[data-rule-template]").click();
     await page.locator('[data-template-kind="Topfi teilweise"]').click();
-    await expect(page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]').first())
+    await expect(page.locator('[data-choice-actions] [aria-label="Aktion"]').first())
       .toHaveValue("topfi");
     const fallbackAlert = page.getByRole("combobox", { name: "Ersatz-Alert" });
     const afterBusy = page.getByRole("combobox", { name: "Wenn Topfi belegt" });
     await expect(fallbackAlert).toBeVisible();
-    await expect(afterBusy.locator('option[value="fallback"]')).toHaveText("Lokaler Alert");
+    await expect(afterBusy.locator('option[value="fallback"]')).toHaveText("Wenn belegt: Ersatz spielen");
     await expect(afterBusy).toHaveValue("fallback");
-    await expect(afterBusy.locator('option[value="retopfi"]')).toHaveText("Erneut Topfi");
+    await expect(afterBusy.locator('option[value="retopfi"]')).toHaveText("Wenn belegt: später Topfi");
     if (viewport.width >= 1440) {
-      const actionType = await page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]')
+      const actionType = await page.locator('[data-choice-actions] [aria-label="Aktion"]')
         .first().boundingBox();
       const fallbackBox = await fallbackAlert.boundingBox();
       const afterBusyBox = await afterBusy.boundingBox();
@@ -248,16 +248,24 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
       expect(Math.abs((actionType?.y ?? 0) + (actionType?.height ?? 0) -
         ((afterBusyBox?.y ?? 0) + (afterBusyBox?.height ?? 0)))).toBeLessThan(2);
     } else {
-      const actionType = await page.locator('[data-choice-actions] [data-action-row] [aria-label="Aktion"]')
+      const actionType = await page.locator('[data-choice-actions] [aria-label="Aktion"]')
         .first().boundingBox();
       const fallbackBox = await fallbackAlert.boundingBox();
       expect((fallbackBox?.y ?? 0)).toBeGreaterThan((actionType?.y ?? 0) + (actionType?.height ?? 0));
+      const afterBusyBox = await afterBusy.boundingBox();
+      expect((afterBusyBox?.y ?? 0)).toBeGreaterThan((fallbackBox?.y ?? 0) + (fallbackBox?.height ?? 0));
     }
-    await expect(page.locator("[data-topfi-action-status]")).toHaveText("Nicht eingerichtet");
-    const ruleFieldsFit = await page.locator("[data-choice-actions] [data-topfi-action-field]").evaluateAll((fields) =>
+    const topfiHint = page.locator("[data-choice-row]").filter({ has: page.locator("[data-topfi-after-busy]") })
+      .locator(".satz-choice-hint");
+    await expect(topfiHint).toBeVisible();
+    await expect(topfiHint)
+      .toHaveText("Ist Topfi nicht bereit, spielt der Ersatz-Alert.");
+    const ruleFieldsFit = await page.locator("[data-choice-actions] .satz-playback-config .satz-select").evaluateAll((fields) =>
       fields.map((field) => field.scrollWidth <= field.clientWidth));
-    expect(ruleFieldsFit).toEqual([true, true]);
-    await expect(page.locator("[data-topfi-action-status]")).toHaveCSS("width", "168px");
+    expect(ruleFieldsFit).toHaveLength(3);
+    expect(ruleFieldsFit.every(Boolean)).toBe(true);
+    const topfiHintBox = await topfiHint.boundingBox();
+    expect(topfiHintBox?.height ?? 0).toBeGreaterThanOrEqual(16);
     await expect(page.locator("[data-rule-template-menu]")).toBeHidden();
     await page.locator(".rule-editor").scrollIntoViewIfNeeded();
     const rulePath = resolve(output, `topfi-rule-editor-${viewport.width}x${viewport.height}.png`);
