@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { greet, matchesBlockTerms } from "../../src/greet";
+import { createAbortAwareGate } from "../abort-aware-gate";
 
 describe("greet", () => {
   it("uses the safe local fallback when gateway settings are missing", async () => {
@@ -105,15 +106,8 @@ describe("greet", () => {
   });
 
   it("uses the bounded deadline as an abort signal", async () => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      await new Promise<void>((resolve, reject) => {
-        const signal = init?.signal;
-        if (!signal) return reject(new Error("missing_abort_signal"));
-        if (signal.aborted) return reject(new DOMException("aborted", "AbortError"));
-        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-      });
-      return Response.json({});
-    });
+    const pendingResponse = createAbortAwareGate<Response>();
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => pendingResponse.wait(init?.signal));
     await expect(greet({ prompt: "Begrüße", fallbackText: "Fallback", data: {}, blockTerms: [], timeoutMs: 5 }, {
       CF_ACCOUNT_ID: "account", AI_GATEWAY_ID: "gateway", AI_GATEWAY_TOKEN: "gateway-token",
       ANTHROPIC_API_KEY: "anthropic-key"

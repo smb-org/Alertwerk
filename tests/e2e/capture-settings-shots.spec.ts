@@ -385,8 +385,63 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
   }
 }
 
-async function captureAndCompare(page: Page, output: string, name: string): Promise<void> {
-  const buffer = await page.screenshot({
+async function settleCapture(page: Page, editorSaveState?: "clean" | "dirty"): Promise<void> {
+  for (const frame of page.frames()) {
+    await frame.evaluate(async () => {
+      const sample = document.body?.innerText ?? "Alertwerk 0123 4567 89 äöüÄÖÜ";
+      await Promise.all([
+        document.fonts.load('400 14px "Schibsted Grotesk"', sample),
+        document.fonts.load('500 14px "Schibsted Grotesk"', sample),
+        document.fonts.load('600 14px "Schibsted Grotesk"', sample),
+        document.fonts.load('700 14px "Schibsted Grotesk"', sample),
+        document.fonts.load('800 14px "Schibsted Grotesk"', sample),
+        document.fonts.load('400 12px "Commit Mono"', sample),
+        document.fonts.load('500 12px "Commit Mono"', sample),
+        document.fonts.load('700 12px "Commit Mono"', sample)
+      ]);
+      await document.fonts.ready;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+  }
+
+  if (await page.locator("[data-editor-workspace]").isVisible()) {
+    const play = page.locator("[data-editor-play]");
+    if (await play.innerText() === "Stoppen") await play.click();
+    await expect(play).toHaveText("Abspielen");
+    const playhead = page.locator("[data-timeline-playhead]");
+    if (await playhead.getAttribute("aria-valuenow") !== "0") {
+      await playhead.focus();
+      await playhead.press("Home");
+      await playhead.evaluate((element) => element.blur());
+    }
+    await expect(playhead).toHaveAttribute("aria-valuenow", "0");
+
+    const save = page.locator("[data-page-save]");
+    await expect(save).toHaveAttribute("data-active-section", "alerts");
+    await expect(save).toHaveAttribute("data-save-ready", "true");
+    if (editorSaveState === "clean") {
+      await expect(save).toHaveAttribute("data-settings-dirty", "false");
+      await expect(save).toHaveAttribute("data-editor-dirty", "false");
+      await expect(save).toBeDisabled();
+    } else if (editorSaveState === "dirty") {
+      await expect(save).toHaveAttribute("data-settings-dirty", "true");
+      await expect(save).toHaveAttribute("data-editor-dirty", "true");
+      await expect(save).toBeEnabled();
+    }
+  }
+
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+async function takeScreenshot(page: Page, options: Parameters<Page["screenshot"]>[0]): Promise<Buffer> {
+  return page.screenshot({ ...options, animations: "disabled", caret: "hide" });
+}
+
+async function captureAndCompare(page: Page, output: string, name: string,
+  editorSaveState?: "clean" | "dirty"): Promise<void> {
+  await settleCapture(page, editorSaveState);
+  await page.mouse.move(0, 0);
+  const buffer = await takeScreenshot(page, {
     path: resolve(output, name),
     mask: [
       page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-stage-url], [data-connection-details] input[data-goal-url]'),
@@ -411,7 +466,7 @@ async function captureFocusedHiddenScene(page: Page, output: string, name: strin
   await expect(stage.locator(`[data-scene-alert="${await hidden.getAttribute("data-target-id")}"]`)).toHaveCount(0);
   await stage.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
   await page.mouse.move(0, 0);
-  await page.screenshot({ path: resolve(output, name) });
+  await takeScreenshot(page, { path: resolve(output, name) });
 }
 test("captures rules loading without moving the new-rule editor", async ({ page }) => {
   const response = await page.context().request.post("/__test/session", {
@@ -438,7 +493,8 @@ test("captures rules loading without moving the new-rule editor", async ({ page 
     let signalIntercept!: () => void;
     const intercepted = new Promise<void>((resolveIntercept) => { signalIntercept = resolveIntercept; });
     let held = false;
-    await capturePage.route(/\/api\/c\/[^/]+\/rules(?:\?.*)?$/u, async (route) => {
+    const rulesRoute = /\/api\/c\/[^/]+\/rules(?:\?.*)?$/u;
+    await capturePage.route(rulesRoute, async (route) => {
       if (route.request().method() !== "GET" || held) {
         await route.continue();
         return;
@@ -458,29 +514,34 @@ test("captures rules loading without moving the new-rule editor", async ({ page 
         })) })
       });
     });
-    await capturePage.goto(settingsUrl);
-    await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
-    await intercepted;
-    await expect(capturePage.locator(".rules-skeleton-row")).toHaveCount(3);
-    const editorTopWhileLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
-    const rulesHeightWhileLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
-    await capturePage.screenshot({
-      path: resolve(output, `settings-rules-loading-${viewport.width}x${viewport.height}.png`), fullPage: true
-    });
+    try {
+      await capturePage.goto(settingsUrl);
+      await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
+      await intercepted;
+      await expect(capturePage.locator(".rules-skeleton-row")).toHaveCount(3);
+      const editorTopWhileLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+      const rulesHeightWhileLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
+      await takeScreenshot(capturePage, {
+        path: resolve(output, `settings-rules-loading-${viewport.width}x${viewport.height}.png`), fullPage: true
+      });
 
-    releaseRules();
-    await expect(capturePage.locator("#rules")).toHaveAttribute("aria-busy", "false");
-    await expect(capturePage.locator("#rules [data-rule-id]")).toHaveCount(3);
-    const editorTopAfterLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
-    const rulesHeightAfterLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
-    expect(Math.abs(rulesHeightAfterLoading - rulesHeightWhileLoading), `rules list height change at ${viewport.width}px`)
-      .toBeLessThanOrEqual(2);
-    expect(Math.abs(editorTopAfterLoading - editorTopWhileLoading), `new-rule editor movement at ${viewport.width}px`)
-      .toBeLessThanOrEqual(2);
-    await capturePage.screenshot({
-      path: resolve(output, `settings-rules-loaded-${viewport.width}x${viewport.height}.png`), fullPage: true
-    });
-    await capturePage.close();
+      releaseRules();
+      await expect(capturePage.locator("#rules")).toHaveAttribute("aria-busy", "false");
+      await expect(capturePage.locator("#rules [data-rule-id]")).toHaveCount(3);
+      const editorTopAfterLoading = await capturePage.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+      const rulesHeightAfterLoading = await capturePage.locator("#rules").evaluate((element) => element.getBoundingClientRect().height);
+      expect(Math.abs(rulesHeightAfterLoading - rulesHeightWhileLoading), `rules list height change at ${viewport.width}px`)
+        .toBeLessThanOrEqual(2);
+      expect(Math.abs(editorTopAfterLoading - editorTopWhileLoading), `new-rule editor movement at ${viewport.width}px`)
+        .toBeLessThanOrEqual(2);
+      await takeScreenshot(capturePage, {
+        path: resolve(output, `settings-rules-loaded-${viewport.width}x${viewport.height}.png`), fullPage: true
+      });
+    } finally {
+      releaseRules();
+      await capturePage.unroute(rulesRoute);
+      await capturePage.close();
+    }
   }
 });
 
@@ -622,7 +683,7 @@ test("captures the unauthenticated login screen at phone and desktop sizes", asy
     await expect(page.getByRole("link", { name: "Mit Twitch anmelden" })).toHaveAttribute("href", "/auth/login");
     const dimensions = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(dimensions.scroll, `login screen at ${viewport.width}px`).toBeLessThanOrEqual(dimensions.viewport);
-    await page.screenshot({ path: resolve(output, `login-screen-${viewport.width}x${viewport.height}.png`) });
+    await takeScreenshot(page, { path: resolve(output, `login-screen-${viewport.width}x${viewport.height}.png`) });
   }
 });
 
@@ -888,7 +949,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     if (viewport.width === 1024) { expect(stage!.width).toBeGreaterThanOrEqual(480); expect(stage!.height).toBeGreaterThanOrEqual(270); }
     if (viewport.width === 800) { expect(stage!.width).toBeGreaterThanOrEqual(320); expect(stage!.height).toBeGreaterThanOrEqual(180); }
     await capturePage.mouse.move(0, 0);
-    await captureAndCompare(capturePage, output, `settings-alerts-editor-raid-${viewport.width}x${viewport.height}.png`);
+    await captureAndCompare(capturePage, output, `settings-alerts-editor-raid-${viewport.width}x${viewport.height}.png`, "clean");
     await expectCompositionWarningHasItsOwnRow(capturePage, viewport.width);
     await expectEditorContentUnclipped(capturePage, viewport.width);
     const frameSettings = capturePage.locator("[data-frame-settings] summary");
@@ -904,7 +965,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     expect(framedCanvas?.height).toBeCloseTo(stableCanvas!.height, 0);
     await expectEditorContentUnclipped(capturePage, viewport.width);
     await capturePage.mouse.move(0, 0);
-    await captureAndCompare(capturePage, output, `settings-alerts-editor-frame-${viewport.width}x${viewport.height}.png`);
+    await captureAndCompare(capturePage, output, `settings-alerts-editor-frame-${viewport.width}x${viewport.height}.png`, "dirty");
     await capturePage.close();
   }
 });
@@ -1048,10 +1109,10 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.locator(".canvas-frame").scrollIntoViewIfNeeded();
   await phonePage.evaluate(() => { const toast = document.querySelector<HTMLElement>("[data-toast]"); if (toast) toast.hidden = true; });
   await phonePage.mouse.move(0, 0);
-  await captureAndCompare(phonePage, output, "settings-alerts-editor-frame-360x740.png");
+  await captureAndCompare(phonePage, output, "settings-alerts-editor-frame-360x740.png", "dirty");
   const phoneDimensions = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(phoneDimensions.scroll, "phone editor does not create horizontal page overflow").toBeLessThanOrEqual(phoneDimensions.viewport);
   await phonePage.mouse.move(0, 0);
-  await captureAndCompare(phonePage, output, "settings-alerts-editor-raid-360x740.png");
+  await captureAndCompare(phonePage, output, "settings-alerts-editor-raid-360x740.png", "dirty");
   await phonePage.close();
 });

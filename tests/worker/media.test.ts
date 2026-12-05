@@ -1,9 +1,20 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { signLink } from "../../src/crypto";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 import { deleteMediaObject, exceedsChannelMediaQuota, MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT,
   mediaKindsForValidation, persistMediaMetadata, serveMedia, type StoredUpload } from "../../src/media";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+
+const mediaChannels = new Set<ChannelAlarmStub>();
+
+function channel(channelId: string) {
+  const stub = env.CHANNEL.getByName(channelId);
+  mediaChannels.add(stub as unknown as ChannelAlarmStub);
+  return stub;
+}
+
+afterEach(async () => cleanupWorkerTestEnvironment(mediaChannels, new Set(), new Set()));
 
 describe("protected media delivery", () => {
   it("enforces documented per-channel media count and byte quotas", () => {
@@ -82,7 +93,7 @@ describe("protected media delivery", () => {
       const asset = await workerEnv.ASSETS.fetch(new Request("https://alertwerk-assets.invalid/default/standard.png"));
       const bytes = new Uint8Array(await asset.arrayBuffer());
       const channelId = "7002";
-      await workerEnv.CHANNEL.getByName(channelId).activate(channelId);
+      await channel(channelId).activate(channelId);
       const token = await signLink(workerEnv.LINK_KEY!, channelId, "o", 0);
       const url = `https://alertwerk.test/media/${key}?t=${encodeURIComponent(token)}`;
       const partial = await handleRequest(new Request(url, { headers: { Range: "bytes=0-3" } }), workerEnv);
@@ -113,8 +124,8 @@ describe("protected media delivery", () => {
     const key = `c/${channelId}/media/range-fixture.txt`;
     await workerEnv.MEDIA.put(key, "abcdef", { httpMetadata: { contentType: "text/plain" } });
     try {
-      const channel = workerEnv.CHANNEL.getByName(channelId);
-      await channel.activate(channelId);
+      const instance = channel(channelId);
+      await instance.activate(channelId);
       const token = await signLink(workerEnv.LINK_KEY!, channelId, "o", 0);
       const rangeResponse = await handleRequest(new Request(
         `https://alertwerk.test/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`,

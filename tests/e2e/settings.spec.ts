@@ -307,11 +307,16 @@ test("logout stays on the current SPA page until the request succeeds", async ({
     await route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
   });
 
-  await page.getByRole("button", { name: "Abmelden" }).click();
-  await requestStarted;
-  expect(page.url()).toBe(settingsUrl);
-  releaseRequest();
-  await page.waitForURL(/\/channels$/u);
+  try {
+    await page.getByRole("button", { name: "Abmelden" }).click();
+    await requestStarted;
+    expect(page.url()).toBe(settingsUrl);
+    releaseRequest();
+    await page.waitForURL(/\/channels$/u);
+  } finally {
+    releaseRequest();
+    await page.unroute("**/auth/logout");
+  }
 });
 
 test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {
