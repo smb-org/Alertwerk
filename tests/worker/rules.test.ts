@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { EVENT_FIELDS, fieldForCondition, fieldsForEvent } from "../../src/shared/catalog";
-import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleCondition } from "../../src/shared/types";
+import { EVENT_TYPES, type ConditionOperator, type EventType, type Rule, type RuleCondition, type RuleEventType } from "../../src/shared/types";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { evaluate, matchesCondition, validateRule, weightedPick, type EvalEnv } from "../../src/rules";
@@ -506,6 +506,12 @@ describe("evaluate", () => {
     const tooManyConditions = validateRule({ ...base, conditions: { v: 1, all: Array.from({ length: 13 }, () =>
       ({ field: "twitch.user_id", op: "eq", value: "1" })) } });
     expect(tooManyConditions).toContainEqual({ field: "conditions.all", code: "too_many" });
+    const legacySubConditions = validateRule({ ...base, event_type: "alertwerk.sub", conditions: { v: 1,
+      all: Array.from({ length: 13 }, () => ({ field: "ctx.sub_kind", op: "eq", value: "new" })) } });
+    expect(legacySubConditions).not.toContainEqual({ field: "conditions.all", code: "too_many" });
+    expect(validateRule({ ...base, event_type: "alertwerk.sub", conditions: { v: 1,
+      all: Array.from({ length: 14 }, () => ({ field: "ctx.sub_kind", op: "eq", value: "new" })) } }))
+      .toContainEqual({ field: "conditions.all", code: "too_many" });
     const sum90 = validateRule({ ...base, choices: [
       { weight_pct: 40, actions: [{ type: "alert", alert_id: 1 }] },
       { weight_pct: 50, actions: [{ type: "ignore", count_as: null }] }
@@ -518,7 +524,7 @@ describe("evaluate", () => {
     const alwaysAndChoiceAlerts = validateRule({ ...base, always_actions: [{ type: "alert", alert_id: 1 }], choices: [
       { weight_pct: 100, actions: [{ type: "alert", alert_id: 2 }] }
     ] });
-    expect(alwaysAndChoiceAlerts).toContainEqual({ field: "choices", code: "multiple_alert_actions" });
+    expect(alwaysAndChoiceAlerts).toContainEqual({ field: "always_actions[0]", code: "always_playback_not_allowed" });
     const tooManyActions = validateRule({ ...base, always_actions: Array.from({ length: 9 }, () =>
       ({ type: "ignore", count_as: null })) });
     expect(tooManyActions).toContainEqual({ field: "always_actions", code: "too_many" });
@@ -539,12 +545,17 @@ describe("evaluate", () => {
         .toBe(false);
     }
     expect(validateRule({ ...base, event_type: "channel.subscribe",
-      always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "retopfi" }] })).toEqual([]);
-    expect(validateRule({ ...base, always_actions: [{ type: "topfi", fallback_alert_id: 1 }] }))
-      .toContainEqual({ field: "always_actions[0].type", code: "topfi_unsupported_type" });
+      always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "retopfi" }] }))
+      .toContainEqual({ field: "always_actions[0]", code: "always_playback_not_allowed" });
+    expect(validateRule({ ...base, choices: [{ weight_pct: 100, actions: [
+      { type: "topfi", fallback_alert_id: 1 }
+    ] }] })).toContainEqual({ field: "choices[0].actions[0].type", code: "topfi_unsupported_type" });
     expect(validateRule({ ...base, event_type: "channel.subscribe",
       always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "later" }] }))
-      .toContainEqual({ field: "always_actions[0].after_busy", code: "enum" });
+      .toEqual(expect.arrayContaining([
+        { field: "always_actions[0].after_busy", code: "enum" },
+        { field: "always_actions[0]", code: "always_playback_not_allowed" }
+      ]));
     expect(validateRule({ ...base, always_actions: [{ type: "ignore", count_as: "subs" }] }))
       .toEqual([]);
     expect(validateRule({ ...base, event_type: "channel.cheer",
@@ -568,6 +579,103 @@ describe("evaluate", () => {
     expect(validateRule({ ...base, event_type: "stream.online" })).toContainEqual({
       field: "event_type", code: "event_type"
     });
+  });
+
+  it("allows one playback action beside eight variant side effects", () => {
+    const base = {
+      event_type: "alertwerk.sub", name: "Migrated playback", enabled: true, priority: 0, cooldown_s: 0,
+      cooldown_scope: "rule", text_override: null, conditions: { v: 1, all: [] },
+      always_actions: [{ type: "ignore", count_as: null }], choices: []
+    };
+    const sideEffects = Array.from({ length: 8 }, () => ({ type: "ignore", count_as: null }));
+    expect(validateRule({ ...base, choices: [{ weight_pct: 100,
+      actions: [...sideEffects, { type: "alert", alert_id: 1 }] }] })).toEqual([]);
+    expect(validateRule({ ...base, choices: [{ weight_pct: 100,
+      actions: Array.from({ length: 9 }, () => ({ type: "ignore", count_as: null })) }] }))
+      .toContainEqual({ field: "choices[0].actions", code: "too_many" });
+  });
+
+  it("validates the combined Sub trigger, normalized fields, and playback placement", () => {
+    const combined = {
+      event_type: "alertwerk.sub", name: "Sub rule", enabled: true, priority: 0, cooldown_s: 0,
+      cooldown_scope: "rule", text_override: null,
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_kind", op: "eq", value: "new" },
+        { field: "ctx.sub_months", op: "gte", value: 1 }
+      ] },
+      always_actions: [{ type: "counter", counter: "subs", delta: 1 }],
+      choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1 }] }]
+    };
+    expect(validateRule(combined)).toEqual([]);
+    expect(validateRule({ ...combined, event_type: "channel.subscribe" })).toContainEqual({
+      field: "event_type", code: "event_type"
+    });
+    expect(validateRule({ ...combined, always_actions: [{ type: "alert", alert_id: 1 }] })).toContainEqual({
+      field: "always_actions[0]", code: "always_playback_not_allowed"
+    });
+    expect(validateRule({ ...combined, choices: [{ weight_pct: 100, actions: [
+      { type: "alert", alert_id: 1 }, { type: "topfi", fallback_alert_id: 1 }
+    ] }] })).toContainEqual({ field: "choices", code: "multiple_alert_actions" });
+  });
+
+  it("routes subscribe and resub events through the combined rule list with normalized months", () => {
+    const newRule = rule({ id: 11, event_type: "alertwerk.sub" as RuleEventType, position: 0, name: "New only",
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_kind", op: "eq", value: "new" },
+        { field: "ctx.sub_months", op: "eq", value: 1 }
+      ] } });
+    const renewalRule = rule({ id: 12, event_type: "alertwerk.sub" as RuleEventType, position: 1, name: "Renewal only",
+      conditions: { v: 1, all: [
+        { field: "ctx.sub_kind", op: "eq", value: "renewal" },
+        { field: "ctx.sub_streak_months", op: "gte", value: 2 }
+      ] } });
+    const sub = parsed("channel.subscribe");
+    const renewalRaw = { ...fixtureFor("channel.subscription.message"), cumulative_months: 9, streak_months: 4 };
+    const parsedRenewal = parseEvent("channel.subscription.message", "1", renewalRaw);
+    if (!parsedRenewal.ok) throw new Error("resub_fixture_invalid");
+
+    const evaluateEvent = (event: ReturnType<typeof parsed>) => evaluate(event, env([newRule, renewalRule]),
+      { allowRemote: false, isTest: true });
+    const newDecision = evaluateEvent(sub);
+    const renewalDecision = evaluateEvent(parsedRenewal.event);
+
+    expect(newDecision).toMatchObject({ kind: "match", rule: { id: 11 } });
+    expect(renewalDecision).toMatchObject({ kind: "match", rule: { id: 12 } });
+    expect(matchesCondition({ field: "ctx.sub_months", op: "eq", value: 1 }, sub, { blocked: false }, env([])))
+      .toBe(true);
+    expect(matchesCondition({ field: "ctx.sub_streak_months", op: "gte", value: 1 }, sub, { blocked: false }, env([])))
+      .toBe(false);
+    expect(matchesCondition({ field: "ctx.sub_months", op: "eq", value: 9 }, parsedRenewal.event,
+      { blocked: false }, env([]))).toBe(true);
+  });
+
+  it("only applies subscription upgrade conditions to new Sub events", () => {
+    const parsedRenewal = parseEvent("channel.subscription.message", "1", {
+      ...fixtureFor("channel.subscription.message"), cumulative_months: 9, streak_months: 4
+    });
+    if (!parsedRenewal.ok) throw new Error("resub_fixture_invalid");
+    const upgradeCondition = rule({ event_type: "alertwerk.sub" as RuleEventType,
+      conditions: { v: 1, all: [{ field: "ctx.upgrade", op: "neq", value: true }] } });
+    const remote = vi.fn(() => ({ state: "ok" as const, values: { "ctx.upgrade": null } }));
+
+    const decision = evaluate(parsedRenewal.event, env([upgradeCondition], { remote }),
+      { allowRemote: true, isTest: true });
+
+    expect(decision).toMatchObject({ kind: "silent", trace: { rules: [{ outcome: "miss" }] } });
+    expect(remote).not.toHaveBeenCalled();
+  });
+
+  it("forces a renewal Sub rule when the test bypasses its upgrade conditions", () => {
+    const renewal = parsed("channel.subscription.message");
+    const upgradeCondition = rule({ id: 17, event_type: "alertwerk.sub" as RuleEventType,
+      conditions: { v: 1, all: [{ field: "ctx.upgrade", op: "neq", value: true }] } });
+
+    const decision = evaluate(renewal, env([upgradeCondition]), {
+      allowRemote: false, isTest: true, forceRuleId: upgradeCondition.id
+    });
+
+    expect(decision).toMatchObject({ kind: "match", rule: { id: upgradeCondition.id },
+      trace: { rules: [{ outcome: "matched" }] } });
   });
 
   it("keeps ignore-only fallback silent for chat and ignored for non-chat", () => {

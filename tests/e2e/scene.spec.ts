@@ -300,7 +300,8 @@ async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: stri
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.raid", name: `Szene Placement ${Math.random().toString(36).slice(2, 8)}`,
         enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
-        cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "alert", alert_id: id }], choices: [], expected_revision: 0 })
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: id }] }], expected_revision: 0 })
     });
     const rule = await ruleResponse.json() as { id?: number; error?: string };
     const linksResponse = await fetch("/api/c/4567/links");

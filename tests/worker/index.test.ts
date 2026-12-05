@@ -892,6 +892,67 @@ describe("multichannel Worker routes", () => {
     expect(staleChannelList.status).toBe(401);
   });
 
+  it("creates counters from labels, renames and sets goals, and protects rule references", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const base = `/api/c/${channelId}`;
+    const send = (path: string, method: string, body = "{}") => handleRequest(sessionRequest(`${base}${path}`, cookie, {
+      method, headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body
+    }), env);
+
+    const createdResponse = await send("/counters", "POST", JSON.stringify({ label: "Twitch Subs" }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as { name: string; label: string; value: number; goal: number | null };
+    expect(created).toEqual({ name: "twitch-subs", label: "Twitch Subs", value: 0, goal: null });
+    const duplicateResponse = await send("/counters", "POST", JSON.stringify({ label: "Twitch Subs" }));
+    expect(duplicateResponse.status).toBe(409);
+    expect(await duplicateResponse.json()).toEqual({ error: "counter_label_taken" });
+
+    const updatedResponse = await send(`/counters/${created.name}`, "PATCH", JSON.stringify({ label: "Subs", goal: 20 }));
+    expect(updatedResponse.status).toBe(200);
+    expect(await updatedResponse.json()).toMatchObject({ name: created.name, label: "Subs", goal: 20 });
+    const rulesRead = await handleRequest(sessionRequest(`${base}/rules?event_type=alertwerk.sub`, cookie), env);
+    expect(rulesRead.status).toBe(200);
+    const catalogResponse = await handleRequest(sessionRequest(`${base}/catalog`, cookie), env);
+    expect(await catalogResponse.json()).toMatchObject({
+      rule_event_types: expect.arrayContaining(["alertwerk.sub"]),
+      rule_fields_by_event: { "alertwerk.sub": expect.arrayContaining([
+        expect.objectContaining({ field: "ctx.sub_kind", label: "Art" }),
+        expect.objectContaining({ field: "ctx.sub_months", label: "Monate dabei" }),
+        expect.objectContaining({ field: "ctx.sub_streak_months", label: "Monate am Stück" })
+      ]) }
+    });
+    const oldSplitRead = await handleRequest(sessionRequest(`${base}/rules?event_type=channel.subscribe`, cookie), env);
+    expect(oldSplitRead.status).toBe(400);
+
+    const oldSplitCreate = await send("/rules", "POST", JSON.stringify({ event_type: "channel.subscribe",
+      name: "Rejected split", enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
+      cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "ignore", count_as: null }], choices: [],
+      expected_revision: 0 }));
+    expect(oldSplitCreate.status).toBe(400);
+    expect(await oldSplitCreate.json()).toMatchObject({ fields: [{ field: "event_type", code: "event_type" }] });
+    const createdRuleResponse = await send("/rules", "POST", JSON.stringify({ event_type: "channel.follow",
+      name: "Counter reference", enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null,
+      cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "counter", counter: created.name, delta: 1 }],
+      choices: [], expected_revision: 0 }));
+    expect(createdRuleResponse.status).toBe(201);
+    const countAsRuleResponse = await send("/rules", "POST", JSON.stringify({ event_type: "channel.follow",
+      name: "Counter count-as reference", enabled: true, priority: 0, conditions: { v: 1, all: [] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [{ type: "ignore", count_as: created.name }], choices: [], expected_revision: 0 }));
+    expect(countAsRuleResponse.status).toBe(201);
+
+    const blockedDelete = await send(`/counters/${created.name}`, "DELETE");
+    expect(blockedDelete.status).toBe(409);
+    expect(await blockedDelete.json()).toEqual({ error: "counter_in_use", rules: [
+      "Counter reference", "Counter count-as reference"
+    ] });
+    const listed = await handleRequest(sessionRequest(`${base}/counters`, cookie), env);
+    expect(await listed.json()).toMatchObject({ counters: [expect.objectContaining({
+      name: created.name, label: "Subs", goal: 20
+    })] });
+  });
+
   it("does not instantiate a channel object for a valid session on an unknown API channel", async () => {
     const channelLookup = vi.fn(() => {
       throw new Error("unknown API channel must not instantiate a ChannelObject");
@@ -1025,7 +1086,11 @@ describe("multichannel Worker routes", () => {
       { path: `/lists/${list.id}/members`, method: "POST" },
       { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE" },
       { path: "/members", method: "POST" },
-      { path: `/members/${memberId}`, method: "DELETE" }
+      { path: `/members/${memberId}`, method: "DELETE" },
+      { path: "/counters", method: "POST" },
+      { path: "/counters/fixture", method: "PUT" },
+      { path: "/counters/fixture", method: "DELETE" },
+      { path: "/counters/fixture/reset", method: "POST" }
     ];
     const send = (path: string, method: string, body: string, origin: string | null,
       contentType = "application/json") => {
@@ -1056,7 +1121,9 @@ describe("multichannel Worker routes", () => {
       { path: `/lists/${list.id}`, method: "DELETE" },
       { path: `/lists/${list.id}/members`, method: "POST" },
       { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE" },
-      { path: "/members", method: "POST" }
+      { path: "/members", method: "POST" },
+      { path: "/counters", method: "POST" },
+      { path: "/counters/fixture", method: "PUT" }
     ];
     for (const write of parsesBody) {
       expect((await send(write.path, write.method, "{", "https://alertwerk.test")).status,
@@ -1077,7 +1144,9 @@ describe("multichannel Worker routes", () => {
       { path: `/lists/${list.id}`, method: "DELETE", bytes: 5 * 1024 },
       { path: `/lists/${list.id}/members`, method: "POST", bytes: 5 * 1024 },
       { path: `/lists/${list.id}/members/${memberId}`, method: "DELETE", bytes: 5 * 1024 },
-      { path: "/members", method: "POST", bytes: 3 * 1024 }
+      { path: "/members", method: "POST", bytes: 3 * 1024 },
+      { path: "/counters", method: "POST", bytes: 3 * 1024 },
+      { path: "/counters/fixture", method: "PUT", bytes: 3 * 1024 }
     ];
     for (const write of oversizedWrites) {
       let sent = false;
@@ -1595,10 +1664,11 @@ describe("multichannel Worker routes", () => {
     const unknownAlert = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
       event_type: "alertwerk.test", name: "Unknown alert reference", enabled: true, priority: 0,
       conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-      always_actions: [{ type: "alert", alert_id: 99999 }], choices: [], expected_revision: 0
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 99999 }] }], expected_revision: 0
     }), env);
     expect(unknownAlert.status).toBe(400);
-    expect(await unknownAlert.json()).toMatchObject({ fields: [{ field: "always_actions[0]", code: "alert_reference" }] });
+    expect(await unknownAlert.json()).toMatchObject({ fields: [{ field: "choices[0].actions[0]", code: "alert_reference" }] });
 
     const alertRule = await handleRequest(jsonRequest(`/api/c/${channelId}/rules`, "POST", {
       event_type: "alertwerk.test", name: "Uses Fixture Alert", enabled: true, priority: 0,
@@ -1886,7 +1956,8 @@ describe("multichannel Worker routes", () => {
           { field: "twitch.message_type", op: "in", value: ["text", "power_ups_message_effect"] }
         ] },
         text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0
       })
     }), env);
     expect(createRule.status).toBe(201);
@@ -1953,7 +2024,8 @@ describe("multichannel Worker routes", () => {
       body: JSON.stringify({
         event_type: "channel.chat.message", name: "Sonst", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
         expected_revision: fallback.revision, expected_record_id: fallback.record_id
       })
     }), env);
@@ -1976,7 +2048,8 @@ describe("multichannel Worker routes", () => {
     const useAlert = {
       event_type: "channel.chat.message", name: "Chat alert", enabled: true, priority: 0,
       conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
       expected_revision: 0
     };
     const enabled = await handleRequest(sessionRequest(`${basePath}/rules`, cookie, {
@@ -2070,7 +2143,8 @@ describe("multichannel Worker routes", () => {
         { field: "ctx.session_count", op: "gte", value: 1 }
       ] },
       text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0
     }), env);
     expect(disabledPreviewRule.status).toBe(201);
     const disabledRule = await disabledPreviewRule.json() as { id: number };
@@ -2088,7 +2162,8 @@ describe("multichannel Worker routes", () => {
     const neutralPreviewRule = await handleRequest(json(`${firstPath}/rules`, managerCookie, {
       event_type: "channel.cheer", name: "Neutral preview text", enabled: false, priority: 0,
       conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-      always_actions: [{ type: "alert", alert_id: alternateAlert.id }], choices: [], expected_revision: 0
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alternateAlert.id }] }], expected_revision: 0
     }), env);
     expect(neutralPreviewRule.status).toBe(201);
     const neutralRule = await neutralPreviewRule.json() as { id: number };
@@ -2430,7 +2505,8 @@ describe("multichannel Worker routes", () => {
     expect(rules.rules.some((rule) => rule.is_fallback)).toBe(true);
     const base = { event_type: "channel.chat.message", enabled: true, priority: 0,
       conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-      always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 };
+      always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0 };
     const post = (name: string, conditions: unknown) => handleRequest(sessionRequest(`/api/c/${channelId}/rules`, cookie, {
       method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
       body: JSON.stringify({ ...base, name, conditions })

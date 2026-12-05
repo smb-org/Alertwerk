@@ -45,7 +45,8 @@ async function createRule(instance: BudgetChannel, type: EventType, conditions: 
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ event_type: type, name: "Budget fixture", enabled: true, priority: 0,
       conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: effectiveCooldown,
-      cooldown_scope: "user", always_actions: [{ type: "alert", alert_id: 1 }], choices: [], expected_revision: 0 })
+      cooldown_scope: "user", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0 })
   }));
   if (response.status !== 201) throw new Error(`budget_rule_failed:${response.status}:${await response.text()}`);
 }

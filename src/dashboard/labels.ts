@@ -1,9 +1,9 @@
-import { EVENT_TYPES, type EventType } from "../shared/types";
-import { fieldsForEvent, type FieldDescriptor } from "../shared/catalog";
+import { EVENT_TYPES, RULE_EVENT_TYPES, type EventType, type RuleEventType } from "../shared/types";
+import { fieldsForEvent, fieldsForRuleEvent, type FieldDescriptor } from "../shared/catalog";
 
 export const eventLabels: Record<string, string> = {
   "channel.raid": "Raid", "channel.follow": "Neuer Follower", "stream.online": "Stream gestartet",
-  "stream.offline": "Stream beendet", "channel.subscribe": "Neuer Sub",
+  "stream.offline": "Stream beendet", "channel.subscribe": "Neuer Sub", "alertwerk.sub": "Sub",
   "channel.subscription.gift": "Verschenkte Subs", "channel.subscription.message": "Resub",
   "channel.cheer": "Cheer", "channel.bits.use": "Bits",
   "channel.channel_points_custom_reward_redemption.add": "Kanalpunkte",
@@ -54,11 +54,15 @@ export const operatorLabels: Record<string, string> = {
 
 export const enumValueLabels: Record<string, string> = {
   tier: "Höhere Stufe", prime: "Prime zu bezahlt", gift: "Geschenk zu bezahlt",
+  new: "neu", renewal: "verlängert",
   "1000": "Stufe 1", "2000": "Stufe 2", "3000": "Stufe 3"
 };
 
-export const catalog: Record<EventType, FieldDescriptor[]> = Object.fromEntries(EVENT_TYPES.map((type) => [
-  type, fieldsForEvent(type).filter((field) => field.source !== "remote" ||
-    type === "channel.subscribe" && ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"]
+export const catalog: Record<EventType | RuleEventType, FieldDescriptor[]> = Object.fromEntries([
+  ...EVENT_TYPES.map((type) => [type, fieldsForEvent(type)] as const),
+  ...RULE_EVENT_TYPES.map((type) => [type, fieldsForRuleEvent(type)] as const)
+].map(([type, fields]) => [
+  type, fields.filter((field) => field.source !== "remote" ||
+    type === "alertwerk.sub" && ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"]
       .includes(field.field))
-])) as Record<EventType, FieldDescriptor[]>;
+])) as Record<EventType | RuleEventType, FieldDescriptor[]>;

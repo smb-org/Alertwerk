@@ -1,5 +1,6 @@
 import { eventPhrase, renderTemplate, resolveScene } from "../../shared/compose";
-import type { AlertDocument, CanvasSize, RenderState, ResolvedScene } from "../../shared/types";
+import { concreteSubType } from "../../shared/subscription";
+import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
 
 export interface EditorMedia {
   id: number;
@@ -67,6 +68,7 @@ export interface PreviewRuleAction {
 
 export interface EditorPreviewRule {
   event_type?: string;
+  conditions?: RuleConditions;
   always_actions?: PreviewRuleAction[];
   choices?: Array<{ actions?: PreviewRuleAction[] }>;
 }
@@ -108,6 +110,9 @@ export function initialPreviewTypeForAlert(alert: Pick<EditorAlert, "id" | "doc"
     return actions.some((action) => action.type === "alert" && action.alert_id === alert.id ||
       action.type === "topfi" && action.fallback_alert_id === alert.id);
   });
+  if (rule?.event_type === "alertwerk.sub") {
+    return concreteSubType({ conditions: rule.conditions ?? { v: 1, all: [] } });
+  }
   if (rule?.event_type) return rule.event_type;
   return alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"))
     ? "alertwerk.follow_wave" : "channel.raid";

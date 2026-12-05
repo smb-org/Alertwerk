@@ -2,7 +2,8 @@ import { createExecutionContext, env } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EVENT_TYPES } from "../../src/shared/types";
+import { RULE_EVENT_TYPES, type Rule, type RuleEventType } from "../../src/shared/types";
+import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
@@ -11,7 +12,8 @@ import {
   removeEventSubIds, retryEpochInvalidation, runSuspensionUnderEventSubLease, runVersionedMigrations,
   socketAutoResponseIsFresh, type AlarmWork
 } from "../../src/channel";
-import { boundDecisionTrace } from "../../src/rules";
+import { boundDecisionTrace, validateRule } from "../../src/rules";
+import { evaluate, type EvalEnv } from "../../src/rules";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
@@ -63,6 +65,9 @@ interface ChannelTestStub {
   prepareSchema8ForTest(): Promise<void>;
   prepareSchema9ForTest(): Promise<void>;
   prepareSchema10ForTest(): Promise<void>;
+  installVersion11RuleFixtureForTest(rows: Array<Record<string, unknown>>, counters?: string[]): Promise<void>;
+  setCooldownForTest(ruleId: number, scopeKey: string, untilMs: number): Promise<void>;
+  rulesForTest(eventType: string): Promise<Array<Record<string, unknown>>>;
   processQueuedAlertForTest(now?: number): Promise<void>;
   deleteAlertForTest(alertId: number): Promise<void>;
   storeUserToken(channelId: string, token: {
@@ -281,7 +286,8 @@ describe("worker test lifecycle cleanup", () => {
 });
 
 async function fallbackRuleId(instance: ChannelTestStub, type: string): Promise<number> {
-  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${type}`));
+  const ruleType = type === "channel.subscribe" || type === "channel.subscription.message" ? "alertwerk.sub" : type;
+  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${ruleType}`));
   const value = await response.json() as { rules: Array<Record<string, unknown>> };
   const fallback = value.rules.find((rule) => rule.is_fallback === true);
   if (!fallback || !Number.isSafeInteger(fallback.id)) throw new Error(`fallback_rule_missing:${type}`);
@@ -290,23 +296,29 @@ async function fallbackRuleId(instance: ChannelTestStub, type: string): Promise<
 
 async function setFallbackActions(instance: ChannelTestStub, type: string, actions: unknown[]): Promise<number> {
   const id = await fallbackRuleId(instance, type);
-  await instance.setLegacyRuleActionsForTest(id, actions);
+  const parsedActions = actions as Array<{ type?: string }>;
+  const playback = parsedActions.filter((action) => action.type === "alert" || action.type === "topfi");
+  const alwaysActions = parsedActions.filter((action) => action.type !== "alert" && action.type !== "topfi");
+  await instance.setLegacyRuleActionsForTest(id, alwaysActions,
+    playback.length ? [{ weight_pct: 100, actions: playback }] : []);
   return id;
 }
 
 async function setFallbackAlertTextOverride(instance: ChannelTestStub, type: string, alertId: number,
   textOverride: string): Promise<number> {
-  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${encodeURIComponent(type)}`));
+  const ruleType = type === "channel.subscribe" || type === "channel.subscription.message" ? "alertwerk.sub" : type;
+  const response = await instance.fetch(new Request(`https://channel.internal/rules?event_type=${encodeURIComponent(ruleType)}`));
   const value = await response.json() as { rules: Array<Record<string, unknown>> };
   const rule = value.rules.find((candidate) => candidate.is_fallback === true);
   if (!rule || !Number.isSafeInteger(rule.id) || typeof rule.record_id !== "string" ||
       !Number.isSafeInteger(rule.revision)) throw new Error(`fallback_rule_missing:${type}`);
   const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
     method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ event_type: type, name: rule.name, enabled: rule.enabled, priority: rule.priority,
+    body: JSON.stringify({ event_type: ruleType, name: rule.name, enabled: rule.enabled, priority: rule.priority,
       conditions: rule.conditions, text_override: textOverride, cooldown_s: rule.cooldown_s,
-      cooldown_scope: rule.cooldown_scope, always_actions: [{ type: "alert", alert_id: alertId }],
-      choices: rule.choices, tts_user_text: false, expected_revision: rule.revision,
+      cooldown_scope: rule.cooldown_scope, always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
+      tts_user_text: false, expected_revision: rule.revision,
       expected_record_id: rule.record_id })
   }));
   if (!updated.ok) throw new Error(`fallback_rule_update_failed:${updated.status}`);
@@ -318,11 +330,19 @@ async function createRule(instance: ChannelTestStub, input: {
   name: string; conditions: Array<{ field: string; op: string; value: unknown }>;
   actions: unknown[]; cooldownS?: number; cooldownScope?: "rule" | "user"; priority?: 0 | 1
 }): Promise<number> {
+  const isSubscription = input.eventType === "channel.subscribe" || input.eventType === "channel.subscription.message";
+  const eventType = isSubscription ? "alertwerk.sub" : input.eventType;
+  const actions = input.actions as Array<{ type?: string }>;
+  const playback = actions.filter((action) => action.type === "alert" || action.type === "topfi");
+  const alwaysActions = actions.filter((action) => action.type !== "alert" && action.type !== "topfi");
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ event_type: input.eventType, name: input.name, enabled: true, priority: input.priority ?? 0,
-      conditions: { v: 1, all: input.conditions }, text_override: null, cooldown_s: input.cooldownS ?? 0,
-      cooldown_scope: input.cooldownScope ?? "rule", always_actions: input.actions, choices: [], expected_revision: 0 })
+    body: JSON.stringify({ event_type: eventType, name: input.name, enabled: true, priority: input.priority ?? 0,
+      conditions: { v: 1, all: [...(isSubscription ? [{ field: "ctx.sub_kind", op: "eq",
+        value: input.eventType === "channel.subscribe" ? "new" : "renewal" }] : []), ...input.conditions] },
+      text_override: null, cooldown_s: input.cooldownS ?? 0,
+      cooldown_scope: input.cooldownScope ?? "rule", always_actions: alwaysActions,
+      choices: playback.length ? [{ weight_pct: 100, actions: playback }] : [], expected_revision: 0 })
   }));
   if (response.status !== 201) throw new Error(`rule_create_failed:${response.status}`);
   const value = await response.json() as { id: number };
@@ -372,12 +392,12 @@ describe("ChannelObject schema and seed", () => {
     const allRulesBody = await allRules.json() as { rules: Array<{ event_type: string; enabled: boolean }> };
     const response = await instance.fetch(new Request("https://channel.internal/rules/counts"));
     const body = await response.json() as { counts: Record<string, number> };
-    const expected = Object.fromEntries(EVENT_TYPES.map((eventType) => [eventType,
+    const expected = Object.fromEntries(RULE_EVENT_TYPES.map((eventType) => [eventType,
       allRulesBody.rules.filter((rule) => rule.event_type === eventType && rule.enabled).length]));
 
     expect(response.status).toBe(200);
     expect(body.counts).toEqual(expected);
-    expect(Object.keys(body.counts)).toEqual([...EVENT_TYPES]);
+    expect(Object.keys(body.counts)).toEqual([...RULE_EVENT_TYPES]);
   });
 
   it("keeps the application token cache from seeding a channel or scheduling channel cleanup", async () => {
@@ -474,10 +494,11 @@ describe("ChannelObject schema and seed", () => {
     const details = await instance.fetch(new Request(`https://channel.internal/events/${String(source?.seq)}`));
     expect(details.status).toBe(200);
     const detail = await details.json() as { event: { blocked: boolean; payload: { message: { text: string } } };
-      trace: { rules: Array<{ conditions: Array<{ actual: unknown }> }> } };
+      trace: { rules: Array<{ conditions: Array<{ field: string; actual: unknown }> }> } };
     expect(detail.event.blocked).toBe(true);
     expect(detail.event.payload.message.text).toBe("[maskiert]");
-    expect(detail.trace.rules[0]?.conditions[0]?.actual).toBe("[maskiert]");
+    expect(detail.trace.rules[0]?.conditions.find((condition) => condition.field === "ctx.message")?.actual)
+      .toBe("[maskiert]");
     expect(JSON.stringify(detail)).not.toContain("Secret viewer line");
   });
 
@@ -564,7 +585,7 @@ describe("ChannelObject schema and seed", () => {
 
     expect(terminalAt).toEqual(expect.any(Number));
     expect(storedRender.at).not.toBe(terminalAt);
-    expect(detail.actions[0]).toMatchObject({ type: "alert", at: terminalAt });
+    expect(detail.actions.find((action) => action.type === "alert")).toMatchObject({ type: "alert", at: terminalAt });
   });
 
   it("keeps stored decision traces within the byte budget when expiry changes the reason", async () => {
@@ -825,7 +846,8 @@ describe("ChannelObject schema and seed", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.hype_train.progress", name, enabled: true, priority: 0,
           conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-          always_actions: actions, choices: [], expected_revision: revision, expected_record_id: fallback.record_id })
+          always_actions: [{ type: "ignore", count_as: null }],
+          choices: [{ weight_pct: 100, actions }], expected_revision: revision, expected_record_id: fallback.record_id })
     }));
     const enabled = await update(1, "Actionable fallback", [{ type: "alert", alert_id: alertsBody.alerts[0]!.id }]);
     expect(enabled.status).toBe(200);
@@ -885,7 +907,7 @@ describe("ChannelObject schema and seed", () => {
       "channel.subscribe", "channel.subscription.end", "channel.chat.notification"
     ]));
 
-    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
     const rules = await response.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
     const fallback = rules.rules.find((rule) => rule.is_fallback)!;
     await instance.setLegacyRuleActionsForTest(fallback.id, [{ type: "ignore", count_as: null }]);
@@ -898,6 +920,50 @@ describe("ChannelObject schema and seed", () => {
     expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
       "channel.subscription.end", "channel.chat.notification"
     ]));
+  });
+
+  it("reconciles both Twitch subscription types when creating or enabling a combined Sub rule", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = await rulesResponse.json() as { rules: Array<{ id: number; is_fallback: boolean }> };
+    const fallback = rules.rules.find((rule) => rule.is_fallback)!;
+    await instance.setLegacyRuleActionsForTest(fallback.id, [{ type: "ignore", count_as: null }]);
+
+    const newRule = { event_type: "alertwerk.sub", name: "Renewal", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
+      expected_revision: 0 };
+    const beforeCreate = await instance.eventSubRetryForTest();
+    const createdResponse = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(newRule)
+    }));
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as { id: number; revision: number; record_id: string };
+    expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
+      "channel.subscribe", "channel.subscription.message"
+    ]));
+    expect(await instance.eventSubRetryForTest()).not.toEqual(beforeCreate);
+
+    const updateRule = (enabled: boolean, revision: number) => instance.fetch(new Request(
+      `https://channel.internal/rules/${created.id}`, { method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...newRule, enabled, expected_revision: revision,
+          expected_record_id: created.record_id })
+    }));
+    const beforeDisable = await instance.eventSubRetryForTest();
+    expect((await updateRule(false, created.revision)).status).toBe(200);
+    expect(await instance.eventSubTypes()).not.toContain("channel.subscribe");
+    expect(await instance.eventSubRetryForTest()).not.toEqual(beforeDisable);
+
+    const beforeEnable = await instance.eventSubRetryForTest();
+    expect((await updateRule(true, created.revision + 1)).status).toBe(200);
+    expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
+      "channel.subscribe", "channel.subscription.message"
+    ]));
+    expect(await instance.eventSubRetryForTest()).not.toEqual(beforeEnable);
   });
 
   it("keeps subscription-message state source only for an active same-tier resub", async () => {
@@ -1006,7 +1072,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(createdResponse.status).toBe(201);
     const created = await createdResponse.json() as { id: number; record_id: string; revision: number };
@@ -1038,7 +1105,8 @@ describe("ChannelObject schema and seed", () => {
       method: "PUT", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: false,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }],
         expected_revision: created.revision, expected_record_id: created.record_id })
     }));
     expect(disabledResponse.status).toBe(200);
@@ -1118,7 +1186,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Lost create response", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
@@ -1206,7 +1275,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Conflicting chat create", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
@@ -1269,7 +1339,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry ladder", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(created.status).toBe(201);
 
@@ -1312,7 +1383,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: "Uncertain retry ladder", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(created.status).toBe(201);
     await instance.queueEventSubReconcileForTest();
@@ -1355,7 +1427,11 @@ describe("ChannelObject schema and seed", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry race", enabled: true,
           priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-          always_actions: actions, choices: [], expected_revision: revision, expected_record_id: fallback.record_id })
+          always_actions: [{ type: "ignore", count_as: null }],
+          choices: actions.some((action) => (action as { type?: string }).type === "alert" ||
+            (action as { type?: string }).type === "topfi")
+            ? [{ weight_pct: 100, actions }] : [],
+          expected_revision: revision, expected_record_id: fallback.record_id })
       }
     ));
     expect((await save(1, [{ type: "alert", alert_id: alertsBody.alerts[0]!.id }])).status).toBe(200);
@@ -1517,7 +1593,8 @@ describe("ChannelObject schema and seed", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Generation guard", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertRows.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
@@ -2133,7 +2210,8 @@ describe("ChannelObject schema and seed", () => {
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Second session chat", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.session_count", op: "gte", value: 2 }] },
         text_override: null, cooldown_s: 5, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(createRule.status, await createRule.clone().text()).toBe(201);
 
@@ -2351,7 +2429,7 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
       "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at", "revision",
-      "record_id"
+      "record_id", "is_legacy_fallback"
     ]);
   });
 
@@ -2359,7 +2437,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
 
     let version = 7;
     let columnAdds = 0;
@@ -2430,7 +2508,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2453,7 +2531,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("11");
+    expect(snapshot.schemaVersion).toBe("12");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2474,6 +2552,310 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
   });
 
+  it("schedules EventSub reconciliation when migration twelve expands subscription rule types", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.runMigrationsForTest();
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
+    await instance.installVersion11RuleFixtureForTest([
+      { event_type: "channel.subscription.message", position: 0, name: "Renewal alert",
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "alert", alert_id: 1 }], choices: [] },
+      { event_type: "channel.subscribe", position: 0, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] }
+    ]);
+    expect(await instance.eventSubTypes()).toContain("channel.subscription.message");
+    expect(await instance.eventSubTypes()).not.toContain("channel.subscribe");
+
+    await instance.runMigrationsForTest(false);
+
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(true);
+    await instance.runMigrationsForTest();
+    await expect(instance.eventSubRetryForTest()).resolves.toMatchObject({ reason: "aux_types" });
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
+  });
+
+  it("keeps migration twelve counter labels unique and leaves tombstoned names deleted", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+
+    const labelOwner = await instance.createCounter("Existing label owner");
+    expect(await instance.updateCounter(labelOwner.counter!.name, { label: "SUBS" })).toMatchObject({ ok: true });
+    const deleted = await instance.createCounter("Legacy deleted");
+    expect(await instance.deleteCounter(deleted.counter!.name)).toEqual({ ok: true });
+
+    await instance.installVersion11RuleFixtureForTest([{
+      event_type: "channel.subscribe", position: 0, name: "Counter migration",
+      conditions: { v: 1, all: [] },
+      always_actions: [
+        { type: "counter", counter: "subs", delta: 1 },
+        { type: "counter", counter: deleted.counter!.name, delta: 1 }
+      ], choices: []
+    }]);
+
+    await instance.runMigrationsForTest(false);
+
+    const counters = await instance.listCounters();
+    expect(counters).toContainEqual(expect.objectContaining({ name: "subs", label: "subs (automatisch)" }));
+    expect(counters).not.toContainEqual(expect.objectContaining({ name: deleted.counter!.name }));
+  });
+
+  it("does not schedule EventSub reconciliation when migration keeps the desired types", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.runMigrationsForTest();
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
+    await instance.installVersion11RuleFixtureForTest([
+      { event_type: "channel.subscribe", position: 0, name: "New sub alert",
+        conditions: { v: 1, all: [{ field: "twitch.is_gift", op: "eq", value: false }] },
+        always_actions: [{ type: "alert", alert_id: 1 }], choices: [] },
+      { event_type: "channel.subscription.message", position: 0, name: "Renewal alert",
+        conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" }] },
+        always_actions: [{ type: "alert", alert_id: 1 }], choices: [] },
+      { event_type: "channel.subscribe", position: 1, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] },
+      { event_type: "channel.subscription.message", position: 1, name: "Sonst resub", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] }
+    ]);
+    expect(await instance.eventSubTypes()).toEqual(expect.arrayContaining([
+      "channel.subscribe", "channel.subscription.message"
+    ]));
+
+    await instance.runMigrationsForTest(false);
+
+    await expect(instance.migrationAuxEventSubReconcilePendingForTest()).resolves.toBe(false);
+  });
+
+  it("keeps migrated playback variants valid with eight existing side effects", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.installVersion11RuleFixtureForTest([
+      { event_type: "channel.subscribe", position: 0, name: "Eight actions plus playback",
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "alert", alert_id: 1 }],
+        choices: [{ weight_pct: 100, actions: Array.from({ length: 8 }, () =>
+          ({ type: "ignore", count_as: null })) }] },
+      { event_type: "channel.subscribe", position: 1, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] }
+    ]);
+
+    await instance.runMigrationsForTest(false);
+
+    const migrated = await instance.rulesForTest("alertwerk.sub");
+    const rule = migrated.find((row) => row.name === "Eight actions plus playback") as unknown as Rule;
+    expect(rule.choices[0]?.actions).toHaveLength(9);
+    expect(validateRule({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+      priority: rule.priority, conditions: rule.conditions, text_override: rule.text_override,
+      cooldown_s: rule.cooldown_s, cooldown_scope: rule.cooldown_scope,
+      always_actions: rule.always_actions, choices: rule.choices, is_fallback: rule.is_fallback }, "alertwerk.sub"))
+      .toEqual([]);
+  });
+
+  it("carries an active renewal fallback cooldown onto an identical surviving fallback", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-05T12:00:00.000Z"));
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const identicalFallback = (eventType: string, position: number, name: string) => ({
+      event_type: eventType, position, name, is_fallback: true,
+      conditions: { v: 1, all: [] }, cooldown_s: 30, cooldown_scope: "user",
+      always_actions: [{ type: "ignore", count_as: null }], choices: []
+    });
+    await instance.installVersion11RuleFixtureForTest([
+      identicalFallback("channel.subscribe", 0, "Sonst neu"),
+      identicalFallback("channel.subscription.message", 0, "Sonst resub")
+    ]);
+    const [subscribeFallback] = await instance.rulesForTest("channel.subscribe");
+    const [renewalFallback] = await instance.rulesForTest("channel.subscription.message");
+    const viewerA = syntheticTwitchId();
+    const viewerB = syntheticTwitchId();
+    await instance.setCooldownForTest(Number(subscribeFallback!.id), viewerA, Date.now() + 60_000);
+    await instance.setCooldownForTest(Number(renewalFallback!.id), viewerA, Date.now() + 30_000);
+    await instance.setCooldownForTest(Number(renewalFallback!.id), viewerB, Date.now() + 60_000);
+
+    await instance.runMigrationsForTest(false);
+
+    vi.setSystemTime(new Date(Date.now() + 45_000));
+    for (const [label, actorId] of [["surviving", viewerA], ["transferred", viewerB]] as const) {
+      const messageId = `resub-after-fallback-merge-${label}`;
+      await instance.ingest("channel.subscription.message", "1", messageId, Date.now(),
+        fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId }));
+      await expect(instance.eventByMessageIdForTest(messageId)).resolves.toMatchObject({ status: "cooldown" });
+    }
+  });
+
+  it("migrates a version-11 Sub fixture and preserves playback decisions and per-origin order", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const legacyRows = [
+      { event_type: "channel.subscribe", position: 0, name: "Subscribe without variants",
+        conditions: { v: 1, all: Array.from({ length: 12 }, () =>
+          ({ field: "twitch.is_gift", op: "eq", value: false })) },
+        always_actions: [{ type: "alert", alert_id: 1 }, { type: "counter", counter: "subs", delta: 1 }],
+        choices: [] },
+      { event_type: "channel.subscribe", position: 1, name: "Subscribe variant playback",
+        conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" }] },
+        always_actions: [{ type: "topfi", fallback_alert_id: 1 }],
+        choices: [{ weight_pct: 65, actions: [{ type: "alert", alert_id: 1 }] },
+          { weight_pct: 35, actions: [{ type: "ignore", count_as: null }] }] },
+      { event_type: "channel.subscription.message", position: 0, name: "Resub playback",
+        conditions: { v: 1, all: [{ field: "twitch.tier", op: "eq", value: "1000" }] },
+        always_actions: [{ type: "topfi", fallback_alert_id: 1 }], choices: [] },
+      { event_type: "channel.subscribe", position: 2, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] },
+      { event_type: "channel.subscription.message", position: 1, name: "Sonst resub", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] }
+    ];
+    await instance.installVersion11RuleFixtureForTest(legacyRows);
+    const legacyOrdinaryRows = legacyRows.filter((row) => row.is_fallback !== true);
+    const beforeRules = legacyOrdinaryRows.map((row, index) => ({
+      id: index + 1, record_id: `legacy-${String(index)}`, event_type: "alertwerk.sub" as RuleEventType,
+      position: Number(row.position), enabled: true, name: String(row.name),
+      conditions: row.conditions as Rule["conditions"], text_override: null, cooldown_s: 0,
+      cooldown_scope: "rule" as const, priority: 0 as const, is_fallback: false,
+      always_actions: row.always_actions as Rule["always_actions"], choices: row.choices as Rule["choices"],
+      needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1
+    }));
+    const envFor = (rules: Rule[]): EvalEnv => ({
+      now: 1, rulesFor: () => rules, random: () => 0, snapshot: () => ({ blocked: false }),
+      inBlocklist: () => false, nameHitsTerms: () => false, listContains: () => false,
+      cooldownUntil: () => 0, remote: () => ({ state: "failed", fields: [] })
+    });
+    const subscribeEvent = parseEvent("channel.subscribe", "1", fixtureFor("channel.subscribe"));
+    const renewalEvent = parseEvent("channel.subscription.message", "1", fixtureFor("channel.subscription.message"));
+    if (!subscribeEvent.ok || !renewalEvent.ok) throw new Error("sub_fixture_invalid");
+    const beforePlayback = [
+      { event: subscribeEvent.event, type: "channel.subscribe" },
+      { event: renewalEvent.event, type: "channel.subscription.message" }
+    ].map(({ event, type }) => {
+      const sourceRules = beforeRules.filter((_rule, index) => legacyOrdinaryRows[index]?.event_type === type);
+      const decision = evaluate(event, envFor(sourceRules), { allowRemote: true, isTest: true, draw: 0 });
+      const action = decision.kind === "match" ? decision.plan.actions.find((item) => item.type === "alert" ||
+        item.type === "topfi") : undefined;
+      return action?.type === "alert" ? { type: action.type, alert_id: action.alert_id }
+        : action?.type === "topfi" ? { type: action.type, fallback_alert_id: action.fallback_alert_id } : null;
+    });
+
+    await instance.runMigrationsForTest(false);
+
+    const migrated = await instance.rulesForTest("alertwerk.sub");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
+    expect(migrated.map((row) => row.name)).toEqual([
+      "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
+    ]);
+    for (const row of migrated) {
+      const rule = row as unknown as Rule;
+      expect(validateRule({
+        event_type: rule.event_type,
+        name: rule.name,
+        enabled: rule.enabled,
+        priority: rule.priority,
+        conditions: rule.conditions,
+        text_override: rule.text_override,
+        cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope,
+        always_actions: rule.always_actions,
+        choices: rule.choices,
+        is_fallback: rule.is_fallback
+      }, "alertwerk.sub"), `invalid migrated rule ${rule.name}`).toEqual([]);
+    }
+    expect(migrated[0]?.conditions).toMatchObject({ all: expect.arrayContaining([
+      { field: "twitch.is_gift", op: "eq", value: false },
+      { field: "ctx.sub_kind", op: "eq", value: "new" }
+    ]) });
+    expect(migrated[1]?.conditions).toMatchObject({ all: expect.arrayContaining([
+      { field: "twitch.tier", op: "eq", value: "1000" },
+      { field: "ctx.sub_kind", op: "eq", value: "renewal" }
+    ]) });
+    expect(migrated[2]?.conditions).toMatchObject({ all: expect.arrayContaining([
+      { field: "twitch.tier", op: "eq", value: "1000" },
+      { field: "ctx.sub_kind", op: "eq", value: "new" }
+    ]) });
+    expect(migrated[0]).toMatchObject({ always_actions: [{ type: "counter", counter: "subs", delta: 1 }],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }] });
+    expect(migrated[2]).toMatchObject({ always_actions: [], choices: [
+      { weight_pct: 65, actions: [{ type: "alert", alert_id: 1 }] },
+      { weight_pct: 35, actions: [{ type: "ignore", count_as: null }, { type: "topfi", fallback_alert_id: 1 }] }
+    ] });
+    expect(migrated.at(-1)).toMatchObject({ is_fallback: true, name: "Sonst neu" });
+    await expect(instance.listCounters()).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "subs", label: "subs" })
+    ]));
+    const afterRules = migrated.map((row) => row as unknown as Rule);
+    const afterPlayback = [subscribeEvent.event, renewalEvent.event].map((event) => {
+      const decision = evaluate(event, envFor(afterRules), { allowRemote: true, isTest: true, draw: 0 });
+      const action = decision.kind === "match" ? decision.plan.actions.find((item) => item.type === "alert" ||
+        item.type === "topfi") : undefined;
+      return action?.type === "alert" ? { type: action.type, alert_id: action.alert_id }
+        : action?.type === "topfi" ? { type: action.type, fallback_alert_id: action.fallback_alert_id } : null;
+    });
+    expect(afterPlayback).toEqual(beforePlayback);
+  });
+
+  it("keeps distinct legacy Sonst effects as renewal before the new-sub fallback", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.installVersion11RuleFixtureForTest([
+      { event_type: "channel.subscribe", position: 0, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] },
+      { event_type: "channel.subscription.message", position: 0, name: "Sonst resub", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "counter", counter: "legacy", delta: 1 }], choices: [] }
+    ]);
+
+    await instance.runMigrationsForTest(false);
+
+    const migrated = await instance.rulesForTest("alertwerk.sub");
+    expect(migrated).toHaveLength(2);
+    expect(migrated[0]).toMatchObject({ name: "Sonst resub", is_fallback: false, is_legacy_fallback: true, position: 0,
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] } });
+    expect(migrated[1]).toMatchObject({ name: "Sonst neu", is_fallback: true, position: 1,
+      conditions: { v: 1, all: [] } });
+  });
+
+  it("keeps a migrated renewal fallback below rules created afterward", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.installVersion11RuleFixtureForTest([
+      { event_type: "channel.subscribe", position: 0, name: "Sonst neu", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }], choices: [] },
+      { event_type: "channel.subscription.message", position: 0, name: "Sonst resub", is_fallback: true,
+        conditions: { v: 1, all: [] }, always_actions: [{ type: "counter", counter: "legacy", delta: 1 }], choices: [] }
+    ]);
+
+    await instance.runMigrationsForTest(false);
+    const specificRuleId = await createRule(instance, {
+      eventType: "channel.subscription.message", name: "Specific renewal",
+      conditions: [{ field: "twitch.tier", op: "eq", value: "2000" }],
+      actions: [{ type: "ignore", count_as: null }]
+    });
+
+    const rules = await instance.rulesForTest("alertwerk.sub");
+    expect(rules.map((rule) => rule.name)).toEqual(["Specific renewal", "Sonst resub", "Sonst neu"]);
+    expect(rules[1]).toMatchObject({ is_legacy_fallback: true, is_fallback: false });
+    const parsed = parseEvent("channel.subscription.message", "1", {
+      ...fixtureFor("channel.subscription.message"), tier: "2000"
+    });
+    if (!parsed.ok) throw new Error("renewal_fixture_invalid");
+    const decision = evaluate(parsed.event, {
+      now: 1,
+      rulesFor: () => rules as unknown as Rule[],
+      random: () => 0,
+      snapshot: () => ({ blocked: false }),
+      inBlocklist: () => false,
+      nameHitsTerms: () => false,
+      listContains: () => false,
+      cooldownUntil: () => 0,
+      remote: () => ({ state: "failed", fields: [] })
+    }, { allowRemote: true, isTest: true, draw: 0 });
+    expect(decision).toMatchObject({ kind: "match", rule: { id: specificRuleId } });
+  });
+
   it("migrates version eight rows while leaving their transition time unknown", async () => {
     const channelId = syntheticTwitchId();
     const instance = channel(channelId);
@@ -2486,7 +2868,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("11");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -2520,13 +2902,30 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("11");
+    expect(snapshot.schemaVersion).toBe("12");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
-    expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(EVENT_TYPES
-      .filter((type) => type !== "stream.online" && type !== "stream.offline")
+    expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
       .map((type) => [type, 1])));
     expect(snapshot.alertNames).toEqual(expect.arrayContaining(["Standard", "Raid", "Follow-Welle"]));
+
+    for (const type of RULE_EVENT_TYPES) {
+      const [rule] = await instance.rulesForTest(type);
+      expect(rule, `missing seeded rule for ${type}`).toBeDefined();
+      expect(validateRule({
+        event_type: rule!.event_type,
+        name: rule!.name,
+        enabled: rule!.enabled,
+        priority: rule!.priority,
+        conditions: rule!.conditions,
+        text_override: rule!.text_override,
+        cooldown_s: rule!.cooldown_s,
+        cooldown_scope: rule!.cooldown_scope,
+        always_actions: rule!.always_actions,
+        choices: rule!.choices,
+        is_fallback: rule!.is_fallback
+      }, type), `invalid seeded rule for ${type}`).toEqual([]);
+    }
   });
 
   it("seeds non-overlapping text rectangles and an audible sound duration", async () => {
@@ -2646,17 +3045,14 @@ describe("ChannelObject schema and seed", () => {
   it("does not let an ignored subscription merge suppress the next resub", async () => {
     const instance = channel("7639");
     await instance.activate("7639");
-    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
-    const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
-    const fallback = rules.rules.find((row) => row.is_fallback === true)!;
-    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "channel.subscribe", name: "Sonst", enabled: true, priority: 0,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "ignore", count_as: null }], choices: [],
-        expected_revision: fallback.revision, expected_record_id: fallback.record_id })
+    const updated = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Ignore new subscription", enabled: true,
+        priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
     }));
-    expect(updated.status).toBe(200);
+    expect(updated.status).toBe(201);
     const sub = fixtureFor("channel.subscribe", { broadcasterId: "7639", actorId: "7640" });
     const resub = fixtureFor("channel.subscription.message", { broadcasterId: "7639", actorId: "7640" });
     await instance.ingest("channel.subscribe", "1", "ignored-sub-does-not-merge", Date.now(), sub);
@@ -2673,14 +3069,15 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("7641");
     await instance.setConfigForTest({ queue_max: 1 });
     await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 });
-    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const fallback = rules.rules.find((row) => row.is_fallback === true)!;
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
       method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "channel.subscribe", name: "Sonst", enabled: true, priority: 1,
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Sonst", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: 1 }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
         expected_revision: fallback.revision, expected_record_id: fallback.record_id })
     }));
     expect(update.status).toBe(200);
@@ -2696,7 +3093,7 @@ describe("ChannelObject schema and seed", () => {
   it("records subscription merging when an fx-only action accepted the event", async () => {
     const instance = channel("7644");
     await instance.activate("7644");
-    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscribe"));
+    const response = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
     const rules = await response.json() as { rules: Array<Record<string, unknown>> };
     const fallback = rules.rules.find((row) => row.is_fallback === true)!;
     await instance.setLegacyRuleActionsForTest(Number(fallback.id), [
@@ -2745,6 +3142,225 @@ describe("ChannelObject schema and seed", () => {
     await instance.trim(5 * 60_000 + 2);
     expect(await instance.eventStatuses(pending.seqs)).toEqual([`${pending.seqs[0]}:expired`]);
     expect(await instance.eventByMessageIdForTest(`fixture-${pending.seqs[0]}`)).toMatchObject({ status: "expired" });
+  });
+
+  it("uses an explicitly requested new-sub fixture before stored renewal conditions", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Not a renewal", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "neq", value: "renewal" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields: { "ctx.sub_kind": "new" } })
+    }));
+
+    await expect(preview.json()).resolves.toMatchObject({ matched: true, conditions: [
+      { field: "ctx.sub_kind", matched: true }
+    ] });
+  });
+
+  it("uses an explicit new-sub preview kind over a stored renewal condition", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Renewal condition", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields: { "ctx.sub_kind": "new" } })
+    }));
+
+    await expect(preview.json()).resolves.toMatchObject({ matched: false, conditions: [
+      { field: "ctx.sub_kind", matched: false }
+    ] });
+  });
+
+  it("uses explicit renewal preview fields before stored Sub kind conditions", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "New-only Sub", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    for (const fields of [{ "ctx.sub_months": 6 }, { "ctx.sub_streak_months": 3 },
+      { "twitch.message.text": "Preview" }, { "twitch.duration_months": 2 }]) {
+      const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fields })
+      }));
+
+      await expect(preview.json()).resolves.toMatchObject({ matched: false, conditions: [
+        { field: "ctx.sub_kind", matched: false }
+      ] });
+    }
+  });
+
+  it("preserves explicit Twitch aliases and null streak values in renewal previews", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const createRule = async (name: string, conditions: Rule["conditions"]) => {
+      const response = await instance.fetch(new Request("https://channel.internal/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority: 0,
+          conditions, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+      }));
+      expect(response.status).toBe(201);
+      return (await response.json() as { id: number }).id;
+    };
+    const monthsRuleId = await createRule("Explicit month alias", { v: 1, all: [
+      { field: "ctx.sub_kind", op: "eq", value: "renewal" },
+      { field: "twitch.cumulative_months", op: "gte", value: 12 }
+    ] });
+    const monthsPreview = await instance.fetch(new Request(`https://channel.internal/rules/${monthsRuleId}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields: { "ctx.sub_months": 1, "twitch.cumulative_months": 12 } })
+    }));
+    await expect(monthsPreview.json()).resolves.toMatchObject({ matched: true });
+
+    const streakRuleId = await createRule("Explicit null streak", { v: 1, all: [
+      { field: "ctx.sub_kind", op: "eq", value: "renewal" },
+      { field: "twitch.streak_months", op: "gte", value: 3 }
+    ] });
+    const streakPreview = await instance.fetch(new Request(`https://channel.internal/rules/${streakRuleId}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields: { "ctx.sub_streak_months": 3, "twitch.streak_months": null } })
+    }));
+    await expect(streakPreview.json()).resolves.toMatchObject({ matched: false, conditions: [
+      { field: "ctx.sub_kind", matched: true }, { field: "twitch.streak_months", matched: false }
+    ] });
+  });
+
+  it("uses a renewal fixture for a streak-only Sub rule preview", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Streak renewal", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_streak_months", op: "gte", value: 3 }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fields: {} })
+    }));
+
+    await expect(preview.json()).resolves.toMatchObject({ matched: true, conditions: [
+      { field: "ctx.sub_streak_months", matched: true }
+    ] });
+  });
+
+  it("uses a renewal fixture when Sub month conditions exclude a new subscription", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Five-month renewal", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_months", op: "gte", value: 5 }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fields: {} })
+    }));
+
+    await expect(preview.json()).resolves.toMatchObject({ matched: true, conditions: [
+      { field: "ctx.sub_months", matched: true }
+    ] });
+  });
+
+  it("uses a renewal fixture for a Sub message condition", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Message renewal", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "Preview" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fields: {} })
+    }));
+
+    await expect(preview.json()).resolves.toMatchObject({ matched: true, conditions: [
+      { field: "ctx.message", matched: true }
+    ] });
+  });
+
+  it("uses an explicit renewal event payload for an unconditional Sub rule preview", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Any Sub", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+    const event = fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "preview-user" });
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event })
+    }));
+
+    expect(preview.status).toBe(200);
+    await expect(preview.json()).resolves.toMatchObject({ matched: true });
+  });
+
+  it("uses an explicit renewal event payload over a conflicting Sub kind condition", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "New-only Sub", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    const rule = await created.json() as { id: number };
+    const event = fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: "preview-user" });
+
+    const preview = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}/preview`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event })
+    }));
+
+    expect(preview.status).toBe(200);
+    await expect(preview.json()).resolves.toMatchObject({ matched: false, conditions: [
+      { field: "ctx.sub_kind", matched: false }
+    ] });
   });
 
   it("accepts an account-age rule and stores locally passing events for tick evaluation", async () => {
@@ -2826,6 +3442,57 @@ describe("ChannelObject schema and seed", () => {
       status: "ignored", rule_id: ruleId
     });
     expect(await instance.fetchCallsForTest()).toHaveLength(callsBeforeCacheHit.length);
+  });
+
+  it("preserves cooldown arrival order across subscribe and renewal event types", async () => {
+    const channelId = syntheticTwitchId();
+    const cachedUserId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await createFollowRule(instance, { name: "Warm the cached account age",
+      conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "ignore", count_as: null }] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-app-token", expires_in: 3600 });
+      if (url.pathname.endsWith("/users")) return Response.json({ data: url.searchParams.getAll("id").map((id) => ({ id,
+        created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() })) });
+      return Response.json({ data: [] });
+    }));
+    await instance.ingest("channel.follow", "2", "warm-sub-rule-cache", Date.now(), {
+      broadcaster_user_id: channelId, user_id: cachedUserId, user_login: "cached_viewer",
+      user_name: "Cached Viewer", followed_at: new Date().toISOString()
+    });
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("warm-sub-rule-cache")).resolves.toMatchObject({ status: "ignored" });
+
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Account age cooldown", enabled: true, priority: 0,
+        conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "gte", value: 0 }] },
+        text_override: null, cooldown_s: 30, cooldown_scope: "rule",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    const firstUserId = syntheticTwitchId();
+    await instance.ingest("channel.subscribe", "1", "older-pending-subscribe", Date.now(),
+      fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: firstUserId }));
+    const first = await instance.eventByMessageIdForTest("older-pending-subscribe");
+    expect(first).toMatchObject({ status: "pending_eval" });
+
+    await instance.ingest("channel.subscription.message", "1", "later-cached-renewal", Date.now() + 1,
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: cachedUserId }));
+    const later = await instance.eventByMessageIdForTest("later-cached-renewal");
+    expect(later).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(later?.plan))).toMatchObject({ cooldown_blocked_seq: first?.seq });
+
+    await instance.processPendingEvaluationsForTest();
+    await instance.processPendingEvaluationsForTest();
+    await expect(instance.eventByMessageIdForTest("older-pending-subscribe"))
+      .resolves.toMatchObject({ status: "ignored" });
+    await expect(instance.eventByMessageIdForTest("later-cached-renewal"))
+      .resolves.toMatchObject({ status: "cooldown" });
   });
 
   it("batches account-age users and resolves no more than ten pending events per tick", async () => {
@@ -3394,6 +4061,36 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.eventByMessageIdForTest("counter-rule-revision-race"))
       .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
     expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: counterName }));
+  });
+
+  it("applies a counter action after pending evaluation of an unchanged combined Sub rule", async () => {
+    const channelId = syntheticTwitchId();
+    const userId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await instance.suppressFxAlarmForTest(true);
+    const created = await instance.createCounter("Pending Sub counter");
+    const ruleId = await createRule(instance, { eventType: "channel.subscription.message",
+      name: "Pending Sub counter action", conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
+      actions: [{ type: "counter", counter: created.counter!.name, delta: 1 }] });
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+      body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
+    await expect(instance.ingest("channel.subscription.message", "1", "pending-sub-counter", Date.now(),
+      fixtureFor("channel.subscription.message", { broadcasterId: channelId, actorId: userId })))
+      .resolves.toBe("accepted");
+
+    const resolving = instance.processPendingEvaluationsForTest();
+    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
+      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await resolving;
+    await instance.runFxForTest();
+
+    await expect(instance.eventByMessageIdForTest("pending-sub-counter"))
+      .resolves.toMatchObject({ status: "done", rule_id: ruleId });
+    await expect(instance.listCounters()).resolves.toContainEqual({
+      name: created.counter!.name, label: "Pending Sub counter", value: 1, goal: null
+    });
   });
 
   it("releases a pending counter reference after its evaluation plan changes", async () => {
@@ -4234,7 +4931,8 @@ describe("ChannelObject schema and seed", () => {
       body: JSON.stringify({ event_type: "channel.follow", name: "Queue cooldown", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "5101" }] },
         text_override: null, cooldown_s: 10, cooldown_scope: "user",
-        always_actions: [{ type: "alert", alert_id: alertBody.alerts[0]!.id }], choices: [], expected_revision: 0 })
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertBody.alerts[0]!.id }] }], expected_revision: 0 })
     }));
     expect(create.status).toBe(201);
     const follow = { broadcaster_user_id: "7633", user_id: "5101", user_login: "queue_viewer",
@@ -5927,14 +6625,15 @@ describe("ChannelObject action execution", () => {
     }));
     expect(updatedAlert.status, await updatedAlert.clone().text()).toBe(200);
 
-    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.subscription.message"));
+    const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
     const rules = await rulesResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number; is_fallback: boolean }> };
     const fallback = rules.rules.find((rule) => rule.is_fallback)!;
     const updatedRule = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
       method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event_type: "channel.subscription.message", name: "TTS override", enabled: true,
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "TTS override", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "alert", alert_id: selected.id }], choices: [], tts_user_text: false,
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: selected.id }] }], tts_user_text: false,
         expected_revision: fallback.revision, expected_record_id: fallback.record_id })
     }));
     expect(updatedRule.status, await updatedRule.clone().text()).toBe(200);
@@ -6021,7 +6720,8 @@ describe("ChannelObject action execution", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Unsupported Cheer fallback", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: alert.id, after_busy: "fallback" }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: alert.id, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -6118,7 +6818,8 @@ describe("ChannelObject action execution", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi reconnect fallback", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -6647,9 +7348,10 @@ describe("ChannelObject WebSocket roles", () => {
     const sourceDetail = await sourceDetailResponse.json() as {
       actions: Array<{ type: string; state: string; http_status: number | null }>
     };
-    expect(sourceDetail.actions[0]).toMatchObject({ type: "alert", state: "done" });
-    expect(sourceDetail.actions[2]).toMatchObject({ type: "chat_reply", state: "done", http_status: 200 });
-    expect(sourceDetail.actions[3]).toMatchObject({ type: "webhook" });
+    expect(sourceDetail.actions.find((action) => action.type === "alert")).toMatchObject({ type: "alert", state: "done" });
+    expect(sourceDetail.actions.find((action) => action.type === "chat_reply"))
+      .toMatchObject({ type: "chat_reply", state: "done", http_status: 200 });
+    expect(sourceDetail.actions.find((action) => action.type === "webhook")).toMatchObject({ type: "webhook" });
 
     const beforeCounts = await instance.rowCountsForTest();
     const beforeStats = await instance.statsForTest();
@@ -7262,9 +7964,11 @@ describe("Topfi scheduler integration", () => {
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi stage owner handoff", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi stage owner handoff", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -7331,9 +8035,11 @@ describe("Topfi scheduler integration", () => {
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi cascading stage owner handoff", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi cascading stage owner handoff", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -7413,9 +8119,11 @@ describe("Topfi scheduler integration", () => {
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi reconnect hold", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi reconnect hold", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -7479,9 +8187,11 @@ describe("Topfi scheduler integration", () => {
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-        event_type: "channel.subscribe", name: "Topfi relay alarm", enabled: true, priority: 1,
-        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        event_type: "alertwerk.sub", name: "Topfi relay alarm", enabled: true, priority: 1,
+        conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
+        text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -7556,7 +8266,8 @@ describe("Topfi scheduler integration", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi early completion relay", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));
@@ -7610,7 +8321,8 @@ describe("Topfi scheduler integration", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi completion after uncertainty", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-        always_actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }], choices: [],
+        always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
         expected_revision: 0
       })
     }));

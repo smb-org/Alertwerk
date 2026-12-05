@@ -925,7 +925,6 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     });
     return errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
   }
-
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);

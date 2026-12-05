@@ -23,6 +23,21 @@ export const EVENT_TYPES = [
 
 export type EventType = typeof EVENT_TYPES[number];
 
+export const RULE_EVENT_TYPES = [
+  "channel.raid", "channel.follow", "alertwerk.sub", "channel.subscription.gift", "channel.cheer",
+  "channel.bits.use", "channel.channel_points_custom_reward_redemption.add", "channel.shoutout.create",
+  "channel.shoutout.receive", "channel.hype_train.begin", "channel.hype_train.progress", "channel.hype_train.end",
+  "channel.chat.message", "alertwerk.test", "alertwerk.follow_wave"
+] as const;
+
+export type RuleEventType = typeof RULE_EVENT_TYPES[number];
+
+export function ruleEventTypeFor(type: EventType): RuleEventType | null {
+  if (type === "channel.subscribe" || type === "channel.subscription.message") return "alertwerk.sub";
+  if (type === "stream.online" || type === "stream.offline") return null;
+  return type as RuleEventType;
+}
+
 export type EventStatus =
   | "pending_eval"
   | "queued"
@@ -70,7 +85,7 @@ export interface RuleChoice {
 export interface Rule {
   id: number;
   record_id?: string;
-  event_type: EventType;
+  event_type: RuleEventType;
   position: number;
   enabled: boolean;
   name: string;
@@ -80,6 +95,7 @@ export interface Rule {
   cooldown_scope: CooldownScope;
   priority: 0 | 1;
   is_fallback: boolean;
+  is_legacy_fallback?: boolean;
   always_actions: RuleAction[];
   choices: RuleChoice[];
   needs_remote: boolean;

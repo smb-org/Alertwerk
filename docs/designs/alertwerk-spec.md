@@ -60,6 +60,8 @@ Alle Event-Typen laufen bis zum Demo (Entscheidung von sb, 2026-11-28, gegen die
 
 Zusätzlich abonniert, aber keine Alert-Typen: `stream.online` v1 und `stream.offline` v1 (Session- und Live-Status, Abschnitt 4.3).
 
+Diese Tabelle beschreibt die eingehenden Twitch-EventSub-Typen. Regeltypen sind ein separates Vokabular: `channel.subscribe` und `channel.subscription.message` werden für die Regelauswertung auf den virtuellen Typ `alertwerk.sub` abgebildet. Der virtuelle Typ wird nur in Regeln, im Regel-Katalog und in der Regeln-API gespeichert; Event-Zeilen, Roh-Payloads, EventSub-Abos und der Event-Log behalten den tatsächlichen Twitch-Typ. Bedingungen auf `ctx.sub_kind` unterscheiden `new` (UI: „neu“) und `renewal` (UI: „verlängert“).
+
 Ebenfalls im Umfang bis zum Demo: Regel-Engine mit allen Event-Feldern, Nutzerlisten, Alerts als Komposition (mit Video, Bild, Text, Avatar und Kompositions-Editor), Topfi-Delegation, Aktionen (Abschnitt 6), Zielleisten-Overlay, Queue-Priorität, Einstellungsseite komplett (Abschnitt 8).
 
 Nicht im Umfang: SE-Tips, Einbettung in SE/SA-Widgets, Shoutouts senden (übernimmt der bestehende Chat-Bot BroBot; die Event-Typen `channel.shoutout.create`/`.receive` bleiben), Shoutout-Clip-Wiedergabe, Self-Service-Billing und automatische Quotensteuerung, weitere TTS-Anbieter (Azure, ElevenLabs, Workers AI; kommen nach dem Demo hinter derselben `speak()`-Schnittstelle, `TODOS.md` P2), Twitch-Mock-Server (Port 22174 bleibt reserviert).
@@ -236,6 +238,7 @@ CREATE TABLE rule (
   cooldown_scope  TEXT    NOT NULL DEFAULT 'rule' CHECK (cooldown_scope IN ('rule','user')),
   priority        INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0,1)),
   is_fallback     INTEGER NOT NULL DEFAULT 0,     -- die "Sonst"-Regel; genau eine je Typ
+  is_legacy_fallback INTEGER NOT NULL DEFAULT 0,  -- migrierter Erneuerungs-Restfall, direkt vor "Sonst"
   always_actions  TEXT    NOT NULL DEFAULT '[]',  -- Aktionen, laufen immer
   choices         TEXT    NOT NULL DEFAULT '[]',  -- [{weight_pct,actions[]}], Summe 100 oder leer
   needs_remote    INTEGER NOT NULL DEFAULT 0,     -- beim Speichern berechnet (Abschnitt 4.3)
@@ -399,13 +402,15 @@ Trimmen (im Tick): Abgeschlossene Originale werden getrennt auf die letzten 500 
 
 Migration 10 erstellt `sub_state`, `sub_notice`, `sub_end_reconcile` und `sub_message_reconcile` vollständig. `channel.subscription.message` enthält keine Geschenk-Information. Nach einer kurzen Übergangsfrist fragt der Tick deshalb den aktuellen Helix-Zustand ab, bevor er den gespeicherten Zustand ersetzt. Fehlende Token-Scopes und Helix-Fehler verschieben die Abstimmung um `SUB_SNAPSHOT_RETRY_MS`. Helix-Snapshots aktualisieren die Beobachtungszeit `updated_at`, aber nicht den Zeitstempel des letzten autoritativen Webhooks `source_event_at`. Die Tabellen stehen ausschließlich in Migration 10; `SCHEMA_STATEMENTS` und Migrationen 1–9 bleiben unverändert. Neue Kanallöschroutinen müssen alle vier Tabellen ebenfalls entfernen.
 
+Migration 12 ist append-only; Migrationen 1–11 und die Schema-Statements bleiben unverändert. Sie verschiebt `alert`/`topfi` aus `always_actions` in Varianten: ohne Varianten entsteht eine 100-%-Variante, mit Varianten erhält jede Variante ohne eigene Wiedergabe-Aktion die bisherige Aktion; Gewichte bleiben erhalten. Sie vereinigt die gespeicherten Regeltypen `channel.subscribe` und `channel.subscription.message` unter `alertwerk.sub`, ergänzt bei normalen Regeln `ctx.sub_kind eq new|renewal`, erhält die Reihenfolge jeder Herkunft und sortiert beide Herkunftslisten nach ihrer gespeicherten Position. Gleiche „Sonst“-Wirkungen werden dedupliziert; eine abweichende Resub-„Sonst“-Regel wird als `Art = verlängert` direkt vor der neuen gemeinsamen „Sonst“-Regel einsortiert. Für jede referenzierte, fehlende Zählerzeile wird ein Zähler mit `label = name` angelegt.
+
 Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
 
 ### 3.2 `kv`-Schlüssel
 
 | Schlüssel | Wert (JSON) | Anmerkung |
 |---|---|---|
-| `schema_version` | `10` | Migrationsstand |
+| `schema_version` | `12` | Migrationsstand |
 | `channel_id` | Twitch-User-ID | beim Aktivieren im Channel-DO gespeichert; Name des DO muss derselben ID entsprechen |
 | `link_gen` | `{"overlay":0,"goal":0,"stage":0}` | Generation je signiertem Link-Token; Rotation erhöht nur die betroffene Generation |
 | `cleanup_next_at` | Unix-Millisekunden (`INTEGER`) | Nächster Lauf der stündlichen Aufräumarbeiten (`nextWake()`) |
@@ -443,10 +448,9 @@ Der erste Snapshot läuft nach der Aktivierung über den bestehenden Scheduler a
 ```
 Wert je Operator: `eq|neq|gte|lte` Skalar; `in|nin` Array; `between` `[min,max]` (Zahlen) bzw. Objekt bei `ctx.local_time`; `contains` String; `in_list|not_in_list` `{"list_id":n}`. `ctx.combo` hat `{"n":3,"minutes":5,"scope":"any|same_user"}` (Operator fest `gte`).
 
-**`rule.always_actions`** und **`choices[].actions`** (Aktionsliste, Reihenfolge = Ausführungsreihenfolge, Abschnitt 6; das Beispiel zeigt die Aktionstypen und hat bewusst keine zweite Alert-/Topfi-Aktion):
+**`rule.always_actions`** und **`choices[].actions`** (Aktionsliste, Reihenfolge = Ausführungsreihenfolge, Abschnitt 6):
 ```json
 [
-  {"type":"alert","alert_id":2},
   {"type":"chat_reply","mode":"fixed","text":"Danke für den Raid, {name}!","reply_to_trigger":false},
   {"type":"chat_reply","mode":"claude","prompt":"Begrüße den Raider freundlich.","fallback_text":"Willkommen!","max_chars":200},
   {"type":"webhook","target_id":"t1","template":"Neuer Sub: {name} ({tier})"},
@@ -465,7 +469,9 @@ Wert je Operator: `eq|neq|gte|lte` Skalar; `in|nin` Array; `between` `[min,max]`
 ```
 Eine Variante, die statt eines Alerts Topfi nutzt: `{"weight_pct":100,"actions":[{"type":"topfi","fallback_alert_id":1}]}`.
 
-Regeln: `choices` leer oder Gewichte ganzzahlig, 0–100, Summe exakt 100 (sonst API 400 `weights_sum`). Die Wahl bildet halboffene Intervalle `[kumuliert_i, kumuliert_i + w_i)` auf dem Zufallswert `r ∈ [0,100)`; Varianten mit Gewicht 0 werden übersprungen und können nie gewinnen. Der Zufallswert wird **einmal** beim Treffer gezogen und im Plan gespeichert (`draw`), nie neu gewürfelt. `force_choice` muss ein gültiger Index sein (`0 <= i < choices.length`, sonst `400 force_choice_range`). `always_actions` und die gewählte Variante bilden zusammen `event.plan`. **Genau eine Alert-/Topfi-Aktion je Plan**: die API zählt `alert` und `topfi` in `always_actions` plus das Maximum über alle Varianten und lehnt jeden Wert > 1 ab (`400 multiple_alert_actions`); der Editor prüft jede Variante einzeln gegen `always_actions`. Das Beispiel oben ist deshalb nur gültig, wenn `always_actions` keine Alert-Aktion enthält.
+Regeln: `choices` leer oder Gewichte ganzzahlig, 0–100, Summe exakt 100 (sonst API 400 `weights_sum`). Die Wahl bildet halboffene Intervalle `[kumuliert_i, kumuliert_i + w_i)` auf dem Zufallswert `r ∈ [0,100)`; Varianten mit Gewicht 0 werden übersprungen und können nie gewinnen. Der Zufallswert wird **einmal** beim Treffer gezogen und im Plan gespeichert (`draw`), nie neu gewürfelt. `force_choice` muss ein gültiger Index sein (`0 <= i < choices.length`, sonst `400 force_choice_range`). `always_actions` darf keine `alert`- oder `topfi`-Aktion enthalten (API 400 `always_playback_not_allowed`). Jede einzelne Variante darf höchstens eine dieser Wiedergabe-Aktionen enthalten (`400 multiple_alert_actions`). `always_actions` und die gewählte Variante bilden zusammen `event.plan`.
+
+Eine Variante darf höchstens acht Nebenwirkungs-Aktionen und zusätzlich höchstens eine einzelne `alert`- oder `topfi`-Aktion enthalten. Die Migration bisheriger Sub-Regeln kann deshalb eine Variante mit neun Aktionen erzeugen, die weiterhin gültig ist.
 
 **`event.plan`** (Snapshot beim Treffer; `pending_eval` und der Tick lesen nur ihn plus entfernte Daten):
 ```json
@@ -497,6 +503,8 @@ Löschen von Medien, Alerts oder Listen, die noch referenziert werden, liefert `
 - Liste referenziert von Regel-Bedingungen (`value.list_id`). Die System-Liste `blocklist` ist nicht löschbar (`403`).
 Prüfung im Anwendungscode durch Lesen aller Regeln/Alerts (höchstens 500 Regeln, daher keine JSON-SQL-Konstrukte). Die "Sonst"-Regel ist nicht löschbar (`403 fallback_protected`) und nicht abschaltbar (die API lehnt `enabled=0` bei `is_fallback` ab, `400 fallback_always_on`; zusätzlich `CHECK`); sie bleibt immer an letzter Position; ihre Aktionen und Cooldown sind editierbar, ihre Bedingungen nicht (leer).
 
+Migration 12 übernimmt eine abweichende alte Erneuerungs-"Sonst"-Regel als bedingte Regel mit `ctx.sub_kind=renewal` und `is_legacy_fallback=1`. Sie bleibt direkt oberhalb der gemeinsamen "Sonst"-Regel. Neue Regeln werden vor beiden eingefügt; die migrierte Zeile ist fest angeordnet und zeigt im Editor den Hinweis „Aus der Umstellung: alle Verlängerungen“.
+
 ### 3.5 Starter-Defaults (Seed beim ersten Start)
 
 Seed läuft einmal, geschützt durch `kv.seeded`, und legt `config.install_at = now` fest. Standardmedien liegen im Repo unter `assets/default/` (kleines PNG, kurzer Sound; selbst erzeugt, lizenzfrei) und werden vom DO über das Assets-Binding gelesen und nach R2 (`default/…`) kopiert (Metadaten und MIME aus der Tabelle bzw. R2-Metadaten).
@@ -513,7 +521,7 @@ Seed läuft einmal, geschützt durch `kv.seeded`, und legt `config.install_at = 
 | `channel.raid` | alert "Raid" | 600 s, Scope `user` |
 | `channel.follow` | alert "Standard" | 86400 s, Scope `user` |
 | `alertwerk.follow_wave` | alert "Follow-Welle" (Text-Ebene `{count} neue Follower`, KI/TTS aus) | 0 |
-| `channel.subscribe`, `channel.subscription.gift`, `channel.subscription.message`, `channel.cheer`, `channel.bits.use`, `channel.channel_points_custom_reward_redemption.add`, `channel.shoutout.receive`, `channel.hype_train.begin`, `channel.hype_train.end`, `alertwerk.test` | alert "Standard" | 0 |
+| `alertwerk.sub`, `channel.subscription.gift`, `channel.cheer`, `channel.bits.use`, `channel.channel_points_custom_reward_redemption.add`, `channel.shoutout.receive`, `channel.hype_train.begin`, `channel.hype_train.end`, `alertwerk.test` | alert "Standard" | 0 |
 | `channel.shoutout.create`, `channel.hype_train.progress` | ignore (schreibt eine `ignored`-Zeile) | 0 |
 | `channel.chat.message` | ignore (einziger stiller Pfad: keine Zeile, kein SQL) | 0 |
 
@@ -594,7 +602,7 @@ Regeln für die Auswertung:
 
 Gruppen in der UI: **Häufig** (zuerst, je Typ eine kuratierte Auswahl, in den Tabellen mit `H` markiert), danach **Alle Felder** (alles, was das Payload liefert), danach **Kontext** (abgeleitete Bedingungen, Abschnitt 4.3). Konstante Kanalfelder (`broadcaster_user_*`, `to_broadcaster_user_*` beim Raid, `moderator_*` beim Shoutout) stehen vollständig im Katalog, sind aber in "Alle Felder" unter "Kanal (konstant)" eingeklappt.
 
-Pfade beziehen sich auf das rohe Twitch-`event`-Objekt und heißen im Katalog `twitch.<pfad>`.
+Pfade beziehen sich auf das rohe Twitch-`event`-Objekt und heißen im Katalog `twitch.<pfad>`. Die Event-API-Kataloge bleiben nach eingehendem EventSub-Typ getrennt. Der Regel-Katalog hat zusätzlich `rule_event_types` und `rule_fields_by_event`; darin ist `alertwerk.sub` der gemeinsame Regeltyp für Subscribe und Resub.
 
 ### 4.2 Felder je Event-Typ
 
@@ -627,6 +635,8 @@ Quelle: Twitch-EventSub-Referenz (Payload je Typ). Der Test `catalog.test.ts` (A
 | `is_gift` | Ist ein Geschenk-Sub | bool | H |
 | `user_login`, `user_name` | Abonnent (Login, Anzeigename) | text | |
 | `broadcaster_user_*` | Kanal (konstant) | | |
+
+Im Regel-Katalog `alertwerk.sub` werden diese Subscribe-Felder mit den Feldern aus `channel.subscription.message` vereinigt. Die Event-Felder bleiben unter ihrem jeweiligen Twitch-Typ auffindbar. Die gemeinsamen Regel-Kontextfelder sind `ctx.sub_kind` („Art“, Enum `new`/`renewal`), `ctx.sub_months` („Monate dabei“) und `ctx.sub_streak_months` („Monate am Stück“). Bei neuen Subs ist `ctx.sub_months` immer `1`; `ctx.sub_streak_months` ist fehlend und Bedingungen darauf treffen nicht zu. Bei Resubs stammen die Werte aus `cumulative_months` und `streak_months`.
 
 **`channel.subscription.gift`**
 | Pfad | Label | Typ | H |
@@ -773,6 +783,9 @@ Alle Kontextfelder haben das Präfix `ctx.` und gelten, wo nicht anders vermerkt
 | `ctx.is_live` (Nur wenn live) | bool `eq` | `kv.channel_state.live`, gepflegt durch `stream.online`/`stream.offline`; bei `fetched_at` älter als 10 min Abgleich über Get Streams (damit auch Session öffnen/schließen, 9.1) | App-Token; `stream.*` ohne Scope | `channel_state`, 10 min |
 | `ctx.message` (Nachricht enthält) | `contains` (Teilstring, case-insensitive) | Je Typ: Chat `message.text`, Cheer `message`, Resub `message.text`, Bits `message.text`, Redemption `user_input` | lokal | keiner |
 | `ctx.first_sub` (Erster Sub des Nutzers) | bool `eq` | Tabelle `sub_seen` (nur Beobachtung ab `install_at`); Eintrag wird beim Ingest von `subscribe` und `subscription.message` geschrieben, nach der Auswertung | lokal | dauerhaft |
+| `ctx.sub_kind` (Art) | Enum `eq/neq/in/nin`: `new`, `renewal` | eingehender Twitch-Typ; Subscribe = `new`, Subscription-Message = `renewal` | lokal | keiner |
+| `ctx.sub_months` (Monate dabei) | int `eq/neq/gte/lte/between/in/nin` | neue Subs = `1`; Resubs = `cumulative_months` | lokal | keiner |
+| `ctx.sub_streak_months` (Monate am Stück) | int `eq/neq/gte/lte/between/in/nin` | Resubs = `streak_months`; bei neuen Subs fehlend | lokal | keiner |
 | `ctx.account_age_days` (Kontoalter in Tagen) | int `gte/lte/between/eq` | Get Users `created_at` des Actors | App-Token, kein Scope | `user_cache`, 24 h |
 | `ctx.event_rate` (Events pro Minute dieses Typs) | int `gte` | Tabelle `recent` (60 s Fenster, inkl. aktuellem Event). | lokal | 24 h |
 | `ctx.combo` (N Events in M Minuten) | `{n,minutes,scope}` | Tabelle `recent`, `scope any` oder `same_user`; zählt das aktuelle Event mit | lokal | 24 h |
@@ -782,10 +795,10 @@ Alle Kontextfelder haben das Präfix `ctx.` und gelten, wo nicht anders vermerkt
 | `ctx.same_game` (Raider spielt dasselbe Spiel) | bool `eq`; nur Raid, Shoutout.create/receive | Get Channel Information des Actors (frisch, kein Cache) gegen `channel_state.category` | App-Token | 0 (immer frisch, Teil des Tick-Enrichments) |
 | `ctx.session_count` (n-tes Event dieses Typs in der Session) | int `eq/gte/lte/between` | Tabelle `stat` (Session = `stream.online` bis `stream.offline`; außerhalb `session_id=0`); das aktuelle Event ist mitgezählt | lokal | dauerhaft |
 | `ctx.session_amount` (Session-Summe: Bits, Gift-Subs, Raider) | int | `stat.amount` (`bits`, `total`, `viewers`), aktuelles Event mitgezählt | lokal | dauerhaft |
-| `ctx.upgrade` (Ist ein Upgrade) | bool `eq` | `alertwerk_sub` im gespeicherten Subscribe-Payload; Zustand aus `sub_state`, optional ergänzt durch Chat-Hinweis | lokal gestempelt; Chat-Hinweis über vorhandene Chat-Scopes | nur bei `channel.subscribe` |
-| `ctx.upgrade_kind` (Upgrade-Art) | enum `eq/in`: `tier`, `prime`, `gift` | Stempel `alertwerk_sub.kind` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
-| `ctx.previous_tier` (Vorherige Stufe) | enum `eq/in`: `1000`, `2000`, `3000` | Stempel `alertwerk_sub.previous_tier` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
-| `ctx.duration_months` (Monate im Voraus) | int `gte/lte/eq/between` | `sub.duration_months`/`resub.duration_months` aus zugeordneter Chat-Meldung; bei Timeout `1` | wie `ctx.upgrade` | nur bei `channel.subscribe` |
+| `ctx.upgrade` (Ist ein Upgrade) | bool `eq` | `alertwerk_sub`-Stempel aus Subscribe und Abo-Zustand, optional ergänzt durch Chat-Hinweis | lokal gestempelt; Chat-Hinweis über vorhandene Chat-Scopes | nur `Art = neu` |
+| `ctx.upgrade_kind` (Upgrade-Art) | enum `eq/in`: `tier`, `prime`, `gift` | Stempel `alertwerk_sub.kind` | wie `ctx.upgrade` | nur `Art = neu` |
+| `ctx.previous_tier` (Vorherige Stufe) | enum `eq/in`: `1000`, `2000`, `3000` | Stempel `alertwerk_sub.previous_tier` | wie `ctx.upgrade` | nur `Art = neu` |
+| `ctx.duration_months` (Monate im Voraus) | int `gte/lte/eq/between` | `sub.duration_months` aus zugeordneter Chat-Meldung; bei Timeout `1` | wie `ctx.upgrade` | nur `Art = neu` |
 
 Verhalten und Grenzen:
 - **Bot-Schutz** ist eine vorbereitete Regel-Vorlage im Editor: "Follow von Konto jünger als N Tage: ignorieren" (`ctx.account_age_days lte N` + `ignore`; `ignore.count_as` zählt mit). **Follow-Wellen** sind dagegen ein eigener, nicht abschaltbarer Systemmechanismus mit rollendem Zähler und Zusammenfassungs-Alert (5.7 Nr. 5, Schwelle und Fenster in `config.follow_wave`), keine Regel.
@@ -795,7 +808,7 @@ Verhalten und Grenzen:
 - `ctx.same_game` vergleicht Kategorie-IDs. Hat einer der beiden keine Kategorie, ist der Wert `false`.
 - Zuordnung "Sub-Rolle" beim Typ `channel.subscribe`/`subscription.message`: immer `true` für den Abonnenten, ohne Abruf.
 - Abo-Zustand wird in `sub_state` aus `channel.subscribe`, `channel.subscription.message`, `channel.subscription.end` und vollständigen Helix-Snapshots aufgebaut. Prime ist nur aus Chat-Meldungen sicher erkennbar; Helix selbst unterscheidet Prime nicht. Geschenk-/Prime-Upgrades können zusätzlich durch `prime_paid_upgrade` und `gift_paid_upgrade` erkannt werden.
-- Die vier Upgrade-Felder gelten nur für `channel.subscribe`. Ein Subscribe wird nur dann höchstens `SUB_NOTICE_HOLD_MS` (3 s) in `pending_eval` gehalten, wenn eine passende lokale Regel eines dieser Felder benötigt und noch keine frische Chat-Meldung vorliegt. Ohne solche Regel bleibt der bisherige Subscribe-Pfad sofortig. Bei Timeout gelten Tabellenwissen, `notice='timeout'` und `duration_months=1`; ohne Tabellenwissen ist `upgrade=false`, `known=false`.
+- Die vier Upgrade-Felder gelten nur für `Art = neu`; Upgrade-Bedingungen aus #27 bleiben dadurch unverändert, können aber bei Resubs nicht matchen. Ein neuer Sub wird nur dann höchstens `SUB_NOTICE_HOLD_MS` (3 s) in `pending_eval` gehalten, wenn eine passende lokale Regel eines dieser Felder benötigt und noch keine frische Chat-Meldung vorliegt. Ohne solche Regel bleibt der bisherige Subscribe-Pfad sofortig. Bei Timeout gelten Tabellenwissen, `notice='timeout'` und `duration_months=1`; ohne Tabellenwissen ist `upgrade=false`, `known=false`.
 - Die UI zeigt Enum-Werte als „Höhere Stufe“, „Prime zu bezahlt“, „Geschenk zu bezahlt“ sowie „Stufe 1/2/3“; gespeichert werden die Katalogwerte `tier`/`prime`/`gift` und `1000`/`2000`/`3000`.
 
 ---
@@ -1417,6 +1430,8 @@ Auth-Arten: SIG (Twitch-HMAC), LINK (signiertes Link-Token mit Kanal-ID/Rolle/Ge
 | GET /admin/c/<id>/export, POST /admin/c/<id>/import | ADM | Kanal-Konfiguration exportieren/importieren; ohne Secrets, Tokens oder Webhook-URLs; Import validiert alle Daten. |
 | GET /admin/c/<id>/export-fixture/<message_id> | ADM | Gespeichertes Event-Payload als Fixture exportieren (Chat nur bei Treffer). |
 
+Die Regeln-API akzeptiert für `event_type` Werte aus `rule_event_types`, einschließlich `alertwerk.sub`; neue Regeln mit `channel.subscribe` oder `channel.subscription.message` werden mit `400 invalid_event_type` abgewiesen. Die eingehenden Twitch-Ereignisse behalten ihre EventSub-Typen.
+
 Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c/<id>` als Präfix:
 
 - `GET /catalog`, `GET/PUT /config`.
@@ -1424,7 +1439,7 @@ Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c
 - `GET/POST /lists`, `PUT/DELETE /lists/:id`, `GET/POST /lists/:id/members`, `DELETE /lists/:id/members/:user_id`.
 - `GET/POST /media`, `PATCH/DELETE /media/:id`, `GET /voices`, `POST /voices/preview`, `GET /events`, `POST /test`.
 - `GET/PUT /topfi`, `PUT /topfi/secrets` (nur Super-Admin), `GET /topfi/status`, `POST /topfi/check`, `POST /topfi/test`, `GET /topfi/jobs/:event_id`; `GET/POST /webhook-targets`, `PUT/DELETE /webhook-targets/:id`.
-- `GET /counters`, `PUT /counters/:name`, `POST /counters/:name/reset`; `GET /subscriptions`, `POST /subscriptions/reconcile`, `DELETE /subscriptions`; `GET /status`.
+- `GET /counters`, `POST /counters` (Label anlegen, stabilen Slug `[a-z0-9_-]{1,32}` generieren), `PUT /counters/:name` (Label ändern und/oder Ziel setzen), `DELETE /counters/:name` (409 mit referenzierenden Regelnamen, solange eine Regel den Zähler verwendet), `POST /counters/:name/reset`; `GET /subscriptions`, `POST /subscriptions/reconcile`, `DELETE /subscriptions`; `GET /status`.
 
 Alert-CRUD behält Revision und `record_id` bei. `GET/POST /alerts` und `GET/PUT /alerts/:id` transportieren `doc.frame` und `doc.tts.text` unverändert, wenn gesetzt; der Alert-Dokumenttyp bleibt `v:2`. Ein Update hat weiterhin `{ "name": "Raid", "doc": { ... }, "expected_revision": 4, "expected_record_id": "<record-id>" }`. Ein Rahmen ist zum Beispiel `{ "w": 800, "h": 200, "x": 10, "y": 70, "sw": 50 }`; der optionale Sprechtext steht als `"text": "{name}, danke!"` in `doc.tts`. Weglassen von `frame` bewahrt Vollbildverhalten. Ungültige Werte antworten mit `400 invalid_composition` samt Feldpfad; Konflikt- und Record-Identity-Prüfungen bleiben unverändert.
 

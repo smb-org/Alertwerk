@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { getChatBadgeRoles, parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { evaluate, matchesCondition, remoteFieldsForEvaluation, type EvalEnv } from "../../src/rules";
-import type { CtxSnapshot, EventType, Rule, RuleCondition } from "../../src/shared/types";
+import { ruleEventTypeFor, type CtxSnapshot, type EventType, type Rule, type RuleCondition, type RuleEventType } from "../../src/shared/types";
 
 function rule(type: EventType, conditions: RuleCondition[], overrides: Partial<Rule> = {}): Rule {
   return {
-    id: 1, event_type: type, position: 0, enabled: true, name: "Condition",
+    id: 1, event_type: ruleEventTypeFor(type) ?? (type as unknown as RuleEventType), position: 0, enabled: true, name: "Condition",
     conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
     priority: 0, is_fallback: false, always_actions: [{ type: "alert", alert_id: 1 }], choices: [],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1, ...overrides
@@ -105,7 +105,10 @@ describe("derived rule conditions", () => {
 
   it("evaluates first_sub, raid_count, and session counters from the ingest snapshot", () => {
     const sub = parsed("channel.subscribe");
-    const firstSub = rule("channel.subscribe", [{ field: "ctx.first_sub", op: "eq", value: true }]);
+    const firstSub = rule("channel.subscribe", [
+      { field: "ctx.sub_kind", op: "eq", value: "new" },
+      { field: "ctx.first_sub", op: "eq", value: true }
+    ]);
     expect(evaluate(sub, environment([firstSub], { blocked: false, first_sub: true }), {
       allowRemote: false, isTest: false
     })).toMatchObject({ kind: "match", plan: { ctx: { first_sub: true } } });

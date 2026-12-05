@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   EVENT_TYPES,
+  RULE_EVENT_TYPES,
   type AlertDocument,
   type CtxSnapshot,
   type EventStatus,
@@ -9,10 +10,13 @@ import {
   type Rule,
   type RuleAction,
   type RuleChoice,
-  type RuleConditions
+  type RuleConditions,
+  type RuleEventType,
+  ruleEventTypeFor
 } from "./shared/types";
 import { resolveScene, validateComposition } from "./shared/compose";
-import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, uncoveredLeaves } from "./shared/catalog";
+import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent, SUB_UPGRADE_CONTEXT_FIELDS,
+  uncoveredLeaves } from "./shared/catalog";
 import { applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, getChatBadgeRoles,
   getEventActor as parseEventActor, type ParsedEvent, type SubUpgradeInfo } from "./events";
 import {
@@ -20,6 +24,7 @@ import {
   matchesLocal, type DecisionTrace, type EvalEnv
 } from "./rules";
 import { fixtureFor } from "./fixtures";
+import { concreteSubType } from "./shared/subscription";
 import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "./actions/counter";
 import { obsSceneMessage } from "./actions/obs_scene";
@@ -48,7 +53,7 @@ import {
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
@@ -78,7 +83,6 @@ export const SUB_STATE_ENDED_TTL_MS = 60 * 60_000;
 export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
 export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
 export const SUB_SNAPSHOT_PAGES_PER_TICK = 3;
-const SUB_UPGRADE_FIELDS = ["ctx.upgrade", "ctx.upgrade_kind", "ctx.previous_tier", "ctx.duration_months"] as const;
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
 ]);
@@ -143,14 +147,8 @@ interface PendingChatCreateIntent {
   secretVersion: string;
   generation: number;
 }
-const EVENT_TYPES_TO_SEED: EventType[] = [
-  "channel.raid", "channel.follow", "channel.subscribe", "channel.subscription.gift",
-  "channel.subscription.message", "channel.cheer", "channel.bits.use",
-  "channel.channel_points_custom_reward_redemption.add", "channel.shoutout.create",
-  "channel.shoutout.receive", "channel.hype_train.begin", "channel.hype_train.progress",
-  "channel.hype_train.end", "channel.chat.message", "alertwerk.test", "alertwerk.follow_wave"
-];
-const ACCEPTED_EVENT_TYPES: EventType[] = [...EVENT_TYPES_TO_SEED, "stream.online", "stream.offline"];
+const EVENT_TYPES_TO_SEED: RuleEventType[] = [...RULE_EVENT_TYPES];
+const ACCEPTED_EVENT_TYPES: EventType[] = [...EVENT_TYPES];
 
 function slugCounterLabel(label: string): string {
   const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
@@ -473,7 +471,8 @@ const MIGRATIONS: readonly SchemaMigration[] = [
        WHERE json_extract(action.value, '$.type') = 'topfi')`,
     `UPDATE kv SET value = json_set(value, '$.enabled', json('false'))
        WHERE key = 'topfi' AND json_valid(value)`
-  ] }
+  ] },
+  { version: 12, statements: [] }
 ];
 
 export function runVersionedMigrations(
@@ -670,6 +669,7 @@ interface RuleSqlRow extends Record<string, string | number | null> {
   cooldown_scope: "rule" | "user";
   priority: number;
   is_fallback: number;
+  is_legacy_fallback: number;
   always_actions: string;
   choices: string;
   text_override: string | null;
@@ -677,6 +677,32 @@ interface RuleSqlRow extends Record<string, string | number | null> {
   tts_user_text: number | null;
   updated_at: number;
   revision: number;
+}
+
+function sameRuleEffect(left: RuleSqlRow, right: RuleSqlRow): boolean {
+  const normalize = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(normalize);
+    if (!isRecord(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, normalize(value[key])]));
+  };
+  const effect = (row: RuleSqlRow): string => JSON.stringify(normalize({
+    enabled: row.enabled, priority: row.priority, text_override: row.text_override,
+    cooldown_s: row.cooldown_s, cooldown_scope: row.cooldown_scope,
+    always_actions: parseJson(row.always_actions), choices: parseJson(row.choices), tts_user_text: row.tts_user_text
+  }));
+  return effect(left) === effect(right);
+}
+
+function eventSubTypesChanged(before: readonly string[], after: readonly string[]): boolean {
+  const afterTypes = new Set(after);
+  return before.length !== afterTypes.size || before.some((type) => !afterTypes.has(type));
+}
+
+function cooldownOrderingEventTypes(eventType: EventType): readonly [EventType, EventType] {
+  if (ruleEventTypeFor(eventType) === "alertwerk.sub") {
+    return ["channel.subscribe", "channel.subscription.message"];
+  }
+  return [eventType, eventType];
 }
 
 interface EventActor {
@@ -928,8 +954,9 @@ export class ChannelObject extends DurableObject<Env> {
     }
     if (path === "/catalog" && request.method === "GET") {
       const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
-      return apiJson({ event_types: EVENT_TYPES, fields: EVENT_FIELDS, context_fields: CONTEXT_FIELDS, fields_by_event,
-        uncovered_leaves: uncoveredLeaves });
+      const rule_fields_by_event = Object.fromEntries(RULE_EVENT_TYPES.map((type) => [type, fieldsForRuleEvent(type)]));
+      return apiJson({ event_types: EVENT_TYPES, rule_event_types: RULE_EVENT_TYPES, fields: EVENT_FIELDS,
+        context_fields: CONTEXT_FIELDS, fields_by_event, rule_fields_by_event, uncovered_leaves: uncoveredLeaves });
     }
     if (path === "/config" && request.method === "GET") {
       return apiJson({ config: parseJson(this.readKv("config")), block_terms: parseJson(this.readKv("block_terms")) ?? [],
@@ -967,8 +994,8 @@ export class ChannelObject extends DurableObject<Env> {
     if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048));
     if (path === "/rules" && request.method === "GET") {
       const eventType = url.searchParams.get("event_type");
-      if (eventType && !isEventType(eventType)) return apiError("invalid_event_type", 400);
-      const rules = this.readRules(eventType as EventType | null);
+      if (eventType && !(RULE_EVENT_TYPES as readonly string[]).includes(eventType)) return apiError("invalid_event_type", 400);
+      const rules = this.readRules(eventType as RuleEventType | null);
       return apiJson({ rules });
     }
     if (path === "/rules/counts" && request.method === "GET") {
@@ -1324,23 +1351,25 @@ export class ChannelObject extends DurableObject<Env> {
     return apiJson({ seq: result.seq, message_id: messageId, replay_of: source.seq }, 202);
   }
 
-  private readRules(type: EventType | null): Rule[] {
-    if (type === "channel.chat.message" && this.chatRulesCache) return this.chatRulesCache;
-    const rows = type
-      ? this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE event_type = ? ORDER BY position, id", type).toArray()
+  private readRules(type: EventType | RuleEventType | null): Rule[] {
+    const ruleType = type === "channel.subscribe" || type === "channel.subscription.message"
+      ? "alertwerk.sub" : type;
+    if (ruleType === "channel.chat.message" && this.chatRulesCache) return this.chatRulesCache;
+    const rows = ruleType
+      ? this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE event_type = ? ORDER BY position, id", ruleType).toArray()
       : this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule ORDER BY event_type, position, id").toArray();
     const rules = rows.map((row) => this.ruleFromRow(row));
-    if (type === "channel.chat.message") this.chatRulesCache = rules;
+    if (ruleType === "channel.chat.message") this.chatRulesCache = rules;
     return rules;
   }
 
-  private enabledRuleCounts(): Record<EventType, number> {
-    const counts = Object.fromEntries(EVENT_TYPES.map((type) => [type, 0])) as Record<EventType, number>;
+  private enabledRuleCounts(): Record<RuleEventType, number> {
+    const counts = Object.fromEntries(RULE_EVENT_TYPES.map((type) => [type, 0])) as Record<RuleEventType, number>;
     const rows = this.ctx.storage.sql.exec<{ event_type: string; count: number }>(
       "SELECT event_type, COUNT(*) AS count FROM rule WHERE enabled = 1 GROUP BY event_type"
     ).toArray();
     for (const row of rows) {
-      if (EVENT_TYPES.includes(row.event_type as EventType)) counts[row.event_type as EventType] = row.count;
+      if ((RULE_EVENT_TYPES as readonly string[]).includes(row.event_type)) counts[row.event_type as RuleEventType] = row.count;
     }
     return counts;
   }
@@ -1359,10 +1388,14 @@ export class ChannelObject extends DurableObject<Env> {
       const canFire = !silentChatFallback && (hasRuleAction(alwaysActions) || hasRuleChoice(choices));
       if (canFire) {
         useful.add(row.event_type);
+        if (row.event_type === "alertwerk.sub") {
+          useful.add("channel.subscribe");
+          useful.add("channel.subscription.message");
+        }
         if (row.event_type === "alertwerk.follow_wave") useful.add("channel.follow");
       }
     }
-    if (useful.has("channel.subscribe")) {
+    if (useful.has("channel.subscribe") || useful.has("channel.subscription.message")) {
       useful.add("channel.subscription.end");
       useful.add("channel.chat.notification");
     }
@@ -1414,13 +1447,14 @@ export class ChannelObject extends DurableObject<Env> {
 
   private ruleFromRow(row: RuleSqlRow): Rule {
     return {
-      id: row.id, record_id: row.record_id, event_type: row.event_type as EventType, position: row.position,
+      id: row.id, record_id: row.record_id, event_type: row.event_type as RuleEventType, position: row.position,
       enabled: row.enabled === 1,
       name: row.name,
       conditions: parseJson(row.conditions) as RuleConditions,
       text_override: row.text_override,
       cooldown_s: row.cooldown_s, cooldown_scope: row.cooldown_scope, priority: row.priority as 0 | 1,
-      is_fallback: row.is_fallback === 1, always_actions: parseJson(row.always_actions) as RuleAction[],
+      is_fallback: row.is_fallback === 1, is_legacy_fallback: row.is_legacy_fallback === 1,
+      always_actions: parseJson(row.always_actions) as RuleAction[],
       choices: parseJson(row.choices) as RuleChoice[], needs_remote: row.needs_remote === 1,
       tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,
       updated_at: row.updated_at, revision: row.revision
@@ -1429,8 +1463,10 @@ export class ChannelObject extends DurableObject<Env> {
 
   private createRule(value: Record<string, unknown>): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
-    if (!isEventType(value.event_type)) return apiValidation([{ field: "event_type", code: "event_type" }]);
-    const eventType = value.event_type;
+    if (!(RULE_EVENT_TYPES as readonly unknown[]).includes(value.event_type)) {
+      return apiValidation([{ field: "event_type", code: "event_type" }]);
+    }
+    const eventType = value.event_type as RuleEventType;
     const draft: Record<string, unknown> = { ...value, is_fallback: false };
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
@@ -1440,9 +1476,10 @@ export class ChannelObject extends DurableObject<Env> {
     const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
     if (count >= 100) return apiError("rule_limit", 409);
     const now = Date.now();
-    const beforeTypes = this.eventSubTypes().join("\0");
-    const fallbackPosition = this.ctx.storage.sql.exec<{ position: number }>(
-      "SELECT position FROM rule WHERE event_type = ? AND is_fallback = 1", eventType
+    const beforeTypes = this.eventSubTypes();
+    const fallbackPosition = this.ctx.storage.sql.exec<{ position: number | null }>(
+      `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
+       AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
     ).toArray()[0]?.position ?? count;
     const id = this.applySubscriptionCoverageChange(now, () => {
       this.ctx.storage.sql.exec(
@@ -1462,10 +1499,11 @@ export class ChannelObject extends DurableObject<Env> {
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
     });
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.split("\0").includes("channel.chat.message") !==
-        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    const afterTypes = this.eventSubTypes();
+    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
+    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
+      this.bumpChatRuleRevision();
+    }
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
@@ -1481,12 +1519,12 @@ export class ChannelObject extends DurableObject<Env> {
         value.conditions.all.length !== 0)) return apiError("fallback_conditions_empty", 400);
     if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
     const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1 };
-    const errors = validateRule(draft, row.event_type as EventType);
+    const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
-    const referenceError = this.validateRuleReferences(row.event_type as EventType, conditions, value.always_actions, value.choices);
+    const referenceError = this.validateRuleReferences(row.event_type as RuleEventType, conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
-    const beforeTypes = this.eventSubTypes().join("\0");
+    const beforeTypes = this.eventSubTypes();
     const nextRevision = row.revision + 1;
     const now = Date.now();
     this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
@@ -1497,15 +1535,16 @@ export class ChannelObject extends DurableObject<Env> {
         row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
         typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
         value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
-        ruleNeedsRemote(row.event_type as EventType, conditions) ? 1 : 0,
+        ruleNeedsRemote(row.event_type as RuleEventType, conditions) ? 1 : 0,
         value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
         id, row.revision, row.record_id
       ));
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.split("\0").includes("channel.chat.message") !==
-        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    const afterTypes = this.eventSubTypes();
+    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
+    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
+      this.bumpChatRuleRevision();
+    }
     return apiJson(this.readRule(id));
   }
 
@@ -1519,7 +1558,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (conflict) return conflict;
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
-    const beforeTypes = this.eventSubTypes().join("\0");
+    const beforeTypes = this.eventSubTypes();
     this.applySubscriptionCoverageChange(Date.now(), () => {
       this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
@@ -1528,10 +1567,11 @@ export class ChannelObject extends DurableObject<Env> {
         row.event_type, row.position);
     });
     this.invalidateRuleCache();
-    const afterTypes = this.eventSubTypes().join("\0");
-    if (beforeTypes !== afterTypes) this.trackBackgroundWork(this.queueEventSubReconcile());
-    if (beforeTypes.split("\0").includes("channel.chat.message") !==
-        afterTypes.split("\0").includes("channel.chat.message")) this.bumpChatRuleRevision();
+    const afterTypes = this.eventSubTypes();
+    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
+    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
+      this.bumpChatRuleRevision();
+    }
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
@@ -1539,14 +1579,17 @@ export class ChannelObject extends DurableObject<Env> {
     const unknown = Object.keys(value).find((key) =>
       !["event_type", "ids", "expected_revisions", "expected_record_ids"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
-    if (!isEventType(value.event_type) || !Array.isArray(value.ids) || !isRecord(value.expected_revisions) ||
+    if (!(RULE_EVENT_TYPES as readonly unknown[]).includes(value.event_type) || !Array.isArray(value.ids) ||
+        !isRecord(value.expected_revisions) ||
         !isRecord(value.expected_record_ids)) {
       return apiValidation([{ field: "ids", code: "shape" }]);
     }
-    const rows = this.ctx.storage.sql.exec<{ id: number; record_id: string; is_fallback: number; revision: number }>(
-      "SELECT id, record_id, is_fallback, revision FROM rule WHERE event_type = ? ORDER BY position, id", value.event_type
+    const rows = this.ctx.storage.sql.exec<{ id: number; record_id: string; is_fallback: number;
+      is_legacy_fallback: number; revision: number }>(
+      "SELECT id, record_id, is_fallback, is_legacy_fallback, revision FROM rule WHERE event_type = ? ORDER BY position, id",
+      value.event_type
     ).toArray();
-    const movable = rows.filter((row) => row.is_fallback === 0);
+    const movable = rows.filter((row) => row.is_fallback === 0 && row.is_legacy_fallback === 0);
     const ids = value.ids.filter((item): item is number => Number.isSafeInteger(item));
     if (ids.length !== movable.length || new Set(ids).size !== ids.length || movable.some((row) => !ids.includes(row.id))) {
       return apiValidation([{ field: "ids", code: "order_mismatch" }]);
@@ -1566,17 +1609,26 @@ export class ChannelObject extends DurableObject<Env> {
           position, Date.now(), id
         );
       });
+      const legacyFallback = rows.find((row) => row.is_legacy_fallback === 1);
+      if (legacyFallback) {
+        const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?",
+          legacyFallback.id).toArray()[0]?.position;
+        if (current !== ids.length) this.ctx.storage.sql.exec(
+          "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          ids.length, Date.now(), legacyFallback.id);
+      }
       const fallback = rows.find((row) => row.is_fallback === 1);
       if (fallback) {
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", fallback.id)
           .toArray()[0]?.position;
-        if (current !== ids.length) this.ctx.storage.sql.exec(
+        const fallbackPosition = ids.length + (legacyFallback ? 1 : 0);
+        if (current !== fallbackPosition) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          ids.length, Date.now(), fallback.id);
+          fallbackPosition, Date.now(), fallback.id);
       }
     });
     this.invalidateRuleCache();
-    return apiJson({ rules: this.readRules(value.event_type) });
+    return apiJson({ rules: this.readRules(value.event_type as RuleEventType) });
   }
 
   private readRule(id: number): Record<string, unknown> {
@@ -1590,21 +1642,49 @@ export class ChannelObject extends DurableObject<Env> {
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
-    const type = row.event_type as EventType;
+    const type = row.event_type as RuleEventType;
     if (value.event !== undefined && value.fields !== undefined) {
       return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
     }
     if (value.event !== undefined && !isRecord(value.event)) return apiValidation([{ field: "event", code: "object_required" }]);
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
-    let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(type, {
+    const storedConditions = parseJson(row.conditions);
+    const incomingType: EventType = type === "alertwerk.sub"
+      ? concreteSubType(value.event !== undefined
+        ? { payload: value.event as Record<string, unknown> }
+        : { fields: isRecord(value.fields) ? value.fields : {},
+          conditions: isRecord(storedConditions) && Array.isArray(storedConditions.all)
+            ? storedConditions as unknown as RuleConditions : { v: 1, all: [] } })
+      : type as EventType;
+    const previewFields = isRecord(value.fields) ? { ...value.fields } : {};
+    if (type === "alertwerk.sub") {
+      delete previewFields["ctx.sub_kind"];
+      if (incomingType === "channel.subscription.message") {
+        const hasExplicitCumulativeMonths = Object.hasOwn(previewFields, "cumulative_months") ||
+          Object.hasOwn(previewFields, "twitch.cumulative_months");
+        const hasExplicitStreakMonths = Object.hasOwn(previewFields, "streak_months") ||
+          Object.hasOwn(previewFields, "twitch.streak_months");
+        if (typeof previewFields["ctx.sub_months"] === "number" &&
+            !hasExplicitCumulativeMonths) {
+          previewFields.cumulative_months = previewFields["ctx.sub_months"];
+        }
+        if (typeof previewFields["ctx.sub_streak_months"] === "number" &&
+            !hasExplicitStreakMonths) {
+          previewFields.streak_months = previewFields["ctx.sub_streak_months"];
+        }
+      }
+      delete previewFields["ctx.sub_months"];
+      delete previewFields["ctx.sub_streak_months"];
+    }
+    let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(incomingType, {
       broadcasterId: channelId, actorId: "preview-user", message: "Preview"
-    }), isRecord(value.fields) ? value.fields : {});
-    if (type === "channel.subscribe") {
+    }), previewFields);
+    if (incomingType === "channel.subscribe") {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
         isRecord(value.fields) ? value.fields : {}) };
     }
-    const parsed = parseEvent(type, EVENT_VERSIONS[type], rawEvent);
+    const parsed = parseEvent(incomingType, EVENT_VERSIONS[incomingType], rawEvent);
     if (!parsed.ok) return apiValidation([{ field: parsed.field, code: "event_shape" }]);
     const forceChoice = value.force_choice;
     try {
@@ -1613,7 +1693,7 @@ export class ChannelObject extends DurableObject<Env> {
           (forceChoice as number) >= rule.choices.length)) {
         return apiValidation([{ field: "force_choice", code: "range" }]);
       }
-      const actor = getEventActor(rawEvent, type);
+      const actor = getEventActor(rawEvent, incomingType);
       const now = Date.now();
       const blocked = actor !== null && (this.isBlockedActor(actor));
       const snapshot = this.captureContext(parsed.event, actor, blocked, now, true, [rule], true);
@@ -1634,10 +1714,10 @@ export class ChannelObject extends DurableObject<Env> {
           const existing = snapshot.combo?.by_minutes?.[key];
           if (existing) return existing;
           const cutoff = now - minutes * 60_000;
-          const active = type === "channel.chat.message" ? this.chatRecent.filter((entry) => entry.at >= cutoff) : null;
+          const active = incomingType === "channel.chat.message" ? this.chatRecent.filter((entry) => entry.at >= cutoff) : null;
           const rowCount = active ? null : this.ctx.storage.sql.exec<{ n: number; same_user: number }>(
             `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN user_id = ? THEN 1 ELSE 0 END), 0) AS same_user
-             FROM recent WHERE event_type = ? AND at_ms >= ?`, actor.id, type, cutoff
+             FROM recent WHERE event_type = ? AND at_ms >= ?`, actor.id, incomingType, cutoff
           ).toArray()[0];
           const count = active ? { any: active.length + 1, same_user: (actor.id
             ? active.filter((entry) => entry.userId === actor.id).length : 0) + (actor.id ? 1 : 0) } :
@@ -1669,7 +1749,7 @@ export class ChannelObject extends DurableObject<Env> {
       if (alertRow) {
         const doc = parseJson(alertRow.doc) as AlertDocument;
         const scene = resolveScene(doc, "normal", {
-          type, phrase: parsed.event.phrase, placeholders: parsed.event.placeholders,
+          type: parsed.event.type, phrase: parsed.event.phrase, placeholders: parsed.event.placeholders,
           blocked, isAnonymous: rawEvent.is_anonymous === true
         }, { textOverride: rule.text_override });
         const mainTextIds = new Set(doc.layers.filter((layer) => layer.type === "text" && layer.role === "main")
@@ -1688,7 +1768,7 @@ export class ChannelObject extends DurableObject<Env> {
     }
   }
 
-  private validateRuleReferences(type: EventType, conditions: RuleConditions, always: unknown, choices: unknown):
+  private validateRuleReferences(type: RuleEventType, conditions: RuleConditions, always: unknown, choices: unknown):
     { field: string; code: string } | null {
     for (const [index, condition] of conditions.all.entries()) {
       if (condition.op === "in_list" || condition.op === "not_in_list") {
@@ -3776,7 +3856,7 @@ export class ChannelObject extends DurableObject<Env> {
       const forced = this.ctx.storage.sql.exec<{ event_type: string }>(
         "SELECT event_type FROM rule WHERE id = ?", opts.forceRuleId
       ).toArray()[0];
-      if (!forced || forced.event_type !== type) return "force_rule_mismatch";
+      if (!forced || forced.event_type !== ruleEventTypeFor(type)) return "force_rule_mismatch";
     }
     const channelId = this.readKv("channel_id");
     const targetId = type === "channel.raid" ? event.to_broadcaster_user_id : event.broadcaster_user_id;
@@ -5150,6 +5230,50 @@ export class ChannelObject extends DurableObject<Env> {
     this.invalidateRuleCache();
   }
 
+  async setCooldownForTest(ruleId: number, scopeKey: string, untilMs: number): Promise<void> {
+    this.requireTestMode();
+    if (!Number.isSafeInteger(ruleId) || ruleId < 1 || typeof scopeKey !== "string" ||
+        !Number.isSafeInteger(untilMs)) throw new TypeError("invalid_cooldown_fixture");
+    this.writeCooldown({ ruleId, scopeKey, untilMs });
+  }
+
+  async installVersion11RuleFixtureForTest(rows: Array<Record<string, unknown>>, counters: string[] = []): Promise<void> {
+    this.requireTestMode();
+    if (!Array.isArray(rows) || !Array.isArray(counters) || rows.some((row) => !isRecord(row) ||
+        !["channel.subscribe", "channel.subscription.message"].includes(String(row.event_type)) ||
+        !Number.isSafeInteger(row.position) || typeof row.name !== "string" || !isRecord(row.conditions) ||
+        !Array.isArray(row.always_actions) || !Array.isArray(row.choices))) throw new TypeError("invalid_rule_migration_fixture");
+    this.ctx.storage.transactionSync(() => {
+      const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
+      if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
+        this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");
+      }
+      this.ctx.storage.sql.exec("DELETE FROM rule WHERE event_type IN ('alertwerk.sub', 'channel.subscribe', 'channel.subscription.message')");
+      for (const row of rows) this.ctx.storage.sql.exec(
+        `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
+           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at,
+           record_id)
+         VALUES (?, ?, 1, ?, ?, NULL, ?, ?, 0, ?, ?, ?, 0, NULL, ?, ?)`,
+        row.event_type, row.position, row.name, JSON.stringify(row.conditions),
+        Number.isSafeInteger(row.cooldown_s) ? row.cooldown_s : 0,
+        row.cooldown_scope === "user" ? "user" : "rule", row.is_fallback === true ? 1 : 0,
+        JSON.stringify(row.always_actions), JSON.stringify(row.choices), Date.now(), crypto.randomUUID()
+      );
+      for (const counter of counters) this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)",
+        counter, counter, Date.now()
+      );
+      this.writeKv("schema_version", "11");
+    });
+    this.invalidateRuleCache();
+  }
+
+  async rulesForTest(eventType: string): Promise<Array<Record<string, unknown>>> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE event_type = ? ORDER BY position, id", eventType)
+      .toArray().map((row) => this.ruleFromRow(row) as unknown as Record<string, unknown>);
+  }
+
   async failNextIngestAfterEventForTest(): Promise<void> {
     this.requireTestMode();
     this.shouldFailNextIngestAfterEventForTest = true;
@@ -5747,13 +5871,150 @@ export class ChannelObject extends DurableObject<Env> {
     }
     let versionTenApplied = false;
     runVersionedMigrations(storedVersion, MIGRATIONS, (migration) => {
-      this.ctx.storage.transactionSync(() => {
+      const applyMigration = (): void => {
         for (const statement of migration.statements) this.ctx.storage.sql.exec(statement);
+        if (migration.version === 12) {
+          const beforeTypes = this.eventSubTypes();
+          this.migrateRuleModelV12();
+          if (eventSubTypesChanged(beforeTypes, this.eventSubTypes())) {
+            this.writeKv(MIGRATION10_AUX_RECONCILE_KEY, "true");
+          }
+        }
         this.writeKv("schema_version", String(migration.version));
-      });
+      };
+      if (migration.version === 12) this.applySubscriptionCoverageChange(Date.now(), applyMigration);
+      else this.ctx.storage.transactionSync(applyMigration);
       if (migration.version === 10) versionTenApplied = true;
     });
     return versionTenApplied;
+  }
+
+  private migrateRuleModelV12(): void {
+    const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
+    if (!ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
+      this.ctx.storage.sql.exec("ALTER TABLE rule ADD COLUMN is_legacy_fallback INTEGER NOT NULL DEFAULT 0");
+    }
+    const storedRules = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule ORDER BY event_type, position, id")
+      .toArray();
+    for (const row of storedRules) {
+      const alwaysValue = parseJson(row.always_actions);
+      const always = Array.isArray(alwaysValue) ? alwaysValue : [];
+      const playback = always.find((action) => isRecord(action) && (action.type === "alert" || action.type === "topfi"));
+      if (!playback) continue;
+      const remaining = always.filter((action) => !(isRecord(action) && (action.type === "alert" || action.type === "topfi")));
+      const choicesValue = parseJson(row.choices);
+      const choices = Array.isArray(choicesValue) ? choicesValue : [];
+      const migratedChoices = choices.length === 0 ? [{ weight_pct: 100, actions: [playback] }] : choices.map((choice) => {
+        if (!isRecord(choice) || !Array.isArray(choice.actions)) return choice;
+        const hasPlayback = choice.actions.some((action) => isRecord(action) &&
+          (action.type === "alert" || action.type === "topfi"));
+        return hasPlayback ? choice : { ...choice, actions: [...choice.actions, playback] };
+      });
+      this.ctx.storage.sql.exec("UPDATE rule SET always_actions = ?, choices = ? WHERE id = ?",
+        JSON.stringify(remaining), JSON.stringify(migratedChoices), row.id);
+    }
+
+    const sourceRows = this.ctx.storage.sql.exec<RuleSqlRow>(
+      `SELECT * FROM rule WHERE event_type IN ('channel.subscribe', 'channel.subscription.message')
+       ORDER BY event_type, position, id`
+    ).toArray();
+    const subscribeFallback = sourceRows.find((row) => row.event_type === "channel.subscribe" && row.is_fallback === 1);
+    const resubFallback = sourceRows.find((row) => row.event_type === "channel.subscription.message" && row.is_fallback === 1);
+    let distinctResubFallback: RuleSqlRow | undefined;
+    if (resubFallback) {
+      if (subscribeFallback && sameRuleEffect(subscribeFallback, resubFallback)) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO cooldown (rule_id, scope_key, until_ms)
+           SELECT ?, scope_key, until_ms FROM cooldown WHERE rule_id = ? AND until_ms > ?
+           ON CONFLICT(rule_id, scope_key) DO UPDATE SET until_ms = MAX(cooldown.until_ms, excluded.until_ms)`,
+          subscribeFallback.id, resubFallback.id, Date.now()
+        );
+        this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ?", resubFallback.id);
+      } else {
+        this.ctx.storage.sql.exec("UPDATE rule SET is_fallback = 0, is_legacy_fallback = 1 WHERE id = ?",
+          resubFallback.id);
+        distinctResubFallback = resubFallback;
+      }
+    }
+
+    const currentRows = this.ctx.storage.sql.exec<RuleSqlRow>(
+      `SELECT * FROM rule WHERE event_type IN ('channel.subscribe', 'channel.subscription.message')
+       ORDER BY event_type, position, id`
+    ).toArray();
+    const ordered = currentRows.filter((row) => row.is_fallback !== 1 && row.id !== distinctResubFallback?.id)
+      .sort((left, right) => left.position - right.position ||
+        Number(left.event_type !== "channel.subscribe") - Number(right.event_type !== "channel.subscribe") || left.id - right.id);
+    const artCondition = (kind: "new" | "renewal"): { field: string; op: string; value: string } =>
+      ({ field: "ctx.sub_kind", op: "eq", value: kind });
+    const addArtCondition = (row: RuleSqlRow, kind: "new" | "renewal"): string => {
+      const parsed = parseJson(row.conditions);
+      const conditions = isRecord(parsed) && parsed.v === 1 && Array.isArray(parsed.all)
+        ? { ...parsed, all: [...parsed.all] } : { v: 1, all: [] as unknown[] };
+      if (!conditions.all.some((condition) => isRecord(condition) && condition.field === "ctx.sub_kind" &&
+          condition.op === "eq" && condition.value === kind)) conditions.all.push(artCondition(kind));
+      return JSON.stringify(conditions);
+    };
+    for (const row of currentRows) {
+      const isSubscribe = row.event_type === "channel.subscribe";
+      const isFallback = row.is_fallback === 1;
+      const isDistinctFallback = row.id === distinctResubFallback?.id;
+      const shouldKeepFallback = isSubscribe && isFallback;
+      if (isFallback && !shouldKeepFallback && !isDistinctFallback) {
+        this.ctx.storage.sql.exec("UPDATE rule SET event_type = ? WHERE id = ?", "alertwerk.sub", row.id);
+        continue;
+      }
+      const shouldBeConditionalResubFallback = isDistinctFallback ||
+        !subscribeFallback && !isSubscribe && isFallback;
+      const conditions = shouldKeepFallback ? row.conditions : addArtCondition(row, isSubscribe ? "new" : "renewal");
+      if (shouldBeConditionalResubFallback) {
+        this.ctx.storage.sql.exec("UPDATE rule SET event_type = ?, is_fallback = 0, conditions = ? WHERE id = ?",
+          "alertwerk.sub", conditions, row.id);
+      } else {
+        this.ctx.storage.sql.exec("UPDATE rule SET event_type = ?, conditions = ? WHERE id = ?",
+          "alertwerk.sub", conditions, row.id);
+      }
+    }
+
+    const combinedFallback = subscribeFallback ?? (resubFallback && !distinctResubFallback ? resubFallback : undefined);
+    const ordinaryIds = ordered.map((row) => row.id);
+    if (distinctResubFallback) ordinaryIds.push(distinctResubFallback.id);
+    ordinaryIds.forEach((id, position) => this.ctx.storage.sql.exec(
+      "UPDATE rule SET position = ? WHERE id = ?", position, id));
+    if (combinedFallback) this.ctx.storage.sql.exec(
+      "UPDATE rule SET position = ? WHERE id = ?", ordinaryIds.length, combinedFallback.id);
+
+    const migratedRows = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule ORDER BY id").toArray();
+    const referencedCounters = new Set<string>();
+    for (const row of migratedRows) {
+      const always = parseJson(row.always_actions);
+      const choices = parseJson(row.choices);
+      const actions = [
+        ...(Array.isArray(always) ? always : []),
+        ...(Array.isArray(choices) ? choices.flatMap((choice) => isRecord(choice) && Array.isArray(choice.actions)
+          ? choice.actions : []) : [])
+      ];
+      for (const action of actions) {
+        if (!isRecord(action)) continue;
+        const name = action.type === "counter" ? action.counter
+          : action.type === "ignore" ? action.count_as : null;
+        if (typeof name === "string" && isCounterName(name)) referencedCounters.add(name);
+      }
+    }
+    for (const name of referencedCounters) {
+      if (this.counterNameIsReserved(name)) continue;
+      const current = this.readCounter(name);
+      const label = current?.label.trim() ? current.label : this.automaticCounterLabel(name);
+      if (current) {
+        if (!current.label.trim()) {
+          this.ctx.storage.sql.exec("UPDATE counter SET label = ? WHERE name = ? AND trim(label) = ''", label, name);
+        }
+      } else {
+        this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)`,
+          name, label, Date.now()
+        );
+      }
+    }
   }
 
   private seedMedia(now: number, imageBytes: number, soundBytes: number): void {
@@ -5768,7 +6029,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private seedFallbackRules(now: number, standardId: number, raidId: number, waveId: number): void {
-    const actionsByType = new Map<EventType, { actions: unknown[]; cooldown: number; scope: "rule" | "user" }>();
+    const actionsByType = new Map<RuleEventType, { actions: unknown[]; cooldown: number; scope: "rule" | "user" }>();
     actionsByType.set("channel.raid", { actions: [{ type: "alert", alert_id: raidId }], cooldown: 600, scope: "user" });
     actionsByType.set("channel.follow", { actions: [{ type: "alert", alert_id: standardId }], cooldown: 86_400, scope: "user" });
     actionsByType.set("alertwerk.follow_wave", { actions: [{ type: "alert", alert_id: waveId }], cooldown: 0, scope: "rule" });
@@ -5778,19 +6039,22 @@ export class ChannelObject extends DurableObject<Env> {
           type === "channel.chat.message";
         actionsByType.set(type, {
           actions: shouldIgnore ? [{ type: "ignore", count_as: null }] : [{ type: "alert", alert_id: standardId }],
-          cooldown: 0,
+          cooldown: type === "channel.chat.message" ? 5 : 0,
           scope: "rule"
         });
       }
     }
     for (const [eventType, seed] of actionsByType) {
+      const playbackActions = seed.actions.filter(isRulePlaybackAction);
+      const alwaysActions = seed.actions.filter((action) => !isRulePlaybackAction(action));
+      const choices = playbackActions.length > 0 ? [{ weight_pct: 100, actions: playbackActions }] : [];
       this.ctx.storage.sql.exec(
         `INSERT OR IGNORE INTO rule
          (event_type, position, enabled, name, conditions, cooldown_s, cooldown_scope, is_fallback,
            always_actions, choices, updated_at, record_id)
-         VALUES (?, ?, 1, 'Sonst', '{"v":1,"all":[]}', ?, ?, 1, ?, '[]', ?, ?)`,
-        eventType, eventType === "channel.bits.use" ? 1 : 0, seed.cooldown, seed.scope, JSON.stringify(seed.actions), now,
-        crypto.randomUUID()
+         VALUES (?, ?, 1, 'Sonst', '{"v":1,"all":[]}', ?, ?, 1, ?, ?, ?, ?)`,
+        eventType, eventType === "channel.bits.use" ? 1 : 0, seed.cooldown, seed.scope, JSON.stringify(alwaysActions),
+        JSON.stringify(choices), now, crypto.randomUUID()
       );
     }
     this.ctx.storage.sql.exec(
@@ -6922,7 +7186,7 @@ export class ChannelObject extends DurableObject<Env> {
           typeof options.forceRuleId === "number" ? options.forceRuleId : undefined);
         const env: EvalEnv = {
           now,
-          rulesFor: (type) => type === parsed.event.type ? rules : [],
+          rulesFor: (type) => type === ruleEventTypeFor(parsed.event.type) ? rules : [],
           random: () => Math.random(),
           snapshot: () => snapshot,
           inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -7426,7 +7690,7 @@ export class ChannelObject extends DurableObject<Env> {
         const discoveryFailures = new Set<string>();
         const releaseEnv: EvalEnv = {
           now,
-          rulesFor: (type) => type === work.event.type ? work.rules : [],
+          rulesFor: (type) => type === ruleEventTypeFor(work.event.type) ? work.rules : [],
           random: () => Math.random(),
           snapshot: () => snapshot,
           inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -7998,9 +8262,10 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private ruleSnapshotIsCurrent(eventType: string, rules: Rule[]): boolean {
+    const ruleEventType = isEventType(eventType) ? ruleEventTypeFor(eventType) ?? eventType : eventType;
     const current = this.ctx.storage.sql.exec<{ id: number; record_id: string; revision: number; enabled: number }>(
       "SELECT id, record_id, revision, enabled FROM rule WHERE event_type = ? ORDER BY position, id",
-      eventType
+      ruleEventType
     ).toArray();
     return current.length === rules.length && current.every((row, index) => {
       const rule = rules[index];
@@ -10345,39 +10610,42 @@ export class ChannelObject extends DurableObject<Env> {
 
   private earlierPendingCooldownEvent(eventType: EventType, scopeKey: string):
     { seq: number; received_at: number; plan: string | null } | null {
+    const [firstType, secondType] = cooldownOrderingEventTypes(eventType);
     const row = scopeKey === "rule"
       ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? ORDER BY seq LIMIT 1", eventType
+        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) ORDER BY seq LIMIT 1",
+        firstType, secondType
       ).toArray()[0]
       : scopeKey === "anon"
         ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL ORDER BY seq LIMIT 1",
-          eventType
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) AND user_id IS NULL ORDER BY seq LIMIT 1",
+          firstType, secondType
         ).toArray()[0]
         : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? ORDER BY seq LIMIT 1",
-          eventType, scopeKey
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) AND user_id = ? ORDER BY seq LIMIT 1",
+          firstType, secondType, scopeKey
         ).toArray()[0];
     return row ?? null;
   }
 
   private latestPendingCooldownHoldEvent(eventType: EventType, scopeKey: string):
     { seq: number; received_at: number; plan: string | null } | null {
+    const [firstType, secondType] = cooldownOrderingEventTypes(eventType);
     const holdFilter = `(json_extract(plan, '$.sub_family_barrier') = 1 OR
       json_extract(plan, '$.deferred_by_subscribe') = 1)`;
     const row = scopeKey === "rule"
       ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-        `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
-         AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType
+        `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?)
+         AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, firstType, secondType
       ).toArray()[0]
       : scopeKey === "anon"
         ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
-           AND user_id IS NULL AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType
+          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?)
+           AND user_id IS NULL AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, firstType, secondType
         ).toArray()[0]
         : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ?
-           AND user_id = ? AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, eventType, scopeKey
+          `SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?)
+           AND user_id = ? AND ${holdFilter} ORDER BY seq DESC LIMIT 1`, firstType, secondType, scopeKey
         ).toArray()[0];
     return row ?? null;
   }
@@ -10394,7 +10662,7 @@ export class ChannelObject extends DurableObject<Env> {
     const snapshot = decision.snapshot;
     const env: EvalEnv = {
       now,
-      rulesFor: (type) => type === event.type ? rules : [],
+      rulesFor: (type) => type === ruleEventTypeFor(event.type) ? rules : [],
       random: () => 0,
       snapshot: () => snapshot,
       inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -10413,29 +10681,30 @@ export class ChannelObject extends DurableObject<Env> {
 
   private earlierPendingCooldownEventBefore(eventType: EventType, scopeKey: string, seq: number):
     { seq: number; received_at: number; plan: string | null } | null {
+    const [firstType, secondType] = cooldownOrderingEventTypes(eventType);
     const row = scopeKey === "rule"
       ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND seq < ? ORDER BY seq LIMIT 1",
-        eventType, seq
+        "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) AND seq < ? ORDER BY seq LIMIT 1",
+        firstType, secondType, seq
       ).toArray()[0]
       : scopeKey === "anon"
         ? this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id IS NULL AND seq < ? ORDER BY seq LIMIT 1",
-          eventType, seq
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) AND user_id IS NULL AND seq < ? ORDER BY seq LIMIT 1",
+          firstType, secondType, seq
         ).toArray()[0]
         : this.ctx.storage.sql.exec<{ seq: number; received_at: number; plan: string | null }>(
-          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type = ? AND user_id = ? AND seq < ? ORDER BY seq LIMIT 1",
-          eventType, scopeKey, seq
+          "SELECT seq, received_at, plan FROM event WHERE status = 'pending_eval' AND event_type IN (?, ?) AND user_id = ? AND seq < ? ORDER BY seq LIMIT 1",
+          firstType, secondType, scopeKey, seq
         ).toArray()[0];
     return row ?? null;
   }
 
   private subscriptionUpgradeRuleAppliesLocally(event: ParsedEvent, snapshot: CtxSnapshot, now: number,
-    fields: readonly string[] = SUB_UPGRADE_FIELDS): boolean {
+    fields: readonly string[] = SUB_UPGRADE_CONTEXT_FIELDS): boolean {
     const rules = this.readRules("channel.subscribe");
     const env: EvalEnv = {
       now,
-      rulesFor: (type) => type === "channel.subscribe" ? rules : [],
+      rulesFor: (type) => type === "alertwerk.sub" ? rules : [],
       random: () => 0,
       snapshot: () => snapshot,
       inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -10473,7 +10742,7 @@ export class ChannelObject extends DurableObject<Env> {
     const beforeIndex = beforeRuleId === undefined ? rules.length : rules.findIndex((rule) => rule.id === beforeRuleId);
     const env: EvalEnv = {
       now,
-      rulesFor: (type) => type === "channel.subscribe" ? rules : [],
+      rulesFor: (type) => type === "alertwerk.sub" ? rules : [],
       random: () => 0,
       snapshot: () => snapshot,
       inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -10493,7 +10762,8 @@ export class ChannelObject extends DurableObject<Env> {
 
   private hasEnabledSubUpgradeRule(): boolean {
     return this.readRules("channel.subscribe").some((rule) => rule.enabled &&
-      rule.conditions.all.some((condition) => (SUB_UPGRADE_FIELDS as readonly string[]).includes(condition.field)));
+      rule.conditions.all.some((condition) => SUB_UPGRADE_CONTEXT_FIELDS.includes(condition.field as
+        typeof SUB_UPGRADE_CONTEXT_FIELDS[number])));
   }
 
   private hasEnabledSubUpgradePlaceholder(): boolean {
@@ -10523,7 +10793,7 @@ export class ChannelObject extends DurableObject<Env> {
     const snapshot = snapshotOverride ?? this.captureContext(event, actor, blocked, now, options.isTest === true, rules);
     const env: EvalEnv = {
       now,
-      rulesFor: (type) => type === event.type ? rules : [],
+      rulesFor: (type) => type === ruleEventTypeFor(event.type) ? rules : [],
       random: () => Math.random(),
       snapshot: () => snapshot,
       inBlocklist: (userId) => this.isBlocklistedId(userId),
@@ -10594,7 +10864,11 @@ export class ChannelObject extends DurableObject<Env> {
         values[field] = overrides[field];
         continue;
       }
-      if ((SUB_UPGRADE_FIELDS as readonly string[]).includes(field)) {
+      if (SUB_UPGRADE_CONTEXT_FIELDS.includes(field as typeof SUB_UPGRADE_CONTEXT_FIELDS[number])) {
+        if (event.type !== "channel.subscribe") {
+          values[field] = null;
+          continue;
+        }
         const stamp = isRecord(event.raw.alertwerk_sub) ? event.raw.alertwerk_sub : null;
         const partialConversionNotice = stamp?.partial_conversion === true;
         const conversionKindPending = stamp?.conversion_kind_pending === true && field === "ctx.upgrade_kind";
@@ -11476,6 +11750,10 @@ function isTopfiStageFree(status: Pick<TopfiStatus, "busy" | "currentJob">, occu
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRulePlaybackAction(value: unknown): boolean {
+  return isRecord(value) && (value.type === "alert" || value.type === "topfi");
 }
 
 function isPendingChatCreateIntent(value: unknown): value is PendingChatCreateIntent {
