@@ -1,14 +1,12 @@
 import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText, startsWithChatCommand } from "../text-policy";
+import { renderActionTemplate } from "./template";
 
 export function renderChatReply(template: string, placeholders: Record<string, string | number | null>,
   blocked: boolean): string {
   const values: Record<string, string | number | null | undefined> = {
     ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {})
   };
-  return template.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
-    const value = values[key.toLowerCase()];
-    return value === null || value === undefined ? "" : String(value);
-  }).replace(/[\t\n\r ]+/gu, " ").replace(/\s+([,.:;?])/gu, "$1").trim();
+  return renderActionTemplate(template, values).replace(/[\t\n\r ]+/gu, " ").replace(/\s+([,.:;?])/gu, "$1").trim();
 }
 
 export function renderSafeChatReply(template: string, placeholders: Record<string, string | number | null>,

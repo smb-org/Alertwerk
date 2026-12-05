@@ -10,6 +10,7 @@ export interface DraftEntry {
 
 export interface DraftOptions<T> {
   validate?: (draft: T) => boolean;
+  onDiscard?: () => void;
   save: (draft: T) => Promise<T | void>;
 }
 
@@ -56,6 +57,7 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
   }, []);
   const dirty = !equal(draft, serverValue);
   const valid = options.validate?.(draft) ?? true;
+  const onDiscard = options.onDiscard;
 
   useLayoutEffect(() => {
     const nextServerValue = clone(serverValue);
@@ -70,7 +72,10 @@ export function useDraft<T>(sectionId: string, serverValue: T, options: DraftOpt
     }
   }, [serverValue]);
 
-  const discard = useCallback(() => updateDraft(clone(serverValue)), [serverValue, updateDraft]);
+  const discard = useCallback(() => {
+    updateDraft(clone(serverValue));
+    onDiscard?.();
+  }, [onDiscard, serverValue, updateDraft]);
   const save = useCallback(async () => {
     if (!valid || !dirty) return;
     const submitted = clone(draftRef.current);

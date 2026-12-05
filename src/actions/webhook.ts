@@ -1,4 +1,5 @@
 import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText } from "../text-policy";
+import { renderActionTemplate } from "./template";
 
 export interface DiscordWebhookPayload { content: string; allowed_mentions: { parse: string[] } }
 
@@ -21,13 +22,10 @@ export function buildDiscordPayload(content: string): DiscordWebhookPayload {
 export function renderDiscordWebhookTemplate(template: string, placeholders: Record<string, string | number | null>,
   blocked: boolean, blockTerms: string[]): string | null {
   let rejectedViewerText = false;
-  const content = template.replace(/\{([a-z_]+)\}/giu, (_match, rawKey: string) => {
-    const key = rawKey.toLowerCase();
-    const value = placeholders[key];
-    if (value === null || value === undefined) return "";
-    if (!VIEWER_PLACEHOLDERS.has(key)) return String(value);
-    if (blocked || !String(value).trim()) return "";
-    const safe = capCharacters(normalizePolicyText(String(value)), 1_900);
+  const content = renderActionTemplate(template, placeholders, (key, value) => {
+    if (!VIEWER_PLACEHOLDERS.has(key)) return value;
+    if (blocked || !value.trim()) return "";
+    const safe = capCharacters(normalizePolicyText(value), 1_900);
     if (hasUrlOrDomain(safe) || matchesBlockTerms(safe, blockTerms)) {
       rejectedViewerText = true;
       return "";
