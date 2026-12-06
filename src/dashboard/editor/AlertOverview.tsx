@@ -218,7 +218,8 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
             </details>
           </div>
         </div>}
-        <div className="scene-placement-status" role="status" aria-live="polite">
+        <div className="scene-placement-status" role="status" aria-live="polite"
+          data-scene-placement-ready={String(scenePlacementReady)}>
           {scenePlacementMessage ?? <span className="sr-only">Alle Szenenplatzierungen geladen.</span>}
           {scenePlacementError && <button type="button" className="btn-small" disabled={scenePlacementRetrying}
             onClick={onRetryPlacements}>Erneut laden</button>}

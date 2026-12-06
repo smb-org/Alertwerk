@@ -143,6 +143,11 @@ async function startSession(page: Page): Promise<E2ESession> {
   return session;
 }
 
+async function waitForSceneLayout(page: Page): Promise<void> {
+  await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
+  await page.evaluate(async () => { await document.fonts.ready; });
+}
+
 test.afterEach(async ({ page }) => { await restoreSceneState(page); });
 
 test("saves scene size after background autosave advances the config revision", async ({ page }) => {
@@ -876,6 +881,7 @@ test("wraps the custom scene toolbar without overlapping controls at 1280 pixels
   await startSession(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('[role="tab"][data-section="scene"]').click();
+  await waitForSceneLayout(page);
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await toolbar.locator("[data-box-preset]").selectOption("custom");
@@ -910,6 +916,7 @@ test("keeps scene placement controls reachable by page scrolling in a short wind
   await startSession(page);
   await page.setViewportSize({ width: 1024, height: 400 });
   await page.locator('[role="tab"][data-section="scene"]').click();
+  await waitForSceneLayout(page);
 
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
   await expect(topfiX).toBeVisible();
