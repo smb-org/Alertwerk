@@ -37,6 +37,43 @@ function enableFxCapabilities(window: Window, supports = true): void {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false }) });
 }
 
+function enableTextRangeLayout(window: Window): void {
+  Object.defineProperty(window, "Intl", { configurable: true, value: Intl });
+  Object.defineProperty(window.HTMLElement.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value(this: HTMLElement) {
+      const isLayer = this.classList.contains("aw-layer");
+      const left = isLayer ? 100 : 130;
+      const top = isLayer ? 50 : 60;
+      const width = 600;
+      const height = isLayer ? 100 : 70;
+      return { x: left, y: top, left, top, right: left + width, bottom: top + height, width, height,
+        toJSON: () => ({}) };
+    }
+  });
+  Object.defineProperty(window.Range.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Range) {
+      const source = this.startContainer.textContent ?? "";
+      const before = source.slice(0, this.startOffset);
+      const selected = this.toString();
+      const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const graphemeIndex = [...segmenter.segment(before)].length;
+      const graphemeWidth = [...segmenter.segment(selected)].length * 10;
+      const left = 140 + graphemeIndex * 10;
+      const width = Math.max(8, graphemeWidth);
+      return { x: left, y: 80, left, top: 80, right: left + width, bottom: 100, width, height: 20,
+        toJSON: () => ({}) };
+    }
+  });
+}
+
+function textScene(text: string, fx: NonNullable<ResolvedLayer["fx"]>): ResolvedScene {
+  const scene = effectsScene();
+  scene.layers = [{ ...scene.layers[0]!, text, fx }];
+  return scene;
+}
+
 describe("shared composition renderer", () => {
   it("returns seek and disposal methods while leaving legacy scenes as their original layers", async () => {
     const window = new Window();
@@ -87,8 +124,8 @@ describe("shared composition renderer", () => {
     const window = new Window();
     enableFxCapabilities(window);
     const scene = effectsScene();
-    scene.layers[0]!.fx = { ...scene.layers[0]!.fx!, direction: "reverse" };
-    scene.layers[1]!.fx = { ...scene.layers[1]!.fx!, direction: "reverse" };
+    scene.layers[0]!.fx = { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "reverse" };
+    scene.layers[1]!.fx = { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "reverse" };
     const canvas = window.document.createElement("div");
     const rendered = renderSceneWithEffects(canvas as unknown as HTMLElement, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
     rendered.seekEffects(450);
@@ -293,6 +330,224 @@ describe("shared composition renderer", () => {
     const atB = exitingTitle.style.backgroundPosition;
     expect(exiting.seekEffects(5000)).toBe(true);
     expect(exitingTitle.style.backgroundPosition).toBe(atB);
+    await window.happyDOM.abort();
+  });
+
+  it("renders Split, Decrypt, and Wave with grapheme-safe deterministic backward seeks", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    enableTextRangeLayout(window);
+    const text = "A👨‍👩‍👧‍👦e\u0301Z";
+    const effects = [
+      { type: "split", duration_ms: 800, direction: "forward" },
+      { type: "decrypt", duration_ms: 1200, direction: "forward" },
+      { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" }
+    ] as const;
+
+    for (const fx of effects) {
+      const directCanvas = window.document.createElement("div");
+      const direct = renderSceneWithEffects(directCanvas as unknown as HTMLElement, textScene(text, fx as never),
+        { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+      direct.seekEffects(400);
+      const directGlyphs = [...directCanvas.querySelectorAll("[data-fx-glyph]")].map((element) => {
+        const glyph = element as unknown as HTMLElement;
+        return [glyph.textContent, glyph.style.opacity, glyph.style.transform];
+      });
+      const directFirstGlyph = directCanvas.querySelector("[data-fx-glyph]") as unknown as HTMLElement | null;
+      expect(directFirstGlyph?.style.left).toBe("40px");
+      expect(directFirstGlyph?.style.top).toBe("30px");
+
+      const sequencedCanvas = window.document.createElement("div");
+      const sequenced = renderSceneWithEffects(sequencedCanvas as unknown as HTMLElement, textScene(text, fx as never),
+        { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+      expect(sequenced.seekEffects(0)).toBe(false);
+      sequenced.seekEffects(900);
+      sequenced.seekEffects(400);
+      const sequencedGlyphs = [...sequencedCanvas.querySelectorAll("[data-fx-glyph]")].map((element) => {
+        const glyph = element as unknown as HTMLElement;
+        return [glyph.textContent, glyph.style.opacity, glyph.style.transform];
+      });
+
+      expect(sequencedGlyphs).toEqual(directGlyphs);
+      if (fx.type === "decrypt") {
+        expect(directGlyphs[0]?.[0]).toBe("A");
+      } else expect(directGlyphs.map(([glyph]) => glyph)).toEqual(["A", "👨‍👩‍👧‍👦", "e\u0301", "Z"]);
+      if (fx.type === "split") {
+        expect(directGlyphs[0]?.[1]).toBe("1");
+        expect(directGlyphs[3]?.[1]).toBe("0");
+      }
+      if (fx.type === "decrypt") expect(directGlyphs[1]?.[0]).not.toBe("👨‍👩‍👧‍👦");
+      if (fx.type === "wave") expect(new Set(directGlyphs.map((glyph) => glyph[2])).size).toBeGreaterThan(1);
+      direct.disposeEffects();
+      sequenced.disposeEffects();
+    }
+    await window.happyDOM.abort();
+  });
+
+  it("animates only the first 48 graphemes and keeps the remaining text static", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    enableTextRangeLayout(window);
+    const text = `${"a".repeat(47)}e\u0301👨‍👩‍👧‍👦Z`;
+    const canvas = window.document.createElement("div");
+    const rendered = renderSceneWithEffects(canvas as unknown as HTMLElement,
+      textScene(text, { type: "split", duration_ms: 800, direction: "forward" }),
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    const effect = canvas.querySelector('[data-fx-type="split"]') as unknown as HTMLElement | null;
+    const glyphs = [...canvas.querySelectorAll("[data-fx-glyph]")].map((element) => element as unknown as HTMLElement);
+
+    expect(effect?.dataset.fxGraphemeCount).toBe("50");
+    expect(effect?.dataset.fxAnimatedGraphemes).toBe("48");
+    expect(glyphs).toHaveLength(48);
+    expect(glyphs.every((glyph) => glyph.dataset.fxAnimated === "true")).toBe(true);
+    const nativeText = canvas.querySelector('[data-layer-id="title"] > span') as unknown as HTMLElement | null;
+    expect(nativeText?.textContent).toBe(text);
+    expect(nativeText?.lastChild?.textContent).toBe("👨‍👩‍👧‍👦Z");
+    const baselineScene = textScene(text, { type: "split", duration_ms: 800, direction: "forward" });
+    delete baselineScene.layers[0]!.fx;
+    const baselineCanvas = window.document.createElement("div");
+    renderSceneWithEffects(baselineCanvas as unknown as HTMLElement, baselineScene);
+    const baselineText = baselineCanvas.querySelector('[data-layer-id="title"] > span') as unknown as HTMLElement | null;
+    expect(nativeText?.style.cssText).toBe(baselineText?.style.cssText);
+    expect(nativeText?.style.width).toBe("100%");
+    rendered.disposeEffects();
+    await window.happyDOM.abort();
+  });
+
+  it("falls back to the full native text when grapheme segmentation is unavailable", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    enableTextRangeLayout(window);
+    Object.defineProperty(window, "Intl", { configurable: true, value: {} });
+    const canvas = window.document.createElement("div");
+    const text = "Hi 👋";
+    renderSceneWithEffects(canvas as unknown as HTMLElement,
+      textScene(text, { type: "split", duration_ms: 800, direction: "forward" }),
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+
+    expect(canvas.querySelector('[data-layer-id="title"]')?.getAttribute("data-fx-fallback")).toBe("unsupported");
+    expect(canvas.querySelector('[data-layer-id="title"] > span')?.textContent).toBe(text);
+    expect(canvas.querySelectorAll("[data-fx-glyph]")).toHaveLength(0);
+    await window.happyDOM.abort();
+  });
+
+  it("keeps per-letter and particle effects static when reduced motion is requested", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    const scene = effectsScene();
+    scene.layers[0]!.fx = { type: "split", duration_ms: 800, direction: "forward" };
+    scene.layers[1]!.fx = { type: "particles", color: "#ffffffaa", count: 12, period_ms: 4000, direction: "up" };
+    const canvas = window.document.createElement("div");
+    renderSceneWithEffects(canvas as unknown as HTMLElement, scene, { reducedMotion: true }, RENDER_SCENE_EFFECTS);
+
+    expect(canvas.querySelector('[data-layer-id="title"] > span')?.textContent).toBe("<b>safe</b> ✨ e\u0301");
+    expect(canvas.querySelector('[data-layer-id="title"]')?.getAttribute("data-fx-fallback")).toBe("reduced_motion");
+    expect(canvas.querySelector('[data-layer-id="panel"]')?.getAttribute("data-fx-fallback")).toBe("reduced_motion");
+    expect(canvas.querySelectorAll("[data-fx-type]")).toHaveLength(0);
+    await window.happyDOM.abort();
+  });
+
+  it("draws seeded particles to a bounded Canvas2D surface and holds the visual frame through the audio tail", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    const commands: unknown[][] = [];
+    let fillStyle = "";
+    const context = {
+      clearRect: (...args: number[]) => commands.push(["clearRect", ...args]),
+      beginPath: () => commands.push(["beginPath"]),
+      arc: (...args: number[]) => commands.push(["arc", ...args]),
+      fill: () => commands.push(["fill", fillStyle]),
+      set fillStyle(value: string) { fillStyle = value; }
+    } as unknown as CanvasRenderingContext2D;
+    Object.defineProperty(window.HTMLCanvasElement.prototype, "getContext", {
+      configurable: true, value: () => context
+    });
+    const scene = effectsScene();
+    scene.tts = { url: "/tts", start_ms: 0, ms: 9000 };
+    scene.layers = [{ ...scene.layers[1]!, id: "particle", fx: {
+      type: "particles", color: "#ffffffaa", count: 4, period_ms: 4000, direction: "up"
+    } }];
+    const canvas = window.document.createElement("div");
+    const rendered = renderSceneWithEffects(canvas as unknown as HTMLElement, scene,
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    const effect = canvas.querySelector("[data-fx-type='particles'] canvas") as unknown as HTMLCanvasElement | null;
+
+    expect(effect).not.toBeNull();
+    expect(effect?.width).toBeLessThanOrEqual(400);
+    expect((effect?.width ?? 0) * (effect?.height ?? 0)).toBeLessThanOrEqual(230 * 1000 + 400);
+    rendered.seekEffects(1000);
+    const frame = commands.filter((command) => command[0] === "clearRect" || command[0] === "arc");
+    expect(frame).toHaveLength(5);
+    expect(frame[0]).toEqual(["clearRect", 0, 0, 400, 150]);
+    expect(frame.slice(1).every((command) => command[0] === "arc")).toBe(true);
+    const horizontalPositions = frame.slice(1).map((command) => command[1] as number);
+    expect(Math.max(...horizontalPositions) - Math.min(...horizontalPositions)).toBeGreaterThan(200);
+    const snapshotValues = (commandsToRead: unknown[][]) => commandsToRead.map((command) =>
+      command.slice(1, 4).map((value) => Number((value as number).toFixed(2))));
+    expect(snapshotValues(frame.slice(1))).toEqual([
+      [194.42, 35.68, 0.72],
+      [78.4, 142.18, 1.59],
+      [294.57, 72.95, 0.81],
+      [198.02, 36.41, 0.93]
+    ]);
+    expect(canvas.querySelector('[data-layer-id="particle"]')?.getAttribute("data-fx-fallback")).toBeNull();
+    const snapshot = snapshotValues(frame.slice(1));
+    commands.length = 0;
+    rendered.seekEffects(2500);
+    const backwardFrameStart = commands.length;
+    rendered.seekEffects(1000);
+    expect(snapshotValues(commands.slice(backwardFrameStart).filter((command) => command[0] === "arc")))
+      .toEqual(snapshot);
+
+    // visual_ms is shorter than the active TTS clip; disposal at the visual boundary releases the canvas.
+    expect(scene.tts!.ms).toBeGreaterThan(scene.visible_ms);
+    rendered.seekEffects(scene.visual_ms);
+    rendered.disposeEffects();
+    expect(canvas.querySelector("[data-fx-type='particles']")).toBeNull();
+    expect(effect?.width).toBe(0);
+    await window.happyDOM.abort();
+  });
+
+  it("uses the base shape when Canvas2D is unavailable", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    Object.defineProperty(window.HTMLCanvasElement.prototype, "getContext", {
+      configurable: true, value: () => null
+    });
+    const scene = effectsScene();
+    scene.layers = [{ ...scene.layers[1]!, fx: {
+      type: "particles", color: "#ffffffaa", count: 12, period_ms: 4000, direction: "up"
+    } }];
+    const canvas = window.document.createElement("div");
+    renderSceneWithEffects(canvas as unknown as HTMLElement, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+
+    expect(canvas.querySelector('[data-layer-id="panel"]')?.getAttribute("data-fx-fallback")).toBe("missing_canvas_context");
+    expect((canvas.querySelector('[data-layer-id="panel"]') as unknown as HTMLElement | null)?.style.background).toBe("#17181bf0");
+    expect(canvas.querySelector("[data-fx-type='particles']")).toBeNull();
+    await window.happyDOM.abort();
+  });
+
+  it("scales the particle backing store to its pixel budget on large canvases", async () => {
+    const window = new Window();
+    enableFxCapabilities(window);
+    const context = { clearRect() {}, beginPath() {}, arc() {}, fill() {} } as unknown as CanvasRenderingContext2D;
+    Object.defineProperty(window.HTMLCanvasElement.prototype, "getContext", {
+      configurable: true, value: () => context
+    });
+    const scene = effectsScene();
+    scene.canvas = { w: 4000, h: 2000 };
+    scene.layers = [{ ...scene.layers[1]!, w: 100, h: 100, fx: {
+      type: "particles", color: "#ffffffaa", count: 24, period_ms: 4000, direction: "up"
+    } }];
+    const canvas = window.document.createElement("div");
+    const rendered = renderSceneWithEffects(canvas as unknown as HTMLElement, scene,
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    const particleCanvas = canvas.querySelector("[data-fx-type='particles'] canvas") as unknown as HTMLCanvasElement | null;
+
+    expect(particleCanvas).not.toBeNull();
+    expect((particleCanvas?.width ?? 0) * (particleCanvas?.height ?? 0)).toBeLessThanOrEqual(230 * 1000 + 400);
+    expect(canvas.querySelector('[data-layer-id="panel"]')?.getAttribute("data-fx-fallback")).toBeNull();
+    rendered.disposeEffects();
     await window.happyDOM.abort();
   });
 

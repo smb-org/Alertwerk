@@ -62,6 +62,18 @@ describe("overlay rendering helpers", () => {
     expect(body).not.toContain("effectStartedAt");
   });
 
+  it("disposes particle effects at visual completion while TTS audio keeps the alert alive", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+    const visualCleanup = "if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);";
+
+    expect(body).toContain("const createLayerEffectFactory=");
+    expect(body).toContain('effectName === "particles"');
+    expect(body).toContain("playing.rendered.disposeEffects();canvas.replaceChildren();");
+    expect(body.indexOf(visualCleanup)).toBeGreaterThan(-1);
+    expect(body).toContain("overlayCanFinish(playing.visualComplete,playing.pendingAudio)");
+    expect(body).toContain("canvas.width = 0;");
+  });
+
   it("centers a large alert canvas when the browser source is smaller", () => {
     expect(overlayCanvasFit({ width: 960, height: 540 }, { w: 1920, h: 1080 }))
       .toEqual({ scale: 0.5, centerX: 480, centerY: 270 });

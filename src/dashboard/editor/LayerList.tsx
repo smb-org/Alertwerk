@@ -73,11 +73,11 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
       const layer = doc.layers.find((item) => item.id === selectedLayerId);
       if (!layer) { toast("Wähle zuerst eine Textebene oder Form für den Effekt.", "error"); return; }
       if (layer.type !== preset.target) {
-        toast(preset.target === "text" ? "Titelglanz gilt nur für Textebenen." : "Polarlicht gilt nur für Formebenen.", "error");
+        toast(`„${preset.label}“ gilt nur für ${preset.target === "text" ? "Textebenen" : "Formebenen"}.`, "error");
         return;
       }
       const issues = validateLayerFx(preset.fx, layer.type, EFFECT_CATALOGUE);
-      if (issues.length) { toast(`Effekt-Preset ungültig: ${issues[0]!.path}.`, "error"); return; }
+      if (issues.length) { toast("Dieser Effekt-Baustein ist ungültig.", "error"); return; }
       store.actions.mutate((next) => {
         const target = next.layers.find((item) => item.id === selectedLayerId);
         if (target?.type === "text" || target?.type === "shape") target.fx = structuredClone(preset.fx);
@@ -187,14 +187,14 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
               {COMPOSITION_PRESETS.filter((preset) => preset.group === group).map((preset) => <option value={preset.id} key={preset.id}
                 disabled={preset.kind === "fx" && selected?.type !== preset.target}
                 title={preset.kind === "fx" && selected?.type !== preset.target
-                  ? preset.target === "text" ? "Nur für Textebenen." : "Nur für Formebenen." : undefined}>{preset.label}</option>)}
+                  ? preset.target === "text" ? "Nur für Textebenen geeignet." : "Nur für Formebenen geeignet." : undefined}>{preset.label}</option>)}
             </optgroup>)}
           </select><div className="menu-row"><button type="button" data-preset-insert onClick={(event) => {
             const root = event.currentTarget.closest(".layer-menu-popover");
             event.currentTarget.closest("details")?.removeAttribute("open");
             insertPreset((root?.querySelector("[data-editor-preset]") as HTMLSelectElement | null)?.value ?? "");
           }}>Einfügen</button></div>
-          <p className="layer-menu-help" data-preset-help>Effekt-Presets gelten nur für passende Text- oder Formebenen.</p>
+          <p className="layer-menu-help" data-preset-help>Effektbausteine gelten nur für passende Text- oder Formebenen.</p>
           <h4>Beispiele</h4><select data-starter-composition defaultValue=""><option value="">Beispiel wählen</option>
             {STARTER_COMPOSITIONS.map((starter) => <option value={starter.id} key={starter.id}>{starter.label}</option>)}
           </select><div className="menu-row"><button type="button" data-starter-import onClick={(event) => {

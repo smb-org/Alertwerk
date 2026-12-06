@@ -1,5 +1,5 @@
 import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
-import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, validateLayerFx } from "./shared/effects";
+import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -125,6 +125,7 @@ export interface RenderSceneEffects {
   catalogue: typeof EFFECT_RENDERER_CATALOGUE;
   validate: typeof validateLayerFx;
   maxCssSurfacePixels: number;
+  maxParticleCanvasPixels: number;
 }
 
 /** Shared DOM layer renderer used by the live overlay and the composition preview. */
@@ -254,6 +255,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
         element.style.boxShadow = `0 0 ${String(blur)}px ${String(spread)}px ${layer.glow.color}`;
       }
     }
+    canvasEl.appendChild(element);
     if (effects && layer.fx && (layer.type === "text" || layer.type === "shape")) {
       let reducedMotion = clock.reducedMotion ?? false;
       if (clock.reducedMotion === undefined) {
@@ -261,10 +263,9 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
         catch { reducedMotion = false; }
       }
       const controller = effects.factory(doc, layer, scene, element, effects.catalogue, effects.validate,
-        effects.maxCssSurfacePixels, reducedMotion);
+        effects.maxCssSurfacePixels, reducedMotion, effects.maxParticleCanvasPixels);
       if (controller) effectControllers.push(controller);
     }
-    canvasEl.appendChild(element);
     layers.push({ element, exit: layer.exit, opacity: layer.opacity, type: layer.type, geometry: layer });
   }
   let disposed = false;
@@ -306,7 +307,8 @@ export function createLayerEffectFactory(
   catalogue: typeof EFFECT_RENDERER_CATALOGUE,
   validate: typeof validateLayerFx,
   maxCssSurfacePixels: number,
-  reducedMotion: boolean
+  reducedMotion: boolean,
+  maxParticleCanvasPixels: number
 ): LayerEffectController | null {
   if (!layer.fx || (layer.type !== "text" && layer.type !== "shape")) return null;
   const target = layer.type;
@@ -340,11 +342,13 @@ export function createLayerEffectFactory(
   const width = scene.canvas.w * layer.w / 100;
   const height = scene.canvas.h * layer.h / 100;
   const surfacePixels = width * height * definition.surface_scale;
-  if (!Number.isFinite(surfacePixels) || width <= 0 || height <= 0 || surfacePixels > maxCssSurfacePixels) {
+  if (!Number.isFinite(surfacePixels) || width <= 0 || height <= 0 ||
+      (effectName !== "particles" && surfacePixels > maxCssSurfacePixels)) {
     return fallback("surface_limit");
   }
   const view = doc.defaultView as (Window & {
     CSS?: { supports?: (property: string, value: string) => boolean };
+    ResizeObserver?: typeof ResizeObserver;
   }) | null;
   const supports = (property: string, value: string): boolean => {
     try { return view?.CSS?.supports?.(property, value) === true; }
@@ -356,6 +360,353 @@ export function createLayerEffectFactory(
     const phase = Number(((localMs / periodMs) % 1).toFixed(4));
     return { phase, settled: elapsed >= end };
   };
+
+  if (layer.type === "text" && (effectName === "split" || effectName === "decrypt" || effectName === "wave")) {
+    const text = element.querySelector<HTMLElement>("span");
+    const sourceNode = text?.firstChild;
+    const windowWithIntl = view as (Window & { Intl?: typeof Intl }) | null;
+    const Segmenter = windowWithIntl?.Intl?.Segmenter;
+    if (!text || !sourceNode || !Segmenter) return fallback("unsupported");
+    const source = text.textContent ?? "";
+    const rtlScripts = ["Arabic", "Hebrew", "Syriac", "Thaana", "Nko", "Adlam", "Samaritan", "Mandaic",
+      "Old_South_Arabian", "Old_North_Arabian", "Imperial_Aramaic", "Palmyrene", "Nabataean", "Hatran",
+      "Phoenician", "Lydian", "Old_Hungarian", "Old_Turkic", "Hanifi_Rohingya", "Yezidi", "Chorasmian",
+      "Elymaic", "Sogdian", "Old_Sogdian", "Manichaean", "Psalter_Pahlavi", "Inscriptional_Pahlavi",
+      "Inscriptional_Parthian", "Avestan", "Kharoshthi", "Meroitic_Cursive"];
+    const rtlScriptProperties = rtlScripts.flatMap((script) => {
+      const property = `\\p{Script=${script}}`;
+      try { new RegExp(property, "u"); return [property]; }
+      catch { return []; }
+    });
+    const rtlCharacters = new RegExp(`[${rtlScriptProperties.join("")}\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufeff\\u{10a00}-\\u{10a5f}\\u{10d00}-\\u{10fff}\\u{1e800}-\\u{1e95f}\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]`, "u");
+    if (!source || rtlCharacters.test(source)) {
+      return fallback("unsupported");
+    }
+    const graphemes = [...new Segmenter(undefined, { granularity: "grapheme" }).segment(source)];
+    if (!graphemes.length) return fallback("unsupported");
+    const animatedCount = Math.min(48, graphemes.length);
+    const textStyle = view?.getComputedStyle(text);
+    const prefixSource = graphemes.slice(0, animatedCount).map((part) => part.segment).join("");
+    const measureNativeShaping = (container: HTMLElement): boolean | null => {
+      const meter = doc.createElement("span");
+      meter.dataset.fxShapeMeasure = "true";
+      Object.assign(meter.style, { position: "absolute", left: "0px", top: "0px", visibility: "hidden",
+        display: "inline-block", whiteSpace: "pre", font: "inherit" });
+      container.appendChild(meter);
+      const readWidth = (value: string, purpose: string, end = value.length): number | null => {
+        meter.dataset.fxShapeMeasure = purpose;
+        meter.textContent = value;
+        const node = meter.firstChild;
+        if (!node) return value.length === 0 ? 0 : null;
+        const range = doc.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, end);
+        const measured = range.getBoundingClientRect().width;
+        return Number.isFinite(measured) && measured >= 0 ? measured : null;
+      };
+      try {
+        const nativeWidth = readWidth(source, "prefix", prefixSource.length);
+        if (nativeWidth === null) return null;
+        let isolatedWidth = 0;
+        for (const part of graphemes.slice(0, animatedCount)) {
+          const width = readWidth(part.segment, "grapheme");
+          if (width === null) return null;
+          isolatedWidth += width;
+        }
+        return Math.abs(nativeWidth - isolatedWidth) <= 0.5;
+      } catch {
+        return null;
+      } finally {
+        meter.remove();
+      }
+    };
+    type GlyphSlot = { value: string; index: number; left: number; top: number; width: number; height: number };
+    const measureSlots = (measuredText: HTMLElement,
+      locate: (part: (typeof graphemes)[number]) => { node: Node; start: number } | null): GlyphSlot[] | null => {
+      const layerBounds = element.getBoundingClientRect();
+      const textBounds = measuredText.getBoundingClientRect();
+      const clipBounds = {
+        left: Math.max(layerBounds.left, textBounds.left),
+        top: Math.max(layerBounds.top, textBounds.top),
+        right: Math.min(layerBounds.right, textBounds.right),
+        bottom: Math.min(layerBounds.bottom, textBounds.bottom)
+      };
+      const scaleX = element.offsetWidth > 0 ? layerBounds.width / element.offsetWidth : 1;
+      const scaleY = element.offsetHeight > 0 ? layerBounds.height / element.offsetHeight : 1;
+      const computedStyle = view?.getComputedStyle(measuredText);
+      const fontSize = Number.parseFloat(computedStyle?.fontSize || element.style.fontSize) || 16;
+      const computedLineHeight = computedStyle?.lineHeight;
+      const lineHeightValue = !computedLineHeight || computedLineHeight === "normal"
+        ? element.style.lineHeight : computedLineHeight;
+      const parsedLineHeight = Number.parseFloat(lineHeightValue);
+      const lineHeight = lineHeightValue.endsWith("px") ? parsedLineHeight
+        : lineHeightValue.endsWith("em") ? parsedLineHeight * fontSize
+          : lineHeightValue.endsWith("%") ? parsedLineHeight * fontSize / 100
+            : Number.isFinite(parsedLineHeight) ? parsedLineHeight * fontSize : fontSize * 1.2;
+      const lineBoxHeight = lineHeight * scaleY;
+      const clipToleranceX = scaleX;
+      const clipToleranceY = scaleY;
+      if (![layerBounds.left, layerBounds.top, layerBounds.right, layerBounds.bottom,
+        textBounds.left, textBounds.top, textBounds.right, textBounds.bottom, scaleX, scaleY, lineBoxHeight].every(Number.isFinite) ||
+        clipBounds.right <= clipBounds.left || clipBounds.bottom <= clipBounds.top || scaleX <= 0 || scaleY <= 0 || lineBoxHeight <= 0) {
+        return null;
+      }
+      const measuredSlots: GlyphSlot[] = [];
+      try {
+        for (let index = 0; index < graphemes.length; index += 1) {
+          const part = graphemes[index]!;
+          const source = locate(part);
+          if (!source) return null;
+          const range = doc.createRange();
+          range.setStart(source.node, source.start);
+          range.setEnd(source.node, source.start + part.segment.length);
+          const rect = range.getBoundingClientRect();
+          if (![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return null;
+          const whitespace = /^\s+$/u.test(part.segment);
+          if (!whitespace && (rect.width <= 0 || rect.height <= 0)) return null;
+          if (!whitespace) {
+            // Range boxes include font metrics; use the computed line box for vertical clipping checks.
+            const lineTop = rect.top + rect.height / 2 - lineBoxHeight / 2;
+            const lineBottom = lineTop + lineBoxHeight;
+            if (rect.left < clipBounds.left - clipToleranceX || rect.left + rect.width > clipBounds.right + clipToleranceX ||
+              lineTop < clipBounds.top - clipToleranceY || lineBottom > clipBounds.bottom + clipToleranceY) return null;
+          }
+          measuredSlots.push({ value: part.segment, index,
+            left: (rect.left - layerBounds.left) / scaleX, top: (rect.top - layerBounds.top) / scaleY,
+            width: Math.max(1, rect.width / scaleX), height: Math.max(1, rect.height / scaleY) });
+        }
+      } catch {
+        return null;
+      }
+      return measuredSlots;
+    };
+    const slots = measureSlots(text, (part) => ({ node: sourceNode, start: part.index }));
+    if (!slots) return fallback("unsupported");
+    const shapingMatches = measureNativeShaping(text);
+    if (shapingMatches === null) return fallback("unsupported");
+    if (!shapingMatches) return fallback("shaping");
+
+    const originalTextShadow = element.style.textShadow;
+    const viewport = doc.createElement("div");
+    viewport.dataset.fxType = effectName;
+    viewport.dataset.fxGraphemeCount = String(graphemes.length);
+    viewport.dataset.fxAnimatedGraphemes = String(animatedCount);
+    viewport.setAttribute("aria-hidden", "true");
+    Object.assign(viewport.style, {
+      position: "absolute", inset: "0px", overflow: "hidden", pointerEvents: "none", zIndex: "1",
+      color: textStyle?.color || element.style.color || "#fff",
+      fontFamily: textStyle?.fontFamily || element.style.fontFamily,
+      fontSize: textStyle?.fontSize || element.style.fontSize,
+      fontWeight: textStyle?.fontWeight || element.style.fontWeight,
+      fontStyle: textStyle?.fontStyle || "normal",
+      letterSpacing: textStyle?.letterSpacing || "normal",
+      lineHeight: textStyle?.lineHeight || "normal",
+      textShadow: originalTextShadow
+    });
+    const replacementMeasure = doc.createElement("span");
+    replacementMeasure.dataset.fxMeasure = "true";
+    Object.assign(replacementMeasure.style, {
+      position: "absolute", left: "0px", top: "0px", visibility: "hidden", display: "inline-block",
+      whiteSpace: "pre", font: "inherit"
+    });
+    viewport.appendChild(replacementMeasure);
+    const replacementWidths = new Map<string, number>();
+    let geometryRevision = 0;
+    const glyphs: Array<{ element: HTMLElement; content: HTMLElement; slot: typeof slots[number];
+      fittedValue: string | null; fittedRevision: number; fittedReplacement: boolean }> = [];
+    for (const slot of slots.slice(0, animatedCount)) {
+      if (/^\s+$/u.test(slot.value)) continue;
+      const glyph = doc.createElement("span");
+      const content = doc.createElement("span");
+      glyph.dataset.fxGlyph = "true";
+      glyph.dataset.fxAnimated = "true";
+      content.textContent = slot.value;
+      Object.assign(glyph.style, {
+        position: "absolute", left: `${String(slot.left)}px`, top: `${String(slot.top)}px`,
+        width: `${String(slot.width)}px`, height: `${String(slot.height)}px`, boxSizing: "border-box",
+        display: "flex", alignItems: "center", justifyContent: "center", whiteSpace: "pre",
+        textAlign: "center", color: "inherit", font: "inherit"
+      });
+      Object.assign(content.style, { display: "inline-block", whiteSpace: "pre", font: "inherit",
+        transformOrigin: "center center" });
+      if (textStyle?.webkitTextStroke) glyph.style.webkitTextStroke = textStyle.webkitTextStroke;
+      glyph.appendChild(content);
+      glyphs.push({ element: glyph, content, slot, fittedValue: null, fittedRevision: -1, fittedReplacement: false });
+      viewport.appendChild(glyph);
+    }
+    const prefix = doc.createElement("span");
+    prefix.style.color = "transparent";
+    prefix.style.setProperty("-webkit-text-fill-color", "transparent");
+    prefix.style.webkitTextStroke = "0px transparent";
+    prefix.style.textShadow = "none";
+    prefix.textContent = prefixSource;
+    const suffix = graphemes.slice(animatedCount).map((part) => part.segment).join("");
+    const suffixNode = doc.createElement("span");
+    suffixNode.textContent = suffix;
+    suffixNode.style.textShadow = originalTextShadow;
+    text.replaceChildren(prefix, suffixNode);
+    element.style.textShadow = "none";
+    element.appendChild(viewport);
+    let disposed = false;
+    let active = true;
+    const restoreNative = (): void => {
+      if (!active) return;
+      active = false;
+      viewport.remove();
+      element.style.textShadow = originalTextShadow;
+      text.replaceChildren(sourceNode);
+    };
+    const restoreForFallback = (reason: string): void => {
+      element.dataset.fxFallback = reason;
+      restoreNative();
+    };
+    const remeasure = (): void => {
+      const prefixText = prefix.firstChild;
+      if (disposed || !active || !prefixText) return;
+      const suffixText = suffixNode.firstChild;
+      const nextSlots = measureSlots(text, (part) => part.index < prefixSource.length
+        ? { node: prefixText, start: part.index }
+        : suffixText ? { node: suffixText, start: part.index - prefixSource.length } : null);
+      if (!nextSlots) {
+        restoreForFallback("unsupported");
+        return;
+      }
+      const shapingMatches = measureNativeShaping(prefix);
+      if (shapingMatches === null) {
+        restoreForFallback("unsupported");
+        return;
+      }
+      if (!shapingMatches) {
+        restoreForFallback("shaping");
+        return;
+      }
+      for (const glyph of glyphs) {
+        const nextSlot = nextSlots[glyph.slot.index];
+        if (!nextSlot) {
+          restoreForFallback("unsupported");
+          return;
+        }
+        Object.assign(glyph.slot, nextSlot);
+        Object.assign(glyph.element.style, {
+          left: `${String(glyph.slot.left)}px`, top: `${String(glyph.slot.top)}px`,
+          width: `${String(glyph.slot.width)}px`, height: `${String(glyph.slot.height)}px`
+        });
+      }
+      delete element.dataset.fxFallback;
+      geometryRevision += 1;
+      replacementWidths.clear();
+    };
+    const activate = (): void => {
+      if (disposed || active) return;
+      active = true;
+      text.replaceChildren(prefix, suffixNode);
+      element.style.textShadow = "none";
+      element.appendChild(viewport);
+      remeasure();
+    };
+    remeasure();
+    const fonts = (doc as Document & { fonts?: FontFaceSet }).fonts;
+    const resizeObserver = view?.ResizeObserver ? new view.ResizeObserver(remeasure) : null;
+    resizeObserver?.observe(element);
+    view?.addEventListener("resize", remeasure);
+    fonts?.addEventListener("loadingdone", remeasure);
+    const fontReady = fonts?.ready;
+    if (fontReady) void fontReady.then(remeasure).catch(() => {});
+
+    const duration = Math.min(fx.type === "wave" ? end - start : fx.duration_ms as number, end - start);
+    const clampUnit = (value: number): number => Math.min(1, Math.max(0, value));
+    const hash = (value: string): number => {
+      let state = 7919;
+      for (let index = 0; index < value.length; index += 1) state = Math.imul(state ^ value.charCodeAt(index), 31) >>> 0;
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return state >>> 0;
+    };
+    const symbols = "!#$%&*+-=?";
+    const fitReplacement = (glyph: typeof glyphs[number], value: string, replacement: boolean): void => {
+      if (glyph.fittedValue === value && glyph.fittedRevision === geometryRevision &&
+        glyph.fittedReplacement === replacement) return;
+      glyph.content.textContent = value;
+      glyph.content.style.transform = "none";
+      glyph.element.style.overflow = replacement ? "hidden" : "";
+      if (replacement && value) {
+        let width = replacementWidths.get(value);
+        if (width === undefined) {
+          replacementMeasure.textContent = value;
+          const node = replacementMeasure.firstChild;
+          if (node) {
+            try {
+              const range = doc.createRange();
+              range.setStart(node, 0);
+              range.setEnd(node, value.length);
+              const rect = range.getBoundingClientRect();
+              const layerBounds = element.getBoundingClientRect();
+              const measurementScaleX = element.offsetWidth > 0 ? layerBounds.width / element.offsetWidth : 1;
+              width = rect.width / measurementScaleX;
+              if ([rect.width, measurementScaleX, width].every(Number.isFinite) &&
+                measurementScaleX > 0 && width > 0) replacementWidths.set(value, width);
+            } catch { /* The slot's overflow clip contains text if measurement is unavailable. */ }
+          }
+        }
+        if (width !== undefined && width > glyph.slot.width) {
+          const fittedScale = Number((glyph.slot.width / width).toFixed(4));
+          glyph.content.style.transform = `scaleX(${String(fittedScale)})`;
+        }
+      }
+      glyph.fittedValue = value;
+      glyph.fittedRevision = geometryRevision;
+      glyph.fittedReplacement = replacement;
+    };
+    const seek = (elapsedMs: number): boolean => {
+      const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+      const localMs = Math.min(Math.max(0, elapsed - start), end - start);
+      const settled = fx.type === "wave" ? elapsed >= end : elapsed >= start + duration;
+      if (settled && fx.type !== "wave") {
+        restoreNative();
+        return true;
+      }
+      activate();
+      if (!active) return true;
+      const progress = clampUnit(localMs / duration);
+      const phase = ((localMs / (fx.type === "wave" ? fx.period_ms as number : 1)) % 1) * Math.PI * 2;
+      for (const glyph of glyphs) {
+        const glyphOrder = fx.direction === "reverse" ? animatedCount - glyph.slot.index - 1 : glyph.slot.index;
+        if (fx.type === "split") {
+          const reveal = clampUnit(progress * animatedCount - glyphOrder);
+          glyph.element.style.opacity = String(Number(reveal.toFixed(4)));
+          glyph.element.style.transform = "none";
+        } else if (fx.type === "decrypt") {
+          const reveal = clampUnit(progress * animatedCount - glyphOrder);
+          if (reveal >= 1) fitReplacement(glyph, glyph.slot.value, false);
+          else {
+            const frame = Math.floor(localMs / 100);
+            const symbol = hash(`${layer.id}:${glyph.slot.index}:${frame}`) % symbols.length;
+            fitReplacement(glyph, symbols[symbol]!, true);
+          }
+          glyph.element.style.opacity = "1";
+          glyph.element.style.transform = "none";
+        } else {
+          const directionIndex = fx.direction === "reverse" ? animatedCount - glyph.slot.index - 1 : glyph.slot.index;
+          const offset = (phase - directionIndex * Math.PI / 4) % (Math.PI * 2);
+          const amplitude = (fx.amplitude_em as number) * (Number.parseFloat(textStyle?.fontSize ?? "16") || 16);
+          glyph.element.style.transform = `translateY(${String(Number((Math.sin(offset) * amplitude).toFixed(4)))}px)`;
+          glyph.element.style.opacity = "1";
+        }
+      }
+      return settled;
+    };
+    return {
+      seek,
+      dispose() {
+        disposed = true;
+        resizeObserver?.disconnect();
+        view?.removeEventListener("resize", remeasure);
+        fonts?.removeEventListener("loadingdone", remeasure);
+        restoreNative();
+      }
+    };
+  }
 
   if (layer.type === "text" && effectName === "shiny") {
     if (!supports("background-clip", "text") && !supports("-webkit-background-clip", "text")) {
@@ -443,6 +794,77 @@ export function createLayerEffectFactory(
     };
     return { seek, dispose() { viewport.remove(); } };
   }
+  if (layer.type === "shape" && effectName === "particles") {
+    const width = scene.canvas.w * layer.w / 100;
+    const height = scene.canvas.h * layer.h / 100;
+    const inset = Number.parseFloat(element.style.borderWidth) || 0;
+    const outerRadius = element.style.borderRadius || "0px";
+    const innerRadius = outerRadius.endsWith("px")
+      ? `${String(Math.max(0, (Number.parseFloat(outerRadius) || 0) - inset))}px`
+      : outerRadius;
+    const canvas = doc.createElement("canvas");
+    const viewport = doc.createElement("div");
+    viewport.dataset.fxType = "particles";
+    viewport.setAttribute("aria-hidden", "true");
+    Object.assign(viewport.style, {
+      position: "absolute", inset: "0px", overflow: "hidden", pointerEvents: "none",
+      borderRadius: innerRadius, zIndex: "1"
+    });
+    Object.assign(canvas.style, { display: "block", width: "100%", height: "100%" });
+    const scale = Math.min(1, Math.sqrt(maxParticleCanvasPixels / Math.max(1, width * height)));
+    canvas.width = Math.max(1, Math.floor(width * scale));
+    canvas.height = Math.max(1, Math.floor(height * scale));
+    let context: CanvasRenderingContext2D | null = null;
+    try { context = canvas.getContext("2d"); }
+    catch { context = null; }
+    if (!context) return fallback("missing_canvas_context");
+    const color = fx.color as string;
+    const count = fx.count as number;
+    const period = fx.period_ms as number;
+    const direction = fx.direction === "down" ? 1 : -1;
+    const stableUnit = (value: string): number => {
+      let seed = 7919;
+      for (let index = 0; index < value.length; index += 1) seed = Math.imul(seed ^ value.charCodeAt(index), 31) >>> 0;
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) / (2 ** 32);
+    };
+    const particles = Array.from({ length: count }, (_, index) => ({
+      x: stableUnit(`${layer.id}:${index}:x`),
+      y: stableUnit(`${layer.id}:${index}:y`),
+      radius: 0.7 + stableUnit(`${layer.id}:${index}:size`) * 1.1
+    }));
+    viewport.appendChild(canvas);
+    element.appendChild(viewport);
+    const seek = (elapsedMs: number): boolean => {
+      const sample = readPhase(elapsedMs, period);
+      const pixelScaleX = canvas.width / width;
+      const pixelScaleY = canvas.height / height;
+      context!.clearRect(0, 0, canvas.width, canvas.height);
+      context!.fillStyle = color;
+      for (const particle of particles) {
+        const rawY = particle.y + direction * sample.phase;
+        const y = ((rawY % 1) + 1) % 1;
+        const x = particle.x * canvas.width;
+        const centerY = y * canvas.height;
+        const radius = particle.radius * Math.min(pixelScaleX, pixelScaleY);
+        context!.beginPath();
+        context!.arc(x, centerY, radius, 0, Math.PI * 2);
+        context!.fill();
+      }
+      viewport.dataset.fxPhase = String(sample.phase);
+      return sample.settled;
+    };
+    return {
+      seek,
+      dispose() {
+        canvas.width = 0;
+        canvas.height = 0;
+        viewport.remove();
+      }
+    };
+  }
   return fallback("unsupported");
 }
 
@@ -450,7 +872,8 @@ export const RENDER_SCENE_EFFECTS: RenderSceneEffects = {
   factory: createLayerEffectFactory,
   catalogue: EFFECT_RENDERER_CATALOGUE,
   validate: validateLayerFx,
-  maxCssSurfacePixels: MAX_CSS_EFFECT_SURFACE_PIXELS
+  maxCssSurfacePixels: MAX_CSS_EFFECT_SURFACE_PIXELS,
+  maxParticleCanvasPixels: MAX_PARTICLE_CANVAS_PIXELS
 };
 
 /** Static previews render the 900 ms representative frame and do not start an effect animation loop. */
@@ -568,7 +991,7 @@ function overlayScript(token: string): string {
     const createLayerEffectFactory=${createLayerEffectFactory.toString()};
     const validateLayerFx=${validateLayerFx.toString()};
     const EFFECT_RENDERER_CATALOGUE=JSON.parse(${safeScriptJson(JSON.stringify(EFFECT_RENDERER_CATALOGUE))});
-    const effectOptions={factory:createLayerEffectFactory,catalogue:EFFECT_RENDERER_CATALOGUE,validate:validateLayerFx,maxCssSurfacePixels:${MAX_CSS_EFFECT_SURFACE_PIXELS}};
+    const effectOptions={factory:createLayerEffectFactory,catalogue:EFFECT_RENDERER_CATALOGUE,validate:validateLayerFx,maxCssSurfacePixels:${MAX_CSS_EFFECT_SURFACE_PIXELS},maxParticleCanvasPixels:${MAX_PARTICLE_CANVAS_PIXELS}};
     const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
     const root=document.getElementById('root');

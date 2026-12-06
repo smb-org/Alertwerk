@@ -3,6 +3,7 @@ import type { ChangeEvent, FocusEvent, KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
 import { validateComposition } from "../../shared/compose";
 import { defaultLayerFx } from "../../shared/effects";
+import type { ShapeFx, TextFx } from "../../shared/effects";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { placeholderNames, resolveEditorScene, sampleTextForTemplate } from "./preview";
 import { useEditor } from "./hooks";
@@ -17,6 +18,15 @@ interface InspectorProps {
   savedSceneSize: CanvasSize;
 }
 
+function effectIssueCopy(issue: { path: string; code: string }): string {
+  if (issue.code === "unsupported") return "Dieser Effekt ist für diese Ebene nicht verfügbar.";
+  const field = issue.path.split(".").at(-1);
+  const label = field === "period_ms" ? "Tempo" : field === "duration_ms" ? "Dauer" :
+    field === "amplitude_em" ? "Wellenhöhe" : field === "count" ? "Anzahl" :
+      field === "direction" ? "Richtung" : field?.startsWith("color") ? "Farbe" : "Einstellung";
+  return `Bitte ${label} des Effekts prüfen.`;
+}
+
 export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
@@ -26,8 +36,10 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
   const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
-    ? [["none", "Kein Effekt"], ["shiny", "Glanz"]]
-    : selected?.type === "shape" ? [["none", "Kein Effekt"], ["aurora", "Polarlicht"]] : [["none", "Kein Effekt"]];
+    ? [["none", "Kein Effekt"], ["shiny", "Glanz"], ["split", "Buchstaben einblenden"],
+      ["decrypt", "Entschlüsseln"], ["wave", "Welle"]]
+    : selected?.type === "shape" ? [["none", "Kein Effekt"], ["aurora", "Polarlicht"], ["particles", "Partikel"]]
+      : [["none", "Kein Effekt"]];
   const [settingsOverride, setSettingsOverride] = useState<{ alertId: number | null; open: boolean } | null>(null);
   const settingsOpen = settingsOverride !== null && settingsOverride.alertId === alertId ? settingsOverride.open : alertId === null;
 
@@ -116,8 +128,11 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       const layer = next.layers.find((item) => item.id === selectedLayerId);
       if (!layer || (layer.type !== "text" && layer.type !== "shape")) return;
       if (value === "none") { delete layer.fx; return; }
-      if (layer.type === "text" && value === "shiny") layer.fx = defaultLayerFx("text");
-      else if (layer.type === "shape" && value === "aurora") layer.fx = defaultLayerFx("shape");
+      if (layer.type === "text" && ["shiny", "split", "decrypt", "wave"].includes(value)) {
+        layer.fx = defaultLayerFx("text", value as TextFx["type"]);
+      } else if (layer.type === "shape" && ["aurora", "particles"].includes(value)) {
+        layer.fx = defaultLayerFx("shape", value as ShapeFx["type"]);
+      }
     });
   }
 
@@ -125,7 +140,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
       if (!layer || (layer.type !== "text" && layer.type !== "shape") || !layer.fx) return;
-      (layer.fx as unknown as Record<string, unknown>)[key] = key === "period_ms" ? Number(value) : value;
+      const numeric = ["period_ms", "duration_ms", "amplitude_em", "count"].includes(key);
+      (layer.fx as unknown as Record<string, unknown>)[key] = numeric ? Number(value) : value;
     });
   }
 
@@ -255,6 +271,35 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
                 onCommit={(value) => updateFxParameter("period_ms", value)} />
               <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
                 options={[["forward", "Vorwärts"], ["reverse", "Rückwärts"]]}
+                onCommit={(value) => updateFxParameter("direction", value)} />
+            </>}
+            {(selectedFx?.type === "split" || selectedFx?.type === "decrypt") && <>
+              <PropertyInput label="Dauer" name="fx.duration_ms" value={selectedFx.duration_ms} type="number" step="50" min={200} max={4000} unit="ms"
+                onCommit={(value) => updateFxParameter("duration_ms", value)} />
+              <PropertyInput label="Reihenfolge" name="fx.direction" value={selectedFx.direction}
+                options={[["forward", "Vorwärts"], ["reverse", "Rückwärts"]]}
+                onCommit={(value) => updateFxParameter("direction", value)} />
+              <div className="layer-effect-empty" aria-hidden="true" /><div className="layer-effect-empty" aria-hidden="true" />
+            </>}
+            {selectedFx?.type === "wave" && <>
+              <PropertyInput label="Wellenhöhe" name="fx.amplitude_em" value={selectedFx.amplitude_em} type="number" step="0.01" min={0.05} max={0.25} unit="em"
+                onCommit={(value) => updateFxParameter("amplitude_em", value)} />
+              <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
+                onCommit={(value) => updateFxParameter("period_ms", value)} />
+              <PropertyInput label="Reihenfolge" name="fx.direction" value={selectedFx.direction}
+                options={[["forward", "Vorwärts"], ["reverse", "Rückwärts"]]}
+                onCommit={(value) => updateFxParameter("direction", value)} />
+              <div className="layer-effect-empty" aria-hidden="true" />
+            </>}
+            {selectedFx?.type === "particles" && <>
+              <PropertyInput label="Partikelfarbe" name="fx.color" value={selectedFx.color}
+                onCommit={(value) => updateFxParameter("color", value)} />
+              <PropertyInput label="Anzahl" name="fx.count" value={selectedFx.count} type="number" step="1" min={4} max={24}
+                onCommit={(value) => updateFxParameter("count", value)} />
+              <PropertyInput label="Tempo" name="fx.period_ms" value={selectedFx.period_ms} type="number" step="100" min={1000} max={10000} unit="ms"
+                onCommit={(value) => updateFxParameter("period_ms", value)} />
+              <PropertyInput label="Richtung" name="fx.direction" value={selectedFx.direction}
+                options={[["up", "Nach oben"], ["down", "Nach unten"]]}
                 onCommit={(value) => updateFxParameter("direction", value)} />
             </>}
             {!selectedFx && <>
@@ -425,7 +470,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       </details>
     </div>
     <div className="composition-warning" data-composition-warning-inline role="alert">
-      {effectValidationIssue ? `Ebeneneffekt prüfen: ${effectValidationIssue.path}` :
+      {effectValidationIssue ? effectIssueCopy(effectValidationIssue) :
         doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
           doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
     </div>

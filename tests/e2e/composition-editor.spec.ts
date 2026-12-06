@@ -796,6 +796,31 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   }
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  await addLayer(page, "text");
+  const splitId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
+  await property("text").fill("Unicode 👋 é");
+  await insertPreset(page, "buchstabenfolge");
+  await expect(property("fx.type")).toHaveValue("split");
+  await property("fx.duration_ms").fill("1200");
+  await property("fx.duration_ms").press("Tab");
+  await expect(property("fx.duration_ms")).toHaveValue("1200");
+  const splitLayout = await effectLayout();
+  expect(splitLayout.controlsHeight).toBe(shinyLayout.controlsHeight);
+  expect(splitLayout.parametersHeight).toBe(shinyLayout.parametersHeight);
+
+  await addLayer(page, "shape");
+  const particleId = await page.locator("[data-layer-list] .layer-row.is-selected").getAttribute("data-layer-id");
+  await insertPreset(page, "sternenstaub");
+  await expect(property("fx.type")).toHaveValue("particles");
+  await expect(property("fx.count")).toHaveValue("12");
+  const particleLayout = await effectLayout();
+  expect(particleLayout.controlsHeight).toBe(shinyLayout.controlsHeight);
+  expect(particleLayout.parametersHeight).toBe(shinyLayout.parametersHeight);
+  await property("x").fill("55"); await property("x").press("Tab");
+  await property("y").fill("10"); await property("y").press("Tab");
+  await property("w").fill("35"); await property("w").press("Tab");
+  await property("h").fill("25"); await property("h").press("Tab");
+
   await page.locator('[data-preview-state="normal"]').click();
   const playhead = page.locator("[data-timeline-playhead]");
   await playhead.focus();
@@ -808,6 +833,22 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
     (element as HTMLElement).style.transform);
   expect(shinyFrame).toBe("77.5% 50%");
   expect(auroraFrame).toBe("translateX(-42.5%)");
+  await playhead.focus();
+  await page.keyboard.press("Home");
+  for (let step = 0; step < 8; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "400");
+  const splitAt400 = await page.locator(`[data-canvas] [data-layer-id="${splitId}"] [data-fx-type="split"]`).evaluate((effect) =>
+    [...effect.querySelectorAll<HTMLElement>("[data-fx-glyph]")].map((glyph) =>
+      [glyph.textContent, glyph.style.opacity, glyph.style.transform]));
+  for (let step = 0; step < 10; step += 1) await page.keyboard.press("ArrowRight");
+  for (let step = 0; step < 10; step += 1) await page.keyboard.press("ArrowLeft");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "400");
+  const splitAfterBackwardSeek = await page.locator(`[data-canvas] [data-layer-id="${splitId}"] [data-fx-type="split"]`).evaluate((effect) =>
+    [...effect.querySelectorAll<HTMLElement>("[data-fx-glyph]")].map((glyph) =>
+      [glyph.textContent, glyph.style.opacity, glyph.style.transform]));
+  expect(splitAfterBackwardSeek).toEqual(splitAt400);
+  for (let step = 0; step < 10; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "900");
   if (process.env.CAPTURE_SETTINGS_SHOTS) {
     await page.locator("[data-canvas-stage]").screenshot({ path: resolve(".gstack/tmp/shots/editor-fx-mid-sweep-fixed-time.png") });
   }
@@ -827,13 +868,19 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   }, name);
   expect(saved?.doc.layers).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: panelId, fx: expect.objectContaining({ type: "aurora", period_ms: 6000 }) }),
-    expect.objectContaining({ id: titleId, text: "Titelglanz", fx: expect.objectContaining({ type: "shiny", period_ms: 2000 }) })
+    expect.objectContaining({ id: titleId, text: "Titelglanz", fx: expect.objectContaining({ type: "shiny", period_ms: 2000 }) }),
+    expect.objectContaining({ id: splitId, text: "Unicode 👋 é", fx: expect.objectContaining({ type: "split", duration_ms: 1200 }) }),
+    expect.objectContaining({ id: particleId, fx: expect.objectContaining({ type: "particles", count: 12 }) })
   ]));
 
   await page.locator("[data-alert-back]").click();
   const effectTile = page.locator("[data-alert-list] .alert-tile").filter({ hasText: name });
   const tileShiny = effectTile.locator("[data-fx-type=shiny]");
+  const tileSplit = effectTile.locator("[data-fx-type=split]");
+  const tileParticles = effectTile.locator("[data-fx-type=particles]");
   await expect(tileShiny).toBeVisible();
+  await expect(tileSplit).toBeVisible();
+  await expect(tileParticles.locator("canvas")).toBeVisible();
   await expect(tileShiny).toHaveAttribute("data-fx-phase", "0.45");
   await page.waitForTimeout(100);
   await expect(tileShiny).toHaveAttribute("data-fx-phase", "0.45");
@@ -846,6 +893,20 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   await page.locator(`[data-layer-list] [data-layer-id="${titleId}"] .layer-select`).click();
   await expect(property("fx.type")).toHaveValue("shiny");
   await expect(page.locator(`[data-canvas] [data-layer-id="${titleId}"] [data-fx-type="shiny"]`)).toBeVisible();
+  await page.locator(`[data-layer-list] [data-layer-id="${splitId}"] .layer-select`).click();
+  await expect(property("fx.type")).toHaveValue("split");
+  await expect(page.locator(`[data-canvas] [data-layer-id="${splitId}"] [data-fx-type="split"]`)).toBeVisible();
+  const completionPlayhead = page.locator("[data-timeline-playhead]");
+  await completionPlayhead.focus();
+  await page.keyboard.press("Home");
+  for (let step = 0; step < 26; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(completionPlayhead).toHaveAttribute("aria-valuenow", "1300");
+  const completedSplit = page.locator(`[data-canvas] [data-layer-id="${splitId}"]`);
+  await expect(completedSplit.locator("[data-fx-type='split']")).toHaveCount(0);
+  await expect(completedSplit.locator(":scope > span")).toHaveText("Unicode 👋 é");
+  await page.locator(`[data-layer-list] [data-layer-id="${particleId}"] .layer-select`).click();
+  await expect(property("fx.type")).toHaveValue("particles");
+  await expect(page.locator(`[data-canvas] [data-layer-id="${particleId}"] [data-fx-type="particles"] canvas`)).toBeVisible();
 
   await page.locator("[data-alert-back]").click();
   await page.getByRole("tab", { name: "Regeln" }).click();
@@ -881,7 +942,11 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   }, { ruleId: setup.rule.id });
   await expect(overlay.locator(`#canvas [data-layer-id="${titleId}"] [data-fx-type="shiny"]`)).toBeVisible();
   await expect(overlay.locator(`#canvas [data-layer-id="${panelId}"] [data-fx-type="aurora"]`)).toBeVisible();
+  await expect(overlay.locator(`#canvas [data-layer-id="${splitId}"] [data-fx-type="split"]`)).toBeVisible();
+  await expect(overlay.locator(`#canvas [data-layer-id="${particleId}"] [data-fx-type="particles"] canvas`)).toBeVisible();
   await expect.poll(() => overlay.locator("[data-fx-type=shiny]").getAttribute("data-fx-phase")).not.toBeNull();
+  await expect.poll(() => overlay.locator(`#canvas [data-layer-id="${particleId}"] [data-fx-type="particles"]`)
+    .getAttribute("data-fx-phase")).not.toBeNull();
   expect(overlayErrors).toEqual([]);
 
   const reducedOverlay = await page.context().newPage();
@@ -894,6 +959,7 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
     });
   }, { ruleId: setup.rule.id });
   await expect(reducedOverlay.locator(`#canvas [data-layer-id="${titleId}"] span`)).toHaveText("Titelglanz");
+  await expect(reducedOverlay.locator(`#canvas [data-layer-id="${splitId}"] span`)).toHaveText("Unicode 👋 é");
   await expect(reducedOverlay.locator("[data-fx-type]")).toHaveCount(0);
   await overlay.close();
   await reducedOverlay.close();
