@@ -56,6 +56,10 @@ describe("alert composition", () => {
   it("catalogues only shipped effects and validates optional effect objects without a count quota", () => {
     const shiny = { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" };
     const aurora = { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" };
+    const split = { type: "split", duration_ms: 800, direction: "forward" };
+    const decrypt = { type: "decrypt", duration_ms: 1200, direction: "reverse" };
+    const wave = { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" };
+    const particles = { type: "particles", color: "#ffffffaa", count: 12, period_ms: 4000, direction: "up" };
     const text = doc.layers.find((layer) => layer.type === "text")!;
     const shape = {
       id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 8,
@@ -74,8 +78,10 @@ describe("alert composition", () => {
     };
 
     expect(validateComposition(withFourEffects).valid).toBe(true);
-    expect(validateComposition({ ...doc, layers: [{ ...text, fx: { type: "split", duration_ms: 800, direction: "forward" } }] }).errors)
-      .toContainEqual({ path: "layers[0].fx.type", code: "type" });
+    for (const fx of [split, decrypt, wave]) {
+      expect(validateComposition({ ...doc, layers: [{ ...text, fx }] }).valid).toBe(true);
+    }
+    expect(validateComposition({ ...doc, layers: [{ ...shape, fx: particles }] }).valid).toBe(true);
     expect(validateComposition({ ...doc, layers: [{ ...text, fx: {
       type: "shiny", color: "#AABBCCFF", period_ms: 1000, direction: "reverse"
     } }] }).valid).toBe(true);
@@ -93,8 +99,8 @@ describe("alert composition", () => {
     expect(withFx(null).errors).toContainEqual({ path: "layers[0].fx", code: "object_required" });
     expect(withFx({ color: "#e9a23b", period_ms: 1800, direction: "forward" }).errors)
       .toContainEqual({ path: "layers[0].fx.type", code: "required" });
-    expect(withFx({ type: "split", duration_ms: 800, direction: "forward" }).errors)
-      .toContainEqual({ path: "layers[0].fx.type", code: "type" });
+    expect(withFx({ type: "split", direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.duration_ms", code: "required" });
     expect(withFx({ type: "shiny", color: "#e9a23b", direction: "forward" }).errors)
       .toContainEqual({ path: "layers[0].fx.period_ms", code: "required" });
     expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward", extra: true }).errors)
@@ -113,6 +119,39 @@ describe("alert composition", () => {
       direction: "forward" }).errors).toContainEqual({ path: "layers[0].fx.type", code: "type" });
     expect(withFx({ type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" }, "avatar").errors)
       .toContainEqual({ path: "layers[0].fx", code: "unsupported" });
+  });
+
+  it("validates inclusive per-letter and particle effect bounds", () => {
+    const text = doc.layers.find((layer) => layer.type === "text")!;
+    const shape = {
+      id: "particles", type: "shape", name: "Partikel", shape: "rounded", radius_pct: 8,
+      fill: { color: "#17181bf0" }, border: null, glow: null,
+      x: 10, y: 20, w: 70, h: 40, z: 2, opacity: 1, enter: animation, exit: animation,
+      states: ["normal", "neutral"]
+    };
+    const checkText = (fx: unknown) => validateComposition({ ...doc, layers: [{ ...text, fx }] });
+    const checkShape = (fx: unknown) => validateComposition({ ...doc, layers: [{ ...shape, fx }] });
+
+    expect(checkText({ type: "split", duration_ms: 200, direction: "reverse" }).valid).toBe(true);
+    expect(checkText({ type: "split", duration_ms: 4000, direction: "forward" }).valid).toBe(true);
+    expect(checkText({ type: "split", duration_ms: 199, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.duration_ms", code: "range" });
+    expect(checkText({ type: "decrypt", duration_ms: 4001, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.duration_ms", code: "range" });
+    expect(checkText({ type: "wave", amplitude_em: 0.05, period_ms: 1000, direction: "reverse" }).valid).toBe(true);
+    expect(checkText({ type: "wave", amplitude_em: 0.25, period_ms: 10000, direction: "forward" }).valid).toBe(true);
+    expect(checkText({ type: "wave", amplitude_em: 0.049, period_ms: 1600, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.amplitude_em", code: "range" });
+    expect(checkText({ type: "wave", amplitude_em: 0.3, period_ms: 1600, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.amplitude_em", code: "range" });
+    expect(checkText({ type: "wave", amplitude_em: Number.NaN, period_ms: 1600, direction: "forward" }).errors)
+      .toContainEqual({ path: "layers[0].fx.amplitude_em", code: "number" });
+    expect(checkShape({ type: "particles", color: "#ffffffaa", count: 4, period_ms: 1000, direction: "down" }).valid).toBe(true);
+    expect(checkShape({ type: "particles", color: "#ffffffaa", count: 24, period_ms: 10000, direction: "up" }).valid).toBe(true);
+    expect(checkShape({ type: "particles", color: "#ffffffaa", count: 3, period_ms: 4000, direction: "up" }).errors)
+      .toContainEqual({ path: "layers[0].fx.count", code: "range" });
+    expect(checkShape({ type: "particles", color: "#ffffffaa", count: 12, period_ms: 10001, direction: "up" }).errors)
+      .toContainEqual({ path: "layers[0].fx.period_ms", code: "range" });
   });
 
   it("resolves legacy text without effects and preserves Aurora on a neutral shape", () => {

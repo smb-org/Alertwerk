@@ -9,7 +9,7 @@ describe("composition editor presets", () => {
       "shape_panel", "shape_accent", "shape_edge", "shape_fade",
       "avatar_amber", "avatar_light", "avatar_dark",
       "speech_bars", "speech_pulse", "speech_ring",
-      "fade_in", "slide_up", "pop_in"
+      "fade_in", "slide_up", "pop_in", "buchstabenfolge", "terminal", "welle", "sternenstaub"
     ]));
   });
 
@@ -18,7 +18,15 @@ describe("composition editor presets", () => {
       expect.objectContaining({ id: "titelglanz", group: "Texteffekte", kind: "fx", target: "text",
         fx: { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" } }),
       expect.objectContaining({ id: "polarlicht", group: "Flächeneffekte", kind: "fx", target: "shape",
-        fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } })
+        fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } }),
+      expect.objectContaining({ id: "buchstabenfolge", group: "Texteffekte", kind: "fx", target: "text",
+        fx: { type: "split", duration_ms: 800, direction: "forward" } }),
+      expect.objectContaining({ id: "terminal", group: "Texteffekte", kind: "fx", target: "text",
+        fx: { type: "decrypt", duration_ms: 1200, direction: "forward" } }),
+      expect.objectContaining({ id: "welle", group: "Texteffekte", kind: "fx", target: "text",
+        fx: { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" } }),
+      expect.objectContaining({ id: "sternenstaub", group: "Flächeneffekte", kind: "fx", target: "shape",
+        fx: { type: "particles", color: "#ffffffaa", count: 12, period_ms: 4000, direction: "up" } })
     ]));
     const effectPresets = COMPOSITION_PRESETS as unknown as Array<{
       kind: "fx"; target: "text" | "shape"; fx: Record<string, unknown>;

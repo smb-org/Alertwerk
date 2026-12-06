@@ -185,12 +185,18 @@ describe("composition editor regression behavior", () => {
 
     const textEffect = changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="fx.type"]', "shiny");
     expect(textEffect.value).toBe("shiny");
-    expect([...textEffect.options].map((option) => option.textContent?.trim())).toEqual(["Kein Effekt", "Glanz"]);
+    expect([...textEffect.options].map((option) => option.textContent?.trim())).toEqual([
+      "Kein Effekt", "Glanz", "Buchstaben einblenden", "Entschlüsseln", "Welle"
+    ]);
     const direction = query<HTMLSelectElement>(window.document, '[data-properties] [data-property="fx.direction"]')!;
     expect([...direction.options].map((option) => option.textContent?.trim())).toEqual(["Vorwärts", "Rückwärts"]);
     const preset = query<HTMLSelectElement>(window.document, "[data-editor-preset]")!;
     expect(preset.querySelector('[value="titelglanz"]')?.textContent?.trim()).toBe("Titelglanz");
     expect(preset.querySelector('[value="polarlicht"]')?.textContent?.trim()).toBe("Polarlicht");
+    expect(preset.querySelector('[value="buchstabenfolge"]')?.textContent?.trim()).toBe("Buchstabenfolge");
+    expect(preset.querySelector('[value="terminal"]')?.textContent?.trim()).toBe("Terminal");
+    expect(preset.querySelector('[value="welle"]')?.textContent?.trim()).toBe("Welle");
+    expect(preset.querySelector('[value="sternenstaub"]')?.textContent?.trim()).toBe("Sternenstaub");
 
     changeValue<HTMLSelectElement>(window, "[data-editor-preset]", "titelglanz");
     query<HTMLButtonElement>(window.document, "[data-preset-insert]")!.click();
@@ -200,7 +206,7 @@ describe("composition editor regression behavior", () => {
     query<HTMLButtonElement>(window.document, '[data-add-layer="shape"]')!.click();
     const shapeEffect = changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="fx.type"]', "aurora");
     expect(shapeEffect.value).toBe("aurora");
-    expect([...shapeEffect.options].map((option) => option.textContent?.trim())).toEqual(["Kein Effekt", "Polarlicht"]);
+    expect([...shapeEffect.options].map((option) => option.textContent?.trim())).toEqual(["Kein Effekt", "Polarlicht", "Partikel"]);
     await window.happyDOM.abort();
   });
 
@@ -501,7 +507,7 @@ describe("composition editor regression behavior", () => {
 
     expect(saveRequests).toEqual([]);
     expect(query<HTMLElement>(window.document, "[data-composition-warning-inline]")?.textContent)
-      .toContain("Ebeneneffekt");
+      .toBe("Bitte Tempo des Effekts prüfen.");
     await window.happyDOM.abort();
   });
 

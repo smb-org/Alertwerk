@@ -100,7 +100,15 @@ export const COMPOSITION_PRESETS: EditorPreset[] = [
   { id: "titelglanz", group: "Texteffekte", label: "Titelglanz", kind: "fx", target: "text",
     fx: { type: "shiny", color: "#e9a23b", period_ms: 1800, direction: "forward" } },
   { id: "polarlicht", group: "Flächeneffekte", label: "Polarlicht", kind: "fx", target: "shape",
-    fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } }
+    fx: { type: "aurora", color_a: "#55e5b3aa", color_b: "#7869ff99", period_ms: 6000, direction: "forward" } },
+  { id: "buchstabenfolge", group: "Texteffekte", label: "Buchstabenfolge", kind: "fx", target: "text",
+    fx: { type: "split", duration_ms: 800, direction: "forward" } },
+  { id: "terminal", group: "Texteffekte", label: "Terminal", kind: "fx", target: "text",
+    fx: { type: "decrypt", duration_ms: 1200, direction: "forward" } },
+  { id: "welle", group: "Texteffekte", label: "Welle", kind: "fx", target: "text",
+    fx: { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" } },
+  { id: "sternenstaub", group: "Flächeneffekte", label: "Sternenstaub", kind: "fx", target: "shape",
+    fx: { type: "particles", color: "#ffffffaa", count: 12, period_ms: 4000, direction: "up" } }
 ];
 
 function starterDocument(layers: CompositionLayer[]): AlertDocument {
