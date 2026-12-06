@@ -370,13 +370,10 @@ body {
 .satz-playback-config{grid-column:4;grid-row:1;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .satz-playback-config>.satz-select{flex:1 1 180px;width:100%;max-width:280px;min-width:0}
 .satz-choice-hint{grid-column:2/5;grid-row:2;margin-top:-3px;color:var(--ui-muted);font-size:12px;line-height:17px}
-.satz-variant-actions{grid-column:2/5;grid-row:auto;min-width:0;margin:0;padding:4px 0;color:var(--ui-muted);font-size:12px}
+.satz-variant-actions{min-width:0;margin:0;padding:4px 0;color:var(--ui-muted);font-size:12px}
+.satz-choice-playback>.satz-extra-add,.satz-choice-playback>.satz-variant-actions{grid-column:1/-1;grid-row:3}
 .satz-variant-actions summary{width:max-content;max-width:100%;cursor:pointer;color:var(--ui-accent);font-weight:600}
-.satz-variant-extra-list{display:grid;gap:8px;margin-top:8px}
-.satz-variant-extra{display:grid;grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) 32px;align-items:center;gap:6px;min-width:0}
-.satz-variant-extra>strong{grid-column:1/-1;color:var(--ui-fg);font-size:12px;font-weight:600}
-.satz-variant-extra>.satz-select,.satz-variant-extra>.satz-control,.satz-variant-extra>.satz-template-field{width:100%;min-width:0}
-.satz-variant-extra>.satz-template-field{grid-column:1/-1}
+.satz-variant-extra-list{display:grid;gap:8px;margin-top:8px;min-width:0}
 .satz-preserved-action{display:grid;gap:3px;margin:6px 0;padding:9px 10px;border:1px solid var(--ui-line);border-radius:7px;color:var(--ui-muted);font-size:12px;line-height:1.45}
 .satz-preserved-action strong{color:var(--ui-fg);font-size:13px}
 .satz-preserved-action .satz-select{width:min(280px,100%)}
@@ -390,9 +387,15 @@ body {
 .satz-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--ui-line) 72%,transparent)}
 .satz-extras{display:grid;gap:10px}
 .satz-extra{display:grid;gap:4px;min-width:0}
-.satz-extra-row{display:grid;grid-template-columns:minmax(145px,190px) minmax(150px,1fr) minmax(130px,180px) 32px;align-items:center;gap:8px;min-width:0}
+.satz-extra-row{display:grid;grid-template-columns:minmax(120px,190px) minmax(120px,1fr) minmax(110px,180px) 32px;align-items:center;gap:8px;min-width:0}
 .satz-extra-row>.satz-select,.satz-extra-row>.satz-control{width:100%;min-width:0}
 .satz-extra-row>[data-action-text]{grid-column:auto}
+.satz-extra-delta{display:flex;align-items:center;gap:8px;min-width:0}
+.satz-extra-delta>.satz-select{flex:1 1 auto;width:100%;min-width:0}
+.satz-extra-delta>.satz-control{flex:0 1 88px;width:88px;min-width:64px}
+.satz-extra-row>.satz-remove{grid-column:-2;grid-row:1}
+.satz-extra-add{display:flex;align-items:center;justify-content:flex-start;min-width:0}
+.satz-extra-add>.satz-link{width:max-content;max-width:100%;white-space:nowrap}
 .satz-create-counter{display:flex;align-items:center;gap:8px;margin:4px 40px 0 198px}
 .satz-create-counter input{flex:1 1 auto}
 .satz-small-button{height:36px;min-height:36px;padding:0 12px;background:transparent}
@@ -444,13 +447,11 @@ body {
   .satz-playback-config>.satz-select{flex:1 1 auto;max-width:none}
   .satz-choice-hint{grid-column:2/5;grid-row:4}
   .satz-choice>.satz-remove{grid-column:4;grid-row:1}
+  .satz-choice-playback>.satz-extra-add,.satz-choice-playback>.satz-variant-actions{grid-column:1/-1;grid-row:5}
   .satz-extra-row{grid-template-columns:minmax(0,1fr) 32px;gap:8px}
   .satz-extra-row>.satz-select:first-child{grid-column:1;grid-row:1}
   .satz-extra-row>.satz-select:not(:first-child),.satz-extra-row>.satz-control,.satz-extra-row>.satz-template-field{grid-column:1}
-  .satz-variant-actions{grid-column:2/5}
-  .satz-variant-extra{grid-template-columns:minmax(0,1fr) 32px}
-  .satz-variant-extra>.satz-select,.satz-variant-extra>.satz-control,.satz-variant-extra>.satz-template-field{grid-column:1}
-  .satz-variant-extra>.satz-template-field{grid-column:1}
+  .satz-extra-row>.satz-extra-delta{grid-column:1}
   .satz-preserved-action .satz-select{width:100%}
   .satz-extra-row>.satz-remove{grid-column:2;grid-row:1}
   .satz-extra-section-meta{margin-left:0}

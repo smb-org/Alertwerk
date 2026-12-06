@@ -57,7 +57,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const [counterCreateStatus, setCounterCreateStatus] = useState("");
   const [customCooldown, setCustomCooldown] = useState<{ selection: string; unit: number } | null>(null);
   const [customSceneModes, setCustomSceneModes] = useState<ReadonlySet<string>>(() => new Set());
-  const [customCounterDeltas, setCustomCounterDeltas] = useState<ReadonlySet<number>>(() => new Set());
+  const [customCounterDeltaActions, setCustomCounterDeltaActions] = useState<ReadonlySet<RuleAction>>(() => new Set());
   const selectionGeneration = useRef(0);
   const ruleCheckGeneration = useRef(0);
   const testInFlight = useRef(new Set<number>());
@@ -69,7 +69,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setCreatingCounterAt(null);
     setNewCounterLabel("");
     setCounterCreateStatus("");
-    setCustomCounterDeltas(new Set());
+    setCustomCounterDeltaActions(new Set());
   }, []);
   const [testingRules, setTestingRules] = useState<ReadonlySet<number>>(() => new Set());
   const dragBoundary = useRef<number | null>(null);
@@ -269,13 +269,17 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       const replacement = toRuleAction(action);
       const identity = previous ? actionIdentities.current.get(previous) : undefined;
       if (identity !== undefined) actionIdentities.current.set(replacement, identity);
+      if (previous) transferCounterDeltaMode(previous, replacement);
       updateDraft({ always_actions: draft.always_actions.map((item, at) => at === index ? replacement : item) });
       return;
     }
+    const previous = choiceIndex === undefined ? undefined : draft.choices[choiceIndex]?.actions[index];
+    const replacement = toRuleAction(action);
+    if (previous) transferCounterDeltaMode(previous, replacement);
     updateDraft({
       choices: draft.choices.map((choice, at) => at !== choiceIndex ? choice : {
         ...choice,
-        actions: choice.actions.map((item, actionAt) => actionAt === index ? toRuleAction(action) : item)
+        actions: choice.actions.map((item, actionAt) => actionAt === index ? replacement : item)
       })
     });
   }
@@ -286,6 +290,25 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     nextActionIdentity.current += 1;
     actionIdentities.current.set(action, nextActionIdentity.current);
     return nextActionIdentity.current;
+  }
+
+  function setCounterDeltaMode(action: RuleAction, custom: boolean): void {
+    setCustomCounterDeltaActions((current) => {
+      const next = new Set(current);
+      if (custom) next.add(action);
+      else next.delete(action);
+      return next;
+    });
+  }
+
+  function transferCounterDeltaMode(previous: RuleAction, replacement: RuleAction): void {
+    setCustomCounterDeltaActions((current) => {
+      if (!current.has(previous)) return current;
+      const next = new Set(current);
+      next.delete(previous);
+      next.add(replacement);
+      return next;
+    });
   }
 
   function updateChoice(index: number, patch: Partial<Rule["choices"][number]>): void {
@@ -308,7 +331,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setCreatingCounterAt(null);
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
-    setCustomCounterDeltas(new Set());
+    setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
     setForceChoice("");
     clearPreview();
@@ -323,10 +346,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setSelectedRuleState(rule);
     setDraft(normalizeRuleForSentenceEditor(rule));
     setCreating(false);
+    setCustomCounterDeltaActions(new Set());
     setCreatingCounterAt(null);
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
-    setCustomCounterDeltas(new Set());
     setForceChoice("");
     clearPreview();
   }
@@ -340,7 +363,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setCreatingCounterAt(null);
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
-    setCustomCounterDeltas(new Set());
+    setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
     setDraft(blankRule);
     setForceChoice("");
@@ -370,8 +393,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   function removeAlwaysAction(index: number): void {
-    setCustomCounterDeltas((current) => new Set([...current].flatMap((at) =>
-      at < index ? [at] : at > index ? [at - 1] : [])));
+    const action = draft.always_actions[index];
+    if (action?.type === "counter") setCounterDeltaMode(action, false);
     if (creatingCounterAt === index) {
       setCreatingCounterAt(null);
       setNewCounterLabel("");
@@ -455,8 +478,17 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 
   function setChoiceSideEffectType(choiceIndex: number, actionIndex: number, type: string): void {
     const choice = draft.choices[choiceIndex]!;
+    const previous = choice.actions[actionIndex];
+    if (previous?.type === "counter") setCounterDeltaMode(previous, false);
     const replacement = makeSideEffect(type, counters, targets, sceneNames);
     updateChoice(choiceIndex, { actions: choice.actions.map((action, at) => at === actionIndex ? replacement : action) });
+  }
+
+  function removeChoiceSideEffect(choiceIndex: number, actionIndex: number): void {
+    const choice = draft.choices[choiceIndex]!;
+    const action = choice.actions[actionIndex];
+    if (action?.type === "counter") setCounterDeltaMode(action, false);
+    updateChoice(choiceIndex, { actions: choice.actions.filter((_item, at) => at !== actionIndex) });
   }
 
   function setExtraType(index: number, type: string): void {
@@ -466,7 +498,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       const identity = getActionIdentity(previous);
       counterSelectionVersions.current.set(identity, (counterSelectionVersions.current.get(identity) ?? 0) + 1);
     }
-    setCustomCounterDeltas((current) => new Set([...current].filter((at) => at !== index)));
+    if (previous?.type === "counter") setCounterDeltaMode(previous, false);
     updateAction("always_actions", index, base);
     setCreatingCounterAt(null);
     setNewCounterLabel("");
@@ -547,7 +579,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setSelectedRuleState(null);
     setCreating(true);
     setCreatingCounterAt(null);
-    setCustomCounterDeltas(new Set());
+    setCustomCounterDeltaActions(new Set());
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
@@ -943,71 +975,50 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                       <summary>Zusatzaktionen ({String(extraActions.length)})</summary>
                       <div className="satz-variant-extra-list">
                         {extraActions.map(({ action, actionIndex }) => {
-                          const changeAction = (next: ActionDraft) => updateChoice(choiceIndex, { actions: choice.actions.map(
-                            (item, at) => at === actionIndex ? toRuleAction(next) : item) });
-                          return <div className="satz-variant-extra" data-variant-action key={String(actionIndex)}>
-                            <ControlSelect aria-label="Variantenzusatzaktion" data-variant-kind value={action.type}
-                              onChange={(value) => setChoiceSideEffectType(choiceIndex, actionIndex, value)}>
-                              <option value="counter">Zähler erhöhen</option>
-                              <option value="chat_reply">Im Chat antworten</option>
-                              <option value="obs_scene">OBS-Szene wechseln</option>
-                              <option value="webhook">An Discord senden</option>
-                              <option value="ignore">Ignorieren</option>
-                            </ControlSelect>
-                            {action.type === "counter" && <>
-                              <ControlSelect aria-label="Variantenzähler" data-variant-counter value={String(action.counter)}
-                                onChange={(value) => changeAction({ ...action, counter: value })}>
-                                {!counters.some((counter) => counter.name === action.counter) &&
-                                  <option value={action.counter}>{action.counter}</option>}
-                                {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
-                              </ControlSelect>
-                              <input className="satz-control satz-number" aria-label="Variantenzähleränderung"
-                                data-variant-delta type="text" value={String(action.delta)}
-                                onChange={(event) => changeAction({ ...action, delta: event.currentTarget.value === "{amount}"
-                                  ? "{amount}" : event.currentTarget.value.trim() === "" ? 0 : Number(event.currentTarget.value) })} />
-                            </>}
-                            {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Variant Chat-Antwort"
-                              value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
-                              dataAttribute="data-variant-chat-reply"
-                              onChange={(value) => changeAction({ ...action,
-                                [action.mode === "claude" ? "prompt" : "text"]: value })} />}
-                            {action.type === "obs_scene" && <input className="satz-control" aria-label="Variant OBS-Szene"
-                              data-variant-scene value={action.scene} onChange={(event) => changeAction({ ...action,
-                                scene: event.currentTarget.value })} />}
-                            {action.type === "webhook" && <>
-                              <ControlSelect aria-label="Variant Discord-Ziel" data-variant-target value={action.target_id}
-                                onChange={(value) => changeAction({ ...action, target_id: value })}>
-                                {!targets.some((target) => target.target_id === action.target_id) &&
-                                  <option value={action.target_id}>{action.target_id}</option>}
-                                {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
-                              </ControlSelect>
-                              <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Variant Discord-Nachricht"
-                                value={action.template} dataActionText dataAttribute="data-variant-webhook-template"
-                                onChange={(value) => changeAction({ ...action, template: value })} />
-                            </>}
-                            {action.type === "ignore" && (action.count_as === null ?
-                              <span>Diese zusätzliche Ignorieren-Aktion bleibt erhalten.</span> : <ControlSelect
-                                aria-label="Variantenzähler bei Ignorieren" value={action.count_as}
-                                onChange={(value) => changeAction({ ...action, count_as: value || null })}>
-                                {!counters.some((counter) => counter.name === action.count_as) &&
-                                  <option value={action.count_as}>{action.count_as}</option>}
-                                {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
-                              </ControlSelect>)}
-                            <button type="button" className="satz-remove" aria-label="Zusatzaktion entfernen"
-                              onClick={() => updateChoice(choiceIndex, { actions: choice.actions.filter((_item, at) => at !== actionIndex) })}>×</button>
+                          const customDelta = action.type === "counter" &&
+                            ((typeof action.delta === "number" && action.delta !== 1) ||
+                              customCounterDeltaActions.has(action));
+                          const changeAction = (next: ActionDraft) => updateAction("choices", actionIndex, next, choiceIndex);
+                          const sceneModeKey = `${selectedSaved?.id ?? "new"}:${eventType}:variant:${String(choiceIndex)}:${String(actionIndex)}`;
+                          const sceneName = action.type === "obs_scene" ? action.scene : "";
+                          return <div className="satz-extra" data-variant-action key={String(actionIndex)}>
+                            <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions}
+                              counters={counters} targets={targets} sceneNames={sceneNames} variant
+                              customCounterDelta={customDelta}
+                              customScene={customSceneModes.has(sceneModeKey) || !sceneNames.includes(sceneName)}
+                              onChange={changeAction}
+                              onTypeChange={(type) => setChoiceSideEffectType(choiceIndex, actionIndex, type)}
+                              onCounterDeltaModeChange={(custom) => setCounterDeltaMode(action, custom)}
+                              onSceneModeChange={(custom) => setCustomSceneModes((current) => {
+                                const next = new Set(current);
+                                if (custom) next.add(sceneModeKey);
+                                else next.delete(sceneModeKey);
+                                return next;
+                              })}
+                              onRemove={() => {
+                                removeChoiceSideEffect(choiceIndex, actionIndex);
+                              }} />
                           </div>;
                         })}
                       </div>
+                      <SideEffectAddLink variant
+                        disabled={choice.actions.filter((action) => !isPlaybackAction(action)).length >= 8}
+                        onClick={() => addChoiceSideEffect(choiceIndex)} />
                     </details>}
-                    <button type="button" className="satz-link" data-add-variant-action
+                    {extraActions.length === 0 && <SideEffectAddLink variant
                       disabled={choice.actions.filter((action) => !isPlaybackAction(action)).length >= 8}
-                      onClick={() => addChoiceSideEffect(choiceIndex)}>+ Zusatzaktion</button>
+                      onClick={() => addChoiceSideEffect(choiceIndex)} />}
                   </div>
                   {draft.choices.length > 1 ? <button type="button" className="satz-remove"
                     aria-label={`Variante ${String(choiceIndex + 1)} entfernen`}
                     onClick={() => {
                       const remaining = draft.choices.filter((_item, at) => at !== choiceIndex);
                       const shares = distributeShares(remaining.map((item) => item.weight_pct), 100);
+                      setCustomCounterDeltaActions((current) => {
+                        const next = new Set(current);
+                        for (const action of draft.choices[choiceIndex]!.actions) next.delete(action);
+                        return next;
+                      });
                       updateDraft({ choices: remaining.map((item, index) => ({ ...item, weight_pct: shares[index]! })) });
                     }}>×</button> : <span className="satz-remove-space" />}
                 </div>;
@@ -1032,97 +1043,32 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 .map(({ action, index }) => {
                 const type = action.type;
                 const customDelta = action.type === "counter" &&
-                  ((typeof action.delta === "number" && action.delta !== 1) || customCounterDeltas.has(index));
+                  ((typeof action.delta === "number" && action.delta !== 1) ||
+                    customCounterDeltaActions.has(action));
                 const sceneModeKey = `${selectedSaved?.id ?? "new"}:${eventType}:always:${String(index)}`;
                 const sceneName = action.type === "obs_scene" ? action.scene : "";
                 const customScene = customSceneModes.has(sceneModeKey) || !sceneNames.includes(sceneName);
                 const showExtraMeta = (type === "obs_scene" && (allRulesQuery.isError || sceneNames.length === 0)) ||
                   (type === "webhook" && targets.length === 0) || (type === "counter" && Boolean(counterCreateStatus));
                 return <div className="satz-extra" data-action-editor-item key={(selectedSaved?.id ?? "new") + ":extra:" + index}>
-                  <div className="satz-extra-row" data-action-row>
-                    <ControlSelect aria-label="Zusatzaktion" data-extra-kind value={type}
-                      onChange={(value) => setExtraType(index, value)}>
-                      <option value="counter">Zähler erhöhen</option>
-                      <option value="chat_reply">Im Chat antworten</option>
-                      <option value="obs_scene">OBS-Szene wechseln</option>
-                      <option value="webhook">An Discord senden</option>
-                    </ControlSelect>
-                    {type === "counter" && <>
-                      <ControlSelect aria-label="Zähler" data-action-counter value={String(action.counter ?? "")}
-                        onChange={(value) => {
-                          const identity = getActionIdentity(action);
-                          counterSelectionVersions.current.set(identity, (counterSelectionVersions.current.get(identity) ?? 0) + 1);
-                          if (value === "__new") { setCreatingCounterAt(index); setCounterCreateStatus(""); return; }
-                          setCreatingCounterAt(null);
-                          updateAction("always_actions", index, { ...action, counter: value });
-                        }}>
-                        {counters.length === 0 && <option value="">Zähler wählen</option>}
-                        {action.counter && !counters.some((counter) => counter.name === action.counter) &&
-                          <option value={String(action.counter)}>{String(action.counter)}</option>}
-                        {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
-                        <option value="__new">+ Neuen Zähler anlegen …</option>
-                      </ControlSelect>
-                      <ControlSelect aria-label="Erhöhen um" data-action-delta
-                        value={action.delta === "{amount}" ? "amount" : customDelta ? "custom" : "1"}
-                        onChange={(value) => {
-                          setCustomCounterDeltas((current) => {
-                            const next = new Set(current);
-                            if (value === "custom") next.add(index);
-                            else next.delete(index);
-                            return next;
-                          });
-                          updateAction("always_actions", index, { ...action, delta: value === "amount" ? "{amount}" : value === "custom"
-                            ? typeof action.delta === "number" && action.delta !== 1 ? action.delta : 2 : 1 });
-                        }}>
-                        <option value="1">um 1</option>
-                        {(COUNTER_AMOUNT_TYPES.includes(eventType as EventType) || action.delta === "{amount}") &&
-                          <option value="amount">um die Menge des Events</option>}
-                        <option value="custom">Eigener Wert</option>
-                      </ControlSelect>
-                      {customDelta && typeof action.delta === "number" && <input className="satz-control satz-number"
-                        aria-label="Eigene Zähleränderung" data-action-delta-custom type="number" step="1" value={action.delta}
-                        onChange={(event) => {
-                          setCustomCounterDeltas((current) => new Set(current).add(index));
-                          updateAction("always_actions", index, { ...action, delta: Number(event.currentTarget.value) });
-                        }} />}
-                    </>}
-                    {type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Chat-Antwort"
-                      value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
-                      onChange={(value) => updateAction("always_actions", index,
-                        { ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}
-                    {type === "obs_scene" && <>
-                      <ControlSelect aria-label="OBS-Szene" data-action-scene
-                        value={customScene ? "__other" : sceneName}
-                        onChange={(value) => {
-                          if (value === "__other") {
-                            setCustomSceneModes((current) => new Set(current).add(sceneModeKey));
-                            return;
-                          }
-                          setCustomSceneModes((current) => { const next = new Set(current); next.delete(sceneModeKey); return next; });
-                          updateAction("always_actions", index, { ...action, scene: value });
-                        }}>
-                        {sceneNames.map((scene) => <option value={scene} key={scene}>{scene}</option>)}
-                        <option value="__other">Andere Szene …</option>
-                      </ControlSelect>
-                      {customScene &&
-                        <input className="satz-control" aria-label="Andere OBS-Szene" data-action-scene-other
-                          value={sceneName} placeholder="Szenenname"
-                          onChange={(event) => updateAction("always_actions", index, { ...action, scene: event.currentTarget.value })} />}
-                    </>}
-                    {type === "webhook" && <>
-                      <ControlSelect aria-label="Discord-Ziel" data-action-target value={String(action.target_id ?? "")}
-                        onChange={(value) => updateAction("always_actions", index, { ...action, target_id: value })}>
-                        {!action.target_id && <option value="">Kein gespeichertes Ziel vorhanden</option>}
-                        {action.target_id && !targets.some((target) => target.target_id === action.target_id) &&
-                          <option value={String(action.target_id)}>{String(action.target_id)}</option>}
-                        {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
-                      </ControlSelect>
-                      <TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Discord-Nachricht" value={String(action.template ?? "")} dataActionText
-                        onChange={(value) => updateAction("always_actions", index, { ...action, template: value })} />
-                    </>}
-                    <button type="button" className="satz-remove" aria-label="Zusatzaktion entfernen"
-                      onClick={() => removeAlwaysAction(index)}>×</button>
-                  </div>
+                  <SideEffectRow action={action} eventType={eventType} conditions={draft.conditions}
+                    counters={counters} targets={targets} sceneNames={sceneNames}
+                    customCounterDelta={customDelta} customScene={customScene} onChange={(next) =>
+                      updateAction("always_actions", index, next)} onTypeChange={(value) => setExtraType(index, value)}
+                    onCounterChange={(value) => {
+                      const identity = getActionIdentity(action);
+                      counterSelectionVersions.current.set(identity, (counterSelectionVersions.current.get(identity) ?? 0) + 1);
+                      if (value === "__new") { setCreatingCounterAt(index); setCounterCreateStatus(""); return; }
+                      setCreatingCounterAt(null);
+                      updateAction("always_actions", index, { ...action, counter: value });
+                    }} allowCounterCreation
+                    onCounterDeltaModeChange={(custom) => setCounterDeltaMode(action, custom)}
+                    onSceneModeChange={(custom) => setCustomSceneModes((current) => {
+                      const next = new Set(current);
+                      if (custom) next.add(sceneModeKey);
+                      else next.delete(sceneModeKey);
+                      return next;
+                    })} onRemove={() => removeAlwaysAction(index)} />
                   {type === "counter" && creatingCounterAt === index && <div className="satz-create-counter">
                     <label className="sr-only" htmlFor="new-counter-label">Name des neuen Zählers</label>
                     <input id="new-counter-label" className="satz-control" data-new-counter-label value={newCounterLabel}
@@ -1162,7 +1108,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </div>
             {draft.always_actions.some((action) => action.type === "counter") &&
               <p className="satz-extra-section-meta">Zähler findest du außerdem unter „Zähler“.</p>}
-            <button type="button" className="satz-link" data-add-always onClick={addAlwaysAction}>+ Zusatzaktion</button>
+            <SideEffectAddLink onClick={addAlwaysAction} />
           </section>
           <section className="satz-section" id="pause" tabIndex={-1} aria-labelledby="pause-heading">
             <h2 id="pause-heading">Pause danach</h2>
@@ -1343,6 +1289,112 @@ function ControlSelect({ children, onChange, ...props }: ControlSelectProps) {
     <select {...props} onChange={(event) => onChange(event.currentTarget.value)}>{children}</select>
     <span className="satz-chevron" aria-hidden="true" />
   </span>;
+}
+
+function SideEffectAddLink({ variant = false, disabled = false, onClick }: {
+  variant?: boolean; disabled?: boolean; onClick: () => void;
+}) {
+  return <div className="satz-extra-add" data-add-action-link>
+    <button type="button" className="satz-link" data-add-always={variant ? undefined : ""}
+      data-add-variant-action={variant ? "" : undefined} disabled={disabled} onClick={onClick}>+ Zusatzaktion</button>
+  </div>;
+}
+
+function SideEffectRow({ action, eventType, conditions, counters, targets, sceneNames, variant = false,
+  customCounterDelta = false, customScene = false, allowCounterCreation = false, onChange, onTypeChange,
+  onCounterChange, onCounterDeltaModeChange, onSceneModeChange, onRemove }: {
+  action: RuleAction; eventType: RuleEventType; conditions: Rule["conditions"];
+  counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[]; variant?: boolean;
+  customCounterDelta?: boolean; customScene?: boolean; allowCounterCreation?: boolean;
+  onChange: (action: ActionDraft) => void; onTypeChange: (type: string) => void;
+  onCounterChange?: (counter: string) => void; onCounterDeltaModeChange?: (custom: boolean) => void;
+  onSceneModeChange?: (custom: boolean) => void; onRemove: () => void;
+}) {
+  const isCustomDelta = action.type === "counter" &&
+    ((typeof action.delta === "number" && action.delta !== 1) || customCounterDelta);
+  const sceneName = action.type === "obs_scene" ? action.scene : "";
+  return <div className="satz-extra-row" data-action-row>
+    <ControlSelect aria-label="Zusatzaktion" data-extra-kind data-variant-kind={variant ? "" : undefined}
+      value={action.type} onChange={onTypeChange}>
+      <option value="counter">Zähler erhöhen</option>
+      <option value="chat_reply">Im Chat antworten</option>
+      <option value="obs_scene">OBS-Szene wechseln</option>
+      <option value="webhook">An Discord senden</option>
+      {variant && <option value="ignore">Ignorieren</option>}
+    </ControlSelect>
+    {action.type === "counter" && <>
+      <ControlSelect aria-label="Zähler" data-action-counter data-variant-counter={variant ? "" : undefined}
+        value={String(action.counter ?? "")} onChange={(value) => onCounterChange
+          ? onCounterChange(value) : onChange({ ...action, counter: value })}>
+        {!action.counter && <option value="">Zähler wählen</option>}
+        {action.counter && !counters.some((counter) => counter.name === action.counter) &&
+          <option value={String(action.counter)}>{String(action.counter)}</option>}
+        {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+        {allowCounterCreation && <option value="__new">+ Neuen Zähler anlegen …</option>}
+      </ControlSelect>
+      <div className="satz-extra-delta">
+        <ControlSelect aria-label="Erhöhen um" data-action-delta data-variant-delta={variant ? "" : undefined}
+          value={action.delta === "{amount}" ? "amount" : isCustomDelta ? "custom" : "1"}
+          onChange={(value) => {
+            onCounterDeltaModeChange?.(value === "custom");
+            onChange({ ...action, delta: value === "amount" ? "{amount}" : value === "custom"
+              ? typeof action.delta === "number" && action.delta !== 1 ? action.delta : 2 : 1 });
+          }}>
+          <option value="1">um 1</option>
+          {(COUNTER_AMOUNT_TYPES.includes(eventType as EventType) || action.delta === "{amount}") &&
+            <option value="amount">um die Menge des Events</option>}
+          <option value="custom">Eigener Wert</option>
+        </ControlSelect>
+        {isCustomDelta && typeof action.delta === "number" && <input className="satz-control satz-number"
+          aria-label="Eigene Zähleränderung" data-action-delta-custom data-variant-delta-custom={variant ? "" : undefined}
+          type="number" step="1" value={action.delta}
+          onChange={(event) => {
+            onCounterDeltaModeChange?.(true);
+            onChange({ ...action, delta: Number(event.currentTarget.value) });
+          }} />}
+      </div>
+    </>}
+    {action.type === "chat_reply" && <TextTemplateEditor eventType={eventType} conditions={conditions} ariaLabel="Chat-Antwort"
+      value={String(action.mode === "claude" ? action.prompt ?? "" : action.text ?? "")} dataActionText
+      dataAttribute={variant ? "data-variant-chat-reply" : undefined}
+      onChange={(value) => onChange({ ...action, [action.mode === "claude" ? "prompt" : "text"]: value })} />}
+    {action.type === "obs_scene" && <>
+      <ControlSelect aria-label="OBS-Szene" data-action-scene data-variant-scene={variant ? "" : undefined}
+        value={customScene ? "__other" : sceneName} onChange={(value) => {
+          if (value === "__other") { onSceneModeChange?.(true); return; }
+          onSceneModeChange?.(false);
+          onChange({ ...action, scene: value });
+        }}>
+        {sceneNames.map((scene) => <option value={scene} key={scene}>{scene}</option>)}
+        <option value="__other">Andere Szene …</option>
+      </ControlSelect>
+      {customScene && <input className="satz-control" aria-label="Andere OBS-Szene" data-action-scene-other
+        data-variant-scene-other={variant ? "" : undefined} value={sceneName} placeholder="Szenenname"
+        onChange={(event) => onChange({ ...action, scene: event.currentTarget.value })} />}
+    </>}
+    {action.type === "webhook" && <>
+      <ControlSelect aria-label="Discord-Ziel" data-action-target data-variant-target={variant ? "" : undefined}
+        value={String(action.target_id ?? "")} onChange={(value) => onChange({ ...action, target_id: value })}>
+        {!action.target_id && <option value="">Kein gespeichertes Ziel vorhanden</option>}
+        {action.target_id && !targets.some((target) => target.target_id === action.target_id) &&
+          <option value={String(action.target_id)}>{String(action.target_id)}</option>}
+        {targets.map((target) => <option value={target.target_id} key={target.target_id}>{target.name}</option>)}
+      </ControlSelect>
+      <TextTemplateEditor eventType={eventType} conditions={conditions} ariaLabel="Discord-Nachricht"
+        value={String(action.template ?? "")} dataActionText
+        dataAttribute={variant ? "data-variant-webhook-template" : undefined}
+        onChange={(value) => onChange({ ...action, template: value })} />
+    </>}
+    {action.type === "ignore" && (action.count_as === null ?
+      <span>Diese zusätzliche Ignorieren-Aktion bleibt erhalten.</span> : <ControlSelect
+        aria-label="Zähler bei ignoriertem Ereignis" value={action.count_as}
+        onChange={(value) => onChange({ ...action, count_as: value || null })}>
+        {!counters.some((counter) => counter.name === action.count_as) &&
+          <option value={action.count_as}>{action.count_as}</option>}
+        {counters.map((counter) => <option value={counter.name} key={counter.name}>{counter.label}</option>)}
+      </ControlSelect>)}
+    <button type="button" className="satz-remove" aria-label="Zusatzaktion entfernen" onClick={onRemove}>×</button>
+  </div>;
 }
 
 function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onRemove }: {
