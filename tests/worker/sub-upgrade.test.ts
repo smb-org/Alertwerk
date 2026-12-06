@@ -45,6 +45,9 @@ interface UpgradeChannel {
   setUserAccessTokenForTest(token: string): Promise<void>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     error?: string; delayMs?: number }>): Promise<void>;
+  deferFetchRequestForTest(path: string): Promise<void>;
+  waitForFetchRequestForTest(): Promise<void>;
+  resumeFetchRequestForTest(): Promise<void>;
   fetchCallsForTest(): Promise<Array<{ url: string; method: string }>>;
   refreshSubSnapshotForTest(now?: number, deadlineAt?: number): Promise<void>;
   processSubscriptionEndReconciliationsForTest(now?: number): Promise<void>;
@@ -57,6 +60,7 @@ interface UpgradeChannel {
   fetch(request: Request): Promise<Response>;
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   stripSubscriptionNoticeDeadlineForTest(messageId: string): Promise<void>;
+  prepareReleasedSubNoticeHoldForTest(messageId: string, deadlineAt: number, noticeReceivedAt: number): Promise<void>;
   setSubNoticeReceivedAtForTest(userId: string, tierKey: string, receivedAt: number): Promise<void>;
   setSubMergeForTest(userId: string, firstReceivedAt: number, messageId: string): Promise<void>;
   processPendingEvaluationsForTest(now?: number): Promise<void>;
@@ -235,6 +239,48 @@ function chatSignal(channelId: string, userId: string, noticeType: string, detai
 function signalOptions(channelId: string, kind: "end" | "chat"): Record<string, unknown> {
   return { eventSub: { subscriptionId: kind === "end" ? "fixture-end-sub" : "fixture-chat-sub",
     condition: kind === "end" ? { broadcaster_user_id: channelId } : { broadcaster_user_id: channelId, user_id: channelId } } };
+}
+
+async function addLateDurationEvidenceHold(instance: UpgradeChannel, ruleId: number, messageId: string,
+  receivedAt: number, beforeRuleUpdate?: () => Promise<void>): Promise<number> {
+  await instance.setFetchFixturesForTest([
+    { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+    { path: "/helix/users", body: { data: [
+      { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+    ] } }
+  ]);
+  await instance.deferFetchRequestForTest("/helix/users");
+  const processing = instance.processPendingEvaluationsForTest(receivedAt + 1);
+  await instance.waitForFetchRequestForTest();
+  await beforeRuleUpdate?.();
+
+  const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+  const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+  const rule = rules.find((candidate) => candidate.id === ruleId)!;
+  const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+  const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+      priority: rule.priority, conditions: { ...conditions, all: [
+        ...conditions.all, { field: "ctx.duration_months", op: "gte", value: 1 }
+      ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+      cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+      tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+      expected_record_id: rule.record_id })
+  }));
+  expect(updated.status).toBe(200);
+
+  await instance.resumeFetchRequestForTest();
+  await processing;
+
+  const held = await instance.eventByMessageIdForTest(messageId);
+  const plan = JSON.parse(String(held?.plan)) as Record<string, unknown>;
+  const deadline = Math.max(Date.now(), receivedAt + 1) + SUB_NOTICE_HOLD_MS;
+  expect(held).toMatchObject({ status: "pending_eval" });
+  expect(plan).toMatchObject({ notice_hold_required: true, notice_deadline_at: deadline,
+    sub_family_barrier: true, notice_evidence_only: true });
+  expect(plan.pending_fields).toContain("ctx.duration_months");
+  return deadline;
 }
 
 afterEach(async () => {
@@ -2804,6 +2850,77 @@ describe("subscription upgrade ingest", () => {
     expect(await instance.rowCountsForTest()).toMatchObject({ sub_transition: 0 });
   });
 
+  it("consumes a preexisting snapshot transition after a confirming resub reconciliation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-resub-reconcile-consumes-snapshot-transition");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    const ruleId = await addUpgradeRule(instance);
+    const snapshotAt = Date.now();
+    const messageAt = snapshotAt - SUB_SWITCH_GRACE_MS;
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: messageAt - 1, source_event_at: messageAt - 1 }]);
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [
+      helixSubscription("72", "2000")
+    ], pagination: {} } }]);
+
+    await instance.refreshSubSnapshotForTest(snapshotAt);
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_transition: 1 });
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [
+      helixSubscription("72", "2000")
+    ] } }]);
+    await instance.ingest("channel.subscription.message", "1", "fixture-confirming-late-resub", messageAt, {
+      ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }), tier: "2000"
+    });
+    await instance.processSubscriptionMessageReconciliationsForTest(snapshotAt);
+
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_message_reconcile: 0, sub_transition: 0 });
+    const purchaseAt = snapshotAt + SUB_NOTICE_HOLD_MS * 21;
+    vi.setSystemTime(new Date(purchaseAt));
+    await instance.ingest("channel.subscribe", "1", "fixture-tier-three-after-reconciled-resub", purchaseAt,
+      subscribe("71", "72", "3000"));
+    const pending = await instance.eventByMessageIdForTest("fixture-tier-three-after-reconciled-resub");
+    expect(pending).toMatchObject({ status: "pending_eval" });
+    const deadline = Number((JSON.parse(String(pending?.plan)) as Record<string, unknown>).notice_deadline_at);
+    await instance.processPendingEvaluationsForTest(deadline);
+
+    const purchase = await instance.eventByMessageIdForTest("fixture-tier-three-after-reconciled-resub");
+    expect(purchase).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(JSON.parse(String(purchase?.payload)).alertwerk_sub)
+      .toMatchObject({ upgrade: true, previous_tier: "2000" });
+    await expect(instance.ingest("channel.subscribe", "1", "fixture-tier-three-after-reconciled-resub",
+      purchaseAt, subscribe("71", "72", "3000"))).resolves.toBe("duplicate");
+    expect(await instance.eventByMessageIdForTest("fixture-tier-three-after-reconciled-resub"))
+      .toMatchObject({ status: "queued", rule_id: ruleId });
+  });
+
+  it("preserves a transition first captured by the resub that is being reconciled", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-resub-reconcile-preserves-captured-transition");
+    await configureSignals(instance, "71");
+    await storeSnapshotToken(instance, "71");
+    await addUpgradeRule(instance);
+    const messageAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: messageAt - 1, source_event_at: messageAt - 1 }]);
+    await instance.ingest("channel.subscription.message", "1", "fixture-tier-changing-resub-reconcile", messageAt, {
+      ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }), tier: "2000"
+    });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_message_reconcile: 1, sub_transition: 1 });
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", body: { data: [
+      helixSubscription("72", "2000")
+    ] } }]);
+
+    await instance.processSubscriptionMessageReconciliationsForTest(messageAt + SUB_SWITCH_GRACE_MS + 1);
+
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_message_reconcile: 0, sub_transition: 1 });
+    expect(await instance.subStateForTest()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ user_id: "72", tier: "2000", source: "paid", ended_at: null })
+    ]));
+  });
+
   it("recalculates remote fields after a released subscribe becomes locally applicable", async () => {
     const instance = channel("sub-upgrade-released-remote-fields-refresh");
     await configureSignals(instance, "71");
@@ -4644,5 +4761,524 @@ describe("subscription upgrade ingest", () => {
     const resolved = await instance.eventByMessageIdForTest("fixture-ordinary-remote-no-notice");
     expect(resolved).toMatchObject({ status: "queued", rule_id: ruleId });
     expect(JSON.parse(String(resolved?.payload)).alertwerk_sub).toMatchObject({ notice: "none" });
+  });
+
+  it("starts an upgrade notice hold when a rule changes during remote enrichment", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-rule-change-during-enrichment");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and upgrade fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-upgrade-rule-change-during-enrichment", receivedAt,
+      subscribe("71", "72", "3000"));
+    const initial = await instance.eventByMessageIdForTest("fixture-upgrade-rule-change-during-enrichment");
+    expect(initial).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(initial?.plan))).not.toHaveProperty("notice_deadline_at");
+
+    await instance.deferFetchRequestForTest("/helix/users");
+    const processing = instance.processPendingEvaluationsForTest(receivedAt + 1);
+    await instance.waitForFetchRequestForTest();
+
+    const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+    const rule = rules.find((candidate) => candidate.id === ruleId)!;
+    const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+        priority: rule.priority, conditions: { ...conditions, all: [
+          ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }
+        ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+        tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+        expected_record_id: rule.record_id })
+    }));
+    expect(updated.status).toBe(200);
+
+    await instance.resumeFetchRequestForTest();
+    await processing;
+
+    const held = await instance.eventByMessageIdForTest("fixture-upgrade-rule-change-during-enrichment");
+    const plan = JSON.parse(String(held?.plan)) as Record<string, unknown>;
+    const deadline = receivedAt + 1 + SUB_NOTICE_HOLD_MS;
+    expect(held).toMatchObject({ status: "pending_eval" });
+    expect(plan).toMatchObject({ notice_hold_required: true, notice_deadline_at: deadline, hold_until: deadline });
+    expect(JSON.parse(String(held?.payload)).alertwerk_sub).toMatchObject({
+      upgrade: true, previous_tier: "1000", notice: "none"
+    });
+
+    await instance.processPendingEvaluationsForTest(deadline);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-upgrade-rule-change-during-enrichment");
+    expect(resolved).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(JSON.parse(String(resolved?.payload)).alertwerk_sub).toMatchObject({ notice: "timeout" });
+    expect(String(resolved?.render ?? "")).not.toContain("enrich_failed");
+    await expect(instance.ingest("channel.subscribe", "1", "fixture-upgrade-rule-change-during-enrichment",
+      receivedAt, subscribe("71", "72", "3000"))).resolves.toBe("duplicate");
+    expect(await instance.eventByMessageIdForTest("fixture-upgrade-rule-change-during-enrichment"))
+      .toMatchObject({ status: "queued", rule_id: ruleId });
+  });
+
+  it("keeps cached partial notice evidence behind a late duration rule and subscription barrier", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-duration-rule-cached-notice");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    await instance.ingest("channel.chat.notification", "1", "fixture-initial-prime-upgrade-notice", Date.now(),
+      chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }), signalOptions("71", "chat"));
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-late-duration-rule-subscribe", receivedAt,
+      subscribe("71", "72", "3000"));
+    const initial = await instance.eventByMessageIdForTest("fixture-late-duration-rule-subscribe");
+    expect(initial).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(initial?.payload)).alertwerk_sub)
+      .toMatchObject({ notice: "matched", kind: "prime", duration_known: false });
+    expect(JSON.parse(String(initial?.plan))).not.toHaveProperty("notice_deadline_at");
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+
+    await instance.deferFetchRequestForTest("/helix/users");
+    const processing = instance.processPendingEvaluationsForTest(receivedAt + 1);
+    await instance.waitForFetchRequestForTest();
+    await instance.ingest("channel.chat.notification", "1", "fixture-partial-notice-during-enrichment",
+      receivedAt + 2, chatSignal("71", "72", "resub", { is_prime: false, sub_tier: "3000" }),
+      signalOptions("71", "chat"));
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 1 });
+
+    const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+    const rule = rules.find((candidate) => candidate.id === ruleId)!;
+    const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+        priority: rule.priority, conditions: { ...conditions, all: [
+          ...conditions.all,
+          { field: "ctx.upgrade", op: "eq", value: true },
+          { field: "ctx.duration_months", op: "gte", value: 1 }
+        ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+        tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+        expected_record_id: rule.record_id })
+    }));
+    expect(updated.status).toBe(200);
+
+    await instance.resumeFetchRequestForTest();
+    await processing;
+
+    const held = await instance.eventByMessageIdForTest("fixture-late-duration-rule-subscribe");
+    const plan = JSON.parse(String(held?.plan)) as Record<string, unknown>;
+    const deadline = receivedAt + 1 + SUB_NOTICE_HOLD_MS;
+    expect(held).toMatchObject({ status: "pending_eval" });
+    expect(plan).toMatchObject({ notice_hold_required: true, notice_deadline_at: deadline,
+      sub_family_barrier: true, notice_evidence_only: true });
+    expect(plan.pending_fields).toContain("ctx.duration_months");
+    expect(plan).not.toHaveProperty("notice_received_at");
+
+    vi.setSystemTime(new Date(deadline));
+    await instance.processPendingEvaluationsForTest(deadline);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-late-duration-rule-subscribe");
+    expect(resolved).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(JSON.parse(String(resolved?.payload)).alertwerk_sub)
+      .toMatchObject({ notice: "timeout", kind: "prime", duration_known: true, duration_months: 1 });
+    expect(String(resolved?.render ?? "")).not.toContain("enrich_failed");
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 0 });
+  });
+
+  it("updates evidence fields without extending an existing late notice deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-duration-existing-deadline");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    await instance.ingest("channel.chat.notification", "1", "fixture-existing-deadline-prime-notice", Date.now(),
+      chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }), signalOptions("71", "chat"));
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-existing-deadline-subscribe", receivedAt,
+      subscribe("71", "72", "3000"));
+    const deadline = receivedAt + SUB_NOTICE_HOLD_MS * 3;
+    await instance.prepareReleasedSubNoticeHoldForTest("fixture-existing-deadline-subscribe", deadline,
+      receivedAt);
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+
+    await instance.deferFetchRequestForTest("/helix/users");
+    const processing = instance.processPendingEvaluationsForTest(receivedAt + 1);
+    await instance.waitForFetchRequestForTest();
+    await instance.ingest("channel.chat.notification", "1", "fixture-resub-behind-existing-deadline",
+      receivedAt + 2, chatSignal("71", "72", "resub", { is_prime: false, sub_tier: "3000" }),
+      signalOptions("71", "chat"));
+
+    const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+    const rule = rules.find((candidate) => candidate.id === ruleId)!;
+    const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+        priority: rule.priority, conditions: { ...conditions, all: [
+          ...conditions.all,
+          { field: "ctx.upgrade", op: "eq", value: true },
+          { field: "ctx.duration_months", op: "gte", value: 1 }
+        ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+        tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+        expected_record_id: rule.record_id })
+    }));
+    expect(updated.status).toBe(200);
+
+    await instance.resumeFetchRequestForTest();
+    await processing;
+    vi.setSystemTime(new Date(receivedAt + 3));
+    await instance.processPendingEvaluationsForTest(receivedAt + 3);
+
+    const held = await instance.eventByMessageIdForTest("fixture-existing-deadline-subscribe");
+    const plan = JSON.parse(String(held?.plan)) as Record<string, unknown>;
+    expect(held).toMatchObject({ status: "pending_eval" });
+    expect(plan).toMatchObject({ notice_hold_required: true, notice_deadline_at: deadline,
+      sub_family_barrier: true, notice_evidence_only: true });
+    expect(plan.pending_fields).toContain("ctx.duration_months");
+    expect(plan).not.toHaveProperty("notice_received_at");
+
+    vi.setSystemTime(new Date(deadline));
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+    await instance.processPendingEvaluationsForTest(deadline);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-existing-deadline-subscribe");
+    expect(resolved?.status).toBe("queued");
+    expect(JSON.parse(String(resolved?.payload)).alertwerk_sub)
+      .toMatchObject({ notice: "timeout", kind: "prime", duration_known: true, duration_months: 1 });
+    expect(String(resolved?.render ?? "")).not.toContain("enrich_failed");
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 0 });
+  });
+
+  it("keeps later subscriptions behind a late evidence hold beyond the merge window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-evidence-hold-fifo");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and upgrade fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-fifo-held-subscribe", receivedAt,
+      subscribe("71", "72", "3000"));
+    await instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [
+        { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+      ] } }
+    ]);
+
+    await instance.deferFetchRequestForTest("/helix/users");
+    const processing = instance.processPendingEvaluationsForTest(receivedAt + 1);
+    await instance.waitForFetchRequestForTest();
+    const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+    const rule = rules.find((candidate) => candidate.id === ruleId)!;
+    const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+        priority: rule.priority, conditions: { ...conditions, all: [
+          ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }
+        ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+        tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+        expected_record_id: rule.record_id })
+    }));
+    expect(updated.status).toBe(200);
+    await instance.resumeFetchRequestForTest();
+    await processing;
+
+    const held = await instance.eventByMessageIdForTest("fixture-fifo-held-subscribe");
+    expect(held).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(held?.plan))).toMatchObject({ notice_evidence_only: true, sub_family_barrier: true });
+    const laterAt = receivedAt + SUB_NOTICE_HOLD_MS * 21;
+    vi.setSystemTime(new Date(laterAt));
+    await instance.ingest("channel.subscribe", "1", "fixture-fifo-later-subscribe", laterAt,
+      subscribe("71", "72", "3000"));
+    const later = await instance.eventByMessageIdForTest("fixture-fifo-later-subscribe");
+    expect(later).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(later?.plan))).toMatchObject({ deferred_by_subscribe: true,
+      defer_until_seq: held?.seq });
+
+    await instance.processPendingEvaluationsForTest(laterAt);
+    vi.setSystemTime(new Date(laterAt + SUB_NOTICE_HOLD_MS));
+    await instance.processPendingEvaluationsForTest(laterAt + SUB_NOTICE_HOLD_MS);
+
+    const firstResolved = await instance.eventByMessageIdForTest("fixture-fifo-held-subscribe");
+    const laterResolved = await instance.eventByMessageIdForTest("fixture-fifo-later-subscribe");
+    expect(firstResolved).toMatchObject({ status: "queued", rule_id: ruleId });
+    expect(JSON.parse(String(firstResolved?.payload)).alertwerk_sub).toMatchObject({ notice: "timeout" });
+    expect(laterResolved?.status).toBe("queued");
+    await expect(instance.ingest("channel.subscribe", "1", "fixture-fifo-later-subscribe", laterAt,
+      subscribe("71", "72", "3000"))).resolves.toBe("duplicate");
+  });
+
+  it("does not replay applied subscription state when a late evidence hold expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-evidence-hold-expiry-state");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await addBasicRule(instance, "channel.subscribe", "Age fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-late-evidence-hold-expiry", receivedAt,
+      subscribe("71", "72", "3000"));
+    const before = (await instance.subStateForTest()).find((row) => row.user_id === "72");
+    expect(before).toMatchObject({ tier: "3000", source: "paid", source_event_at: receivedAt });
+    const listed = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
+    const rules = (await listed.json() as { rules: Array<Record<string, unknown>> }).rules;
+    const rule = rules.find((candidate) => candidate.is_fallback !== true)!;
+    const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
+    const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
+        priority: rule.priority, conditions: { ...conditions, all: [
+          ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }
+        ] }, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
+        cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
+        tts_user_text: rule.tts_user_text, expected_revision: rule.revision,
+        expected_record_id: rule.record_id })
+    }));
+    expect(updated.status).toBe(200);
+
+    await instance.processPendingEvaluationsForTest(receivedAt + 1);
+    const held = await instance.eventByMessageIdForTest("fixture-late-evidence-hold-expiry");
+    expect(JSON.parse(String(held?.plan))).toMatchObject({ notice_evidence_only: true, sub_family_barrier: true });
+    const expiredAt = receivedAt + SUB_NOTICE_TTL_MS * 6;
+    vi.setSystemTime(new Date(expiredAt));
+    await instance.processPendingEvaluationsForTest(expiredAt);
+
+    expect(await instance.eventByMessageIdForTest("fixture-late-evidence-hold-expiry"))
+      .toMatchObject({ status: "expired" });
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72")).toEqual(before);
+  });
+
+  it("preserves a newer snapshot tier when Prime evidence completes a held subscribe", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-prime-evidence-preserves-snapshot");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await storeSnapshotToken(instance, "71");
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    const receivedAt = Date.now();
+    vi.setSystemTime(new Date(receivedAt));
+    await instance.ingest("channel.subscribe", "1", "fixture-prime-evidence-preserves-snapshot", receivedAt,
+      subscribe("71", "72", "1000"));
+    let snapshotState: Awaited<ReturnType<UpgradeChannel["subStateForTest"]>>[number] | undefined;
+    await addLateDurationEvidenceHold(instance, ruleId, "fixture-prime-evidence-preserves-snapshot", receivedAt,
+      async () => {
+        const snapshotAt = receivedAt + 2;
+        vi.setSystemTime(new Date(snapshotAt));
+        await instance.setFetchFixturesForTest([
+          { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+          { path: "/helix/users", body: { data: [
+            { id: "72", created_at: new Date(receivedAt - 3 * 24 * 60 * 60_000).toISOString() }
+          ] } },
+          { path: "/helix/subscriptions", body: { data: [helixSubscription("72", "3000")], pagination: {} } }
+        ]);
+        await instance.refreshSubSnapshotForTest(snapshotAt);
+        snapshotState = (await instance.subStateForTest()).find((row) => row.user_id === "72");
+        expect(snapshotState).toMatchObject({ tier: "3000", source: "paid", source_event_at: receivedAt });
+      });
+
+    vi.setSystemTime(new Date(receivedAt + 3));
+    await instance.ingest("channel.chat.notification", "1", "fixture-prime-evidence-preserves-snapshot-notice",
+      receivedAt + 3, chatSignal("71", "72", "resub", {
+        is_prime: true, duration_months: 1, sub_tier: "1000"
+      }), signalOptions("71", "chat"));
+    vi.setSystemTime(new Date(receivedAt + 4));
+    await instance.processPendingEvaluationsForTest(receivedAt + 4);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-prime-evidence-preserves-snapshot");
+    expect(resolved).toMatchObject({ status: "queued", rule_id: ruleId });
+    const resolvedPayload = JSON.parse(String(resolved?.payload));
+    expect(resolvedPayload.alertwerk_sub).toMatchObject({ notice: "matched", duration_months: 1 });
+    expect(resolvedPayload.alertwerk_sub_notice)
+      .toMatchObject({ kind: "sub", is_prime: true, duration_months: 1, tier: "1000" });
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72")).toEqual(snapshotState);
+  });
+
+  it("applies Prime source evidence when a late notice hold times out without duration", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-prime-evidence-timeout-source");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    const receivedAt = Date.now();
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: receivedAt, source_event_at: receivedAt }]);
+    await instance.ingest("channel.subscribe", "1", "fixture-prime-evidence-timeout-source", receivedAt,
+      subscribe("71", "72", "1000"));
+    const deadline = await addLateDurationEvidenceHold(instance, ruleId,
+      "fixture-prime-evidence-timeout-source", receivedAt);
+
+    vi.setSystemTime(new Date(receivedAt + 2));
+    await instance.ingest("channel.chat.notification", "1", "fixture-prime-evidence-timeout-source-notice",
+      receivedAt + 2, chatSignal("71", "72", "resub", { is_prime: true, sub_tier: "1000" }),
+      signalOptions("71", "chat"));
+    const notice = await instance.eventByMessageIdForTest("fixture-prime-evidence-timeout-source");
+    const noticePayload = JSON.parse(String(notice?.payload));
+    expect(noticePayload.alertwerk_sub).toMatchObject({ notice: "matched", duration_known: false });
+    expect(noticePayload.alertwerk_sub_notice)
+      .toMatchObject({ kind: "sub", is_prime: true, duration_months: null, tier: "1000" });
+
+    vi.setSystemTime(new Date(deadline));
+    await instance.processPendingEvaluationsForTest(deadline);
+
+    const resolved = await instance.eventByMessageIdForTest("fixture-prime-evidence-timeout-source");
+    expect(resolved).toMatchObject({ status: "queued" });
+    const resolvedPayload = JSON.parse(String(resolved?.payload));
+    expect(resolvedPayload.alertwerk_sub).toMatchObject({ notice: "timeout" });
+    expect(resolvedPayload.alertwerk_sub_notice)
+      .toMatchObject({ kind: "sub", is_prime: true, duration_months: null, tier: "1000" });
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "1000", source: "prime", source_event_at: receivedAt, updated_at: receivedAt });
+  });
+
+  it("applies Prime source evidence from a late notice when the held subscribe expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-evidence-hold-prime-expiry");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await addBasicRule(instance, "channel.subscribe", "Age fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-late-prime-evidence-hold", receivedAt,
+      subscribe("71", "72", "1000"));
+    const pending = await instance.eventByMessageIdForTest("fixture-late-prime-evidence-hold");
+    expect(pending).toMatchObject({ status: "pending_eval" });
+    await instance.prepareReleasedSubNoticeHoldForTest("fixture-late-prime-evidence-hold",
+      receivedAt + SUB_NOTICE_HOLD_MS * 3, receivedAt);
+
+    vi.setSystemTime(new Date(receivedAt + 2));
+    await instance.ingest("channel.chat.notification", "1", "fixture-late-prime-evidence-notice", receivedAt + 2,
+      chatSignal("71", "72", "resub", { is_prime: true, duration_months: 1, sub_tier: "1000" }),
+      signalOptions("71", "chat"));
+
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "1000", source: "paid", source_event_at: receivedAt });
+    const paidBeforeExpiry = (await instance.subStateForTest()).find((row) => row.user_id === "72");
+    expect(JSON.parse(String((await instance.eventByMessageIdForTest("fixture-late-prime-evidence-hold"))?.payload))
+      .alertwerk_sub_notice).toMatchObject({ kind: "sub", is_prime: true, tier: "1000" });
+    expect(await instance.rowCountsForTest()).toMatchObject({ sub_notice: 0 });
+
+    const expiredAt = receivedAt + SUB_NOTICE_TTL_MS * 6;
+    vi.setSystemTime(new Date(expiredAt));
+    await instance.processPendingEvaluationsForTest(expiredAt);
+
+    expect(await instance.eventByMessageIdForTest("fixture-late-prime-evidence-hold"))
+      .toMatchObject({ status: "expired" });
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "1000", source: "prime", source_event_at: receivedAt,
+        updated_at: paidBeforeExpiry?.updated_at });
+
+    const futureAt = expiredAt + 1;
+    vi.setSystemTime(new Date(futureAt));
+    await instance.ingest("channel.subscribe", "1", "fixture-upgrade-after-late-prime-evidence", futureAt,
+      subscribe("71", "72", "3000"));
+    expect(JSON.parse(String((await instance.eventByMessageIdForTest("fixture-upgrade-after-late-prime-evidence"))
+      ?.payload)).alertwerk_sub)
+      .toMatchObject({ upgrade: true, kind: "prime", previous_tier: "1000" });
+  });
+
+  it("applies Prime evidence at expiry while a later subscription waits behind the hold", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
+    const instance = channel("sub-upgrade-late-evidence-hold-prime-expiry-waiter");
+    await configureSignals(instance, "71");
+    await instance.suppressPendingEvalAlarmForTest(true);
+    await addBasicRule(instance, "channel.subscribe", "Age fixture", [
+      { field: "ctx.account_age_days", op: "lte", value: 7 }
+    ], [{ type: "alert", alert_id: 1 }]);
+    await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
+      updated_at: Date.now() }]);
+    const receivedAt = Date.now();
+    await instance.ingest("channel.subscribe", "1", "fixture-prime-expiry-with-waiter", receivedAt,
+      subscribe("71", "72", "1000"));
+    const held = await instance.eventByMessageIdForTest("fixture-prime-expiry-with-waiter");
+    await instance.prepareReleasedSubNoticeHoldForTest("fixture-prime-expiry-with-waiter",
+      receivedAt + SUB_NOTICE_HOLD_MS * 3, receivedAt);
+    vi.setSystemTime(new Date(receivedAt + 2));
+    await instance.ingest("channel.chat.notification", "1", "fixture-prime-expiry-with-waiter-notice",
+      receivedAt + 2, chatSignal("71", "72", "resub", {
+        is_prime: true, duration_months: 1, sub_tier: "1000"
+      }), signalOptions("71", "chat"));
+    const beforeExpiry = (await instance.subStateForTest()).find((row) => row.user_id === "72");
+
+    const laterAt = receivedAt + SUB_NOTICE_HOLD_MS * 21;
+    vi.setSystemTime(new Date(laterAt));
+    await instance.ingest("channel.subscribe", "1", "fixture-prime-expiry-waiter-upgrade", laterAt,
+      subscribe("71", "72", "3000"));
+    const waitingUpgrade = await instance.eventByMessageIdForTest("fixture-prime-expiry-waiter-upgrade");
+    expect(waitingUpgrade).toMatchObject({ status: "pending_eval" });
+    expect(JSON.parse(String(waitingUpgrade?.plan))).toMatchObject({ deferred_by_subscribe: true,
+      defer_until_seq: held?.seq });
+
+    const expiredAt = receivedAt + SUB_NOTICE_TTL_MS * 6;
+    vi.setSystemTime(new Date(expiredAt));
+    await instance.trim(expiredAt);
+
+    expect(await instance.eventByMessageIdForTest("fixture-prime-expiry-with-waiter"))
+      .toMatchObject({ status: "expired" });
+    expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+      .toMatchObject({ tier: "1000", source: "prime", source_event_at: receivedAt,
+        updated_at: beforeExpiry?.updated_at });
   });
 });

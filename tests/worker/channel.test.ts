@@ -2437,7 +2437,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
 
     let version = 7;
     let columnAdds = 0;
@@ -2508,7 +2508,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2531,7 +2531,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("12");
+    expect(snapshot.schemaVersion).toBe("13");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2743,7 +2743,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -2868,7 +2868,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("12");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -2902,7 +2902,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("12");
+    expect(snapshot.schemaVersion).toBe("13");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES

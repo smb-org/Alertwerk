@@ -53,7 +53,7 @@ import {
   type UserToken
 } from "./twitch";
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 const QUEUE_TTL_MS = 120_000;
 const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
@@ -472,7 +472,8 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     `UPDATE kv SET value = json_set(value, '$.enabled', json('false'))
        WHERE key = 'topfi' AND json_valid(value)`
   ] },
-  { version: 12, statements: [] }
+  { version: 12, statements: [] },
+  { version: 13, statements: [] }
 ];
 
 export function runVersionedMigrations(
@@ -4547,11 +4548,18 @@ export class ChannelObject extends DurableObject<Env> {
     if (result.rowsWritten > 0) this.consumeSubTransition(userId, baselineGeneration);
   }
 
-  private consumeSubTransition(userId: string, baselineGeneration: number): void {
-    this.ctx.storage.sql.exec(
-      "DELETE FROM sub_transition WHERE user_id = ? AND baseline_generation = ?",
-      userId, baselineGeneration
-    );
+  private consumeSubTransition(userId: string, baselineGeneration: number, transitionAt?: number): void {
+    if (transitionAt === undefined) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM sub_transition WHERE user_id = ? AND baseline_generation = ?",
+        userId, baselineGeneration
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM sub_transition WHERE user_id = ? AND baseline_generation = ? AND transition_at = ?",
+        userId, baselineGeneration, transitionAt
+      );
+    }
   }
 
   private detectSubscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
@@ -4690,10 +4698,10 @@ export class ChannelObject extends DurableObject<Env> {
         "FROM sub_state WHERE user_id = ?", userId
     ).toArray()[0];
     if (previous && previous.baseline_generation === baselineGeneration && eventAt < previous.source_event_at) return;
-    const confirmingTransition = this.ctx.storage.sql.exec<{ user_id: string }>(
-      "SELECT user_id FROM sub_transition WHERE user_id = ? AND baseline_generation = ? AND expires_at > ?",
+    const confirmingTransitionAt = this.ctx.storage.sql.exec<{ transition_at: number }>(
+      "SELECT transition_at FROM sub_transition WHERE user_id = ? AND baseline_generation = ? AND expires_at > ?",
       userId, baselineGeneration, eventAt
-    ).toArray()[0] !== undefined;
+    ).toArray()[0]?.transition_at ?? null;
     const newerEnd = this.ctx.storage.sql.exec<{ source_event_at: number }>(
       `SELECT source_event_at FROM sub_end_reconcile
        WHERE user_id = ? AND defer_until_seq IS NULL AND baseline_generation = ?
@@ -4715,8 +4723,8 @@ export class ChannelObject extends DurableObject<Env> {
       this.ctx.storage.sql.exec(
         `INSERT INTO sub_message_reconcile
          (user_id, login, tier, is_gift, is_prime, received_at, next_at, source_event_at, arrival_seq,
-          baseline_generation)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          baseline_generation, confirm_transition_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, tier = excluded.tier,
            is_gift = excluded.is_gift,
            is_prime = CASE WHEN sub_message_reconcile.baseline_generation <> excluded.baseline_generation OR
@@ -4725,14 +4733,16 @@ export class ChannelObject extends DurableObject<Env> {
            received_at = excluded.received_at,
            next_at = excluded.next_at, source_event_at = excluded.source_event_at,
            arrival_seq = excluded.arrival_seq, defer_until_seq = NULL,
-           baseline_generation = excluded.baseline_generation
+           baseline_generation = excluded.baseline_generation,
+           confirm_transition_at = excluded.confirm_transition_at
          WHERE (sub_message_reconcile.source_event_at < excluded.source_event_at OR
            (sub_message_reconcile.source_event_at = excluded.source_event_at AND
              sub_message_reconcile.received_at <= excluded.received_at))
            AND sub_message_reconcile.baseline_generation <= excluded.baseline_generation`,
         userId, typeof event.user_login === "string" ? event.user_login : previous?.login ?? null, tier,
         typeof event.is_gift === "boolean" ? (event.is_gift ? 1 : 0) : null,
-        primeNotice ? 1 : 0, now, eventAt + SUB_SWITCH_GRACE_MS, eventAt, arrivalSeq, baselineGeneration
+        primeNotice ? 1 : 0, now, eventAt + SUB_SWITCH_GRACE_MS, eventAt, arrivalSeq, baselineGeneration,
+        confirmingTransitionAt
       );
       return;
     }
@@ -4761,15 +4771,18 @@ export class ChannelObject extends DurableObject<Env> {
       "DELETE FROM sub_message_reconcile WHERE user_id = ? AND baseline_generation <= ? AND source_event_at <= ?",
       userId, baselineGeneration, eventAt
     );
-    if (result.rowsWritten > 0 && confirmingTransition) this.consumeSubTransition(userId, baselineGeneration);
+    if (result.rowsWritten > 0 && confirmingTransitionAt !== null) {
+      this.consumeSubTransition(userId, baselineGeneration, confirmingTransitionAt);
+    }
   }
 
   private async processSubscriptionMessageReconciliations(now: number, fetcher: typeof fetch = this.fetcher,
     budget?: TickFetchBudget): Promise<void> {
     const candidates = this.ctx.storage.sql.exec<{ user_id: string; login: string | null; tier: SubscriptionTier;
       is_gift: number | null; received_at: number; source_event_at: number; arrival_seq: number;
-      baseline_generation: number }>(
-      `SELECT user_id, login, tier, is_gift, received_at, source_event_at, arrival_seq, baseline_generation
+      baseline_generation: number; confirm_transition_at: number | null }>(
+      `SELECT user_id, login, tier, is_gift, received_at, source_event_at, arrival_seq, baseline_generation,
+          confirm_transition_at
        FROM sub_message_reconcile
        WHERE next_at <= ? ORDER BY next_at, received_at LIMIT ?`, now, PENDING_EVAL_LIMIT
     ).toArray();
@@ -4862,12 +4875,15 @@ export class ChannelObject extends DurableObject<Env> {
           continue;
         }
         const currentPending = this.ctx.storage.sql.exec<{ received_at: number; source_event_at: number;
-          is_prime: number; baseline_generation: number }>(
-          "SELECT received_at, source_event_at, is_prime, baseline_generation FROM sub_message_reconcile " +
+          arrival_seq: number; confirm_transition_at: number | null; is_prime: number; baseline_generation: number }>(
+          "SELECT received_at, source_event_at, arrival_seq, confirm_transition_at, is_prime, baseline_generation " +
+            "FROM sub_message_reconcile " +
             "WHERE user_id = ? AND next_at <= ?",
           row.user_id, now
         ).toArray()[0];
-        if (currentPending?.received_at !== row.received_at || currentPending.source_event_at !== row.source_event_at) continue;
+        if (currentPending?.received_at !== row.received_at || currentPending.source_event_at !== row.source_event_at ||
+            currentPending.arrival_seq !== row.arrival_seq ||
+            currentPending.confirm_transition_at !== row.confirm_transition_at) continue;
         if (currentPending.baseline_generation !== row.baseline_generation) continue;
         const active = subscriptions.find((subscription) => subscription.user_id === row.user_id);
         if (active && isSubscriptionTier(active.tier) && typeof active.is_gift === "boolean") {
@@ -4879,7 +4895,7 @@ export class ChannelObject extends DurableObject<Env> {
               current?.baseline_generation === row.baseline_generation && current.source === "prime") &&
               active.tier === "1000"
               ? "prime" : "paid";
-          this.ctx.storage.sql.exec(
+          const reconciled = this.ctx.storage.sql.exec(
             `INSERT INTO sub_state
              (user_id, login, tier, source, ended_at, updated_at, source_event_at, baseline_generation)
              VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
@@ -4893,6 +4909,11 @@ export class ChannelObject extends DurableObject<Env> {
             row.user_id, typeof active.user_login === "string" ? active.user_login : row.login, active.tier,
             source, now, row.baseline_generation, row.received_at, row.source_event_at
           );
+          if (reconciled.rowsWritten > 0 && active.tier === row.tier &&
+              (row.is_gift === null || (active.is_gift ? 1 : 0) === row.is_gift) &&
+              row.confirm_transition_at !== null) {
+            this.consumeSubTransition(row.user_id, row.baseline_generation, row.confirm_transition_at);
+          }
         } else {
           this.ctx.storage.sql.exec(
             `UPDATE sub_state SET ended_at = ?, ended_event_at = NULL, updated_at = ?
@@ -4958,6 +4979,30 @@ export class ChannelObject extends DurableObject<Env> {
     if (!row || !isRecord(plan)) throw new TypeError("invalid_pending_notice_fixture");
     delete plan.notice_deadline_at;
     this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ?", JSON.stringify(plan), row.seq);
+  }
+
+  async prepareReleasedSubNoticeHoldForTest(messageId: string, deadlineAt: number, noticeReceivedAt: number): Promise<void> {
+    this.requireTestMode();
+    if (typeof messageId !== "string" || !Number.isSafeInteger(deadlineAt) ||
+        !Number.isSafeInteger(noticeReceivedAt)) throw new TypeError("invalid_pending_notice_fixture");
+    const row = this.ctx.storage.sql.exec<{ seq: number; plan: string | null }>(
+      "SELECT seq, plan FROM event WHERE message_id = ? AND status = 'pending_eval'", messageId
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!row || !isRecord(plan)) throw new TypeError("invalid_pending_notice_fixture");
+    plan.notice_hold_required = true;
+    plan.notice_deadline_at = deadlineAt;
+    plan.hold_until = deadlineAt;
+    plan.sub_family_barrier = true;
+    plan.notice_evidence_only = true;
+    plan.notice_received_at = noticeReceivedAt;
+    delete plan.deferred_by_subscribe;
+    delete plan.self_subscribe_hold;
+    delete plan.defer_until_seq;
+    delete plan.defer_until_end_seq;
+    delete plan.merge_blocked_seq;
+    this.ctx.storage.sql.exec("UPDATE event SET plan = ? WHERE seq = ? AND status = 'pending_eval'",
+      JSON.stringify(plan), row.seq);
   }
 
   async setSubNoticeReceivedAtForTest(userId: string, tierKey: string, receivedAt: number): Promise<void> {
@@ -5879,6 +5924,13 @@ export class ChannelObject extends DurableObject<Env> {
           if (eventSubTypesChanged(beforeTypes, this.eventSubTypes())) {
             this.writeKv(MIGRATION10_AUX_RECONCILE_KEY, "true");
           }
+        }
+        if (migration.version === 13 && !this.ctx.storage.sql.exec<{ name: string }>(
+          "PRAGMA table_info(sub_message_reconcile)"
+        ).toArray().some((column) => column.name === "confirm_transition_at")) {
+          this.ctx.storage.sql.exec(
+            "ALTER TABLE sub_message_reconcile ADD COLUMN confirm_transition_at INTEGER"
+          );
         }
         this.writeKv("schema_version", String(migration.version));
       };
@@ -7112,8 +7164,11 @@ export class ChannelObject extends DurableObject<Env> {
             noticeDeadline !== null &&
             noticeDeadline <= now;
           const noticeEvidenceExpired = partialNoticeExpired || durationNoticeExpired;
+          const matchedEvidenceIncomplete = stamped?.notice === "matched" &&
+            (stamped.partial_conversion === true || stamped.conversion_kind_pending === true ||
+              waitsForDurationEvidence && stamped.duration_known !== true);
           if (!waitsForDeferredRelease && isRecord(payload) && stamped &&
-              (stamped.notice === "none" || noticeEvidenceExpired) &&
+              (stamped.notice === "none" || noticeEvidenceExpired || matchedEvidenceIncomplete) &&
               ["none", "tier", "prime", "gift"].includes(String(stamped.kind)) &&
               ["1000", "2000", "3000", null].includes(stamped.previous_tier as string | null) &&
               typeof stamped.upgrade === "boolean" && typeof stamped.known === "boolean" &&
@@ -7128,7 +7183,7 @@ export class ChannelObject extends DurableObject<Env> {
               row.user_id, String(payload.tier), now - SUB_NOTICE_TTL_MS, now,
               noticeDeadline, noticeDeadline, String(payload.tier)
             ).toArray()[0];
-            let notice: SubscriptionNotice | null = !noticeEvidenceExpired && storedNotice &&
+            let notice: SubscriptionNotice | null = storedNotice &&
                 storedNotice.received_at > now - SUB_NOTICE_TTL_MS &&
                 storedNotice.received_at <= now &&
                 (noticeDeadline === null || storedNotice.received_at <= noticeDeadline) &&
@@ -7155,8 +7210,15 @@ export class ChannelObject extends DurableObject<Env> {
                 }
               }
             }
-            const finalized = notice || noticeDeadline !== null && noticeDeadline <= now
-              ? applySubNotice(stamped as unknown as SubUpgradeInfo, notice) : stamped;
+            const stampedInfo = stamped as unknown as Parameters<typeof applySubNotice>[0];
+            let finalized = notice || noticeDeadline !== null && noticeDeadline <= now
+              ? applySubNotice(stampedInfo, notice) : stampedInfo;
+            const evidenceStillUnresolved = finalized.partial_conversion === true ||
+              finalized.conversion_kind_pending === true ||
+              waitsForDurationEvidence && finalized.duration_known !== true;
+            if (noticeDeadline !== null && noticeDeadline <= now && evidenceStillUnresolved) {
+              finalized = applySubNotice(finalized, null);
+            }
             const updatedPayload = { ...payload, alertwerk_sub: finalized };
             this.ctx.storage.transactionSync(() => {
               const updated = this.ctx.storage.sql.exec(
@@ -7182,6 +7244,14 @@ export class ChannelObject extends DurableObject<Env> {
         const storedOptions = parseJson(row.opts);
         const options = isRecord(storedOptions) ? storedOptions : {};
         const rules = this.readRules(row.event_type);
+        const heldPlan = this.pendingSubscribeNoticeHoldPlan(row, parsed.event, now);
+        if (heldPlan) {
+          const updated = this.ctx.storage.sql.exec(
+            "UPDATE event SET plan = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+            JSON.stringify(heldPlan), row.seq, row.plan
+          );
+          if (updated.rowsWritten > 0) continue;
+        }
         const counterReferences = this.counterReferencesFromRules(rules,
           typeof options.forceRuleId === "number" ? options.forceRuleId : undefined);
         const env: EvalEnv = {
@@ -7564,8 +7634,8 @@ export class ChannelObject extends DurableObject<Env> {
           .toArray()[0];
         if (!current || current.status !== "pending_eval" || current.plan !== work.planJson ||
             current.payload !== work.row.payload) return;
-        if (this.pendingCounterRulesAreStale(work)) {
-          this.markPendingEvalRuleChanged(current.seq);
+        if (this.pendingEvaluationRulesAreStale(work)) {
+          this.markPendingEvalRuleChanged(current.seq, now);
           return;
         }
         const predecessor = deferredSeq === null ? null : this.ctx.storage.sql.exec<{ status: string }>(
@@ -7637,8 +7707,12 @@ export class ChannelObject extends DurableObject<Env> {
           current.payload = updatedPayload;
           const reparsed = parsePersistedEvent(current.event_type, current.event_version, rawEvent);
           if (reparsed.ok) work.event = reparsed.event;
-          this.writeSubscribeState(current.user_id, rawEvent, notice, now, current.occurred_at,
-            eventBaselineGeneration);
+          if (isRecord(storedPlan) && storedPlan.notice_evidence_only === true) {
+            this.applyExpiredPrimeSourceEvidence(current, storedPlan);
+          } else {
+            this.writeSubscribeState(current.user_id, rawEvent, notice, now, current.occurred_at,
+              eventBaselineGeneration);
+          }
         } else if (current.is_test !== 1 && current.user_id && isSubscribe) {
           this.writeSubscribeState(current.user_id, rawEvent, null, now, current.occurred_at,
             eventBaselineGeneration);
@@ -7778,8 +7852,8 @@ export class ChannelObject extends DurableObject<Env> {
       if (current.plan !== work.planJson || current.payload !== work.row.payload) {
         return;
       }
-      if (this.pendingCounterRulesAreStale(work)) {
-        this.markPendingEvalRuleChanged(current.seq);
+      if (this.pendingEvaluationRulesAreStale(work)) {
+        this.markPendingEvalRuleChanged(current.seq, now);
         return;
       }
       if (decision.kind === "match" || decision.kind === "cooldown") {
@@ -7787,7 +7861,7 @@ export class ChannelObject extends DurableObject<Env> {
           "SELECT record_id FROM rule WHERE id = ?", decision.rule.id
         ).toArray()[0];
         if (!selectedRule || selectedRule.record_id !== decision.rule.record_id) {
-          this.markPendingEvalRuleChanged(current.seq);
+          this.markPendingEvalRuleChanged(current.seq, now);
           return;
         }
       }
@@ -7864,7 +7938,11 @@ export class ChannelObject extends DurableObject<Env> {
       );
       this.persistTopfiIdForSelectedActions(row.seq, selectedActions, selectedTopfiId);
       const payload = parseJson(current.payload);
+      const storedPlan = parseJson(current.plan);
       if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
+          isRecord(storedPlan) && storedPlan.notice_evidence_only === true) {
+        this.applyExpiredPrimeSourceEvidence(current, storedPlan);
+      } else if (row.event_type === "channel.subscribe" && row.is_test !== 1 && row.user_id && isRecord(payload) &&
           isRecord(payload.alertwerk_sub) && payload.alertwerk_sub.notice === "matched" &&
           isRecord(payload.alertwerk_sub_notice) && payload.alertwerk_sub_notice.is_prime === true) {
         const noticeValue = payload.alertwerk_sub_notice;
@@ -7914,6 +7992,10 @@ export class ChannelObject extends DurableObject<Env> {
     const storedPlanValue = parseJson(row.plan);
     if (!isRecord(storedPlanValue)) return true;
     const storedPlan = storedPlanValue;
+    if (storedPlan.notice_evidence_only === true) {
+      this.applyExpiredPrimeSourceEvidence(row, storedPlan);
+      return true;
+    }
     const held = storedPlan.deferred_by_subscribe === true || storedPlan.notice_hold_required === true ||
       Number.isSafeInteger(storedPlan.notice_deadline_at);
     if (!held) return true;
@@ -7974,6 +8056,24 @@ export class ChannelObject extends DurableObject<Env> {
       this.writeSubscriptionMessageState(row.user_id, payload, now, row.occurred_at, row.seq, baselineGeneration);
     }
     return true;
+  }
+
+  private applyExpiredPrimeSourceEvidence(row: EventSqlRow, plan: Record<string, unknown>): void {
+    if (row.event_type !== "channel.subscribe" || !row.user_id) return;
+    const payload = parseJson(row.payload);
+    const notice = isRecord(payload) ? payload.alertwerk_sub_notice : null;
+    if (!isRecord(payload) || payload.is_gift === true || payload.tier !== "1000" || !isRecord(notice) ||
+        notice.kind !== "sub" || notice.is_prime !== true || notice.tier !== "1000") return;
+    const baselineGeneration = this.subscriptionBaselineGenerationForPlan(plan);
+    // Keep freshness tied to the original subscription so deferred ends can still reconcile.
+    this.ctx.storage.sql.exec(
+      `UPDATE sub_state SET source = 'prime'
+       WHERE user_id = ? AND tier = '1000' AND source = 'paid' AND ended_at IS NULL
+         AND baseline_generation = ? AND source_event_at = ?
+         AND NOT EXISTS (SELECT 1 FROM sub_end_reconcile WHERE user_id = ? AND defer_until_seq IS NULL
+           AND baseline_generation = ? AND tier = '1000' AND is_gift = 0 AND source_event_at > ?)`,
+      row.user_id, baselineGeneration, row.occurred_at, row.user_id, baselineGeneration, row.occurred_at,
+    );
   }
 
   private readStageHolder(): StageHolderRow | null {
@@ -8274,19 +8374,60 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
-  private pendingCounterRulesAreStale(work: PendingEvalWork): boolean {
-    return work.counterReferences.length > 0 && !this.ruleSnapshotIsCurrent(work.row.event_type, work.rules);
+  private pendingEvaluationRulesAreStale(work: PendingEvalWork): boolean {
+    const mustRecheckRules = work.counterReferences.length > 0 || work.row.event_type === "channel.subscribe";
+    return mustRecheckRules && !this.ruleSnapshotIsCurrent(work.row.event_type, work.rules);
   }
 
-  private markPendingEvalRuleChanged(seq: number): void {
-    const row = this.ctx.storage.sql.exec<{ trace: string | null }>(
-      "SELECT trace FROM event WHERE seq = ? AND status = 'pending_eval'", seq
+  private markPendingEvalRuleChanged(seq: number, now: number): void {
+    const row = this.ctx.storage.sql.exec<EventSqlRow>(
+      "SELECT * FROM event WHERE seq = ? AND status = 'pending_eval'", seq
     ).toArray()[0];
-    const trace = parseJson(row?.trace ?? null);
+    if (!row) return;
+    const trace = parseJson(row.trace);
     if (!isRecord(trace)) return;
     trace.reason = "rule_changed_during_evaluation";
-    this.ctx.storage.sql.exec("UPDATE event SET trace = ? WHERE seq = ? AND status = 'pending_eval'",
-      JSON.stringify(trace), seq);
+    const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+    const nextPlan = parsed.ok ? this.pendingSubscribeNoticeHoldPlan(row, parsed.event, now) : null;
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET plan = ?, trace = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",
+      nextPlan ? JSON.stringify(nextPlan) : row.plan, JSON.stringify(trace), seq, row.plan
+    );
+  }
+
+  private pendingSubscribeNoticeHoldPlan(row: EventSqlRow, event: ParsedEvent, now: number):
+    Record<string, unknown> | null {
+    if (row.event_type !== "channel.subscribe" || row.is_test === 1 || !row.user_id) return null;
+    const payload = parseJson(row.payload);
+    if (!isRecord(payload) || !isRecord(payload.alertwerk_sub)) return null;
+    const value = parseJson(row.plan);
+    if (!isRecord(value)) return null;
+    if (value.deferred_by_subscribe === true || value.self_subscribe_hold === true ||
+        Number.isSafeInteger(value.defer_until_seq) || Number.isSafeInteger(value.defer_until_end_seq) ||
+        Number.isSafeInteger(value.merge_blocked_seq)) return null;
+    const existingDeadline = subscriptionNoticeDeadline(value);
+    const snapshot = isRecord(value.ctx) ? value.ctx as CtxSnapshot : { blocked: row.blocked === 1 };
+    if (!this.subscriptionNoticeHoldRequired(event, payload.alertwerk_sub, snapshot, now)) return null;
+    const stamp = payload.alertwerk_sub;
+    const waitsForDurationEvidence = isRecord(stamp) && stamp.duration_known !== true &&
+      this.subscriptionDurationRuleAppliesLocally(event, snapshot, now);
+    const pendingFields = Array.isArray(value.pending_fields)
+      ? value.pending_fields.filter((field): field is string => typeof field === "string" &&
+        field !== "ctx.duration_months") : [];
+    if (waitsForDurationEvidence) pendingFields.push("ctx.duration_months");
+    const deadline = existingDeadline ?? now + SUB_NOTICE_HOLD_MS;
+    const holdUntil = Number.isSafeInteger(value.hold_until) ? value.hold_until as number : 0;
+    const previousPendingFields = Array.isArray(value.pending_fields) ? value.pending_fields : [];
+    const planNeedsSync = existingDeadline === null || value.notice_hold_required !== true ||
+      value.sub_family_barrier !== true || value.notice_evidence_only !== true ||
+      JSON.stringify(previousPendingFields) !== JSON.stringify(pendingFields) ||
+      Number.isSafeInteger(value.notice_received_at) || holdUntil < deadline;
+    if (!planNeedsSync) return null;
+    const plan: Record<string, unknown> = { ...value, notice_hold_required: true, notice_deadline_at: deadline,
+      hold_until: Math.max(holdUntil, deadline), sub_family_barrier: true, notice_evidence_only: true,
+      pending_fields: pendingFields };
+    delete plan.notice_received_at;
+    return plan;
   }
 
   private counterReferencesFromRules(rules: Rule[], forceRuleId?: number): string[] {
