@@ -54,6 +54,16 @@ function showTilePreviews(selector = ".alert-preview"): void {
 }
 
 describe("Szenenansicht", () => {
+  it("exposes scene placement readiness while configuration is still loading", async () => {
+    const app = renderSceneSection(undefined, { deferConfig: true });
+    const status = document.querySelector<HTMLElement>(".scene-placement-status");
+    expect(status).toHaveAttribute("data-scene-placement-ready", "false");
+
+    await waitFor(() => expect(app.calls.some((call) => call.url.endsWith("/config"))).toBe(true));
+    await act(async () => { app.finishConfigLoad(); });
+    await waitFor(() => expect(status).toHaveAttribute("data-scene-placement-ready", "true"));
+  });
+
   it("rendert die Alert- und Topfi-Kacheln mit der gespeicherten Szenengröße", async () => {
     showTilePreviews();
     renderSceneSection();
