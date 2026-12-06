@@ -2521,7 +2521,7 @@ describe("rules page editor", () => {
   });
 
   it("shows and edits existing side effects inside variant details", async () => {
-    const sideEffects = { ...roundTripRule, event_type: "channel.chat.message", cooldown_s: 5,
+    const sideEffects = { ...roundTripRule, event_type: "channel.cheer", cooldown_s: 5,
       always_actions: [], choices: [{ weight_pct: 100, actions: [
         { type: "alert", alert_id: 3 }, { type: "counter", counter: "subs", delta: 1 },
         { type: "chat_reply", mode: "fixed", text: "Hallo" }, { type: "obs_scene", scene: "Studio" },
@@ -2544,30 +2544,141 @@ describe("rules page editor", () => {
       return Response.json({ rules: [sideEffects] });
     });
     const window = await mountRules(fetchMock);
-    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.chat.message"]') as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     const details = window.document.querySelector("[data-variant-actions-details]") as HTMLDetailsElement;
     expect(details).toBeInTheDocument();
     fireEvent.click(details.querySelector("summary") as HTMLElement);
-    const counterDelta = details.querySelector("[data-variant-delta]") as HTMLInputElement;
+    const counterRow = details.querySelector("[data-variant-action] [data-action-row]");
+    expect(counterRow).not.toBeNull();
+    const counter = counterRow!.querySelector("[data-variant-counter]") as unknown as HTMLSelectElement;
+    const counterDelta = counterRow!.querySelector("[data-variant-delta]") as unknown as HTMLSelectElement;
     const reply = details.querySelector("[data-variant-chat-reply]") as HTMLInputElement;
     const scene = details.querySelector("[data-variant-scene]") as unknown as HTMLSelectElement;
     const webhook = details.querySelector("[data-variant-webhook-template]") as HTMLInputElement;
+    expect(counterRow).toHaveClass("satz-extra-row");
+    expect(counter).toHaveValue("subs");
+    expect(counterDelta.tagName).toBe("SELECT");
     expect(counterDelta).toHaveValue("1");
+    expect(within(counterDelta as unknown as HTMLElement).getByRole("option", { name: "um 1" })).toBeInTheDocument();
+    expect(within(counterDelta as unknown as HTMLElement).getByRole("option", { name: "um die Menge des Events" }))
+      .toBeInTheDocument();
+    expect(within(counterDelta as unknown as HTMLElement).getByRole("option", { name: "Eigener Wert" })).toBeInTheDocument();
     expect(reply).toHaveValue("Hallo");
     expect(scene).toHaveValue("Studio");
     expect(webhook).toHaveValue("Hallo {name}");
-    fireEvent.change(counterDelta, { target: { value: "2" } });
+    fireEvent.change(counterDelta, { target: { value: "custom" } });
+    let customDelta = counterRow!.querySelector("[data-variant-delta-custom]") as HTMLInputElement;
+    fireEvent.change(customDelta, { target: { value: "1" } });
+    customDelta = counterRow!.querySelector("[data-variant-delta-custom]") as HTMLInputElement;
+    expect(customDelta).toBeInTheDocument();
+    fireEvent.change(customDelta, { target: { value: "15" } });
+    expect(counterRow!.querySelector("[data-variant-delta-custom]")).toHaveValue(15);
     fireEvent.change(reply, { target: { value: "Willkommen" } });
     fireEvent.change(webhook, { target: { value: "News für {name}" } });
     saveRules(window.document);
     await vi.waitFor(() => expect(saved).toBeDefined());
     const actions = (saved!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]!.actions;
-    expect(actions).toContainEqual({ type: "counter", counter: "subs", delta: 2 });
+    expect(actions).toContainEqual({ type: "counter", counter: "subs", delta: 15 });
     expect(actions).toContainEqual({ type: "chat_reply", mode: "fixed", text: "Willkommen" });
     expect(actions).toContainEqual({ type: "obs_scene", scene: "Studio" });
     expect(actions).toContainEqual({ type: "webhook", target_id: "news", template: "News für {name}" });
+  });
+
+  it("keeps the always-action add link in its own left-aligned row", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [{ ...roundTripRule,
+        always_actions: [{ type: "counter", counter: "subs", delta: 1 }] }] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const section = window.document.querySelector("#extra")!;
+    const addRow = section.querySelector("[data-add-action-link]");
+    expect(addRow).not.toBeNull();
+    const addLink = addRow!.querySelector("[data-add-always]") as HTMLButtonElement;
+    expect(addRow!.parentElement).toBe(section);
+    expect(addLink).toHaveTextContent("+ Zusatzaktion");
+    expect(addLink.closest("[data-action-row]")).toBeNull();
+    expect(addLink.closest("[data-always-actions]")).toBeNull();
+    expect(addRow).toHaveClass("satz-extra-add");
+  });
+
+  it("keeps variant add links inside the side-effect disclosure", async () => {
+    const variantRule = { ...roundTripRule, always_actions: [], choices: [{ weight_pct: 100, actions: [
+      { type: "alert", alert_id: 3 }, { type: "counter", counter: "subs", delta: 1 }
+    ] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
+        { name: "subs", label: "Subs", value: 0, goal: null }
+      ] });
+      return Response.json({ rules: [variantRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+
+    const variant = window.document.querySelector("[data-choice-row]")!;
+    const details = variant.querySelector("[data-variant-actions-details]")!;
+    const addRow = details.querySelector("[data-add-action-link]")!;
+    const addLink = addRow.querySelector("[data-add-variant-action]")!;
+    expect(variant.querySelectorAll("[data-add-variant-action]")).toHaveLength(1);
+    expect(addLink.closest("details")).toBe(details);
+    expect(addRow).toHaveClass("satz-extra-add");
+    expect(addRow.previousElementSibling).toBe(details.querySelector(".satz-variant-extra-list"));
+  });
+
+  it("keeps an empty variant counter selection available when counters load", async () => {
+    const variantRule = { ...roundTripRule, always_actions: [], choices: [{ weight_pct: 100, actions: [
+      { type: "alert", alert_id: 3 }
+    ] }] };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = body;
+        return Response.json({ ...variantRule, ...body, revision: 5 });
+      }
+      return Response.json({ rules: [variantRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    expect(window.document.querySelector("[data-variant-actions-details]")).toBeNull();
+    const emptyVariant = window.document.querySelector("[data-choice-row]")!;
+    expect(emptyVariant.querySelectorAll("[data-add-variant-action]")).toHaveLength(1);
+    expect(emptyVariant.querySelector("[data-add-action-link]")).toHaveClass("satz-extra-add");
+    fireEvent.click(window.document.querySelector("[data-add-variant-action]") as HTMLButtonElement);
+    const details = window.document.querySelector("[data-variant-actions-details]") as HTMLDetailsElement;
+    fireEvent.click(details.querySelector("summary") as HTMLElement);
+    const counter = details.querySelector("[data-variant-counter]") as unknown as HTMLSelectElement;
+    expect(counter).toHaveValue("");
+    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: [] }));
+
+    act(() => queryClient.setQueryData(keys.channel("1234", "counters"), { counters: [
+      { name: "subs", label: "Subs", value: 0, goal: null }
+    ] }));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-variant-counter] option[value='subs']"))
+      .toHaveTextContent("Subs"));
+    expect(window.document.querySelector("[data-variant-counter] option[value='']")).toHaveTextContent("Zähler wählen");
+    const updatedCounter = details.querySelector("[data-variant-counter]") as unknown as HTMLSelectElement;
+    expect(updatedCounter).toHaveValue("");
+    fireEvent.change(updatedCounter, { target: { value: "subs" } });
+    await vi.waitFor(() => expect(window.document.querySelector("[data-variant-counter]")).toHaveValue("subs"));
+
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect((saved!.choices as Array<{ actions: Array<Record<string, unknown>> }>)[0]!.actions)
+      .toContainEqual({ type: "counter", counter: "subs", delta: 1 });
   });
 
   it("adds up to eight side effects to each playback variant", async () => {
@@ -2591,6 +2702,7 @@ describe("rules page editor", () => {
 
     const add = window.document.querySelector("[data-add-variant-action]") as HTMLButtonElement;
     expect(add).toBeEnabled();
+    fireEvent.click(window.document.querySelector("[data-variant-actions-details] summary") as HTMLElement);
     fireEvent.click(add);
     const details = window.document.querySelector("[data-variant-actions-details]")!;
     await vi.waitFor(() => expect(details.querySelector("summary")).toHaveTextContent("Zusatzaktionen (8)"));
