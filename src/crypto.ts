@@ -1,6 +1,6 @@
 const encoder = new TextEncoder();
 
-export type LinkRole = "o" | "g" | "s";
+export type LinkRole = "o" | "g";
 
 export interface VerifiedLink {
   channelId: string;
@@ -35,7 +35,7 @@ export const OAUTH_COOKIE_NAME = "__Host-aw_oauth";
 export const SESSION_TTL_SECONDS = 86_400;
 export const OAUTH_STATE_TTL_SECONDS = 600;
 
-const LINK_TOKEN_PATTERN = /^([0-9]{1,25})\.([ogs])(0|[1-9][0-9]*)\.([0-9a-f]{64})$/u;
+const LINK_TOKEN_PATTERN = /^([0-9]{1,25})\.([og])(0|[1-9][0-9]*)\.([0-9a-f]{64})$/u;
 const SESSION_TOKEN_PATTERN = /^([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/u;
 
 export async function constantTimeEqual(expected: string, supplied: string): Promise<boolean> {
@@ -201,7 +201,7 @@ export async function decryptAesGcm(keyBytes: Uint8Array, envelope: AesGcmEnvelo
 }
 
 function isLinkRole(value: unknown): value is LinkRole {
-  return value === "o" || value === "g" || value === "s";
+  return value === "o" || value === "g";
 }
 
 function isChannelId(value: unknown): value is string {

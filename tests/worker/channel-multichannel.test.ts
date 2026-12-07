@@ -8,8 +8,8 @@ import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-life
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
-  checkLink(channelId: string, role: "o" | "g" | "s", generation: number): Promise<boolean>;
-  rotateLink(role: "overlay" | "goal" | "stage"): Promise<number | null>;
+  checkLink(channelId: string, role: "o" | "g", generation: number): Promise<boolean>;
+  rotateLink(role: "overlay" | "goal"): Promise<number | null>;
   setSuspended(suspended: boolean): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
@@ -18,8 +18,9 @@ interface ChannelRpc {
     event: unknown, opts?: unknown): Promise<string>;
   setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
     Promise<{ ok: boolean; error?: string }>;
-  stageConfig(generation: number): Promise<{
-    origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean }
+  overlayConfig(generation: number): Promise<{
+    overlayUrl: string; embed: { x: number; foot: number; size: number; subtitles: boolean };
+    scene: { w: number; h: number }
   } | null>;
   topfiStatus(): Promise<{ status: number; body: { reason?: unknown; error?: string } }>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown }>): Promise<void>;
@@ -105,7 +106,7 @@ describe("ChannelObject multichannel RPCs", () => {
     expect(await object.rotateLink("overlay")).toBeNull();
   });
 
-  it("accepts only allowlisted Topfi origins and supplies the stage configuration", async () => {
+  it("accepts allowlisted Topfi URLs and supplies the overlay configuration", async () => {
     const object = channel("5003");
     await object.activate("5003");
 
@@ -115,12 +116,11 @@ describe("ChannelObject multichannel RPCs", () => {
     await expect(object.setTopfiSecret({
       origin: "https://topfi.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
     })).resolves.toEqual({ ok: true });
-    await expect(object.stageConfig(0)).resolves.toMatchObject({
-      origin: "https://topfi.example",
-      widgetKey: "private-widget-key",
+    await expect(object.overlayConfig(0)).resolves.toMatchObject({
+      overlayUrl: "https://topfi.example/widget#key=private-widget-key",
       embed: { x: 1245, foot: 818, size: 510, subtitles: true }
     });
-    expect(await object.stageConfig(1)).toBeNull();
+    expect(await object.overlayConfig(1)).toBeNull();
   });
 
   it("rejects non-default Topfi ports when writing secrets", async () => {

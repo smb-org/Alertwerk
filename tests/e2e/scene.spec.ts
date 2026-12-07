@@ -299,7 +299,7 @@ test("disables the overview tile open button while scene placement saves", async
   }
 });
 
-async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: string; stage: string; ruleId: number }> {
+async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: string; ruleId: number }> {
   const setup = await page.evaluate(async (id) => {
     const ruleResponse = await fetch("/api/c/4567/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -310,17 +310,16 @@ async function prepareRaid(page: Page, alertId: number): Promise<{ overlay: stri
     });
     const rule = await ruleResponse.json() as { id?: number; error?: string };
     const linksResponse = await fetch("/api/c/4567/links");
-    const links = await linksResponse.json() as { links?: { overlay?: string; stage?: string } };
-    if (ruleResponse.status !== 201 || !rule.id || !links.links?.overlay || !links.links.stage) {
-      return { status: ruleResponse.status, error: rule.error ?? "missing link", overlay: "", stage: "", ruleId: 0 };
+    const links = await linksResponse.json() as { links?: { overlay?: string } };
+    if (ruleResponse.status !== 201 || !rule.id || !links.links?.overlay) {
+      return { status: ruleResponse.status, error: rule.error ?? "missing link", overlay: "", ruleId: 0 };
     }
-    return { status: ruleResponse.status, error: "", overlay: links.links.overlay, stage: links.links.stage, ruleId: rule.id };
+    return { status: ruleResponse.status, error: "", overlay: links.links.overlay, ruleId: rule.id };
   }, alertId);
   expect(setup.status, setup.error).toBe(201);
   expect(setup.overlay).toBeTruthy();
-  expect(setup.stage).toBeTruthy();
 
-  return { overlay: setup.overlay, stage: setup.stage, ruleId: setup.ruleId };
+  return { overlay: setup.overlay, ruleId: setup.ruleId };
 }
 
 async function triggerRaid(page: Page, ruleId: number): Promise<void> {
@@ -362,7 +361,7 @@ async function measureSceneToolbar(page: Page): Promise<{ intersections: string[
   });
 }
 
-test("saves alert and Topfi placements, then renders the persisted scene in Stage and Overlay", async ({ page }) => {
+test("saves alert and Topfi placements, then renders the persisted scene in the alert overlay", async ({ page }) => {
   await startSession(page);
   await page.locator('[role="tab"][data-section="alerts"]').click();
   const alerts = await page.evaluate(async () => fetch("/api/c/4567/alerts").then((response) => response.json()) as Promise<{
@@ -459,15 +458,11 @@ test("saves alert and Topfi placements, then renders the persisted scene in Stag
   expect(overlayPlacement.x).toBeCloseTo(0.18, 2);
   expect(overlayPlacement.width).toBeCloseTo(0.7, 2);
 
-  const stage = await page.context().newPage();
-  await stage.goto(links.stage);
-  await expect(stage.locator("#stage-canvas")).toBeVisible();
-  const stageFrame = stage.locator("#topfi");
-  if (await stageFrame.count()) {
-    const src = new URL(await stageFrame.getAttribute("src") ?? "");
+  const topfiFrame = overlay.locator("#topfi");
+  if (await topfiFrame.count()) {
+    const src = new URL(await topfiFrame.getAttribute("src") ?? "");
     expect(src.hash).toContain("topfiX=960");
   }
-  await stage.close();
   await overlay.close();
 });
 

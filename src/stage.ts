@@ -3,14 +3,14 @@ import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
-export interface StageEmbed {
+export interface TopfiEmbed {
   x: number;
   foot: number;
   size: number;
   subtitles: boolean;
 }
 
-export function topfiScenePlacement(embed: StageEmbed, scene: CanvasSize): ScenePlace {
+export function topfiScenePlacement(embed: TopfiEmbed, scene: CanvasSize): ScenePlace {
   return {
     scene: { ...scene },
     x: embed.x / 1920 * 100,
@@ -50,43 +50,32 @@ export function overlayCanvasFit(viewport: { width: number; height: number },
   };
 }
 
-export function renderStageHtml(
-  origin: string | null,
-  widgetKey: string | undefined,
-  stageToken: string,
-  debug: boolean,
-  workerOrigin: string,
-  embed: StageEmbed = { x: 1_245, foot: 818, size: 510, subtitles: true },
-  scene: CanvasSize = { w: 1920, h: 1080 }
-): {
-  body: string;
-  contentSecurityPolicy: string;
-} {
-  const nonce = makeNonce();
-  const configured = origin !== null && typeof widgetKey === "string" && widgetKey.length > 0;
-  const frameSrc = configured ? makeWidgetSrc(origin, widgetKey, embed, scene) : null;
-  const frame = frameSrc
-    ? `<iframe id="topfi" title="Topfi" src="${escapeAttribute(frameSrc)}" allow="autoplay" referrerpolicy="no-referrer"></iframe>`
-    : "";
-  const originScriptValue = safeScriptJson(origin ?? "");
-  const debugScriptValue = debug ? "true" : "false";
-  const layout = `const stageCanvas=document.getElementById('stage-canvas');const resizeStage=()=>{const fit=Math.min(innerWidth/${scene.w},innerHeight/${scene.h});stageCanvas.style.transform='translate(-50%,-50%) scale('+fit+')';};addEventListener('resize',resizeStage);resizeStage();`;
-  const script = `${layout}${configured ? `${socketClientRuntime()}${stageScript(stageToken, originScriptValue, debugScriptValue, scene)}` : ""}`;
-  const style = `<style nonce="${nonce}">html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden}#stage-canvas{position:absolute;left:50%;top:50%;width:${scene.w}px;height:${scene.h}px;overflow:hidden;transform-origin:center center}iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}#debug{position:fixed;z-index:2;left:8px;top:8px;max-width:40vw;max-height:30vh;overflow:auto;padding:8px;background:#111d;color:#fff;font:12px monospace;white-space:pre-wrap}#debug[hidden]{display:none}</style>`;
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Stage</title>${style}</head><body><div id="stage-canvas">${frame}</div><pre id="debug" hidden></pre><script nonce="${nonce}">${script}</script></body></html>`;
-  const frameDirective = origin ? `frame-src ${origin}` : "frame-src 'none'";
-  return {
-    body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)}; ${frameDirective}; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'`
-  };
+export interface TopfiOverlayConfig {
+  overlayUrl: string;
+  embed: TopfiEmbed;
+  scene: CanvasSize;
+  configVersion?: number;
 }
 
-export function renderOverlayHtml(token: string, workerOrigin: string): { body: string; contentSecurityPolicy: string } {
+export function renderOverlayHtml(token: string, workerOrigin: string, topfi: TopfiOverlayConfig | null = null): {
+  body: string; contentSecurityPolicy: string
+} {
   const nonce = makeNonce();
-  const body = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token)}</script></body></html>`;
+  const topfiFrameSrc = topfi ? topfiFrameSource(topfi) : null;
+  const topfiRuntime = topfi && topfiFrameSrc
+    ? { expectedOrigin: new URL(topfiFrameSrc).origin, scene: topfi.scene, version: topfi.configVersion ?? 0 } : null;
+  const frameDirective = topfiFrameSrc ? `frame-src ${new URL(topfiFrameSrc).origin}` : "frame-src 'none'";
+  const baseBody = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Alertwerk Overlay</title><style nonce="${nonce}">@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}html,body{width:100%;height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Schibsted Grotesk",Arial,sans-serif}#root{position:absolute;left:0;top:0;display:block;overflow:hidden;transform-origin:0 0}#canvas{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}.aw-layer{position:absolute;box-sizing:border-box;transform-origin:center center}.aw-speaking{display:flex;align-items:center;justify-content:center;gap:7%;}.aw-speaking i{display:block;width:12%;height:38%;border-radius:99px;animation:aw-bars 500ms ease-in-out infinite alternate}.aw-speaking i:nth-child(2){animation-delay:90ms}.aw-speaking i:nth-child(3){animation-delay:180ms}.aw-speaking i:nth-child(4){animation-delay:270ms}.aw-speaking.pulse{border:5px solid currentColor;border-radius:50%;animation:aw-pulse 700ms ease-in-out infinite alternate}.aw-speaking.ring{border:5px solid currentColor;border-radius:50%;box-shadow:0 0 18px currentColor;animation:aw-pulse 700ms ease-in-out infinite alternate}@keyframes aw-bars{to{transform:scaleY(.35)}}@keyframes aw-pulse{to{transform:scale(.78);opacity:.5}}</style></head><body><div id="root"><div id="canvas"></div></div><script nonce="${nonce}">${socketClientRuntime()}${overlayScript(token, topfiRuntime)}</script></body></html>`;
+  const topfiStyles = topfi && topfiFrameSrc
+    ? `<style nonce="${nonce}">#root{z-index:1;pointer-events:none}#topfi-canvas{position:absolute;left:50%;top:50%;width:${topfi.scene.w}px;height:${topfi.scene.h}px;overflow:hidden;transform-origin:center center;z-index:0;transform:translate(-50%,-50%) scale(1)}#topfi{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}</style>`
+    : "";
+  const topfiLayer = topfi && topfiFrameSrc
+    ? `<div id="topfi-canvas"><iframe id="topfi" title="Topfi" src="${escapeAttribute(topfiFrameSrc)}" allow="autoplay" referrerpolicy="no-referrer"></iframe></div>`
+    : "";
+  const body = baseBody.replace("</head>", `${topfiStyles}</head>`).replace("<body>", () => `<body>${topfiLayer}`);
   return {
     body,
-    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
+    contentSecurityPolicy: `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net; media-src 'self'; connect-src 'self' ${getWebSocketOrigin(workerOrigin)} ws:; ${frameDirective}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`
   };
 }
 
@@ -916,9 +905,174 @@ export function overlayCanFinish(visualComplete: boolean, pendingAudio: number):
   return visualComplete && pendingAudio <= 0;
 }
 
+export function overlayCanReload(hasActivePlayback: boolean, pendingObsReturns: number,
+  hasActiveTopfiJob = false): boolean {
+  return !hasActivePlayback && pendingObsReturns <= 0 && !hasActiveTopfiJob;
+}
+
+export function createOverlayReloadGuard(canReloadNow: () => boolean, reloadAfterGuard: () => void,
+  schedule: (callback: () => void) => ReturnType<typeof setTimeout> = (callback) => setTimeout(callback, 0),
+  cancel: (timer: ReturnType<typeof setTimeout>) => void = (timer) => clearTimeout(timer)) {
+  let deferredReload: (() => void) | null = null;
+  let deferredCspReload = false;
+  let reloadCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  const attemptDeferredReload = () => {
+    if ((!deferredReload && !deferredCspReload) || reloadCheckTimer !== null) return;
+    reloadCheckTimer = schedule(() => {
+      reloadCheckTimer = null;
+      if (!canReloadNow()) return;
+      if (deferredReload) {
+        const reload = deferredReload;
+        deferredReload = null;
+        reload();
+        return;
+      }
+      if (deferredCspReload) {
+        deferredCspReload = false;
+        reloadAfterGuard();
+      }
+    });
+  };
+  const requestSafeReload = (reload: () => void) => {
+    if (deferredReload) return;
+    deferredReload = reload;
+    attemptDeferredReload();
+  };
+  const requestCspReload = () => {
+    deferredCspReload = true;
+    attemptDeferredReload();
+  };
+  const cancelCspReload = () => {
+    deferredCspReload = false;
+    if (!deferredReload && reloadCheckTimer !== null) {
+      cancel(reloadCheckTimer);
+      reloadCheckTimer = null;
+    }
+  };
+  return { attemptDeferredReload, requestSafeReload, requestCspReload, cancelCspReload };
+}
+
+export function createOverlayTopfiExpectation(onExpire: () => void,
+  schedule: (callback: () => void, delay?: number) => ReturnType<typeof setTimeout> = (callback, delay = 0) => setTimeout(callback, delay),
+  cancel: (timer: ReturnType<typeof setTimeout>) => void = (timer) => clearTimeout(timer),
+  now: () => number = Date.now) {
+  let expectation: { event_id: string; job_id: string | null; deadline_at?: number } | null = null;
+  let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
+  const clearTimer = () => {
+    if (expiryTimer !== null) cancel(expiryTimer);
+    expiryTimer = null;
+  };
+  return {
+    get: () => expectation,
+    set: (value: { event_id: string; job_id: string | null; deadline_at?: number }) => {
+      generation++;
+      clearTimer();
+      expectation = value;
+      if (!Number.isSafeInteger(value.deadline_at)) return;
+      const currentGeneration = generation;
+      expiryTimer = schedule(() => {
+        if (generation !== currentGeneration) return;
+        expiryTimer = null;
+        expectation = null;
+        onExpire();
+      }, Math.max(0, value.deadline_at! - now()));
+    },
+    clear: () => {
+      generation++;
+      clearTimer();
+      expectation = null;
+    }
+  };
+}
+
+interface OverlayTopfiRuntimeState {
+  version: number;
+  cspOrigin: string;
+  expectedOrigin: string;
+  frame: HTMLIFrameElement | null;
+  canvas: HTMLElement | null;
+  scene: CanvasSize;
+  pendingSrc?: string | null;
+}
+
+export function overlayApplyTopfiConfig(value: unknown, state: OverlayTopfiRuntimeState,
+  resizeTopfi: () => void, requestReload: () => void, cancelReload: () => void = () => {},
+  hasActiveTopfiJob = false): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const config = value as { version?: unknown; src?: unknown; scene?: unknown };
+  if (!Number.isSafeInteger(config.version) || (config.version as number) < 0 ||
+      !config.scene || typeof config.scene !== "object" || Array.isArray(config.scene)) return false;
+  const scene = config.scene as { w?: unknown; h?: unknown };
+  if (!Number.isSafeInteger(scene.w) || (scene.w as number) < 200 || (scene.w as number) > 4_096 ||
+      !Number.isSafeInteger(scene.h) || (scene.h as number) < 200 || (scene.h as number) > 4_096) return false;
+  if ((config.version as number) < state.version) return false;
+  let nextUrl: URL | null = null;
+  if (config.src !== null) {
+    if (typeof config.src !== "string" || config.src.length > 16_384) return false;
+    try { nextUrl = new URL(config.src); } catch { return false; }
+    if (nextUrl.protocol !== "https:" || nextUrl.username || nextUrl.password) return false;
+  }
+
+  state.version = config.version as number;
+  state.scene = { w: scene.w as number, h: scene.h as number };
+  if (state.canvas) {
+    state.canvas.style.width = `${state.scene.w}px`;
+    state.canvas.style.height = `${state.scene.h}px`;
+  }
+  resizeTopfi();
+  if (!nextUrl) {
+    cancelReload();
+    if (hasActiveTopfiJob && state.frame) {
+      state.pendingSrc = null;
+      return true;
+    }
+    state.pendingSrc = undefined;
+    state.expectedOrigin = "";
+    state.frame?.remove();
+    state.canvas?.remove();
+    state.frame = null;
+    state.canvas = null;
+    return true;
+  }
+  if (nextUrl.origin !== state.cspOrigin || !state.frame) {
+    state.pendingSrc = undefined;
+    requestReload();
+    return true;
+  }
+  cancelReload();
+  state.expectedOrigin = nextUrl.origin;
+  const currentUrl = new URL(state.frame.src);
+  const replacesDocument = nextUrl.origin !== currentUrl.origin || nextUrl.pathname !== currentUrl.pathname ||
+    nextUrl.search !== currentUrl.search;
+  if (hasActiveTopfiJob && replacesDocument) state.pendingSrc = nextUrl.href;
+  else {
+    state.pendingSrc = undefined;
+    if (state.frame.src !== nextUrl.href) state.frame.src = nextUrl.href;
+  }
+  return true;
+}
+
+export function overlayFlushTopfiConfig(state: OverlayTopfiRuntimeState): void {
+  if (state.pendingSrc === undefined) return;
+  const pendingSrc = state.pendingSrc;
+  state.pendingSrc = undefined;
+  if (pendingSrc === null) {
+    state.expectedOrigin = "";
+    state.frame?.remove();
+    state.canvas?.remove();
+    state.frame = null;
+    state.canvas = null;
+    return;
+  }
+  if (!state.frame) return;
+  state.expectedOrigin = new URL(pendingSrc).origin;
+  if (state.frame.src !== pendingSrc) state.frame.src = pendingSrc;
+}
+
 function socketClientRuntime(): string {
   return `const createSocketClient=(token,route,handlers)=>{
-    let socket=null,retry=0,failures=0,stopped=false,reconnectTimer=null,heartbeatTimer=null,watchdogTimer=null,stableTimer=null;
+    let socket=null,retry=0,failures=0,stopped=false,reloadRequested=false,reconnectTimer=null,heartbeatTimer=null,watchdogTimer=null,stableTimer=null;
     let lastPong=0,visiblePing=null;
     const key='alertwerk.reload.'+route.split('&')[0];
     const send=(value)=>{if(socket&&socket.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify(value));return true;}catch{}}return false;};
@@ -929,6 +1083,15 @@ function socketClientRuntime(): string {
       if(heartbeatTimer!==null)clearInterval(heartbeatTimer);if(watchdogTimer!==null)clearInterval(watchdogTimer);
       if(stableTimer!==null)clearTimeout(stableTimer);heartbeatTimer=watchdogTimer=stableTimer=null;
       if(visiblePing)document.removeEventListener('visibilitychange',visiblePing);visiblePing=null;
+    };
+    const performReload=()=>{
+      if(stopped||reloadRequested)return;
+      reloadRequested=true;stopped=true;clearTimers();
+      if(reconnectTimer!==null)clearTimeout(reconnectTimer);reconnectTimer=null;location.reload();
+    };
+    const requestReload=(markerRequired=false)=>{
+      if(stopped||reloadRequested)return;const marked=markReload();if(markerRequired&&!marked)return;
+      if(handlers.beforeReload)handlers.beforeReload(performReload);else performReload();
     };
     const ping=()=>{
       if(!socket||socket.readyState!==WebSocket.OPEN)return;
@@ -941,7 +1104,7 @@ function socketClientRuntime(): string {
       try{
         const response=await fetch(location.href,{cache:'no-store'});
         if(response.status===404){stopped=true;return;}
-        if(response.status===200&&markReload()){location.reload();}
+        if(response.status===200)requestReload(true);
       }catch{}
     };
     const scheduleRetry=()=>{
@@ -975,11 +1138,15 @@ function socketClientRuntime(): string {
       current.addEventListener('error',()=>{try{current.close();}catch{}});
     };
     connect();
-    return {send,stop:()=>{stopped=true;clearTimers();if(reconnectTimer!==null)clearTimeout(reconnectTimer);try{socket&&socket.close();}catch{}}};
+    return {send,requestReload:()=>requestReload(),requestReloadNow:()=>{if(stopped||reloadRequested)return;markReload();performReload();},stop:()=>{stopped=true;clearTimers();if(reconnectTimer!==null)clearTimeout(reconnectTimer);try{socket&&socket.close();}catch{}}};
   };`;
 }
 
-function overlayScript(token: string): string {
+function overlayScript(token: string, topfi: { expectedOrigin: string; scene: CanvasSize; version: number } | null): string {
+  const topfiConfig = safeScriptJson(JSON.stringify({
+    cspOrigin: topfi?.expectedOrigin ?? "", expectedOrigin: topfi?.expectedOrigin ?? "",
+    scene: topfi?.scene ?? { w: 1920, h: 1080 }, version: topfi?.version ?? 0
+  }));
   return `(()=>{
     const token=${safeScriptJson(token)};
     const __name=(fn,name)=>{try{Object.defineProperty(fn,'name',{value:name,configurable:true});}catch{}return fn;};
@@ -990,27 +1157,61 @@ function overlayScript(token: string): string {
     const overlaySceneFit=${overlaySceneFit.toString()};
     const createLayerEffectFactory=${createLayerEffectFactory.toString()};
     const validateLayerFx=${validateLayerFx.toString()};
+    const overlayCanReload=${overlayCanReload.toString()};
+    const createOverlayReloadGuard=${createOverlayReloadGuard.toString()};
+    const createOverlayTopfiExpectation=${createOverlayTopfiExpectation.toString()};
+    const overlayApplyTopfiConfig=${overlayApplyTopfiConfig.toString()};
+    const overlayFlushTopfiConfig=${overlayFlushTopfiConfig.toString()};
     const EFFECT_RENDERER_CATALOGUE=JSON.parse(${safeScriptJson(JSON.stringify(EFFECT_RENDERER_CATALOGUE))});
     const effectOptions={factory:createLayerEffectFactory,catalogue:EFFECT_RENDERER_CATALOGUE,validate:validateLayerFx,maxCssSurfacePixels:${MAX_CSS_EFFECT_SURFACE_PIXELS},maxParticleCanvasPixels:${MAX_PARTICLE_CANVAS_PIXELS}};
     const renderScene=${renderScene.toString()};
     const obsAuthentication=${obsAuthentication.toString()};
     const root=document.getElementById('root');
     const canvas=document.getElementById('canvas');
-    let client=null,pendingDone=null,canvasSize={w:1920,h:1080},canvasPlace=null,active=null;
+    const topfiState=JSON.parse(${topfiConfig});
+    topfiState.frame=document.getElementById('topfi');topfiState.canvas=document.getElementById('topfi-canvas');
+    let client=null,pendingDone=null,canvasSize={w:1920,h:1080},canvasPlace=null,active=null,topfiExpectation=null,pendingObsReturns=0;
+    const canReloadNow=()=>overlayCanReload(active!==null,pendingObsReturns,topfiExpectation!==null);
+    const reloadGuard=createOverlayReloadGuard(canReloadNow,()=>client&&client.requestReloadNow());
+    const {attemptDeferredReload,requestSafeReload,requestCspReload,cancelCspReload}=reloadGuard;
+    const topfiExpectationDeadline=createOverlayTopfiExpectation(()=>{topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();});
+    const resizeTopfi=()=>{if(!topfiState.canvas)return;const fit=Math.min(innerWidth/topfiState.scene.w,innerHeight/topfiState.scene.h);topfiState.canvas.style.transform='translate(-50%,-50%) scale('+fit+')';};
+    const applyTopfiConfig=(value)=>overlayApplyTopfiConfig(value,topfiState,resizeTopfi,requestCspReload,cancelCspReload,topfiExpectation!==null);
+    addEventListener('resize',resizeTopfi);resizeTopfi();
     const obsSettings=(()=>{try{const fragment=new URLSearchParams(location.hash.slice(1));const raw=fragment.get('obs');if(!raw)return null;const endpoint=new URL('ws://'+raw);if(endpoint.username||endpoint.password||endpoint.pathname!=='/'||endpoint.search||endpoint.hash)return null;return{url:endpoint.href,password:fragment.get('pw')||''};}catch{return null;}})();
     const send=(value)=>{
       if(client&&client.send(value))return true;
       if(value&&value.t==='done')pendingDone=value;
       return false;
     };
-    const changeObsScene=(message)=>{
+    const stringField=(data,key)=>data[key]===undefined||(typeof data[key]==='string'&&data[key].length<=256);
+    const handleTopfiMessage=(event)=>{
+      if(event.origin!==topfiState.expectedOrigin)return;
+      if(!topfiState.frame||event.source!==topfiState.frame.contentWindow)return;
+      const data=event.data;
+      const types=['ready','offline','accepted','speaking','done','discarded'];
+      if(!data||typeof data!=='object'||Array.isArray(data)||data.source!=='topfi'||data.version!==1||!types.includes(data.type))return;
+      if(!stringField(data,'job_id')||!stringField(data,'event_id')||!stringField(data,'reason'))return;
+      if(data.duration_ms!==undefined&&(!Number.isSafeInteger(data.duration_ms)||data.duration_ms<0))return;
+      if(data.latest_end_at!==undefined&&(typeof data.latest_end_at!=='string'||!Number.isFinite(Date.parse(data.latest_end_at))))return;
+      if(data.type==='discarded'&&typeof data.sent_to_widget!=='boolean')return;
+      if(['accepted','speaking','done','discarded'].includes(data.type)){
+        if(!topfiExpectation||data.event_id!==topfiExpectation.event_id||
+          (topfiExpectation.job_id!==null&&data.job_id!==topfiExpectation.job_id))return;
+      }
+      if(client){const relay={t:'topfi_msg',type:data.type};for(const key of ['job_id','event_id','duration_ms','latest_end_at','reason','sent_to_widget'])if(data[key]!==undefined)relay[key]=data[key];client.send(relay);}
+    };
+    if(topfiState.frame)window.addEventListener('message',handleTopfiMessage);
+      const changeObsScene=(message)=>{
       if(!obsSettings){send({t:'fx_result',id:message.id,ok:false,error:'obs_not_configured'});return;}
-      let socket;let settled=false;let acknowledged=false;let returning=false;let returnTimer=null;let requestId='aw-'+message.id;
-      const fail=(error)=>{if(settled)return;settled=true;send({t:'fx_result',id:message.id,ok:false,error});try{socket&&socket.close();}catch{}};
+      let socket;let settled=false;let acknowledged=false;let returning=false;let returnDelayTimer=null;let returnTimer=null;let returnPending=false;let returnSettled=false;let requestId='aw-'+message.id;
+      returnPending=!!(message.return_scene&&Number.isSafeInteger(message.after_ms)&&message.after_ms>=0);if(returnPending)pendingObsReturns++;
+      const settleReturn=()=>{if(!returnPending||returnSettled)return;returnSettled=true;pendingObsReturns--;attemptDeferredReload();};
+      const fail=(error)=>{if(settled)return;settled=true;settleReturn();send({t:'fx_result',id:message.id,ok:false,error});try{socket&&socket.close();}catch{}};
       const timer=setTimeout(()=>fail('obs_timeout'),2600);
       try{socket=new WebSocket(obsSettings.url);}catch{clearTimeout(timer);fail('obs_unavailable');return;}
       socket.onerror=()=>{if(acknowledged){try{socket.close();}catch{}}else fail('obs_unavailable');};
-      socket.onclose=()=>{if(!acknowledged)fail('obs_disconnected');};
+      socket.onclose=()=>{if(returnPending){if(returnDelayTimer!==null)clearTimeout(returnDelayTimer);if(returnTimer!==null)clearTimeout(returnTimer);settleReturn();}if(!acknowledged)fail('obs_disconnected');};
       socket.onmessage=async(event)=>{
         let packet;try{packet=JSON.parse(event.data);}catch{fail('obs_protocol');return;}
         if(packet.op===0){
@@ -1022,11 +1223,11 @@ function overlayScript(token: string): string {
           socket.send(JSON.stringify({op:6,d:{requestType:'SetCurrentProgramScene',requestId,requestData:{sceneName:message.scene}}}));
         }else if(packet.op===7&&packet.d&&packet.d.requestId===requestId){
           clearTimeout(timer);const status=packet.d.requestStatus;
-          if(returning){if(returnTimer!==null)clearTimeout(returnTimer);try{socket.close();}catch{}return;}
+          if(returning){if(returnTimer!==null)clearTimeout(returnTimer);try{socket.close();}catch{}settleReturn();return;}
           if(!status||status.result!==true){fail(status&&status.comment?'obs_rejected':'obs_request_failed');return;}
           if(!acknowledged){acknowledged=true;settled=true;send({t:'fx_result',id:message.id,ok:true});}
           if(message.return_scene&&Number.isSafeInteger(message.after_ms)&&message.after_ms>=0){
-            returning=true;requestId='aw-return-'+message.id;setTimeout(()=>{try{socket.send(JSON.stringify({op:6,d:{requestType:'SetCurrentProgramScene',requestId,requestData:{sceneName:message.return_scene}}}));returnTimer=setTimeout(()=>{try{socket.close();}catch{}},2600);}catch{try{socket.close();}catch{}}},Math.min(10*60*1000,message.after_ms));
+            returning=true;requestId='aw-return-'+message.id;returnDelayTimer=setTimeout(()=>{returnDelayTimer=null;try{socket.send(JSON.stringify({op:6,d:{requestType:'SetCurrentProgramScene',requestId,requestData:{sceneName:message.return_scene}}}));returnTimer=setTimeout(()=>{try{socket.close();}catch{}settleReturn();},2600);}catch{try{socket.close();}catch{}settleReturn();}},Math.min(10*60*1000,message.after_ms));
           }else try{socket.close();}catch{}
         }
       };
@@ -1044,7 +1245,7 @@ function overlayScript(token: string): string {
       canvas.style.width=canvasSize.w+'px';canvas.style.height=canvasSize.h+'px';canvas.style.transformOrigin='0 0';
       canvas.style.transform='translate('+placement.left+'px,'+placement.top+'px) scale('+placement.scale+')';
     };
-    addEventListener('resize',()=>sizeCanvas(canvasSize,canvasPlace));sizeCanvas(canvasSize,null);
+    addEventListener('resize',()=>{sizeCanvas(canvasSize,canvasPlace);resizeTopfi();});sizeCanvas(canvasSize,null);
     const later=(playing,callback,atMs)=>{const remaining=Math.max(0,atMs-(performance.now()-playing.playbackStartedAt));const timer=setTimeout(()=>{playing.timers=playing.timers.filter(item=>item!==timer);if(active===playing)callback();},remaining);playing.timers.push(timer);return timer;};
     const animate=(playing,element,animation,entering,opacity,geometry,startAtMs)=>{
       if(!animation||animation.type==='none')return;
@@ -1087,6 +1288,7 @@ function overlayScript(token: string): string {
       try{playing.sound&&playing.sound.pause();playing.tts&&playing.tts.pause();}catch{}
       canvas.replaceChildren();const done={t:'done',id:playing.id,delivery_id:playing.deliveryId,reason};
       if(!send(done))pendingDone=done;else pendingDone=null;
+      attemptDeferredReload();
     };
     const maybeFinish=(playing)=>{if(overlayCanFinish(playing.visualComplete,playing.pendingAudio))finish(playing,'ok');};
     const playAudio=(url,volume,onFinish)=>{
@@ -1141,8 +1343,12 @@ function overlayScript(token: string): string {
         if(value.t==='alert')playAlert(value);
         else if(value.t==='stop'&&active&&active.deliveryId===value.delivery_id)finish(active,'stopped');
         else if(value.t==='prefetch'&&Array.isArray(value.media))prefetch(value.media);
-         else if(value.t==='obs'&&typeof value.id==='string'&&typeof value.scene==='string')changeObsScene(value);
-      }
+        else if(value.t==='obs'&&typeof value.id==='string'&&typeof value.scene==='string')changeObsScene(value);
+        else if(value.t==='topfi_config')applyTopfiConfig(value);
+        else if(value.t==='stage_expect'){topfiExpectation={event_id:value.event_id,job_id:value.job_id??null,deadline_at:value.deadline_at};topfiExpectationDeadline.set(topfiExpectation);}
+        else if(value.t==='stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}
+      },
+      beforeReload:requestSafeReload
     });
   })();`;
 }
@@ -1169,57 +1375,20 @@ export function goalValueText(value: number, goal: number | null): string {
   return goal !== null && Number.isFinite(goal) && goal > 0 ? `${current} / ${goal}` : current;
 }
 
-function makeWidgetSrc(origin: string, widgetKey: string, embed: StageEmbed, scene: CanvasSize): string {
+export function topfiFrameSource(config: Pick<TopfiOverlayConfig, "overlayUrl" | "embed" | "scene">): string {
+  const { overlayUrl, embed, scene } = config;
   const place = topfiScenePlacement(embed, scene);
   const size = Math.round(place.sw / 100 * scene.w);
   const x = Math.round(place.x / 100 * scene.w);
   const foot = Math.round(place.y / 100 * scene.h) + size;
-  const params = new URLSearchParams({
-    key: widgetKey,
-    topfiX: String(x),
-    topfiFuss: String(foot),
-    topfiGroesse: String(size),
-    untertitel: embed.subtitles ? "1" : "0"
-  });
-  const fragment = params.toString().replace(/\+/gu, "%20");
-  return `${origin}/widget#${fragment}`;
-}
-
-function stageScript(stageToken: string, expectedOriginJson: string, debugEnabled: string, scene: CanvasSize): string {
-  return `(()=>{
-    const expectedOrigin=${expectedOriginJson};
-    const debug=document.getElementById('debug');
-    const debugEnabled=${debugEnabled};
-    if(debugEnabled) debug.hidden=false;
-    const log=(state)=>{if(!debugEnabled)return;const stamp=new Date().toISOString();debug.textContent=(debug.textContent+'\\n'+stamp+' '+state).trim().slice(-6000);};
-    const frame=document.getElementById('topfi');
-    const token=${safeScriptJson(stageToken)};
-    let client;
-    let expected=null;
-    const stringField=(data,key)=>data[key]===undefined||(typeof data[key]==='string'&&data[key].length<=256);
-    const handle=(event)=>{
-      if(event.origin!==expectedOrigin){log('rejected origin');return;}
-      if(!frame||event.source!==frame.contentWindow){log('rejected source');return;}
-      const data=event.data;
-      const types=['ready','offline','accepted','speaking','done','discarded'];
-      if(!data||typeof data!=='object'||Array.isArray(data)||data.source!=='topfi'||data.version!==1||!types.includes(data.type)){log('rejected shape');return;}
-      if(!stringField(data,'job_id')||!stringField(data,'event_id')||!stringField(data,'reason')){log('rejected fields');return;}
-      if(data.duration_ms!==undefined&&(!Number.isSafeInteger(data.duration_ms)||data.duration_ms<0)){log('rejected duration');return;}
-      if(data.latest_end_at!==undefined&&(typeof data.latest_end_at!=='string'||!Number.isFinite(Date.parse(data.latest_end_at)))){log('rejected deadline');return;}
-      if(data.type==='discarded'&&typeof data.sent_to_widget!=='boolean'){log('rejected discarded');return;}
-      if(['accepted','speaking','done','discarded'].includes(data.type)){
-        if(!expected||data.event_id!==expected.event_id||(expected.job_id!==null&&data.job_id!==expected.job_id)){log('rejected job');return;}
-      }
-      log('topfi '+data.type);
-      if(client){const relay={t:'topfi_msg',type:data.type};for(const key of ['job_id','event_id','duration_ms','latest_end_at','reason','sent_to_widget'])if(data[key]!==undefined)relay[key]=data[key];client.send(relay);}
-    };
-    window.addEventListener('message',handle);
-    client=createSocketClient(token,'stage',{
-      onOpen:(_socket,send)=>{send({t:'hello',v:1,w:${scene.w},h:${scene.h}});log('stage connected');},
-      onMessage:(event)=>{let message;try{message=JSON.parse(event.data)}catch{return}if(message&&message.t==='stage_expect'){expected={event_id:message.event_id,job_id:message.job_id??null};log('expect '+String(message.event_id||''));}else if(message&&message.t==='stage_clear'){expected=null;log('stage clear');}},
-      onClose:()=>{log('stage disconnected');expected=null;}
-    });
-  })();`;
+  const params = new URLSearchParams(new URL(overlayUrl).hash.slice(1));
+  params.set("topfiX", String(x));
+  params.set("topfiFuss", String(foot));
+  params.set("topfiGroesse", String(size));
+  params.set("untertitel", embed.subtitles ? "1" : "0");
+  const url = new URL(overlayUrl);
+  url.hash = params.toString().replace(/\+/gu, "%20");
+  return url.href;
 }
 
 function safeScriptJson(value: string): string {

@@ -105,10 +105,10 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
     }
   }
 
-  const urlRows = (["overlay", "stage", "goal"] as const).flatMap((key) => {
+  const urlRows = (["overlay", "goal"] as const).flatMap((key) => {
     const url = linksByKind[key];
     if (typeof url !== "string") return [];
-    const label = key === "overlay" ? "Overlay" : key === "stage" ? "Stage" : "Goal";
+    const label = key === "overlay" ? "Overlay" : "Goal";
     const inputAttributes = key === "overlay" ? { "data-connection-overlay-url": "" } : { [`data-${key}-url`]: "" };
     const copyAttributes = key === "overlay" ? { "data-copy-connection-overlay-url": "" } : { [`data-copy-${key}-url`]: "" };
     return [<div className="status-line connection-source-line" key={key}>

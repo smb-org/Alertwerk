@@ -1,6 +1,9 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
+import { decryptTopfiSecret } from "../../src/channel";
+import { encryptAesGcm } from "../../src/crypto";
+import { renderOverlayHtml } from "../../src/stage";
 import {
   MAX_ENVELOPE_BYTES, TOPFI_MAX_AGE_MS, TOPFI_MAX_JOB_MS, TOPFI_STAGE_DEADLINE_OFFSET_MS, TOPFI_TYPES, buildEnvelope, classifyPost,
   nextBackoff, parseJob, parseStatus, topfiEventId,
@@ -36,7 +39,8 @@ type TopfiTestChannel = {
   activate(id: string): Promise<boolean>;
   fetch(request: Request): Promise<Response>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
-  setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
+  setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+    { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; delayMs?: number }>): Promise<void>;
   setLegacyRuleConditionsForTest(ruleId: number, conditions: { v: 1;
@@ -98,9 +102,9 @@ async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fall
   await instance.activate(channel);
   const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
   await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-    TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-  expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `api-${crypto.randomUUID()}`,
-    widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+    TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+  expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
+    api_url: "https://topfi.example", api_key: `api-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
   const enabled = await instance.fetch(new Request("https://channel.internal/topfi", {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
   }));
@@ -231,6 +235,157 @@ describe("Topfi protocol helpers", () => {
     expect([1, 2, 3, 4, 5].map((attempt) => nextBackoff(attempt))).toEqual([2, 4, 8, 15, 15]);
     expect(nextBackoff(1, 9)).toBe(9);
     expect(nextBackoff(1, -1)).toBe(2);
+  });
+});
+
+describe("Topfi credentials", () => {
+  it("accepts only allowlisted HTTPS origins for both the overlay and API URLs", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.activate(channel);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+
+    await expect(instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: "https://topfi.example", api_key: "api-key" })).resolves.toMatchObject({ ok: true });
+    await expect(instance.setTopfiSecret({ overlay_url: "https://other.example/widget#key=widget-key",
+      api_url: "https://topfi.example", api_key: "api-key" })).resolves.toMatchObject({
+      ok: false, error: "topfi_origin_not_allowed"
+    });
+    await expect(instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: "http://topfi.example", api_key: "api-key" })).resolves.toMatchObject({
+      ok: false, error: "topfi_origin_not_allowed"
+    });
+    await expect(instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: "https://other.example", api_key: "api-key" })).resolves.toMatchObject({
+      ok: false, error: "topfi_origin_not_allowed"
+    });
+  });
+
+  it("uses the Topfi API URL path as the base for status requests", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.activate(channel);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: "https://topfi.example/proxy/api/v1", api_key: "api-key" })).toMatchObject({ ok: true });
+    await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
+    await instance.setFetchFixturesForTest([{ path: "/proxy/api/v1/status", body: {
+      ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+    } }]);
+
+    await instance.requestTopfiCheckForTest();
+    await instance.processTopfiStepForTest();
+
+    expect(await instance.fetchCallsForTest()).toMatchObject([
+      { url: "https://topfi.example/proxy/api/v1/status", method: "GET" }
+    ]);
+  });
+
+  it("isolates configured Topfi endpoints with custom base paths from live network requests", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.suppressAlarmsForTest(true);
+    await instance.activate(channel);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: "https://topfi.example/proxy/api/v1", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+    await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
+    await instance.requestTopfiCheckForTest();
+    const liveFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ready: true }));
+
+    try {
+      await instance.processTopfiStepForTest();
+
+      expect(liveFetch).not.toHaveBeenCalled();
+      expect(await instance.fetchCallsForTest()).toMatchObject([{
+        url: "https://topfi.example/proxy/api/v1/status", method: "GET",
+        headers: { "x-api-key": "[redacted]" }, topfiApiKeyMatchesSecret: true
+      }]);
+    } finally {
+      liveFetch.mockRestore();
+    }
+  });
+
+  it("rejects URLs whose canonical serialization exceeds the credential limit", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.activate(channel);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+
+    const overlayUrl = `https://topfi.example/widget?label=${"é".repeat(700)}`;
+
+    await expect(instance.setTopfiSecret({ overlay_url: overlayUrl,
+      api_url: "https://topfi.example", api_key: "fixture-api-key" })).resolves.toMatchObject({
+      ok: false, error: "topfi_origin_not_allowed"
+    });
+    await expect(instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-key",
+      api_url: `https://topfi.example/${"é".repeat(700)}`, api_key: "fixture-api-key" })).resolves.toMatchObject({
+      ok: false, error: "topfi_origin_not_allowed"
+    });
+  });
+
+  it("rejects legacy widget keys whose canonical overlay URL exceeds the credential limit", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.activate(channel);
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(key)}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    const legacySecret = { origin: "https://topfi.example", apiKey: "fixture-api-key", widgetKey: "é".repeat(700) };
+
+    await expect(instance.setTopfiSecret(legacySecret)).resolves.toMatchObject({ ok: false, error: "invalid_topfi_secret" });
+    const encrypted = await encryptAesGcm(key, JSON.stringify({ origin: legacySecret.origin,
+      api_key: legacySecret.apiKey, widget_key: legacySecret.widgetKey }), `${channel}|topfi_secret`);
+    const decrypted = await decryptTopfiSecret(key, encrypted, channel, "https://topfi.example");
+    expect(decrypted).toMatchObject({ apiUrl: "https://topfi.example", apiKey: "fixture-api-key" });
+    expect(decrypted?.overlayUrl.length).toBeGreaterThan(2_048);
+  });
+
+  it.each([
+    { origin: "https://topfi.example", apiKey: "api-key", widgetKey: "widget-key" },
+    { origin: "https://topfi.example", api_key: "api-key", widget_key: "widget-key" }
+  ])("converts an old encrypted Topfi credential block into the same overlay URL", async (storedSecret) => {
+    const channel = channelId();
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const encrypted = await encryptAesGcm(key, JSON.stringify(storedSecret), `${channel}|topfi_secret`);
+    const secret = await decryptTopfiSecret(key, encrypted, channel, "https://topfi.example");
+    expect(secret).toMatchObject({ apiUrl: "https://topfi.example", overlayUrl: "https://topfi.example/widget#key=widget-key",
+      apiKey: "api-key" });
+    if (!secret) throw new Error("legacy_topfi_secret_not_decrypted");
+    const rendered = renderOverlayHtml("owner-overlay-token", "https://alertwerk.test", {
+      overlayUrl: secret.overlayUrl, embed: { x: 1245, foot: 818, size: 510, subtitles: true },
+      scene: { w: 1920, h: 1080 }
+    });
+    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;topfiX=1245&amp;topfiFuss=818&amp;topfiGroesse=510&amp;untertitel=1"');
+  });
+
+  it("never returns saved Topfi URLs or the API key in the settings response", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.activate(channel);
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${base64(crypto.getRandomValues(new Uint8Array(32)))}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    const overlayUrl = "https://topfi.example/widget#key=private-widget-value";
+    const apiUrl = "https://topfi.example";
+    const apiKey = "private-api-value";
+    await expect(instance.setTopfiSecret({ overlay_url: overlayUrl, api_url: apiUrl, api_key: apiKey }))
+      .resolves.toMatchObject({ ok: true });
+
+    const response = await instance.fetch(new Request("https://channel.internal/topfi"));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).not.toContain(overlayUrl);
+    expect(body).not.toContain(apiUrl);
+    expect(body).not.toContain(apiKey);
   });
 });
 
@@ -366,7 +521,7 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest();
 
     expect(await instance.fetchCallsForTest()).toMatchObject([
-      { url: "https://topfi.test/api/v1/status", method: "GET" }
+      { url: "https://topfi.example/api/v1/status", method: "GET" }
     ]);
     expect((await instance.topfiStatus()).body).toMatchObject({ enabled: false, ready: true,
       last: { ready: true, reason: null } });
@@ -520,7 +675,7 @@ describe("Topfi alarm delivery", () => {
 
     await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
     expect((await instance.topfiStatus()).body).toMatchObject({ checking: true });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `rotated-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `rotated-${crypto.randomUUID()}`,
       widgetKey: `rotated-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiStatusResponseForTest();
 
@@ -541,7 +696,7 @@ describe("Topfi alarm delivery", () => {
 
     await vi.waitFor(async () => expect(await instance.topfiConfigurationSecretReadWaitingForTest()).toBe(true));
     expect((await instance.topfiStatus()).body).toMatchObject({ checking: true });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `rotated-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `rotated-${crypto.randomUUID()}`,
       widgetKey: `rotated-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiConfigurationSecretReadForTest();
     await pendingCheck;
@@ -649,7 +804,7 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi();
     const eventId = "topfi-connection-wait-credential-race";
     const occurredAt = Date.now();
-    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test" });
+    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
     await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
     } }]);
@@ -665,7 +820,7 @@ describe("Topfi alarm delivery", () => {
     const pendingPost = instance.processTopfiForTest();
     await vi.waitFor(async () => expect(await instance.topfiConnectionWaitingForTest()).toBe(true));
 
-    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: `new-api-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `new-api-${crypto.randomUUID()}`,
       widgetKey: `new-widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiConnectionForTest();
     await pendingPost;
@@ -734,8 +889,8 @@ describe("Topfi alarm delivery", () => {
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: "legacy-api-key",
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: "legacy-api-key",
       widgetKey: "legacy-widget-key" })).toMatchObject({ ok: true });
     const enabled = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -838,7 +993,8 @@ describe("Topfi alarm delivery", () => {
       activate(id: string): Promise<boolean>;
       fetch(request: Request): Promise<Response>;
       setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
-      setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
       setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
         headers?: Record<string, string>; text?: string; delayMs?: number }>): Promise<void>;
       fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string;
@@ -854,8 +1010,8 @@ describe("Topfi alarm delivery", () => {
     const apiKey = `api-${crypto.randomUUID()}`;
     const widgetKey = `widget-${crypto.randomUUID()}`;
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey, widgetKey })).toMatchObject({ ok: true });
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey, widgetKey })).toMatchObject({ ok: true });
     const enabled = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
@@ -901,7 +1057,7 @@ describe("Topfi alarm delivery", () => {
     expect(afterPost).toMatchObject({ status: "delegating", phase: "retry", attempts: 1 });
     const firstPost = callsBeforeResponse[1]!;
     expect(firstPost.headers["x-api-key"]).toBe("[redacted]");
-    expect(firstPost).toMatchObject({ url: "https://topfi.test/api/v1/events", method: "POST",
+    expect(firstPost).toMatchObject({ url: "https://topfi.example/api/v1/events", method: "POST",
       redirect: "manual", topfiApiKeyMatchesSecret: true });
     const retryAt = afterPost?.next_try_at;
     expect(retryAt).toEqual(expect.any(Number));
@@ -924,7 +1080,8 @@ describe("Topfi alarm delivery", () => {
       activate(id: string): Promise<boolean>;
       fetch(request: Request): Promise<Response>;
       setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
-      setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
       setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
         headers?: Record<string, string> }>): Promise<void>;
       fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
@@ -938,8 +1095,8 @@ describe("Topfi alarm delivery", () => {
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `api-${crypto.randomUUID()}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     const enabled = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -979,7 +1136,7 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest(firstAt + 7_000);
     expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated", attempts: 1 });
     const calls = await instance.fetchCallsForTest();
-    expect(calls.map((call) => call.url)).toEqual(["https://topfi.test/api/v1/events"]);
+    expect(calls.map((call) => call.url)).toEqual(["https://topfi.example/api/v1/events"]);
     expect(JSON.parse(calls[0]!.body)).toMatchObject({ id: eventId, type: "channel.subscribe" });
   });
 
@@ -989,7 +1146,8 @@ describe("Topfi alarm delivery", () => {
       activate(id: string): Promise<boolean>;
       fetch(request: Request): Promise<Response>;
       setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
-      setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
       setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
         headers?: Record<string, string> }>): Promise<void>;
       fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
@@ -1001,8 +1159,8 @@ describe("Topfi alarm delivery", () => {
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `api-${crypto.randomUUID()}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     const enabled = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -1028,7 +1186,7 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest();
 
     const calls = await instance.fetchCallsForTest();
-    expect(calls.map((call) => call.url)).toEqual(["https://topfi.test/api/v1/events"]);
+    expect(calls.map((call) => call.url)).toEqual(["https://topfi.example/api/v1/events"]);
     const event = await instance.eventByMessageIdForTest(eventId);
     expect(event).toMatchObject({ status: "queued", attempts: 1, next_try_at: null });
     expect(JSON.parse(event?.plan as string)).toMatchObject({ topfi: { local: "unsupported_type" } });
@@ -1043,7 +1201,8 @@ describe("Topfi alarm delivery", () => {
       activate(id: string): Promise<boolean>;
       fetch(request: Request): Promise<Response>;
       setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
-      setTopfiSecret(value: { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean }>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
       setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; text?: string;
         headers?: Record<string, string> }>): Promise<void>;
       fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
@@ -1055,8 +1214,8 @@ describe("Topfi alarm delivery", () => {
     await instance.activate(channel);
     const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
-      TOPFI_ALLOWED_ORIGINS: "https://topfi.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `api-${crypto.randomUUID()}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
@@ -1080,7 +1239,7 @@ describe("Topfi alarm delivery", () => {
       { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
     await instance.processTopfiForTest();
 
-    expect(await instance.fetchCallsForTest()).toMatchObject([{ url: "https://topfi.test/api/v1/status", method: "GET" }]);
+    expect(await instance.fetchCallsForTest()).toMatchObject([{ url: "https://topfi.example/api/v1/status", method: "GET" }]);
     const event = await instance.eventByMessageIdForTest(eventId);
     expect(event).toMatchObject({ status: "queued", next_try_at: null });
     expect(JSON.parse(event?.plan as string)).toMatchObject({ topfi: { local: "status_unclear" } });
@@ -1277,8 +1436,8 @@ describe("Topfi alarm delivery", () => {
     const pendingPost = instance.processTopfiForTest();
     await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
       call.url.endsWith("/api/v1/events"))).toBe(true));
-    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: `api-${crypto.randomUUID()}`,
+    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await pendingPost;
 
@@ -1300,7 +1459,7 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-post-unclear-credential-race";
     const occurredAt = Date.now();
-    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test" });
+    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
     await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
       headers: { "content-type": "text/html" }, text: "gateway failure", delayMs: 100 }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
@@ -1310,7 +1469,7 @@ describe("Topfi alarm delivery", () => {
     const pendingPost = instance.processTopfiForTest();
     await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
       call.url.endsWith("/api/v1/events"))).toBe(true));
-    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: `new-api-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `new-api-${crypto.randomUUID()}`,
       widgetKey: `new-widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await pendingPost;
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
@@ -1427,7 +1586,7 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-pre-send-credential-race";
     const occurredAt = Date.now();
-    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test" });
+    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
@@ -1438,7 +1597,7 @@ describe("Topfi alarm delivery", () => {
     expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({
       status: "delegating", phase: "posting", attempts: 1, deadline_at: expect.any(Number)
     });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: `new-api-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `new-api-${crypto.randomUUID()}`,
       widgetKey: `new-widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiPostSendForTest();
     await pendingPost;
@@ -1464,7 +1623,7 @@ describe("Topfi alarm delivery", () => {
     await instance.deferTopfiStatusResponseForTest();
     const pendingStatus = instance.processTopfiForTest(occurredAt);
     await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `new-api-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `new-api-${crypto.randomUUID()}`,
       widgetKey: `new-widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     await instance.resumeTopfiStatusResponseForTest();
     await pendingStatus;
@@ -1515,7 +1674,7 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest(occurredAt);
     expect((await instance.topfiStatus()).body.last).toMatchObject({ ready: true });
 
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `replacement-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `replacement-${crypto.randomUUID()}`,
       widgetKey: `replacement-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
 
     expect((await instance.topfiStatus()).body).toMatchObject({ ready: false, last: null });
@@ -1579,8 +1738,8 @@ describe("Topfi alarm delivery", () => {
     await instance.ingest("channel.subscribe", "1", eventId, occurredAt,
       { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
     await instance.processTopfiForTest(occurredAt);
-    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.test,https://topfi-next.test" });
-    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.test", apiKey: `api-${crypto.randomUUID()}`,
+    await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
 
     await instance.advanceDueTransitionsForTest(occurredAt + 3_000);
@@ -1620,7 +1779,7 @@ describe("Topfi alarm delivery", () => {
     const { instance } = await configuredTopfi();
     await instance.suppressAlarmsForTest(false);
     await instance.deleteAlarmForTest();
-    expect(await instance.setTopfiSecret({ origin: "https://topfi.test", apiKey: `updated-${crypto.randomUUID()}`,
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `updated-${crypto.randomUUID()}`,
       widgetKey: `updated-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
     expect(await instance.getAlarmForTest()).not.toBeNull();
   });

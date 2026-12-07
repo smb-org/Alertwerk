@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  goalValueText, overlayAnimationStyle, overlayCanvasFit, overlayCanFinish, overlayPlacement, overlayTiming,
-  overlaySceneFit, topfiScenePlacement,
-  renderGoalHtml, renderOverlayHtml, renderStageHtml
+  createOverlayReloadGuard, createOverlayTopfiExpectation, goalValueText, overlayAnimationStyle, overlayApplyTopfiConfig,
+  overlayCanvasFit, overlayCanFinish, overlayFlushTopfiConfig,
+  overlayPlacement, overlayTiming,
+  overlayCanReload, overlaySceneFit, topfiScenePlacement,
+  renderGoalHtml, renderOverlayHtml
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
 
@@ -28,6 +30,10 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("setInterval(ping,20000)");
     expect(rendered.body).toContain("Date.now()-lastPong>45000");
     expect(rendered.body).toContain("sessionStorage.setItem(key,String(Date.now()))");
+    expect(rendered.body).toContain("const requestReload=(markerRequired=false)=>");
+    expect(rendered.body).toContain("reloadRequested=true;stopped=true;clearTimers()");
+    expect(rendered.body).toContain("if(response.status===200)requestReload(true)");
+    expect(rendered.body).not.toContain("response.status===200&&markReload()");
     expect(rendered.body).toContain("response.status===404");
     expect(rendered.body).not.toContain("finish(active,'disconnected')");
     expect(rendered.body).toContain("value.t==='prefetch'");
@@ -44,6 +50,269 @@ describe("overlay rendering helpers", () => {
     expect(rendered.contentSecurityPolicy).toContain("media-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("font-src 'self'");
     expect(rendered.contentSecurityPolicy).toContain("https://static-cdn.jtvnw.net");
+    expect(rendered.contentSecurityPolicy).toContain("frame-src 'none'");
+    expect(rendered.body).not.toContain('id="topfi"');
+  });
+
+  it("renders Topfi as a transparent full-canvas layer beneath alert rendering", () => {
+    const rendered = renderOverlayHtml("owner-overlay-token", "https://alertwerk.test", {
+      overlayUrl: "https://topfi.example/widget#key=widget-key&keep=this&topfiX=old",
+      embed: { x: 1200, foot: 800, size: 500, subtitles: false }, scene: { w: 1920, h: 1080 }
+    });
+
+    expect(rendered.body).toContain('id="topfi-canvas"');
+    expect(rendered.body).toContain('id="topfi" title="Topfi"');
+    expect(rendered.body).toContain('allow="autoplay" referrerpolicy="no-referrer"');
+    expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1920px;height:1080px");
+    expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1920px;height:1080px;overflow:hidden;transform-origin:center center;z-index:0");
+    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;keep=this&amp;topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0"');
+    expect(rendered.body).toContain("event.origin!==topfiState.expectedOrigin");
+    expect(rendered.body).toContain("event.source!==topfiState.frame.contentWindow");
+    expect(rendered.body).toContain("data.source!=='topfi'||data.version!==1");
+    expect(rendered.body).toContain("data.type==='discarded'&&typeof data.sent_to_widget!=='boolean'");
+    expect(rendered.body).toContain("createSocketClient(token,'overlay'");
+    expect(rendered.body).toContain("value.t==='stage_expect'");
+    expect(rendered.contentSecurityPolicy).toContain("frame-src https://topfi.example");
+  });
+
+  it("applies owner Topfi config in place and defers CSP reloads until playback and OBS return work finish", () => {
+    const body = renderOverlayHtml("owner-overlay-token", "https://alertwerk.test", {
+      overlayUrl: "https://topfi.example/widget#key=widget-key",
+      embed: { x: 1200, foot: 800, size: 500, subtitles: false }, scene: { w: 1920, h: 1080 }
+    }).body;
+
+    expect(body).toContain("value.t==='topfi_config'");
+    expect(body).toContain("state.frame.src = nextUrl.href");
+    expect(body).toContain("state.expectedOrigin = nextUrl.origin");
+    expect(body).toContain("const overlayApplyTopfiConfig=" + overlayApplyTopfiConfig.toString());
+    expect(body).toContain("const createOverlayTopfiExpectation=" + createOverlayTopfiExpectation.toString());
+    expect(body).toContain("const createOverlayReloadGuard=" + createOverlayReloadGuard.toString());
+    expect(body).toContain("const canReloadNow=()=>overlayCanReload(active!==null,pendingObsReturns,topfiExpectation!==null)");
+    expect(body).toContain("createOverlayReloadGuard(canReloadNow,()=>client&&client.requestReloadNow())");
+    expect(body).toContain("overlayApplyTopfiConfig(value,topfiState,resizeTopfi,requestCspReload,cancelCspReload,topfiExpectation!==null)");
+    expect(body).toContain("requestReloadNow:()=>{if(stopped||reloadRequested)return;markReload();performReload();}");
+    expect(body).not.toContain("onClose:()=>{topfiExpectation=null}");
+    expect(body).toContain("stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}");
+    expect(body).toContain("pendingObsReturns++");
+    expect(body).toContain("pendingObsReturns--");
+    const obsAction = body.slice(body.indexOf("const changeObsScene="), body.indexOf("const sizeCanvas="));
+    const pendingCount = obsAction.indexOf("if(returnPending)pendingObsReturns++");
+    expect(pendingCount).toBeGreaterThan(-1);
+    expect(pendingCount).toBeLessThan(obsAction.indexOf("new WebSocket(obsSettings.url)"));
+    expect(body).toContain("location.reload();");
+  });
+
+  it("updates a same-origin Topfi iframe only when its source changes and refreshes its scene geometry", () => {
+    let src = "https://topfi.example/widget#key=old-key";
+    let srcWrites = 0;
+    const frame = Object.defineProperty({}, "src", {
+      get: () => src,
+      set: (value: string) => { src = value; srcWrites++; }
+    }) as HTMLIFrameElement;
+    const canvas = { style: { width: "1920px", height: "1080px" }, remove() {} } as unknown as HTMLElement;
+    let resizeCalls = 0;
+    let reloadCalls = 0;
+    const state = { version: 3, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+      frame, canvas, scene: { w: 1920, h: 1080 } };
+    const config = { version: 4, src: "https://topfi.example/widget#key=new-key",
+      scene: { w: 1600, h: 400 } };
+
+    expect(overlayApplyTopfiConfig(config, state, () => resizeCalls++, () => reloadCalls++)).toBe(true);
+    expect(src).toBe("https://topfi.example/widget#key=new-key");
+    expect(srcWrites).toBe(1);
+    expect(state.expectedOrigin).toBe("https://topfi.example");
+    expect(canvas.style).toMatchObject({ width: "1600px", height: "400px" });
+    expect(resizeCalls).toBe(1);
+    expect(reloadCalls).toBe(0);
+
+    expect(overlayApplyTopfiConfig(config, state, () => resizeCalls++, () => reloadCalls++)).toBe(true);
+    expect(srcWrites).toBe(1);
+  });
+
+  it("requests a guarded reload when Topfi moves outside the page CSP origin", () => {
+    let src = "https://topfi.example/widget#key=old-key";
+    const frame = Object.defineProperty({}, "src", {
+      get: () => src,
+      set: (value: string) => { src = value; }
+    }) as HTMLIFrameElement;
+    const canvas = { style: { width: "1920px", height: "1080px" }, remove() {} } as unknown as HTMLElement;
+    let reloadCalls = 0;
+    const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+      frame, canvas, scene: { w: 1920, h: 1080 } };
+
+    expect(overlayApplyTopfiConfig({ version: 2, src: "https://topfi.example:8443/widget#key=new-key",
+      scene: { w: 1600, h: 400 } }, state, () => {}, () => reloadCalls++)).toBe(true);
+    expect(src).toBe("https://topfi.example/widget#key=old-key");
+    expect(reloadCalls).toBe(1);
+    expect(canvas.style).toMatchObject({ width: "1600px", height: "400px" });
+  });
+
+  it("cancels a deferred CSP reload when the latest Topfi config returns to the allowed origin", () => {
+    let src = "https://topfi.example/widget#key=old-key";
+    const frame = Object.defineProperty({}, "src", {
+      get: () => src,
+      set: (value: string) => { src = value; }
+    }) as HTMLIFrameElement;
+    const canvas = { style: { width: "1920px", height: "1080px" }, remove() {} } as unknown as HTMLElement;
+    let canReload = false;
+    let reloadCalls = 0;
+    let timerId = 0;
+    const scheduled = new Map<number, () => void>();
+    const schedule = (callback: () => void) => {
+      timerId++;
+      scheduled.set(timerId, callback);
+      return timerId as unknown as ReturnType<typeof setTimeout>;
+    };
+    const cancelTimer = (timer: ReturnType<typeof setTimeout>) => {
+      scheduled.delete(timer as unknown as number);
+    };
+    const guard = createOverlayReloadGuard(() => canReload, () => reloadCalls++, schedule, cancelTimer);
+    const runNext = () => {
+      const next = scheduled.entries().next().value as [number, () => void] | undefined;
+      if (!next) return;
+      scheduled.delete(next[0]);
+      next[1]();
+    };
+    const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+      frame, canvas, scene: { w: 1920, h: 1080 } };
+    const applyConfig = overlayApplyTopfiConfig as unknown as (
+      value: unknown, runtime: typeof state, resize: () => void, requestReload: () => void, cancelReload: () => void
+    ) => boolean;
+    applyConfig({ version: 2, src: "https://topfi.example:8443/widget#key=new-key",
+      scene: { w: 1600, h: 400 } }, state, () => {}, guard.requestCspReload, guard.cancelCspReload);
+    expect(scheduled.size).toBe(1);
+    runNext();
+    expect(reloadCalls).toBe(0);
+    canReload = true;
+    guard.attemptDeferredReload();
+    expect(scheduled.size).toBe(1);
+    applyConfig({ version: 3, src: "https://topfi.example/widget#key=latest-key",
+      scene: { w: 1600, h: 400 } }, state, () => {}, guard.requestCspReload, guard.cancelCspReload);
+    expect(scheduled.size).toBe(0);
+    runNext();
+    expect(reloadCalls).toBe(0);
+    expect(src).toBe("https://topfi.example/widget#key=latest-key");
+  });
+
+  it("keeps a CSP reload blocked by an active Topfi expectation until stage_clear", () => {
+    let topfiExpectation = true;
+    let reloadCalls = 0;
+    let timerId = 0;
+    const scheduled = new Map<number, () => void>();
+    const guard = createOverlayReloadGuard(() => overlayCanReload(false, 0, topfiExpectation), () => reloadCalls++,
+      (callback) => {
+        timerId++;
+        scheduled.set(timerId, callback);
+        return timerId as unknown as ReturnType<typeof setTimeout>;
+      }, (timer) => { scheduled.delete(timer as unknown as number); });
+    const runNext = () => {
+      const next = scheduled.entries().next().value as [number, () => void] | undefined;
+      if (!next) return;
+      scheduled.delete(next[0]);
+      next[1]();
+    };
+
+    guard.requestCspReload();
+    runNext();
+    expect(reloadCalls).toBe(0);
+    topfiExpectation = false;
+    guard.attemptDeferredReload();
+    runNext();
+    expect(reloadCalls).toBe(1);
+  });
+
+  it("retries a deferred reload when the Topfi expectation deadline expires", () => {
+    vi.useFakeTimers();
+    let reloadCalls = 0;
+    try {
+      let retryReload = () => {};
+      const expectation = createOverlayTopfiExpectation(() => retryReload());
+      const guard = createOverlayReloadGuard(() => overlayCanReload(false, 0, expectation.get() !== null),
+        () => reloadCalls++);
+      retryReload = guard.attemptDeferredReload;
+
+      expectation.set({ event_id: "event-a", job_id: "job-a", deadline_at: Date.now() + 250 });
+      guard.requestCspReload();
+      vi.advanceTimersByTime(1);
+      expect(reloadCalls).toBe(0);
+
+      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(1);
+
+      expect(expectation.get()).toBeNull();
+      expect(reloadCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers Topfi document navigation during a job but applies fragment changes immediately", () => {
+    let src = "https://topfi.example/widget?theme=old#key=old-key";
+    let srcWrites = 0;
+    const frame = Object.defineProperty({}, "src", {
+      get: () => src,
+      set: (value: string) => { src = value; srcWrites++; }
+    }) as HTMLIFrameElement;
+    const canvas = { style: { width: "1920px", height: "1080px" }, remove() {} } as unknown as HTMLElement;
+    const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+      frame, canvas, scene: { w: 1920, h: 1080 }, pendingSrc: undefined as string | null | undefined };
+    const applyConfig = overlayApplyTopfiConfig as unknown as (
+      value: unknown, runtime: typeof state, resize: () => void, requestReload: () => void,
+      cancelReload: () => void, activeTopfiJob: boolean
+    ) => boolean;
+    applyConfig({ version: 2, src: "https://topfi.example/other?theme=new#key=new-key",
+      scene: { w: 1600, h: 400 } }, state, () => {}, () => {}, () => {}, true);
+    expect(src).toBe("https://topfi.example/widget?theme=old#key=old-key");
+    expect(srcWrites).toBe(0);
+    expect(state.pendingSrc).toBe("https://topfi.example/other?theme=new#key=new-key");
+
+    overlayFlushTopfiConfig(state);
+    expect(src).toBe("https://topfi.example/other?theme=new#key=new-key");
+    expect(srcWrites).toBe(1);
+
+    applyConfig({ version: 3, src: "https://topfi.example/other?theme=new#key=latest-key",
+      scene: { w: 1600, h: 400 } }, state, () => {}, () => {}, () => {}, true);
+    expect(src).toBe("https://topfi.example/other?theme=new#key=latest-key");
+    expect(srcWrites).toBe(2);
+  });
+
+  it("accepts a Topfi iframe URL expanded by fragment encoding beyond the original input limit", () => {
+    const longSrc = "https://topfi.example/widget#key=" + "a".repeat(4_100);
+    const frame = { src: "https://topfi.example/widget#key=old-key" } as HTMLIFrameElement;
+    const canvas = { style: { width: "1920px", height: "1080px" }, remove() {} } as unknown as HTMLElement;
+    const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+      frame, canvas, scene: { w: 1920, h: 1080 } };
+
+    expect(overlayApplyTopfiConfig({ version: 2, src: longSrc, scene: { w: 1920, h: 1080 } },
+      state, () => {}, () => {})).toBe(true);
+    expect(frame.src).toBe(longSrc);
+  });
+
+  it("allows reload only after active playback and pending OBS return work have finished", () => {
+    expect(overlayCanReload(false, 0)).toBe(true);
+    expect(overlayCanReload(true, 0)).toBe(false);
+    expect(overlayCanReload(false, 1)).toBe(false);
+    expect(overlayCanReload(true, 1)).toBe(false);
+    expect(overlayCanReload(false, 0, true)).toBe(false);
+  });
+
+  it("preserves replacement tokens in an allowed Topfi query string", () => {
+    const rendered = renderOverlayHtml("owner-overlay-token", "https://alertwerk.test", {
+      overlayUrl: "https://topfi.example/widget?marker=$&$'$`",
+      embed: { x: 1200, foot: 800, size: 500, subtitles: false }, scene: { w: 1920, h: 1080 }
+    });
+
+    expect(rendered.body).toContain('src="https://topfi.example/widget?marker=$&amp;$%27$`#topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0"');
+  });
+
+  it("scales Topfi placement to the configured scene inside the alert overlay", () => {
+    const rendered = renderOverlayHtml("owner-overlay-token", "https://alertwerk.test", {
+      overlayUrl: "https://topfi.example/widget#key=widget-key",
+      embed: { x: 1245, foot: 818, size: 510, subtitles: true }, scene: { w: 1600, h: 400 }
+    });
+
+    expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1600px;height:400px;");
+    expect(rendered.body).toContain("topfiX=1038&amp;topfiFuss=539&amp;topfiGroesse=425");
   });
 
   it("anchors overlay animations, started acknowledgement, exit timers, and effects to one post-mount playback origin", () => {
@@ -108,22 +377,20 @@ describe("overlay rendering helpers", () => {
         y: (818 - 510) / 1080 * 100, sw: 510 / 1920 * 100 });
   });
 
-  it("sizes the Topfi Stage source to the scene and scales embed coordinates with it", () => {
-    const rendered = renderStageHtml("https://widget.example", "widget-key", "stage-token", false,
-      "https://alertwerk.test", { x: 1245, foot: 818, size: 510, subtitles: true }, { w: 1600, h: 400 });
-
-    expect(rendered.body).toContain('id="stage-canvas"');
-    expect(rendered.body).toContain("#stage-canvas{position:absolute;left:50%;top:50%;width:1600px;height:400px;");
-    expect(rendered.body).toContain("topfiX=1038");
-    expect(rendered.body).toContain("topfiFuss=539");
-    expect(rendered.body).toContain("topfiGroesse=425");
+  it("renders a goal bar in fixed label and value areas and updates a progress fill", () => {
+    const rendered = renderGoalHtml("goal-token", "https://alertwerk.test", "subs");
+    expect(rendered.body).toContain("id=\"goal-label\"");
+    expect(rendered.body).toContain("id=\"goal-value\"");
+    expect(rendered.body).toContain("id=\"goal-fill\"");
+    expect(rendered.body).toContain("fill.style.transform='scaleX('");
+    expect(rendered.body).toContain("valueLabel.textContent");
+    expect(rendered.body).toContain("goal&c='+encodeURIComponent(counter)");
   });
 
-  it("shares the socket heartbeat and recovery client across overlay, goal, and stage", () => {
+  it("shares the socket heartbeat and recovery client across overlay and goal", () => {
     const pages = [
       renderOverlayHtml("overlay-token", "https://alertwerk.test").body,
-      renderGoalHtml("goal-token", "https://alertwerk.test", "subs").body,
-      renderStageHtml("https://widget.example", "widget-key", "stage-token", false, "https://alertwerk.test").body
+      renderGoalHtml("goal-token", "https://alertwerk.test", "subs").body
     ];
 
     for (const body of pages) {
@@ -137,17 +404,6 @@ describe("overlay rendering helpers", () => {
       expect(body).toContain("response.status===404");
       expect(body).toContain("event.reason==='link_rotated'||event.reason==='channel_suspended'");
     }
-    expect(pages[2]).toContain("#debug{position:fixed");
-  });
-
-  it("renders a goal bar in fixed label and value areas and updates a progress fill", () => {
-    const rendered = renderGoalHtml("goal-token", "https://alertwerk.test", "subs");
-    expect(rendered.body).toContain("id=\"goal-label\"");
-    expect(rendered.body).toContain("id=\"goal-value\"");
-    expect(rendered.body).toContain("id=\"goal-fill\"");
-    expect(rendered.body).toContain("fill.style.transform='scaleX('");
-    expect(rendered.body).toContain("valueLabel.textContent");
-    expect(rendered.body).toContain("goal&c='+encodeURIComponent(counter)");
   });
 
   it("keeps signed counter values in the goal label and avoids socket code for an invalid counter", () => {

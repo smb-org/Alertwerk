@@ -101,10 +101,11 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
   const [checkRequestedAt, setCheckRequestedAt] = useState<number | null>(null);
-  const [secretDraft, setSecretDraft] = useState({ origin: "", apiKey: "", widgetKey: "" });
+  const [secretDraft, setSecretDraft] = useState({ overlay_url: "", api_url: "", api_key: "" });
   const [secretSaving, setSecretSaving] = useState(false);
   const [secretMessage, setSecretMessage] = useState("");
   const settings = draft.draft;
+  const secretPlaceholder = statusQuery.data?.configured ? "••••••••" : "";
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
   const statusLabel = checking ? "Verbindung wird geprüft …" :
     topfiStatusLabel(statusQuery.data, statusQuery.isPending, statusQuery.error);
@@ -171,7 +172,7 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
       await request<{ ok: true }>(`/api/c/${encodeURIComponent(channelId)}/topfi/secrets`, {
         method: "PUT", body: secretDraft
       });
-      setSecretDraft({ origin: "", apiKey: "", widgetKey: "" });
+      setSecretDraft({ overlay_url: "", api_url: "", api_key: "" });
       setSecretMessage("Zugangsdaten gespeichert. Sie werden nicht erneut angezeigt.");
       await statusQuery.refetch();
     } catch (error) {
@@ -205,7 +206,8 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
           checked={settings.enabled} onChange={(event) => setDraft({ ...settings, enabled: event.currentTarget.checked }, "enabled")} />
         <span>Delegation aktiv</span>
         <small className="topfi-stable-hint">{statusQuery.data?.configured
-          ? "Topfi wird ausschließlich über den Alarm-Worker aufgerufen." : "Zugangsdaten werden für die Delegation benötigt."}</small>
+          ? "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich."
+          : "Zugangsdaten werden für die Delegation benötigt."}</small>
       </label>
       <div className="grid topfi-fields">
         <label>Widget-X<input type="number" min={0} max={1920} data-topfi-x value={settings.embed.x}
@@ -233,14 +235,17 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
       {isSuperAdmin ? <section className="topfi-secret-editor" aria-labelledby="topfi-secret-title">
         <h3 id="topfi-secret-title">Zugangsdaten</h3>
         <p className="muted">Nur Super-Admins können diese verschlüsselten Zugangsdaten setzen. Gespeicherte Werte sind nicht auslesbar.</p>
-        <label>Erlaubter Ursprung<input type="url" autoComplete="off" data-topfi-origin value={secretDraft.origin}
-          onChange={(event) => setSecretDraft({ ...secretDraft, origin: event.currentTarget.value })} /></label>
-        <label>API-Schlüssel<input type="password" autoComplete="new-password" data-topfi-api-key value={secretDraft.apiKey}
-          onChange={(event) => setSecretDraft({ ...secretDraft, apiKey: event.currentTarget.value })} /></label>
-        <label>Widget-Schlüssel<input type="password" autoComplete="new-password" data-topfi-widget-key value={secretDraft.widgetKey}
-          onChange={(event) => setSecretDraft({ ...secretDraft, widgetKey: event.currentTarget.value })} /></label>
-        <button type="button" data-topfi-save-secrets disabled={secretSaving || !secretDraft.origin.trim() ||
-          !secretDraft.apiKey || !secretDraft.widgetKey} onClick={() => { void saveSecrets(); }}>
+        <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}
+          value={secretDraft.overlay_url}
+          onChange={(event) => setSecretDraft({ ...secretDraft, overlay_url: event.currentTarget.value })} /></label>
+        <label>API-URL<input type="url" autoComplete="off" data-topfi-api-url placeholder={secretPlaceholder}
+          value={secretDraft.api_url}
+          onChange={(event) => setSecretDraft({ ...secretDraft, api_url: event.currentTarget.value })} /></label>
+        <label>API-Key<input type="password" autoComplete="new-password" data-topfi-api-key placeholder={secretPlaceholder}
+          value={secretDraft.api_key}
+          onChange={(event) => setSecretDraft({ ...secretDraft, api_key: event.currentTarget.value })} /></label>
+        <button type="button" data-topfi-save-secrets disabled={secretSaving || !secretDraft.overlay_url.trim() ||
+          !secretDraft.api_url.trim() || !secretDraft.api_key} onClick={() => { void saveSecrets(); }}>
           {secretSaving ? "Wird gespeichert …" : "Zugangsdaten speichern"}
         </button>
         <p className="topfi-secret-message" role="status" aria-live="polite">{secretMessage}</p>

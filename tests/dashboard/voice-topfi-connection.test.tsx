@@ -196,20 +196,23 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup({ role: "admin", topfiStatus: { configured: true, enabled: false, ready: true,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } } });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    const origin = "https://topfi.test";
+    const overlay_url = "https://topfi.example/widget#key=overlay-secret";
+    const api_url = "https://topfi.example";
     const apiKey = crypto.randomUUID();
-    const widgetKey = crypto.randomUUID();
-    const originInput = await screen.findByLabelText("Erlaubter Ursprung");
-    expect(originInput).toHaveValue("");
-    fireEvent.change(originInput, { target: { value: origin } });
-    fireEvent.change(screen.getByLabelText("API-Schlüssel"), { target: { value: apiKey } });
-    fireEvent.change(screen.getByLabelText("Widget-Schlüssel"), { target: { value: widgetKey } });
+    const overlayInput = await screen.findByLabelText("Overlay-URL");
+    expect(overlayInput).toHaveValue("");
+    fireEvent.change(overlayInput, { target: { value: overlay_url } });
+    fireEvent.change(screen.getByLabelText("API-URL"), { target: { value: api_url } });
+    fireEvent.change(screen.getByLabelText("API-Key"), { target: { value: apiKey } });
     fireEvent.click(screen.getByRole("button", { name: "Zugangsdaten speichern" }));
     await waitFor(() => expect(app.calls.some((call) => call.path.endsWith("/topfi/secrets") && call.method === "PUT"))
       .toBe(true));
     expect(app.calls.find((call) => call.path.endsWith("/topfi/secrets"))?.body)
-      .toEqual({ origin, apiKey, widgetKey });
-    await waitFor(() => expect(screen.getByLabelText("API-Schlüssel")).toHaveValue(""));
+      .toEqual({ overlay_url, api_url, api_key: apiKey });
+    await waitFor(() => expect(screen.getByLabelText("API-Key")).toHaveValue(""));
+    expect(screen.getByLabelText("Overlay-URL")).toHaveAttribute("placeholder", "••••••••");
+    expect(screen.getByLabelText("API-URL")).toHaveAttribute("placeholder", "••••••••");
+    expect(screen.getByLabelText("API-Key")).toHaveAttribute("placeholder", "••••••••");
 
     const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
     expect(enabled).toBeEnabled();
@@ -606,20 +609,20 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
 
-  it("shows Stage and Goal browser-source URLs alongside the overlay URL", async () => {
+  it("shows Goal and Overlay browser-source URLs without a separate Topfi source", async () => {
     const { calls } = await setup({ links: { links: {
-      overlay: "https://alertwerk.test/overlay?signed=o", stage: "https://alertwerk.test/stage?signed=s",
+      overlay: "https://alertwerk.test/o?signed=o", stage: "https://alertwerk.test/stage?signed=s",
       goal: "https://alertwerk.test/goal?signed=g"
     } } });
     const writeText = vi.fn(async () => undefined);
     clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    expect(await screen.findByLabelText("Stage-Browserquellen-URL")).toHaveValue("https://alertwerk.test/stage?signed=s");
+    expect(await screen.findByLabelText("Overlay-Browserquellen-URL")).toHaveValue("https://alertwerk.test/o?signed=o");
     expect(screen.getByLabelText("Goal-Browserquellen-URL")).toHaveValue("https://alertwerk.test/goal?signed=g");
-    expect(screen.getByLabelText("Overlay-Browserquellen-URL")).toHaveValue("https://alertwerk.test/overlay?signed=o");
-    expect(document.querySelector("[data-copy-stage-url]")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Stage-Browserquellen-URL")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-copy-stage-url]")).not.toBeInTheDocument();
     expect(calls.some((call) => call.path.endsWith("/links"))).toBe(true);
     fireEvent.click(document.querySelector("[data-copy-connection-overlay-url]")!);
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/overlay?signed=o"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/o?signed=o"));
   });
 });

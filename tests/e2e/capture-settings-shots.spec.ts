@@ -445,7 +445,7 @@ async function captureAndCompare(page: Page, output: string, name: string,
   const buffer = await takeScreenshot(page, {
     path: resolve(output, name),
     mask: [
-      page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-stage-url], [data-connection-details] input[data-goal-url]'),
+      page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-goal-url]'),
       page.locator("[data-event-log-list] .event-log-time .event-log-row"),
       page.locator("[data-event-log-detail] dt").filter({ hasText: /^(Empfangen|Ereigniszeit)$/u })
         .locator("xpath=following-sibling::dd[1]")

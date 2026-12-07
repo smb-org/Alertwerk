@@ -58,7 +58,7 @@ interface ChannelFixtureRpc {
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
   setEventStatusForTest(messageId: string, status: "done"): Promise<void>;
-  setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
     Promise<{ ok: boolean; error?: string }>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void>;
@@ -608,6 +608,42 @@ describe("multichannel Worker routes", () => {
 
     expect(responses.every((response) => response.status === 404)).toBe(true);
     expect(getByName).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for the removed stage page", async () => {
+    const response = await handleRequest(request("/stage/legacy-stage-token"), env);
+
+    expect(response.status).toBe(404);
+  });
+
+  it("accepts the Topfi overlay and API URLs without returning their saved values", async () => {
+    const { channelId } = await addActiveChannel();
+    const values = { overlay_url: "https://topfi.example/widget#key=overlay-secret",
+      api_url: "https://topfi.example", api_key: "api-secret" };
+    const setTopfiSecret = vi.fn(async () => ({ ok: true }));
+    const fakeEnv = {
+      SESSION_KEY: testEnv.SESSION_KEY,
+      PUBLIC_BASE_URL: "https://alertwerk.test",
+      SUPER_ADMIN_IDS: channelId,
+      DIRECTORY: { getByName: () => ({ sessionIsCurrent: async () => true,
+        identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
+        markIdentityTokenValidated: async () => true,
+        invalidateIdentityToken: async () => 1,
+        authorize: async () => "admin"
+      }) },
+      CHANNEL: { getByName: () => ({ setTopfiSecret }) }
+    } as unknown as WorkerEnvironment;
+    const cookie = await sessionCookie(channelId, "topfi_admin");
+    const response = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/secrets`, cookie, {
+      method: "PUT", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(values)
+    }), fakeEnv);
+
+    expect(response.status).toBe(200);
+    expect(setTopfiSecret).toHaveBeenCalledWith(values);
+    const body = await response.text();
+    expect(body).not.toContain(values.overlay_url);
+    expect(body).not.toContain(values.api_key);
   });
 
   it("returns 503 when a signing or bearer key is shorter than 32 characters", async () => {
@@ -1233,7 +1269,7 @@ describe("multichannel Worker routes", () => {
     vi.setSystemTime(new Date("2099-01-01T00:00:00.000Z"));
     const { channelId, login } = await addActiveChannel();
     await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setTopfiSecret({
-      origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret"
+      overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret"
     });
     const ownerCookie = await sessionCookie(channelId, login);
     const headers = { origin: "https://alertwerk.test", "content-type": "application/json" };
@@ -1376,7 +1412,7 @@ describe("multichannel Worker routes", () => {
     const sessionKey = testEnv.SESSION_KEY!;
     const cookie = await sessionCookie("456", "caster");
     const getByName = vi.fn(() => ({
-      getLinkGenerations: async () => ({ overlay: 0, goal: 0, stage: 0 }),
+      getLinkGenerations: async () => ({ overlay: 0, goal: 0 }),
       checkLink: async () => true
     }));
     const envForBase = (base: string, testMode?: string): WorkerEnvironment => ({
@@ -1455,7 +1491,7 @@ describe("multichannel Worker routes", () => {
   it("runs the Topfi status probe from the channel object and never returns its key", async () => {
     const { channelId, login } = await addActiveChannel();
     const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
-    await topfi.setTopfiSecret({ origin: "https://topfi.example", apiKey: "api-secret", widgetKey: "widget-secret" });
+    await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" });
     await topfi.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
