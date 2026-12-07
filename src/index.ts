@@ -12,7 +12,7 @@ import {
   type LinkRole,
   type SessionClaims
 } from "./crypto";
-import { renderGoalHtml, renderOverlayHtml, renderStageHtml } from "./stage";
+import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
@@ -85,17 +85,14 @@ interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   checkLink(channelId: string, role: LinkRole, generation: number): Promise<boolean>;
-  getLinkGenerations(): Promise<{ overlay: number; goal: number; stage: number }>;
+  getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
-  rotateLink(role: "overlay" | "goal" | "stage"): Promise<number | null>;
+  rotateLink(role: "overlay" | "goal"): Promise<number | null>;
   setSuspended(suspended: boolean): Promise<void>;
-  setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
     Promise<{ ok: boolean; error?: string }>;
-  stageConfig(generation: number): Promise<{
-    origin: string; widgetKey: string; embed: { x: number; foot: number; size: number; subtitles: boolean };
-    scene: { w: number; h: number }
-  } | null>;
+  overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     configured?: boolean; enabled?: boolean; checking?: boolean;
@@ -374,14 +371,16 @@ export async function handleRequest(
     return Response.json(result.body, { status: result.status, headers: noStoreHeaders() });
   }
 
-  const rolePathMatch = url.pathname.match(/^\/(o|goal|stage)\/([^/]+)$/u);
+  if (url.pathname.startsWith("/stage/")) return new Response(null, { status: 404, headers: noStoreHeaders() });
+  const rolePathMatch = url.pathname.match(/^\/(o|goal)\/([^/]+)$/u);
   if (rolePathMatch && request.method === "GET") {
     if (!isStrongSecret(env.LINK_KEY)) return errorResponse("link_signing_unavailable", 503);
-    const expectedRole = rolePathMatch[1] === "o" ? "o" : rolePathMatch[1] === "goal" ? "g" : "s";
+    const expectedRole = rolePathMatch[1] === "o" ? "o" : "g";
     const resolved = await resolveLink(env, rolePathMatch[2]!, expectedRole);
     if (!resolved) return new Response(null, { status: 404, headers: noStoreHeaders() });
     if (expectedRole === "o") {
-      const rendered = renderOverlayHtml(rolePathMatch[2]!, url.origin);
+      const config = await resolved.stub.overlayConfig(resolved.verified.generation);
+      const rendered = renderOverlayHtml(rolePathMatch[2]!, url.origin, config);
       return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
     }
     if (expectedRole === "g") {
@@ -389,10 +388,6 @@ export async function handleRequest(
       const rendered = renderGoalHtml(rolePathMatch[2]!, url.origin, counter);
       return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
     }
-    const config = await resolved.stub.stageConfig(resolved.verified.generation);
-    const rendered = renderStageHtml(config?.origin ?? null, config?.widgetKey, rolePathMatch[2]!,
-      url.searchParams.get("debug") === "1", url.origin, config?.embed, config?.scene);
-    return htmlResponse(rendered.body, rendered.contentSecurityPolicy);
   }
 
   if (url.pathname === "/ws" && request.method === "GET") {
@@ -938,11 +933,10 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const linkConfig = getLinkConfig(env);
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const stub = env.CHANNEL.getByName(channelId);
-    const generations = await stub.getLinkGenerations() as { overlay: number; goal: number; stage: number };
-    const roles: Array<{ key: "overlay" | "goal" | "stage"; role: LinkRole; path: string }> = [
+    const generations = await stub.getLinkGenerations();
+    const roles: Array<{ key: "overlay" | "goal"; role: LinkRole; path: string }> = [
       { key: "overlay", role: "o", path: "o" },
-      { key: "goal", role: "g", path: "goal" },
-      { key: "stage", role: "s", path: "stage" }
+      { key: "goal", role: "g", path: "goal" }
     ];
     const links: Record<string, string> = {};
     for (const link of roles) {
@@ -954,14 +948,14 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     return Response.json({ links }, { headers: noStoreHeaders() });
   }
 
-  const rotateMatch = channelPath.match(/^\/links\/(overlay|goal|stage)\/rotate$/u);
+  const rotateMatch = channelPath.match(/^\/links\/(overlay|goal)\/rotate$/u);
   if (rotateMatch && request.method === "POST") {
     if (role !== "owner" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const linkConfig = getLinkConfig(env);
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
-    const linkRole = rotateMatch[1] as "overlay" | "goal" | "stage";
-    const code: LinkRole = linkRole === "overlay" ? "o" : linkRole === "goal" ? "g" : "s";
+    const linkRole = rotateMatch[1] as "overlay" | "goal";
+    const code: LinkRole = linkRole === "overlay" ? "o" : "g";
     const stub = env.CHANNEL.getByName(channelId);
     const generation = await stub.rotateLink(linkRole);
     if (generation === null) return errorResponse("channel_not_active", 409);
@@ -1021,12 +1015,12 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     const parsed = await readJson(request, 4_096);
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-    if (!isRecord(parsed.value) || typeof parsed.value.origin !== "string" ||
-        typeof parsed.value.apiKey !== "string" || typeof parsed.value.widgetKey !== "string") {
+    if (!isRecord(parsed.value) || typeof parsed.value.overlay_url !== "string" ||
+        typeof parsed.value.api_url !== "string" || typeof parsed.value.api_key !== "string") {
       return errorResponse("invalid_topfi_secret", 400);
     }
     const result = await env.CHANNEL.getByName(channelId).setTopfiSecret({
-      origin: parsed.value.origin, apiKey: parsed.value.apiKey, widgetKey: parsed.value.widgetKey
+      overlay_url: parsed.value.overlay_url, api_url: parsed.value.api_url, api_key: parsed.value.api_key
     });
     return result.ok ? Response.json({ ok: true }, { headers: noStoreHeaders() }) :
       errorResponse(result.error ?? "invalid_topfi_secret", 400);
@@ -1389,10 +1383,9 @@ function directory(env: WorkerEnvironment): DirectoryRpc {
   return env.DIRECTORY.getByName("directory");
 }
 
-function socketRole(value: string | null): { name: "overlay" | "goal" | "stage"; code: LinkRole } | null {
+function socketRole(value: string | null): { name: "overlay" | "goal"; code: LinkRole } | null {
   if (value === "overlay") return { name: "overlay", code: "o" };
   if (value === "goal") return { name: "goal", code: "g" };
-  if (value === "stage") return { name: "stage", code: "s" };
   return null;
 }
 

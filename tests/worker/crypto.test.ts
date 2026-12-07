@@ -4,9 +4,9 @@ import {
 } from "../../src/crypto";
 
 const multichannelCrypto = await import("../../src/crypto") as unknown as {
-  signLink?: (secret: string, channelId: string, role: "o" | "g" | "s", generation: number) => Promise<string>;
-  verifyLink?: (secret: string, token: string, expectedRole?: "o" | "g" | "s") => Promise<{
-    channelId: string; role: "o" | "g" | "s"; generation: number
+  signLink?: (secret: string, channelId: string, role: "o" | "g", generation: number) => Promise<string>;
+  verifyLink?: (secret: string, token: string, expectedRole?: "o" | "g") => Promise<{
+    channelId: string; role: "o" | "g"; generation: number
   } | null>;
   signSession?: (secret: string, claims: { uid: string; login: string; epoch: number; exp: number }) => Promise<string>;
   verifySession?: (secret: string, token: string, now?: number) => Promise<{
@@ -42,7 +42,7 @@ describe("crypto helpers", () => {
 
     await expect(multichannelCrypto.verifyLink!("link-secret", token, "o"))
       .resolves.toEqual({ channelId: "12345", role: "o", generation: 2 });
-    await expect(multichannelCrypto.verifyLink!("link-secret", token, "s")).resolves.toBeNull();
+    await expect(multichannelCrypto.verifyLink!("link-secret", "12345.s2." + "0".repeat(64))).resolves.toBeNull();
     await expect(multichannelCrypto.verifyLink!("other-secret", token)).resolves.toBeNull();
   });
 

@@ -67,14 +67,14 @@ body {
 .topfi-preview-image-setting{display:grid;gap:6px;margin-top:12px}
 .topfi-preview-image-setting small{color:var(--ui-muted);font-size:12px}
 .topfi-head-actions{flex-wrap:nowrap}
-.topfi-status-slot{display:flex;align-items:center;inline-size:196px;flex:0 0 196px}
+.topfi-status-slot{display:flex;align-items:center;inline-size:196px;block-size:42px;flex:0 0 196px}
 .topfi-status-chip{inline-size:max-content;max-inline-size:100%;justify-content:center;flex:0 0 auto;white-space:nowrap}
-.topfi-check-feedback{color:var(--ui-accent);font-size:11px;line-height:1.3}
+.topfi-check-feedback{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;color:var(--ui-accent);font-size:11px;line-height:1.3}
 .topfi-stable-hint{display:block;min-block-size:36px}
 .topfi-secret-editor{display:grid;gap:10px;margin-top:24px;padding-top:20px;border-top:1px solid var(--ui-line)}
 .topfi-secret-editor h3,.topfi-secret-editor p{margin:0}
 .topfi-secret-editor label{display:grid;gap:6px;max-inline-size:520px}
-.topfi-secret-message{min-block-size:22px;margin:0;color:var(--ui-muted);font-size:12px}
+.topfi-secret-message{display:-webkit-box;block-size:32px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;margin:0;color:var(--ui-muted);font-size:12px;line-height:1.3}
 .topfi-action-status{display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;inline-size:168px;min-block-size:32px;color:var(--ui-muted);font-size:12px;white-space:nowrap}
 .scene-resize-handle{position:absolute;z-index:12;width:12px;height:12px;min-height:0;padding:0;border:1px solid var(--ui-accent);border-radius:50%;background:#17181b;touch-action:none}
 .scene-resize-handle.resize-nw{top:-5px;left:-5px;cursor:nwse-resize}

@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
-import { renderOverlayHtml, renderStageHtml } from "../../src/stage";
+import { renderOverlayHtml } from "../../src/stage";
 
 interface RelayMessage {
   t?: string;
@@ -15,18 +15,22 @@ interface RelayMessage {
 test("validates the fake widget relay and restores its expectation after reconnect", async ({ page }) => {
   const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
   const widgetKey = `widget-${crypto.randomUUID()}`;
-  const stageToken = `stage-${crypto.randomUUID()}`;
-  const { body, contentSecurityPolicy } = renderStageHtml("https://topfi.test", widgetKey, stageToken, true, baseURL);
+  const overlayToken = `overlay-${crypto.randomUUID()}`;
+  const { body, contentSecurityPolicy } = renderOverlayHtml(overlayToken, baseURL, {
+    overlayUrl: `https://topfi.example/widget#key=${encodeURIComponent(widgetKey)}`,
+    embed: { x: 1245, foot: 818, size: 510, subtitles: true }, scene: { w: 1920, h: 1080 }
+  });
   let widgetRequest = "";
-  await page.route("https://topfi.test/widget*", async (route) => {
+  await page.route("https://topfi.example/widget*", async (route) => {
     widgetRequest = route.request().url();
     await route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body>fake widget</body></html>" });
   });
 
   const relays: RelayMessage[] = [];
   const sockets: WebSocketRoute[] = [];
+  let clearCount = 0;
   let jobId: string | null = null;
-  await page.routeWebSocket(/\/ws\?r=stage(?:&|$)/u, (socket) => {
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (socket) => {
     sockets.push(socket);
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
@@ -37,17 +41,18 @@ test("validates the fake widget relay and restores its expectation after reconne
       } else if (value.t === "topfi_msg") {
         relays.push(value);
         if (value.type === "done" || value.type === "discarded" && value.sent_to_widget === false) {
+          clearCount += 1;
           socket.send(JSON.stringify({ t: "stage_clear" }));
         }
       }
     });
   });
 
-  await page.route(/\/__stage-fixture\?debug=1$/u, async (route) => {
+  await page.route(/\/__overlay-fixture$/u, async (route) => {
     await route.fulfill({ status: 200, contentType: "text/html", body,
       headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } });
   });
-  await page.goto(`${baseURL}/__stage-fixture?debug=1`);
+  await page.goto(`${baseURL}/__overlay-fixture`);
   const widgetFrame = page.frameLocator("#topfi");
   await expect(widgetFrame.locator("body")).toHaveText("fake widget");
   await expect.poll(() => sockets.length).toBe(1);
@@ -67,12 +72,14 @@ test("validates the fake widget relay and restores its expectation after reconne
   });
 
   await page.evaluate((value) => window.postMessage(value, "*"), message("ready"));
-  await expect(page.locator("#debug")).toContainText("rejected origin");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.length).toBe(1);
+  expect(relays).toMatchObject([{ t: "topfi_msg", type: "ready" }]);
 
   await page.evaluate(() => {
     const sibling = document.createElement("iframe");
     sibling.id = "same-origin-sibling";
-    sibling.src = "https://topfi.test/widget";
+    sibling.src = "https://topfi.example/widget";
     document.body.appendChild(sibling);
   });
   const siblingFrame = page.frameLocator("#same-origin-sibling");
@@ -81,14 +88,19 @@ test("validates the fake widget relay and restores its expectation after reconne
     window.parent.postMessage(value, "*");
     void bodyElement;
   }, message("ready"));
-  await expect(page.locator("#debug")).toContainText("rejected source");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.length).toBe(2);
+  expect(relays.filter((entry) => entry.type === "ready")).toHaveLength(2);
 
   await sendFromWidget({ source: "topfi", type: "ready" });
-  await expect(page.locator("#debug")).toContainText("rejected shape");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.length).toBe(3);
   await sendFromWidget(message("discarded", { job_id: "job-a" }));
-  await expect(page.locator("#debug")).toContainText("rejected discarded");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.length).toBe(4);
   await sendFromWidget(message("accepted", { event_id: "event-other", job_id: "job-other", reason: "fixture" }));
-  await expect(page.locator("#debug")).toContainText("rejected job");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.length).toBe(5);
 
   await sendFromWidget(message("accepted", { job_id: "job-a" }));
   await expect.poll(() => relays.filter((entry) => entry.type === "accepted").length).toBe(1);
@@ -99,14 +111,20 @@ test("validates the fake widget relay and restores its expectation after reconne
   await sendFromWidget(message("ready"));
   await sendFromWidget(message("speaking", { job_id: jobId, duration_ms: 10 }));
   await expect.poll(() => relays.filter((entry) => entry.type === "speaking").length).toBe(1);
+  await sendFromWidget(message("discarded", { job_id: jobId, sent_to_widget: true,
+    latest_end_at: new Date(Date.now() + 60_000).toISOString() }));
+  await expect.poll(() => relays.filter((entry) => entry.type === "discarded").length).toBe(1);
+  expect(clearCount).toBe(0);
 
   await sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
   await expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(2);
   await sendFromWidget(message("done", { job_id: jobId }));
   await expect.poll(() => relays.filter((entry) => entry.type === "done").length).toBe(1);
-  await expect(page.locator("#debug")).toContainText("stage clear");
+  expect(clearCount).toBe(1);
+  expect(sockets[1]).toBeDefined();
   await sendFromWidget(message("done", { job_id: jobId }));
-  await expect(page.locator("#debug")).toContainText("rejected job");
+  await sendFromWidget(message("ready"));
+  await expect.poll(() => relays.filter((entry) => entry.type === "ready").length).toBe(7);
   expect(relays.filter((entry) => entry.type === "done")).toHaveLength(1);
 });
 
@@ -281,9 +299,9 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     await expect(topfiTab).toHaveCSS("background-color", "rgb(41, 44, 49)");
     await expect(page.locator("[data-current-section]")).toHaveText("Topfi");
     await expect(page.locator(".topfi-secret-editor")).toBeVisible();
-    await expect(page.locator("[data-topfi-origin]")).toHaveValue("");
+    await expect(page.locator("[data-topfi-overlay-url]")).toHaveValue("");
+    await expect(page.locator("[data-topfi-api-url]")).toHaveValue("");
     await expect(page.locator("[data-topfi-api-key]")).toHaveValue("");
-    await expect(page.locator("[data-topfi-widget-key]")).toHaveValue("");
     await expect(page.locator(".topfi-secret-editor")).toContainText("Gespeicherte Werte sind nicht auslesbar.");
     if (viewport.width >= 1440) {
       const heading = await page.locator("[data-panel=topfi] .card-head h2").boundingBox();

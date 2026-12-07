@@ -35,7 +35,7 @@ import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from ".
 import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
   persistMediaMetadata, storeMediaUpload } from "./media";
 import { matchesBlockTerms } from "./text-policy";
-import { topfiScenePlacement, type StageEmbed } from "./stage";
+import { topfiFrameSource, topfiScenePlacement, type TopfiEmbed, type TopfiOverlayConfig } from "./stage";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument, createStandardAlertDocument } from "./composition-presets";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
@@ -136,7 +136,7 @@ const PENDING_EVAL_WAKE_SQL = `MAX(
 )`;
 export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
 const EVENTSUB_LEASE_DRAIN_MS = 10_000;
-const SOCKET_ROLES = ["overlay", "stage", "goal"] as const;
+const SOCKET_ROLES = ["overlay", "goal"] as const;
 interface EventSubLeaseRecord { leaseId: string; generation: number | null; expiresAt: number }
 interface PendingChatCreateIntent {
   type: "channel.chat.message";
@@ -510,7 +510,7 @@ export interface StageHolderRow {
 }
 
 interface SocketAttachment {
-  role: "overlay" | "stage" | "goal";
+  role: "overlay" | "goal";
   helloAt: number;
   ownerGen: number;
   counter?: string | null;
@@ -713,10 +713,14 @@ interface EventActor {
 }
 
 interface TopfiSecret {
-  origin: string;
+  overlayUrl: string;
+  apiUrl: string;
   apiKey: string;
-  widgetKey: string;
 }
+
+type TopfiSecretInput =
+  | { overlay_url: string; api_url: string; api_key: string }
+  | { origin: string; apiKey: string; widgetKey: string };
 
 interface TopfiConfiguration {
   secret: TopfiSecret;
@@ -760,7 +764,6 @@ type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted" | "unavailabl
 interface LinkGenerations {
   overlay: number;
   goal: number;
-  stage: number;
 }
 
 export function computeNextAlarm(now: number, work: AlarmWork): number | null {
@@ -863,6 +866,8 @@ export class ChannelObject extends DurableObject<Env> {
   private readonly testFetchRequestGates: TestFetchRequestGate[] = [];
   private testFetchRequestGateAborted = false;
   private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
+  private observedOverlayOwner: WebSocket | null = null;
+  private readonly autoResponseTimestampsForTest = new Map<number, Date | null>();
   private readonly fetchCalls: Array<{ url: string; method: string; headers: Record<string, string>; body: string;
     redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }> = [];
   private userCacheCleanupRowsExamined = 0;
@@ -980,7 +985,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (path === "/voices/preview" && request.method === "POST") return this.previewVoice(await readApiJson(request, 2_048));
     if (path === "/topfi" && request.method === "GET") {
       const value = parseJson(this.readKv("topfi"));
-      const embed = isRecord(value) && isRecord(value.embed) ? value.embed as unknown as StageEmbed
+      const embed = isRecord(value) && isRecord(value.embed) ? value.embed as unknown as TopfiEmbed
         : { x: 1245, foot: 818, size: 510, subtitles: true };
       const previewMediaId = isRecord(value) && typeof value.preview_media_id === "number" &&
         Number.isSafeInteger(value.preview_media_id) && value.preview_media_id > 0
@@ -1897,6 +1902,7 @@ export class ChannelObject extends DurableObject<Env> {
     if (conflict) return conflict;
     const current = parseJson(this.readKv("config"));
     const next = isRecord(current) ? { ...current } : {};
+    const previousScene = this.sceneSize();
     if (value.alert_box !== undefined) {
       if (!isRecord(value.alert_box) || typeof value.alert_box.preset !== "string" ||
           !["16:9", "4:1", "3:1", "1:1", "9:16", "custom"].includes(value.alert_box.preset) ||
@@ -1907,6 +1913,9 @@ export class ChannelObject extends DurableObject<Env> {
       }
       next.alert_box = { preset: value.alert_box.preset, w: value.alert_box.w, h: value.alert_box.h };
     }
+    const nextAlertBox = isRecord(value.alert_box) ? value.alert_box : null;
+    const sceneSizeChanged = nextAlertBox !== null &&
+      (previousScene.w !== nextAlertBox.w || previousScene.h !== nextAlertBox.h);
     if (value.scene_bg !== undefined) {
       const background = value.scene_bg;
       const validSolid = isRecord(background) && typeof background.kind === "string" &&
@@ -1954,7 +1963,9 @@ export class ChannelObject extends DurableObject<Env> {
       this.writeKv("config", JSON.stringify(next));
       if (terms) this.writeKv("block_terms", JSON.stringify(terms));
       this.writeKv("settings_revision", String(currentRevision + 1));
+      if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     });
+    if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged();
     return apiJson({ config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 });
   }
 
@@ -2056,7 +2067,13 @@ export class ChannelObject extends DurableObject<Env> {
     const embed = { x, foot, size, subtitles };
     const config = { enabled, embed, preview_media_id: previewMediaId,
       scene_place: topfiScenePlacement(embed, this.sceneSize()) };
-    this.writeKv("topfi", JSON.stringify(config));
+    const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||
+      currentEmbed.subtitles !== subtitles;
+    this.ctx.storage.transactionSync(() => {
+      this.writeKv("topfi", JSON.stringify(config));
+      if (embedChanged) this.bumpTopfiOverlayConfigVersion();
+    });
+    if (embedChanged) this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
     return apiJson(config);
   }
@@ -2522,6 +2539,12 @@ export class ChannelObject extends DurableObject<Env> {
     }
     if (!isRecord(value) || value.t !== "hello") {
       if (attachment.role === "overlay") {
+        if (isRecord(value) && value.t === "topfi_msg") {
+          if (!this.isOwner(socket, attachment.role)) return;
+          this.handleTopfiRelay(value);
+          this.trackBackgroundWork(this.nextWake());
+          return;
+        }
         if (this.handleOverlayAck(socket, value as Record<string, unknown>)) {
           this.trackBackgroundWork(this.nextWake());
           return;
@@ -2533,12 +2556,7 @@ export class ChannelObject extends DurableObject<Env> {
         this.trackBackgroundWork(this.nextWake());
         return;
       }
-      if (attachment.role !== "stage" || !this.isOwner(socket, attachment.role)) {
-        closeSocket(socket, "not_owner");
-        return;
-      }
-      this.handleTopfiRelay(value as Record<string, unknown>);
-      this.trackBackgroundWork(this.nextWake());
+      closeSocket(socket, "not_owner");
       return;
     }
     const latestHello = this.getWebSockets(attachment.role)
@@ -2554,7 +2572,10 @@ export class ChannelObject extends DurableObject<Env> {
     if (!wasOwner) attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
     this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
     socket.serializeAttachment(attachment);
-    if (attachment.role === "stage" && this.isOwner(socket, "stage")) this.sendStageState(socket);
+    if (attachment.role === "overlay" && this.isOwner(socket, "overlay", false)) {
+      this.sendTopfiState(socket);
+      this.trackBackgroundWork(this.sendTopfiConfig(socket));
+    }
     if (attachment.role === "goal" && attachment.counter) this.sendCounterToSocket(socket, attachment.counter);
     if (attachment.role === "overlay" && !wasOwner) this.stopPreviousPlayback(previousOverlayOwner);
     this.trackBackgroundWork(this.nextWake());
@@ -2564,14 +2585,9 @@ export class ChannelObject extends DurableObject<Env> {
     if (this.handledWebSocketCloses.has(socket)) return;
     this.handledWebSocketCloses.add(socket);
     const attachment = readAttachment(socket);
+    this.autoResponseTimestampsForTest.delete(attachment.helloAt);
     if (attachment.role === "overlay") this.requeueStoppedPlayback(attachment.ownerGen);
-    if (attachment.role === "stage") {
-      const successor = this.getOwner("stage");
-      if (successor) {
-        this.writeKv("stage_owner_gen", String(readAttachment(successor).ownerGen));
-        this.sendStageState(successor);
-      }
-    }
+    if (attachment.role === "overlay") this.getOwner("overlay");
     this.trackBackgroundWork(this.nextWake());
   }
 
@@ -2915,7 +2931,7 @@ export class ChannelObject extends DurableObject<Env> {
     this.applySubscriptionCoverageChange(Date.now(), () => this.writeKv("channel_active", "true"),
       { forceStale: wasReactivated });
     if (this.readKv("link_gen") === null) {
-      this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0, stage: 0 } satisfies LinkGenerations));
+      this.writeKv("link_gen", JSON.stringify({ overlay: 0, goal: 0 } satisfies LinkGenerations));
     }
     await this.refreshOverlayMediaToken(channelId);
     if (storedToken) await this.refreshLiveState(Date.now());
@@ -3024,34 +3040,65 @@ export class ChannelObject extends DurableObject<Env> {
     }, fetcher);
   }
 
-  async setTopfiSecret(secret: TopfiSecret): Promise<{ ok: boolean; error?: string }> {
+  async setTopfiSecret(secret: TopfiSecretInput): Promise<{ ok: boolean; error?: string }> {
     const actionEnv = this.actionEnvironment();
-    const origin = isRecord(secret) ? parseAllowedHttpsOrigin(secret.origin, actionEnv.TOPFI_ALLOWED_ORIGINS) : null;
-    if (!origin) return { ok: false, error: "topfi_origin_not_allowed" };
-    if (typeof secret.apiKey !== "string" || secret.apiKey.length < 1 || secret.apiKey.length > 2_048 ||
-        typeof secret.widgetKey !== "string" || secret.widgetKey.length < 1 || secret.widgetKey.length > 2_048) {
-      return { ok: false, error: "invalid_topfi_secret" };
-    }
+    const normalized = normalizeTopfiSecretInput(secret, actionEnv.TOPFI_ALLOWED_ORIGINS);
+    if (!normalized.ok) return { ok: false, error: normalized.error };
+    const value = normalized.secret;
     const channelId = this.readKv("channel_id");
     if (!channelId) return { ok: false, error: "channel_not_active" };
     const activeKey = parseTokenEncryptionKeys(actionEnv.TOKEN_ENC_KEYS)[0];
     if (!activeKey) return { ok: false, error: "token_encryption_not_configured" };
     const encrypted = await encryptAesGcm(activeKey.bytes,
-      JSON.stringify({ ...secret, origin } satisfies TopfiSecret), `${channelId}|topfi_secret`);
+      JSON.stringify({ overlay_url: value.overlayUrl, api_url: value.apiUrl, api_key: value.apiKey }),
+      `${channelId}|topfi_secret`);
     const latestChannelId = this.readKv("channel_id");
     const latestKey = parseTokenEncryptionKeys(this.actionEnvironment().TOKEN_ENC_KEYS)[0];
-    const latestOrigin = parseAllowedHttpsOrigin(secret.origin, this.actionEnvironment().TOPFI_ALLOWED_ORIGINS);
+    const latest = normalizeTopfiSecretInput(secret, this.actionEnvironment().TOPFI_ALLOWED_ORIGINS);
     if (latestChannelId !== channelId || !latestKey || latestKey.kid !== activeKey.kid ||
-        latestKey.bytes.some((byte, index) => byte !== activeKey.bytes[index]) || latestOrigin !== origin) {
+        latestKey.bytes.some((byte, index) => byte !== activeKey.bytes[index]) || !latest.ok ||
+        latest.secret.overlayUrl !== value.overlayUrl || latest.secret.apiUrl !== value.apiUrl ||
+        latest.secret.apiKey !== value.apiKey) {
       return { ok: false, error: "topfi_configuration_changed" };
     }
     this.ctx.storage.transactionSync(() => {
       this.writeKv("topfi_secret", JSON.stringify({ kid: activeKey.kid, ...encrypted } satisfies EncryptedTopfiSecret));
       this.writeKv("topfi_secret_version", String(readGeneration(this.readKv("topfi_secret_version")) + 1));
+      this.bumpTopfiOverlayConfigVersion();
       this.writeKv("topfi_last", "null");
     });
+    this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
     return { ok: true };
+  }
+
+  private topfiOverlayConfigVersion(): number {
+    return readGeneration(this.readKv("topfi_overlay_config_version"));
+  }
+
+  private bumpTopfiOverlayConfigVersion(): number {
+    const version = this.topfiOverlayConfigVersion() + 1;
+    this.writeKv("topfi_overlay_config_version", String(version));
+    return version;
+  }
+
+  private notifyTopfiOverlayConfigChanged(): void {
+    const previousOwner = this.observedOverlayOwner;
+    const owner = this.getOwner("overlay");
+    if (owner && owner === previousOwner) this.trackBackgroundWork(this.sendTopfiConfig(owner));
+  }
+
+  private async sendTopfiConfig(socket: WebSocket): Promise<void> {
+    if (!this.isOwner(socket, "overlay")) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const version = this.topfiOverlayConfigVersion();
+      const generation = this.readLinkGenerations().overlay;
+      const config = await this.overlayConfig(generation);
+      if (!this.isOwner(socket, "overlay")) return;
+      if (version !== this.topfiOverlayConfigVersion()) continue;
+      send(socket, { t: "topfi_config", version, src: config ? topfiFrameSource(config) : null, scene: this.sceneSize() });
+      return;
+    }
   }
 
   private sceneSize(): { w: number; h: number } {
@@ -3063,24 +3110,20 @@ export class ChannelObject extends DurableObject<Env> {
     };
   }
 
-  async stageConfig(generation: number): Promise<{
-    origin: string;
-    widgetKey: string;
-    embed: { x: number; foot: number; size: number; subtitles: boolean };
-    scene: { w: number; h: number };
-  } | null> {
+  async overlayConfig(generation: number): Promise<TopfiOverlayConfig | null> {
     const channelId = this.readKv("channel_id");
-    if (!channelId || !this.checkLink(channelId, "s", generation)) return null;
+    if (!channelId || !this.checkLink(channelId, "o", generation)) return null;
+    const configVersion = this.topfiOverlayConfigVersion();
     const secret = await this.readTopfiSecret();
-    if (!secret || !this.checkLink(channelId, "s", generation)) return null;
+    if (!secret || !this.checkLink(channelId, "o", generation) ||
+        configVersion !== this.topfiOverlayConfigVersion()) return null;
     const topfi = parseJson(this.readKv("topfi")) as Record<string, unknown> | null;
     const embed = isRecord(topfi?.embed) ? topfi.embed : {};
     const x = numberInRange(embed.x, -4_000, 6_000) ? embed.x : 1_245;
     const foot = numberInRange(embed.foot, -4_000, 6_000) ? embed.foot : 818;
     const size = numberInRange(embed.size, 20, 6_000) ? embed.size : 510;
     const subtitles = typeof embed.subtitles === "boolean" ? embed.subtitles : true;
-    return { origin: secret.origin, widgetKey: secret.widgetKey, embed: { x, foot, size, subtitles },
-      scene: this.sceneSize() };
+    return { overlayUrl: secret.overlayUrl, embed: { x, foot, size, subtitles }, scene: this.sceneSize(), configVersion };
   }
 
   async storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }> {
@@ -3584,7 +3627,7 @@ export class ChannelObject extends DurableObject<Env> {
     const actorId = BigInt(`0x${crypto.randomUUID().replaceAll("-", "")}`).toString().slice(0, 20);
     const latestSecret = await this.readTopfiSecret();
     const latestConfig = parseJson(this.readKv("topfi"));
-    if (!latestSecret || latestSecret.origin !== secret.origin) return { ok: false, error: "topfi_not_configured" };
+    if (!latestSecret || latestSecret.apiUrl !== secret.apiUrl) return { ok: false, error: "topfi_not_configured" };
     if (!isRecord(latestConfig) || latestConfig.enabled !== true) return { ok: false, error: "topfi_disabled" };
     const latestAlert = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM alert ORDER BY id LIMIT 1").toArray()[0];
     const latestChannelId = this.readKv("channel_id");
@@ -5539,6 +5582,11 @@ export class ChannelObject extends DurableObject<Env> {
     return owner ? readAttachment(owner).helloAt : null;
   }
 
+  async setAutoResponseFreshnessForTest(helloAt: number, fresh: boolean): Promise<void> {
+    this.requireTestMode();
+    this.autoResponseTimestampsForTest.set(helloAt, new Date(Date.now() - (fresh ? 0 : 90_001)));
+  }
+
   async trim(now: number): Promise<number> {
     return this.trimRows(now);
   }
@@ -7016,7 +7064,7 @@ export class ChannelObject extends DurableObject<Env> {
         );
       }
     });
-    if (clearStage) this.sendStageClear();
+    if (clearStage) this.sendTopfiClear();
     for (const row of waitJobExpired) await this.finishTopfiWait(row, now, fetcher);
   }
 
@@ -7034,7 +7082,7 @@ export class ChannelObject extends DurableObject<Env> {
       : { busy: true, currentJob: null };
     if (!isTopfiStageFree(reportedOccupant, occupyingJobId, current.deadline_at, now)) return;
     if (!configuration || configuration.version !== topfiPlan.credential_version ||
-        configuration.secret.origin !== topfiPlan.origin) {
+        configuration.secret.apiUrl !== topfiPlan.origin) {
       this.finishTopfiFailure(current, "origin_changed");
       return;
     }
@@ -8129,8 +8177,7 @@ export class ChannelObject extends DurableObject<Env> {
     const value = isRecord(parsed) ? parsed : {};
     return {
       overlay: validGeneration(value.overlay),
-      goal: validGeneration(value.goal),
-      stage: validGeneration(value.stage)
+      goal: validGeneration(value.goal)
     };
   }
 
@@ -8168,15 +8215,15 @@ export class ChannelObject extends DurableObject<Env> {
     Promise<TopfiRequestRevalidation> {
     const configuration = await this.readTopfiConfiguration();
     const configurationCurrent = configuration !== null && configuration.version === expected.version &&
-      configuration.secret.origin === expected.secret.origin && configuration.secret.apiKey === expected.secret.apiKey &&
-      configuration.secret.widgetKey === expected.secret.widgetKey;
+      configuration.secret.apiUrl === expected.secret.apiUrl && configuration.secret.apiKey === expected.secret.apiKey &&
+      configuration.secret.overlayUrl === expected.secret.overlayUrl;
     if (!row) return { configurationCurrent, eventCurrent: true, row: null };
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0] ?? null;
     const planValue = parseJson(current?.plan ?? null);
     const plan = isRecord(planValue) ? planValue : {};
     const topfi = isRecord(plan.topfi) ? plan.topfi : {};
     const eventCurrent = current !== null && current.status === row.status && current.phase === row.phase &&
-      current.attempts === row.attempts && topfi.origin === expected.secret.origin &&
+      current.attempts === row.attempts && topfi.origin === expected.secret.apiUrl &&
       topfi.credential_version === expected.version;
     return { configurationCurrent, eventCurrent, row: current };
   }
@@ -8211,7 +8258,7 @@ export class ChannelObject extends DurableObject<Env> {
           const planValue = parseJson(current.plan);
           const plan = isRecord(planValue) ? planValue : {};
           const topfi = isRecord(plan.topfi) ? plan.topfi : {};
-          if (topfi.origin !== configuration.secret.origin || topfi.credential_version !== configuration.version) {
+          if (topfi.origin !== configuration.secret.apiUrl || topfi.credential_version !== configuration.version) {
             throw new TopfiDispatchGuardError("event_changed");
           }
           if (current.deadline_at === null || current.deadline_at <= Date.now()) {
@@ -8802,15 +8849,23 @@ export class ChannelObject extends DurableObject<Env> {
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
     const body = typeof init?.body === "string" ? init.body : request?.body ? "[request-body]" : "";
     const requestUrl = input instanceof Request ? input.url : String(input);
-    const requestPath = new URL(requestUrl).pathname;
+    const parsedRequestUrl = new URL(requestUrl);
+    const requestPath = parsedRequestUrl.pathname;
     const isTokenRequest = requestPath === "/oauth2/token";
     if (isTokenRequest) this.testTokenRequestCount += 1;
-    const isTopfiRequest = requestPath.startsWith("/api/v1/");
+    const actionEnv = this.actionEnvironment();
+    const candidateTopfiSecret = parseAllowedHttpsOrigin(parsedRequestUrl.origin, actionEnv.TOPFI_ALLOWED_ORIGINS)
+      ? await this.readTopfiSecret() : null;
+    const isConfiguredTopfiEndpoint = candidateTopfiSecret !== null && (["events", "status"] as const).some((endpoint) => {
+      const configuredEndpoint = topfiApiEndpoint(candidateTopfiSecret.apiUrl, endpoint);
+      return configuredEndpoint.origin === parsedRequestUrl.origin && configuredEndpoint.pathname === requestPath;
+    });
+    const isTopfiRequest = requestPath.startsWith("/api/v1/") || isConfiguredTopfiEndpoint;
     if (!isTokenRequest && requestPath !== "/helix/streams") {
       const loggedHeaders = Object.fromEntries(headers.entries());
       if (isTopfiRequest && Object.hasOwn(loggedHeaders, "x-api-key")) loggedHeaders["x-api-key"] = "[redacted]";
       const topfiApiKeyMatchesSecret = isTopfiRequest
-        ? (await this.readTopfiSecret())?.apiKey === headers.get("x-api-key")
+        ? candidateTopfiSecret?.apiKey === headers.get("x-api-key")
         : undefined;
       this.fetchCalls.push({
         url: requestUrl,
@@ -9520,7 +9575,7 @@ export class ChannelObject extends DurableObject<Env> {
             const currentAction = this.topfiAction(currentPlan);
             if (!currentAction) return false;
             const currentTopfi = isRecord(currentPlan.topfi) ? { ...currentPlan.topfi } : {};
-            currentTopfi.origin = secret.origin;
+            currentTopfi.origin = secret.apiUrl;
             currentTopfi.credential_version = configuration.version;
             currentTopfi.after_busy = currentAction.after_busy === "retopfi" ? "retopfi" : "fallback";
             currentPlan.topfi = currentTopfi;
@@ -9536,7 +9591,7 @@ export class ChannelObject extends DurableObject<Env> {
             return result.rowsWritten > 0;
           });
           if (!reserved) return;
-          this.sendStageExpect(topfiId, null);
+          this.sendTopfiExpect(topfiId, null, deadlineAt);
           const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", currentQueued.seq).toArray()[0];
           if (row && cheerNeedsSinglePost) {
             await this.processTopfiPostRow(row, configuration, now, fetcher);
@@ -9559,7 +9614,7 @@ export class ChannelObject extends DurableObject<Env> {
     const plan = isRecord(planValue) ? planValue : {};
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
     if (!configuration || typeof topfiPlan.origin !== "string" ||
-        topfiPlan.credential_version !== configuration.version || configuration.secret.origin !== topfiPlan.origin) {
+        topfiPlan.credential_version !== configuration.version || configuration.secret.apiUrl !== topfiPlan.origin) {
       this.finishTopfiFailure(current, "origin_changed");
       return;
     }
@@ -9650,9 +9705,9 @@ export class ChannelObject extends DurableObject<Env> {
     const planValue = parseJson(row.plan);
     const plan = isRecord(planValue) ? planValue : {};
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
-    if (topfiPlan.origin !== configuration.secret.origin || topfiPlan.credential_version !== configuration.version ||
+    if (topfiPlan.origin !== configuration.secret.apiUrl || topfiPlan.credential_version !== configuration.version ||
         now >= (row.deadline_at ?? 0)) {
-      this.finishTopfiFailure(row, topfiPlan.origin !== configuration.secret.origin ||
+      this.finishTopfiFailure(row, topfiPlan.origin !== configuration.secret.apiUrl ||
         topfiPlan.credential_version !== configuration.version ? "origin_changed" : "unclear_deadline");
       return;
     }
@@ -9698,7 +9753,7 @@ export class ChannelObject extends DurableObject<Env> {
       current = possiblyPlaying;
     });
     try {
-      response = await guardedFetcher(new URL("/api/v1/events", configuration.secret.origin), {
+      response = await guardedFetcher(topfiApiEndpoint(configuration.secret.apiUrl, "events"), {
         method: "POST",
         headers: { "content-type": "application/json", "X-API-Key": configuration.secret.apiKey },
         body: envelope.body,
@@ -9834,9 +9889,9 @@ export class ChannelObject extends DurableObject<Env> {
         `UPDATE event SET status = 'delegated', phase = NULL, deadline_at = ?, next_try_at = NULL,
            plan = ?, render = ? WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?`,
         completed ? null : latestEndAt, JSON.stringify(updatedPlan), JSON.stringify(render), row.seq, row.attempts);
-      if (row.topfi_id) this.sendStageExpect(row.topfi_id, result.job.id);
+      if (row.topfi_id) this.sendTopfiExpect(row.topfi_id, result.job.id, latestEndAt);
       if (!completed) this.applyBufferedTopfiMessages(row.topfi_id, result.job.id, row.seq, now);
-      else this.sendStageClear();
+      else this.sendTopfiClear();
       return;
     }
     if (result.kind === "allowed") {
@@ -9855,7 +9910,7 @@ export class ChannelObject extends DurableObject<Env> {
            plan = ?, render = ? WHERE seq = ? AND status = 'delegating'`,
         JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, { state: "ignored", attempts: row.attempts,
           reason: safeTopfiReason(result.reason), status: httpStatus })), row.seq);
-      this.sendStageClear();
+      this.sendTopfiClear();
       return;
     }
     if (result.kind === "after_job") {
@@ -9890,7 +9945,7 @@ export class ChannelObject extends DurableObject<Env> {
   } | null> {
     const startedAt = performance.now();
     try {
-      const response = await fetcher(new URL("/api/v1/status", secret.origin), {
+      const response = await fetcher(topfiApiEndpoint(secret.apiUrl, "status"), {
         method: "GET", headers: { "X-API-Key": secret.apiKey }, redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs)
       });
@@ -9973,7 +10028,7 @@ export class ChannelObject extends DurableObject<Env> {
       deadlineAt, nextTryAt, JSON.stringify(updatedPlan), JSON.stringify(this.topfiRender(row, {
         state: "wait_job", attempts: row.attempts, reason: "busy"
       })), row.seq, row.phase, row.attempts);
-    if (row.topfi_id) this.sendStageExpect(row.topfi_id, null);
+    if (row.topfi_id) this.sendTopfiExpect(row.topfi_id, null, deadlineAt);
   }
 
   private setTopfiStatusRetry(row: EventSqlRow, now: number, reason: string): void {
@@ -10007,7 +10062,7 @@ export class ChannelObject extends DurableObject<Env> {
       `UPDATE event SET status = 'failed', phase = NULL, deadline_at = ?, next_try_at = NULL,
          plan = ?, render = ? WHERE seq = ? AND status = 'delegating'`,
       retainedDeadline, JSON.stringify({ ...plan, topfi: { ...topfi, last_reason: reason } }), JSON.stringify(render), row.seq);
-    if (retainedDeadline === null) this.sendStageClear();
+    if (retainedDeadline === null) this.sendTopfiClear();
   }
 
   private topfiHasUncertainDelivery(topfi: Record<string, unknown>): boolean {
@@ -10029,7 +10084,7 @@ export class ChannelObject extends DurableObject<Env> {
     const updated = this.ctx.storage.sql.exec(
       "UPDATE event SET status = 'failed', phase = NULL, next_try_at = NULL, render = ? WHERE seq = ? AND status = 'delegated'",
       JSON.stringify(this.topfiRender(row, { state: "failed", attempts: row.attempts, reason })), row.seq);
-    if (updated.rowsWritten > 0 && row.deadline_at === null) this.sendStageClear();
+    if (updated.rowsWritten > 0 && row.deadline_at === null) this.sendTopfiClear();
   }
 
   private clearTopfiCheckRequest(requestedAt: number): void {
@@ -10070,31 +10125,31 @@ export class ChannelObject extends DurableObject<Env> {
       return { row: this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0]!,
         ownerGen: attachment?.ownerGen ?? null };
     });
-    this.sendStageClear();
+    this.sendTopfiClear();
     if (!updated || !owner || updated.ownerGen === null) return;
     const liveAttachment = readAttachment(owner);
     if (liveAttachment.ownerGen !== updated.ownerGen || !this.isOwner(owner, "overlay")) return;
     await this.buildAndSendReservedAlert(updated.row, owner, updated.ownerGen, deadlineAt, fetcher);
   }
 
-  private sendStageExpect(eventId: string, jobId: string | null): void {
-    const owner = this.getOwner("stage");
-    if (owner) send(owner, { t: "stage_expect", event_id: eventId, job_id: jobId });
+  private sendTopfiExpect(eventId: string, jobId: string | null, deadlineAt: number): void {
+    const owner = this.getOwner("overlay");
+    if (owner) send(owner, { t: "stage_expect", event_id: eventId, job_id: jobId, deadline_at: deadlineAt });
   }
 
-  private sendStageClear(): void {
-    const owner = this.getOwner("stage");
+  private sendTopfiClear(): void {
+    const owner = this.getOwner("overlay");
     if (owner) send(owner, { t: "stage_clear" });
   }
 
-  private sendStageState(socket: WebSocket): void {
+  private sendTopfiState(socket: WebSocket): void {
     const holder = this.readStageHolder();
     if (!holder || holder.status !== "delegating" && holder.status !== "delegated" && holder.status !== "failed") {
       send(socket, { t: "stage_clear" });
       return;
     }
     const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
-    if (!row?.topfi_id) {
+    if (!row?.topfi_id || row.deadline_at === null) {
       send(socket, { t: "stage_clear" });
       return;
     }
@@ -10102,7 +10157,7 @@ export class ChannelObject extends DurableObject<Env> {
     const plan = isRecord(planValue) ? planValue : {};
     const topfi = isRecord(plan.topfi) ? plan.topfi : {};
     send(socket, { t: "stage_expect", event_id: row.topfi_id,
-      job_id: typeof topfi.job_id === "string" ? topfi.job_id : null });
+      job_id: typeof topfi.job_id === "string" ? topfi.job_id : null, deadline_at: row.deadline_at });
   }
 
   private applyBufferedTopfiMessages(eventId: string | null, jobId: string, seq: number, now: number): void {
@@ -10128,7 +10183,7 @@ export class ChannelObject extends DurableObject<Env> {
       `UPDATE event SET status = 'delegated', deadline_at = NULL, next_try_at = NULL, render = ?
        WHERE seq = ? AND status IN ('delegated', 'failed') AND deadline_at IS NOT NULL`,
       JSON.stringify(render), row.seq);
-    this.sendStageClear();
+    this.sendTopfiClear();
   }
 
   private completeUncertainTopfiPost(row: EventSqlRow, value: Record<string, unknown>): boolean {
@@ -10149,7 +10204,7 @@ export class ChannelObject extends DurableObject<Env> {
       JSON.stringify(plan), JSON.stringify(this.topfiRender(row, { state: value.type, attempts: row.attempts,
         ...(typeof value.reason === "string" ? { reason: safeTopfiReason(value.reason) } : {}) })), row.seq, row.attempts);
     if (updated.rowsWritten === 0) return false;
-    this.sendStageClear();
+    this.sendTopfiClear();
     return true;
   }
 
@@ -11294,20 +11349,31 @@ export class ChannelObject extends DurableObject<Env> {
     return this.ctx.getWebSockets(role);
   }
 
-  private getOwner(role: SocketAttachment["role"]): WebSocket | null {
+  private getOwner(role: SocketAttachment["role"], syncOverlayOwner = true): WebSocket | null {
     const sockets = this.getWebSockets(role).filter((socket) => {
       const attachment = readAttachment(socket);
       if (socket.readyState !== WebSocket.OPEN || attachment.role !== role || attachment.helloAt <= 0) return false;
       try {
-        return socketAutoResponseIsFresh(this.ctx.getWebSocketAutoResponseTimestamp(socket), Date.now(), attachment.helloAt);
+        const timestamp = this.autoResponseTimestampsForTest.has(attachment.helloAt)
+          ? this.autoResponseTimestampsForTest.get(attachment.helloAt) ?? null
+          : this.ctx.getWebSocketAutoResponseTimestamp(socket);
+        return socketAutoResponseIsFresh(timestamp, Date.now(), attachment.helloAt);
       } catch { return true; }
     });
     sockets.sort((a, b) => readAttachment(b).helloAt - readAttachment(a).helloAt);
-    return sockets[0] ?? null;
+    const owner = sockets[0] ?? null;
+    if (role === "overlay" && owner !== this.observedOverlayOwner) {
+      this.observedOverlayOwner = owner;
+      if (owner && syncOverlayOwner) {
+        this.sendTopfiState(owner);
+        this.trackBackgroundWork(this.sendTopfiConfig(owner));
+      }
+    }
+    return owner;
   }
 
-  private isOwner(socket: WebSocket, role: SocketAttachment["role"]): boolean {
-    return this.getOwner(role) === socket;
+  private isOwner(socket: WebSocket, role: SocketAttachment["role"], syncOverlayOwner = true): boolean {
+    return this.getOwner(role, syncOverlayOwner) === socket;
   }
 
   private async requestHasRoleCredential(request: Request, role: SocketAttachment["role"]): Promise<boolean> {
@@ -11521,8 +11587,8 @@ function isValidTopfiRelay(value: unknown): boolean {
 function isAllowedSocketMessage(role: SocketAttachment["role"], value: unknown): boolean {
   if (!isRecord(value)) return false;
   if (value.t === "hello") return isValidHello(role, value);
-  if (role === "stage") return isValidTopfiRelay(value);
   if (role === "overlay") {
+    if (value.t === "topfi_msg") return isValidTopfiRelay(value);
     if (value.t === "started" || value.t === "done") {
       return typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
         typeof value.delivery_id === "string" && value.delivery_id.length > 0 && value.delivery_id.length <= 128;
@@ -11540,7 +11606,7 @@ function isValidHello(role: SocketAttachment["role"], value: Record<string, unkn
   if (!Number.isSafeInteger(value.w) || !Number.isSafeInteger(value.h) ||
       (value.w as number) < 1 || (value.w as number) > 4_096 ||
       (value.h as number) < 1 || (value.h as number) > 4_096) return false;
-  return role !== "stage" || (value.w === 1920 && value.h === 1080);
+  return true;
 }
 
 function closeSocket(socket: WebSocket, reason: string): void {
@@ -11712,11 +11778,11 @@ function readGeneration(value: string | null): number {
 }
 
 function linkRoleName(role: LinkRole): keyof LinkGenerations {
-  return role === "o" ? "overlay" : role === "g" ? "goal" : "stage";
+  return role === "o" ? "overlay" : "goal";
 }
 
 function linkRoleCode(role: SocketAttachment["role"]): LinkRole {
-  return role === "overlay" ? "o" : role === "goal" ? "g" : "s";
+  return role === "overlay" ? "o" : "g";
 }
 
 function isTwitchId(value: unknown): value is string {
@@ -11836,13 +11902,75 @@ export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: stri
   return allowed.includes(origin) ? origin : null;
 }
 
+function parseAllowedHttpsUrl(candidate: unknown, allowedOrigins: string | undefined): { href: string; origin: string } | null {
+  if (typeof candidate !== "string" || candidate.length < 1 || candidate.length > 2_048) return null;
+  let url: URL;
+  try { url = new URL(candidate); } catch { return null; }
+  if (url.href.length > 2_048) return null;
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  const origin = parseAllowedHttpsOrigin(url.origin, allowedOrigins);
+  return origin ? { href: url.href, origin } : null;
+}
+
+function parseAllowedHttpsApiUrl(candidate: unknown, allowedOrigins: string | undefined): string | null {
+  if (typeof candidate !== "string" || candidate.length < 1 || candidate.length > 2_048) return null;
+  let url: URL;
+  try { url = new URL(candidate); } catch { return null; }
+  if (url.href.length > 2_048) return null;
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+      !parseAllowedHttpsOrigin(url.origin, allowedOrigins)) return null;
+  return url.href;
+}
+
+function topfiApiEndpoint(apiUrl: string, endpoint: "events" | "status"): URL {
+  const base = new URL(apiUrl);
+  const path = base.pathname === "/" ? "/api/v1/" : `${base.pathname.replace(/\/+$/u, "")}/`;
+  return new URL(endpoint, `${base.origin}${path}`);
+}
+
+function normalizeTopfiSecretInput(value: unknown, allowedOrigins: string | undefined):
+{ ok: true; secret: TopfiSecret } | { ok: false; error: string } {
+  if (!isRecord(value)) return { ok: false, error: "invalid_topfi_secret" };
+  if (typeof value.overlay_url === "string" || typeof value.api_url === "string" || typeof value.api_key === "string") {
+    const overlay = parseAllowedHttpsUrl(value.overlay_url, allowedOrigins);
+    const apiUrl = parseAllowedHttpsApiUrl(value.api_url, allowedOrigins);
+    if (!overlay || !apiUrl) return { ok: false, error: "topfi_origin_not_allowed" };
+    if (typeof value.api_key !== "string" || value.api_key.length < 1 || value.api_key.length > 2_048) {
+      return { ok: false, error: "invalid_topfi_secret" };
+    }
+    return { ok: true, secret: { overlayUrl: overlay.href, apiUrl, apiKey: value.api_key } };
+  }
+  const apiUrl = parseAllowedHttpsOrigin(value.origin, allowedOrigins);
+  if (!apiUrl) return { ok: false, error: "topfi_origin_not_allowed" };
+  if (typeof value.apiKey !== "string" || value.apiKey.length < 1 || value.apiKey.length > 2_048 ||
+      typeof value.widgetKey !== "string" || value.widgetKey.length < 1 || value.widgetKey.length > 2_048) {
+    return { ok: false, error: "invalid_topfi_secret" };
+  }
+  const key = new URLSearchParams({ key: value.widgetKey }).toString().replace(/\+/gu, "%20");
+  const overlayUrl = `${apiUrl}/widget#${key}`;
+  if (overlayUrl.length > 2_048) return { ok: false, error: "invalid_topfi_secret" };
+  return { ok: true, secret: { overlayUrl, apiUrl, apiKey: value.apiKey } };
+}
+
 export async function decryptTopfiSecret(keyBytes: Uint8Array, envelope: AesGcmEnvelope, channelId: string,
   allowedOrigins: string | undefined): Promise<TopfiSecret | null> {
   try {
     const value: unknown = JSON.parse(await decryptAesGcm(keyBytes, envelope, `${channelId}|topfi_secret`));
-    if (!isRecord(value) || typeof value.apiKey !== "string" || typeof value.widgetKey !== "string") return null;
+    if (!isRecord(value)) return null;
+    if (typeof value.overlay_url === "string" && typeof value.api_url === "string" &&
+        typeof value.api_key === "string") {
+      const overlay = parseAllowedHttpsUrl(value.overlay_url, allowedOrigins);
+      const apiUrl = parseAllowedHttpsApiUrl(value.api_url, allowedOrigins);
+      return overlay && apiUrl && value.api_key.length > 0 && value.api_key.length <= 2_048
+        ? { overlayUrl: overlay.href, apiUrl, apiKey: value.api_key } : null;
+    }
     const origin = parseAllowedHttpsOrigin(value.origin, allowedOrigins);
-    return origin ? { origin, apiKey: value.apiKey, widgetKey: value.widgetKey } : null;
+    const apiKey = typeof value.api_key === "string" ? value.api_key : value.apiKey;
+    const widgetKey = typeof value.widget_key === "string" ? value.widget_key : value.widgetKey;
+    if (!origin || typeof apiKey !== "string" || apiKey.length < 1 || apiKey.length > 2_048 ||
+        typeof widgetKey !== "string" || widgetKey.length < 1 || widgetKey.length > 2_048) return null;
+    const key = new URLSearchParams({ key: widgetKey }).toString().replace(/\+/gu, "%20");
+    return { overlayUrl: `${origin}/widget#${key}`, apiUrl: origin, apiKey };
   } catch {
     return null;
   }
