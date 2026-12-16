@@ -630,9 +630,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .editor-toolbar .alert-name-field{display:block;flex:0 0 200px;width:200px;min-height:32px;color:var(--ui-muted);font-size:12px}
 .editor-toolbar .alert-name-field input{width:100%;height:32px;min-height:32px;font-size:14px;font-weight:500}
 .editor-toolbar .back-button{flex:none}
-.editor-toolbar .icon-toggle{width:32px;height:32px;min-height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-.editor-toolbar .icon-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.editor-toolbar .icon-toggle[aria-pressed=true]{color:var(--ui-accent);border-color:var(--ui-accent)}
 .editor-toolbar .preview-type-select{width:150px}
 .editor-layout{grid-template-columns:192px minmax(0,1fr) 264px;grid-template-rows:minmax(0,1fr);height:100%}
 .editor-column{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:0;min-height:0;overflow:hidden}
@@ -955,6 +952,7 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 }
 .timeline-head .icon-toggle{width:32px;height:32px;min-height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 .timeline-head .icon-toggle svg{display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.timeline-head .icon-toggle[aria-pressed=true]{color:var(--ui-accent);border-color:var(--ui-accent)}
 .fallback-row{grid-template-columns:24px 44px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:56px;padding:10px 16px}
 .fallback-row::before{grid-column:1;grid-row:1}
 .fallback-row .rule-info{grid-column:3;grid-row:1;min-width:0}

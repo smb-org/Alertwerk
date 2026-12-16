@@ -1044,6 +1044,23 @@ describe("composition editor regression behavior", () => {
     }
   });
 
+  it("shows the sound state in the timeline toggle icon", async () => {
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [fixtureAlert()]);
+    const button = query<HTMLButtonElement>(window.document, "[data-preview-sound]")!;
+    const icon = () => button.querySelector("svg")!;
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(icon().getAttribute("data-sound-icon")).toBe("off");
+    expect(icon().querySelectorAll("path")).toHaveLength(2);
+    act(() => { button.click(); });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(icon().getAttribute("data-sound-icon")).toBe("on");
+    expect(icon().querySelector("path[d^='M16']")).not.toBeNull();
+    act(() => { button.click(); });
+    expect(icon().getAttribute("data-sound-icon")).toBe("off");
+    expect(icon().querySelector("path[d^='M16']")).toBeNull();
+    await window.happyDOM.abort();
+  });
+
   it("restarts a looped preview at zero and stops the previous cycle audio", async () => {
     const alert = fixtureAlert();
     alert.doc.sound_media_id = 4;
