@@ -8110,7 +8110,7 @@ describe("Topfi scheduler integration", () => {
     await vi.waitFor(() => expect(messages.some((message) => {
       const scene = message.scene as { w?: unknown; h?: unknown } | undefined;
       return message.t === "topfi_config" && scene?.w === 1600 && scene.h === 400 &&
-        message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1038&topfiFuss=539&topfiGroesse=425&untertitel=1";
+        message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=2801&topfiFuss=1456&topfiGroesse=1148&untertitel=1";
     }))
       .toBe(true));
     overlay.close();

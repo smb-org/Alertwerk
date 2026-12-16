@@ -3,7 +3,7 @@ import {
   createOverlayReloadGuard, createOverlayTopfiExpectation, goalValueText, overlayAnimationStyle, overlayApplyTopfiConfig,
   overlayCanvasFit, overlayCanFinish, overlayFlushTopfiConfig,
   overlayPlacement, overlayTiming,
-  overlayCanReload, overlaySceneFit, topfiScenePlacement,
+  overlayCanReload, overlaySceneFit, topfiFrameSource, topfiScenePlacement,
   renderGoalHtml, renderOverlayHtml
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
@@ -312,7 +312,7 @@ describe("overlay rendering helpers", () => {
     });
 
     expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1600px;height:400px;");
-    expect(rendered.body).toContain("topfiX=1038&amp;topfiFuss=539&amp;topfiGroesse=425");
+    expect(rendered.body).toContain("topfiX=2801&amp;topfiFuss=1456&amp;topfiGroesse=1148");
   });
 
   it("anchors overlay animations, started acknowledgement, exit timers, and effects to one post-mount playback origin", () => {
@@ -375,6 +375,25 @@ describe("overlay rendering helpers", () => {
     expect(topfiScenePlacement({ x: 1245, foot: 818, size: 510, subtitles: true }, { w: 1920, h: 1080 }))
       .toEqual({ scene: { w: 1920, h: 1080 }, x: 1245 / 1920 * 100,
         y: (818 - 510) / 1080 * 100, sw: 510 / 1920 * 100 });
+  });
+
+  it.each([
+    [{ w: 1920, h: 1080 }, 1245, 818, 510],
+    [{ w: 2560, h: 1440 }, 1245, 818, 510],
+    [{ w: 1280, h: 720 }, 1245, 818, 510],
+    [{ w: 1080, h: 1920 }, 1245, 818, 510],
+    [{ w: 1600, h: 400 }, 600, 300, 200]
+  ])("sends Topfi values in the 1920x1080 grid for scene %j", (scene, x, foot, size) => {
+    const embed = { x, foot, size, subtitles: true };
+    const params = new URLSearchParams(new URL(topfiFrameSource({ overlayUrl: "https://topfi.example/widget#key=k", embed, scene })).hash.slice(1));
+    const sentX = Number(params.get("topfiX")), sentFoot = Number(params.get("topfiFuss")), sentSize = Number(params.get("topfiGroesse"));
+    const fit = Math.min(scene.w / 1920, scene.h / 1080);
+    const wanted = topfiScenePlacement(embed, scene);
+    const wantedSize = wanted.sw / 100 * scene.w, wantedY = wanted.y / 100 * scene.h;
+    expect(Math.abs(sentX * fit - wanted.x / 100 * scene.w)).toBeLessThanOrEqual(fit / 2 + 1e-9);
+    expect(Math.abs(sentSize * fit - wantedSize)).toBeLessThanOrEqual(fit / 2 + 1e-9);
+    expect(Math.abs((sentFoot - sentSize) * fit - wantedY)).toBeLessThanOrEqual(fit + 1e-9);
+    if (scene.w === 1920 && scene.h === 1080) expect([sentX, sentFoot, sentSize]).toEqual([x, foot, size]);
   });
 
   it("renders a goal bar in fixed label and value areas and updates a progress fill", () => {
