@@ -383,6 +383,27 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     return row;
   }
 
+  async alertColumnsForTest(): Promise<string[]> {
+    this.requireTestMode();
+    return this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(alert)").toArray().map((c) => c.name);
+  }
+
+  async insertMediaForTest(kind: "video" | "image", name: string): Promise<number> {
+    this.requireTestMode();
+    const mime = kind === "video" ? "video/mp4" : "image/png";
+    return this.ctx.storage.sql.exec<{ id: number }>(
+      `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
+       VALUES (?, ?, ?, 1, ?, NULL, NULL, ?, ?) RETURNING id`,
+      `c/fixture/media/${name}`, kind, mime, kind === "video" ? 1_000 : null, name, Date.now()
+    ).one().id;
+  }
+
+  async setAlertMediaStateForTest(alertId: number, lastId: number | null, nextId: number | null): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.sql.exec("UPDATE alert SET media_last_id = ?, media_next_id = ? WHERE id = ?",
+      lastId, nextId, alertId);
+  }
+
   async prepareSchema8ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {

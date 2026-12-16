@@ -66,6 +66,9 @@ interface ChannelTestStub {
   prepareSchema9ForTest(): Promise<void>;
   prepareSchema10ForTest(): Promise<void>;
   prepareSchema13ForTest(): Promise<void>;
+  insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
+  setAlertMediaStateForTest(alertId: number, lastId: number | null, nextId: number | null): Promise<void>;
+  alertColumnsForTest(): Promise<string[]>;
   alertMediaStateForTest(alertId: number): Promise<{
     media_last_id: number | null; media_next_id: number | null; revision: number; updated_at: number;
   }>;
@@ -3054,9 +3057,18 @@ describe("ChannelObject schema and seed", () => {
       const before = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
       expect(before.alerts.length).toBeGreaterThan(0);
-      await prepare(instance);
+      if (label === "empty") {
+        expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
+        expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+      } else {
+        await prepare(instance);
+        const old = await instance.alertColumnsForTest();
+        expect(old).not.toContain("media_last_id");
+        expect(old).not.toContain("media_next_id");
+      }
       await instance.runMigrationsForTest(false);
       expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+      expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
       const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
       expect(after.alerts.map(({ id, name, doc }) => ({ id, name, doc })))
@@ -3068,19 +3080,35 @@ describe("ChannelObject schema and seed", () => {
     }
   });
 
-  it("keeps the document of a duplicated alert and leaves both media columns empty", async () => {
+  it("keeps the media list of a duplicated alert and leaves both media columns empty", async () => {
     const instance = channel("duplicate-alert-media");
     await instance.activate(syntheticTwitchId());
+    const first = await instance.insertMediaForTest("video", "dup-video-a");
+    const second = await instance.insertMediaForTest("video", "dup-video-b");
     const list = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
-      { alerts: Array<{ id: number; doc: unknown }> };
-    const source = list.alerts[0]!;
-    const created = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "Kopie", doc: source.doc, expected_revision: 0 })
-    }));
+      { alerts: Array<{ id: number; doc: { layers: Array<Record<string, unknown>> } }> };
+    const seed = list.alerts[0]!;
+    const template = seed.doc.layers[0]!;
+    const doc = { ...seed.doc, layers: [...seed.doc.layers, {
+      id: "medialist", type: "video", name: "Clip", media_id: first, audio: false, loop: false,
+      x: 0, y: 0, w: 50, h: 50, z: 1, fit: "cover", opacity: 1, enter: template.enter, exit: template.exit,
+      states: ["normal"], media_list: { ids: [first, second] }
+    }] };
+    const post = (name: string, body: unknown): Promise<Response> => instance.fetch(new Request(
+      "https://channel.internal/alerts", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, doc: body, expected_revision: 0 }) }));
+    const originalResponse = await post("Original", doc);
+    expect(originalResponse.status).toBe(201);
+    const original = await originalResponse.json() as { id: number; doc: unknown };
+    await instance.setAlertMediaStateForTest(original.id, first, second);
+    await expect(instance.alertMediaStateForTest(original.id)).resolves
+      .toMatchObject({ media_last_id: first, media_next_id: second });
+
+    const created = await post("Kopie", original.doc);
     expect(created.status).toBe(201);
-    const copy = await created.json() as { id: number; doc: unknown };
-    expect(copy.doc).toEqual(source.doc);
+    const copy = await created.json() as { id: number; doc: { layers: Array<Record<string, unknown>> } };
+    expect(copy.doc).toEqual(original.doc);
+    expect(copy.doc.layers.at(-1)).toMatchObject({ media_list: { ids: [first, second] } });
     await expect(instance.alertMediaStateForTest(copy.id)).resolves
       .toMatchObject({ media_last_id: null, media_next_id: null, revision: 1 });
   });
