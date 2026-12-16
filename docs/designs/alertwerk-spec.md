@@ -11,7 +11,7 @@ Diese Teile sind überholt oder nicht gebaut:
 
 | Abschnitt | Abweichung |
 |---|---|
-| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id` und `arrival_seq`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
+| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id` und `arrival_seq`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
 | 3.2 | `stats`, `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
@@ -106,7 +106,7 @@ Weitere Prämissen (unverändert aus dem Memo): Twitch EventSub per Webhook ist 
 ### 2.1 Komponenten
 
 - **Worker** (`src/index.ts`): Routing, Signatur-/Token-/Session-Prüfung, statische Seiten (Assets-Binding, geschützte Pfade laufen zwingend über den Worker), `/media`, leitet an das DO weiter. Zustandslos.
-- **Durable Object `ChannelObject`** (`src/channel.ts`, eine Instanz je Broadcaster-ID): SQLite, Dedupe-Ledger, Regel-Auswertung, Queue, Bühnenzustand, ein Alarm-Scheduler, WebSockets mit Hibernation.
+- **Durable Object `ChannelObject`** (`src/channel.ts` und `src/channel/`, eine Instanz je Broadcaster-ID): SQLite, Dedupe-Ledger, Regel-Auswertung, Queue, Bühnenzustand, ein Alarm-Scheduler, WebSockets mit Hibernation.
 - **Durable Object `DirectoryObject`** (`src/directory.ts`, Name = `directory`): SQLite-Verzeichnis für Kanäle, Mitglieder und Benutzer-Epochen. Nicht auf Webhook- oder Overlay-Hot-Path.
 - **R2** (Binding `MEDIA`): Medien (`c/<id>/media/<uuid>`), TTS-Clips (`tts/<id>/<sha256>.mp3`), Standard-Medien (`default/*`).
 - **Statische Dateien** (Binding `ASSETS`): Dashboard für `/channels` und `/settings/<id>`, Standard-Medien (`/default/*`).
@@ -184,7 +184,8 @@ Admin/Settings: /auth/*  /api/*  /admin/*  -> derselbe DO
 src/index.ts            Routing, Auth-Gates, API-Routen unter /api/c/<id>, Assets (run_worker_first für geschützte Pfade), /media
 src/twitch.ts           EventSub-Verify, App-/User-Token (serialisierter Refresh), Helix-Wrapper, Subscribe, OAuth
 src/directory.ts        DirectoryObject: Kanäle, Mitglieder, Benutzer-Epochen und Kapazitätsprüfungen
-src/channel.ts          ChannelObject: Schema/Migration, ingest, Scheduler/Tick, Queue, Bühne, WS, Seeds, CRUD mit Referenzintegrität
+src/channel.ts          ChannelObject: Konstruktor, fetch, alarm, Scheduler/Tick, WS-Handler, Migration, Seeds
+src/channel/            Teilklassen von ChannelObject, eine Datei je Bereich: Basis, Topfi, Bühne/Queue/WS, EventSub, Auswertung, Sub-Upgrades, ingest, Verwaltung (CRUD mit Referenzintegrität), Test-Methoden; schema.ts mit Schema und Migrationen
 src/rules.ts            evaluate() rein (ohne I/O), Platzhalter-Render, Gewichtswahl
 src/events.ts           Parser je Event-Typ, Actor-Ermittlung, {event}-Phrasen
 src/media.ts            Upload-Stream (bekannte Länge), /media mit Range
@@ -211,7 +212,7 @@ Lokaler Port: 22173 (`pnpm dev`, `strictPort` in `vite.config.ts`), 22174 reserv
 
 ## 3 Datenmodell
 
-Ein DO (SQLite), Schema in `src/channel.ts` als nummerierte Migrationen (`kv.schema_version`), ausgeführt im Konstruktor innerhalb `blockConcurrencyWhile`. Alle Statements verwenden gebundene Parameter.
+Ein DO (SQLite), Schema in `src/channel/schema.ts` als nummerierte Migrationen (`kv.schema_version`), ausgeführt im Konstruktor innerhalb `blockConcurrencyWhile`. Alle Statements verwenden gebundene Parameter.
 
 ### 3.1 SQL (final)
 
@@ -1698,14 +1699,14 @@ Der Topfi-Pfad wird getrennt auf eine **echte OBS-Probe** gestützt; schlägt si
 |---|---|---|---|
 | **A** Twitch + Webhook | `twitch.ts`: HMAC, Challenge, Revocation, App-Token, Helix-Wrapper (Users, Channel, Streams, Mods, VIPs, Subs, Followers, Chat), Subscribe/Reconcile aller Abos, OAuth + serialisierter Refresh; `index.ts`-Routen `/eventsub`, `/auth/*`, `/admin/*` | L0 | eventsub.test.ts, auth.test.ts |
 | **B** Regel-Engine (rein) | `rules.ts`, `events.ts` (Parser, Actor, Phrasen), `fixtures.ts`, Katalog-Feinschliff, `compose.ts` | L0 | rules/conditions/catalog/compose-Tests |
-| **C** DO-Kern | `channel.ts`: Migration, Seed, `ingest`, Scheduler/Tick, Queue, Bühne, Besitz, WS, Stats/Sessions, Trimmen | L0, B über Interface | dedupe.test.ts, queue.test.ts |
+| **C** DO-Kern | `channel.ts` und `channel/`: Migration, Seed, `ingest`, Scheduler/Tick, Queue, Bühne, Besitz, WS, Stats/Sessions, Trimmen | L0, B über Interface | dedupe.test.ts, queue.test.ts |
 | **D** KI + TTS | `greet.ts`, `voice.ts` (Richtlinie, Google) | L0 | greet/voice-Tests, Eval |
 | **E** Overlay + Goal + OBS | `src/stage.ts` (Leinwand, Szenenrenderer, Topfi-iframe), `goal/`, `obs.ts` | L0 (WS-Protokoll, `compose.ts`) | overlay/goal/obs E2E plus Topfi-Relay im Overlay |
 | **F** Aktionen | `actions/*` | C, D, A, E | actions/*.test.ts, topfi.test.ts |
 | **G** Medien + CRUD-API | `media.ts`, `api.ts`, Referenzintegrität, Listen | A, C | settings/upload/media-Tests |
 | **H** Einstellungsseite | `settings/` komplett inkl. Kompositions-Editor | L0, G (Mock bis dahin) | settings.spec.ts, composition-editor.spec.ts |
 
-Konflikte: `src/index.ts` (Routen) ändern nur Paket A und G, `src/channel.ts` nur Paket C (F ergänzt Aktionsmodule über den Dispatcher aus L0).
+Konflikte: `src/index.ts` (Routen) ändern nur Paket A und G, `src/channel.ts` und `src/channel/` nur Paket C (F ergänzt Aktionsmodule über den Dispatcher aus L0).
 
 ### 13.3 Kürzungsreihenfolge (nur wenn die Zeit knapp wird, ohne Schemaänderung)
 
