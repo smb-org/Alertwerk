@@ -661,6 +661,33 @@ test("editor preview and live overlay render the saved composition with matching
   await overlay.close();
 });
 
+test("Test senden spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
+  const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
+  const marker = uniqueName("Test-Marker");
+  await createAlert(page);
+  await expect(page.locator("[data-editor-test-send]")).toBeDisabled();
+  await page.locator("[data-alert-name]").fill(uniqueName("Test ohne Regel"));
+  await addLayer(page, "text");
+  await property("text").fill(marker);
+  await page.locator("[data-preview-type]").selectOption("alertwerk.test");
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+  await expect(page.locator("[data-editor-test-send]")).toBeEnabled();
+  const overlayUrl = await page.evaluate(async () => {
+    const links = await (await fetch("/api/c/4567/links")).json() as { links?: { overlay?: string } };
+    return links.links?.overlay ?? null;
+  });
+  expect(overlayUrl).toBeTruthy();
+  const overlay = await page.context().newPage();
+  await overlay.goto(overlayUrl!);
+  await page.waitForTimeout(200);
+  await expect(overlay.locator("#canvas")).not.toContainText(marker);
+  await page.locator("[data-editor-test-send]").click();
+  await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
+  await expect(overlay.locator("#canvas")).toContainText(marker);
+  await overlay.close();
+});
+
 test("unsaved new alerts are protected when changing alerts or leaving the editor", async ({ page }) => {
   const dialogs: string[] = [];
   page.on("dialog", async (dialog) => {

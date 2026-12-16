@@ -226,10 +226,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     },
     onError: () => undefined
   });
-  const alertTestWrite = useWrite<{ type: string }, unknown>({
+  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceMediaId?: number }, unknown>({
     channelId,
     resource: "alert-test",
-    fn: ({ type }) => request<unknown>(`${api}/test`, { method: "POST", body: { type } }),
+    fn: ({ type, forceAlertId, forceMediaId }) => request<unknown>(`${api}/test`, {
+      method: "POST",
+      body: { type, force_alert_id: forceAlertId, ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}) }
+    }),
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
   });
   const duplicateWrite = useWrite<{ alert: EditorAlert; name: string }, EditorAlert>({
@@ -824,8 +827,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   async function sendEditorTest(type: string): Promise<void> {
+    const current = store.getSnapshot();
+    const forceAlertId = current.alert.id;
+    if (forceAlertId === null) return;
+    const forceMediaId = savedListMediaId(current.savedSnapshot, current.preview.media);
     try {
-      const sent = await alertTestWrite.run({ type });
+      const sent = await alertTestWrite.run({ type, forceAlertId, ...(forceMediaId !== undefined ? { forceMediaId } : {}) });
       if (sent !== undefined) toast("Test gesendet.");
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }
@@ -864,6 +871,19 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         onBackgroundChange={(value) => { void changeBackground(value); }} />
     </AlertOverview>
   </div>;
+}
+
+/** The preview's medium if the saved version of the alert still lists it, else undefined (the server then draws). */
+function savedListMediaId(savedSnapshot: string, previewMedia: { layerId: string; mediaId: number } | null): number | undefined {
+  if (!previewMedia) return undefined;
+  try {
+    const saved = (JSON.parse(savedSnapshot) as { doc?: { layers?: CompositionLayer[] } }).doc;
+    const layer = saved?.layers?.find((item) => item.id === previewMedia.layerId);
+    if ((layer?.type === "video" || layer?.type === "image") && layer.media_list?.ids.includes(previewMedia.mediaId)) {
+      return previewMedia.mediaId;
+    }
+  } catch { /* An unreadable snapshot means no saved list. */ }
+  return undefined;
 }
 
 /** Why the media of an image or video layer cannot be saved, or null. Lists are checked entry by entry. */

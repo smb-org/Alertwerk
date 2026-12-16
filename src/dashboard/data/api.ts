@@ -64,6 +64,8 @@ export function displayError(error: unknown): string {
     list_member_limit: "Die maximale Anzahl an Listeneinträgen ist erreicht.",
     list_name_exists: "Eine Liste mit diesem Namen existiert bereits.",
     media_delete_pending: "Das Medium wird gerade gelöscht.",
+    channel_suspended: "Der Kanal ist gesperrt. Es wird nichts gesendet.",
+    invalid_test_event: "Der Test konnte nicht zusammengestellt werden.",
     replay_blocked: "Dieses Event kann nicht erneut abgespielt werden.",
     replay_scene_unavailable: "Die Alert-Szene ist nicht verfügbar.",
     rule_limit: "Die maximale Anzahl an Regeln ist erreicht.",
@@ -75,6 +77,12 @@ export function displayError(error: unknown): string {
   const firstField = apiError?.data?.fields?.[0];
   if (firstField?.code === "counter_deleted") {
     return "Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion.";
+  }
+  if (firstField?.field === "force_alert_id" && firstField.code === "not_found") {
+    return "Dieser Alert ist nicht gespeichert. Speichere ihn, bevor du ihn testest.";
+  }
+  if (firstField?.field === "force_media_id" && firstField.code === "not_in_list") {
+    return "Das gewählte Medium steht nicht in der gespeicherten Liste. Speichere den Alert und teste erneut.";
   }
   if (firstField?.code === "range") return "Ein Zahlenwert liegt außerhalb des erlaubten Bereichs.";
   if (firstField?.code === "twitch_id") return "Die Twitch-Nutzer-ID darf nur aus Ziffern bestehen.";

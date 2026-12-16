@@ -597,7 +597,7 @@ describe("composition editor regression behavior", () => {
     changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
     query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
     await vi.waitFor(() => expect(calls.some((call) => call.path === "/api/c/1234/test" && call.method === "POST")).toBe(true));
-    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow" });
+    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow", force_alert_id: 1 });
     expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test gesendet.");
     expect(query<HTMLButtonElement>(window.document, "[data-editor-play]")!.textContent).toBe("Abspielen");
 
@@ -1765,5 +1765,80 @@ describe("composition editor regression behavior", () => {
     expect(window.document.querySelector('[data-property="duration.min_ms"]')).toBeNull();
     expect(query<HTMLInputElement>(window.document, '[data-property="duration.still_s"]')!.value).toBe("6");
     await window.happyDOM.abort();
+  });
+  describe("Test senden mit Alert und Medium", () => {
+    const twoVideos = (request: number) => Response.json({ media: [
+      { id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/clip", used_by: [] },
+      { id: 5, kind: "video", name: "Zweiter", mime: "video/mp4", bytes: 1, duration_ms: 5_000, url: "/media/zweiter", used_by: [] }
+    ], request });
+    const listAlert = () => {
+      const alert = fixtureAlert();
+      (alert.doc.layers[0] as { media_list?: { ids: number[] } }).media_list = { ids: [3, 9] };
+      return alert;
+    };
+    const testBodies = () => {
+      const bodies: Array<Record<string, unknown>> = [];
+      const respond = (path: string, method: string, body?: string) => {
+        if (path === "/api/c/1234/test" && method === "POST") bodies.push(JSON.parse(body ?? "{}") as Record<string, unknown>);
+        return Response.json({});
+      };
+      return { bodies, respond };
+    };
+
+    it("sends the alert and the chosen medium", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor(respond, undefined, [listAlert()], twoVideos);
+      await vi.waitFor(() => expect(window.document.querySelector('[data-media-preview="3"]')).not.toBeNull());
+      query<HTMLButtonElement>(window.document, '[data-media-preview="3"]')!.click();
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_media_id: 3 });
+      await window.happyDOM.abort();
+    });
+
+    it("omits force_media_id when the preview choice is not in the saved list", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor(respond, undefined, [listAlert()], twoVideos);
+      await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="5"]')).not.toBeNull());
+      act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="5"]')!); });
+      query<HTMLButtonElement>(window.document, '[data-media-preview="5"]')!.click();
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1 });
+      await window.happyDOM.abort();
+    });
+
+    it("blocks the test button for a new, unsaved alert", async () => {
+      const { window } = await initializeEditor();
+      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+      query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-alert-name]")).not.toBeNull());
+      expect(query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.disabled).toBe(true);
+      await window.happyDOM.abort();
+    });
+
+    it("shows the hint for unsaved changes and links it to the button", async () => {
+      const { window } = await initializeEditor();
+      const button = query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!;
+      expect(window.document.querySelector("[data-editor-test-hint]")).toBeNull();
+      expect(button.hasAttribute("aria-describedby")).toBe(false);
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Geändert").blur();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-editor-test-hint]")).not.toBeNull());
+      const hint = query<HTMLElement>(window.document, "[data-editor-test-hint]")!;
+      expect(hint.textContent).toBe("Gespielt wird die gespeicherte Fassung");
+      expect(button.getAttribute("aria-describedby")).toBe(hint.id);
+      await window.happyDOM.abort();
+    });
+
+    it("explains a server refusal in German", async () => {
+      const { window } = await initializeEditor((path, method) => path === "/api/c/1234/test" && method === "POST"
+        ? Response.json({ error: "validation_failed", fields: [{ field: "force_media_id", code: "not_in_list" }] }, { status: 400 })
+        : Response.json({}));
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent)
+        .toContain("steht nicht in der gespeicherten Liste"));
+      await window.happyDOM.abort();
+    });
   });
 });

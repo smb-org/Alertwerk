@@ -43,6 +43,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
+  const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
+    JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
@@ -147,7 +149,11 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         {(["normal", "neutral"] as const).map((state) => <button type="button" key={state} data-preview-state={state}
           aria-pressed={preview.state === state} onClick={() => store.actions.setPreview({ state })}>{state === "normal" ? "Normal" : "Neutral"}</button>)}
       </div>
-      <span className="spacer" /><button type="button" className="btn-small" data-editor-test-send disabled={testSending}
+      <span className="spacer" />
+      {alertId !== null && unsavedChanges && <span className="editor-test-hint" id="editor-test-hint" data-editor-test-hint role="status">
+        Gespielt wird die gespeicherte Fassung</span>}
+      <button type="button" className="btn-small" data-editor-test-send disabled={testSending || alertId === null}
+        aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
         onClick={() => onSendTest(preview.type)}>Test senden</button>
     </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>
