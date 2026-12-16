@@ -139,7 +139,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     if (!result) return false;
     if (direction === "undo") { historyBack -= 1; historyForward += 1; }
     else { historyBack += 1; historyForward -= 1; }
-    state = { ...state, doc: result.doc, name: result.name,
+    state = { ...state, doc: result.doc, name: result.name, preview: previewFor(state.preview, result.doc),
       selectedLayerId: result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
     state.dirty = isDirty(state);
     state.canUndo = historyBack > 0;
@@ -193,7 +193,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const before = JSON.stringify(doc);
       change(doc);
       if (before === JSON.stringify(doc)) return;
-      state = { ...state, doc };
+      state = { ...state, doc, preview: previewFor(state.preview, doc) };
       if (historyMode === "push") pushHistory(historyEntry(state));
       else if (historyMode === "debounced") {
         textHistoryTimer = setTimeout(() => {
@@ -389,6 +389,12 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   state.dirty = isDirty(state);
   state.boxDirty = isBoxDirty(box);
   return state;
+}
+
+/** The preview choice dies with its layer, so a new layer with the same ID never inherits it. */
+function previewFor(preview: EditorSnapshot["preview"], doc: AlertDocument | null): EditorSnapshot["preview"] {
+  const media = preview.media;
+  return media && !doc?.layers.some((layer) => layer.id === media.layerId) ? { ...preview, media: null } : preview;
 }
 
 function editorState(state: EditorSnapshot): string {

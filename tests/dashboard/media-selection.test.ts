@@ -122,10 +122,31 @@ describe("setLayerMedia", () => {
     valid(doc);
   });
 
-  it("does not take audio entries and ignores duplicates", () => {
+  it("drops audio entries and ignores duplicates", () => {
     const doc = makeDoc(image("a", 1));
-    setLayerMedia(doc, "a", [1, 1, 2], library);
+    setLayerMedia(doc, "a", [1, 5, 1, 2], library);
     expect(layerOf<ImageLayer>(doc, "a").media_list?.ids).toEqual([1, 2]);
+    valid(doc);
+  });
+
+  it("missing entries never decide the type: a muted looping video keeps its flags over the whole sequence", () => {
+    const doc = makeDoc({ ...video("a", 3, false), loop: true });
+    setLayerMedia(doc, "a", [3, 99], library);
+    setLayerMedia(doc, "a", [99], library);
+    expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ type: "video", audio: false, loop: true, media_id: 3 });
+    setLayerMedia(doc, "a", [99, 4], library);
+    setLayerMedia(doc, "a", [4, 99], library);
+    setLayerMedia(doc, "a", [4], library);
+    expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ type: "video", audio: false, loop: true, media_id: 4 });
+  });
+
+  it("never creates a second list, not even from a single missing entry", () => {
+    const doc = makeDoc(image("a", 1), image("b", 2));
+    setLayerMedia(doc, "a", [1, 2], library);
+    const before = JSON.stringify(doc);
+    setLayerMedia(doc, "b", [99], library);
+    expect(JSON.stringify(doc)).toBe(before);
+    expect(doc.layers.filter((layer) => (layer as ImageLayer).media_list).length).toBe(1);
   });
 
   it("allows only one medium on a layer when another layer already has a list", () => {
@@ -233,6 +254,23 @@ describe("editor store with media selection", () => {
     expect(JSON.stringify(store.getSnapshot().doc)).toBe(before);
   });
 
+  it("the preview choice dies with its layer, also a new layer with the same ID, and is gone after undo", () => {
+    const store = createEditorStore({ doc: makeDoc(image("a", 1)) });
+    store.actions.setPreview({ media: { layerId: "a", mediaId: 2 } });
+    store.actions.mutate((doc) => { doc.layers = []; });
+    expect(store.getSnapshot().preview.media).toBeNull();
+    store.actions.mutate((doc) => { doc.layers.push(image("a", 1)); });
+    expect(store.getSnapshot().preview.media).toBeNull();
+    store.actions.setPreview({ media: { layerId: "a", mediaId: 2 } });
+    store.actions.mutate((doc) => { doc.layers = []; });
+    store.actions.undo();
+    expect(store.getSnapshot().doc?.layers.map((layer) => layer.id)).toEqual(["a"]);
+    expect(store.getSnapshot().preview.media).toBeNull();
+    const scene = resolveEditorScene(store.getSnapshot().doc!, library, { w: 1920, h: 1080 }, "channel.raid", "normal",
+      undefined, store.getSnapshot().preview.media);
+    expect(scene.layers.find((layer) => layer.id === "a")?.media).toMatchObject({ url: "/m/1" });
+  });
+
   it("the preview choice does not mark the alert as changed and clears on alert switch", () => {
     const doc = makeDoc(image("a", 1));
     setLayerMedia(doc, "a", [1, 2], library);
@@ -299,11 +337,12 @@ describe("resolveEditorScene with a preview choice", () => {
     expect(shorter.visual_ms).toBe(12_000);
   });
 
-  it("applies the layer-less rule only when no list exists", () => {
+  it("applies the choice to a layer without a list on top of the list's default entry; the list sets the length", () => {
     const doc = listDoc();
     doc.layers.push({ ...image("c", 1), z: 5 });
     const scene = resolveEditorScene(doc, library, size, "channel.raid", "normal", undefined, { layerId: "c", mediaId: 4 });
     expect(scene.visual_ms).toBe(12_000);
+    expect(scene.layers.find((layer) => layer.id === "c")?.media).toMatchObject({ kind: "video", url: "/m/4" });
     expect(shown(scene)).toMatchObject({ url: "/m/3" });
   });
 

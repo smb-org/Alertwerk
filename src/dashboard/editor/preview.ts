@@ -106,13 +106,18 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
     .map((item) => [item.id, item.duration_ms!]));
   const sound = media.find((item) => item.id === doc.sound_media_id && item.kind === "audio");
   const kinds = new Map<number, MediaKind>(media.map((item) => [item.id, item.kind]));
-  const hasList = findMediaListLayer(doc) !== null;
-  const choice = previewChoice(doc, kinds, previewMedia) ?? defaultMediaChoice(doc, kinds);
+  const listLayer = findMediaListLayer(doc);
+  const wanted = previewChoice(doc, kinds, previewMedia);
+  // The preview choice replaces the list entry only on the list layer; on any other layer it applies on top of
+  // the default entry. The length always follows the list (or, without a list, the shown medium).
+  const listChoice = listLayer ? (wanted && wanted.layer_id === listLayer.id ? wanted : defaultMediaChoice(doc, kinds)) : null;
+  const otherChoice = wanted && wanted.layer_id !== listLayer?.id ? wanted : null;
   // exactVisualMs ignores a choice on a layer without a list; there the length must follow the shown medium,
-  // so the choice is applied to a copy first. With a list the original document decides.
-  const lengthDoc = !hasList && choice ? applyMediaChoice(doc, choice) : doc;
-  const visualMs = exactVisualMs(lengthDoc, hasList ? choice : null, state, mediaDurations);
-  const chosenDoc = hasList || choice ? applyMediaChoice(doc, choice) : doc;
+  // so the choice is applied to a copy first.
+  const lengthDoc = !listLayer && otherChoice ? applyMediaChoice(doc, otherChoice) : doc;
+  const visualMs = exactVisualMs(lengthDoc, listChoice, state, mediaDurations);
+  let chosenDoc = listLayer ? applyMediaChoice(doc, listChoice) : doc;
+  if (otherChoice) chosenDoc = applyMediaChoice(chosenDoc, otherChoice);
   const visibleDoc = hiddenLayers.size
     ? { ...chosenDoc, layers: chosenDoc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : chosenDoc;
   return resolveScene(visibleDoc, state, event, {
@@ -126,8 +131,6 @@ function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>
   previewMedia: EditorSnapshot["preview"]["media"] | undefined): MediaChoice | null {
   if (!previewMedia) return null;
   const layer = doc.layers.find((item) => item.id === previewMedia.layerId);
-  const listLayer = findMediaListLayer(doc);
-  if (listLayer && listLayer.id !== previewMedia.layerId) return null;
   const kind = kinds.get(previewMedia.mediaId);
   if ((layer?.type !== "video" && layer?.type !== "image") || (kind !== "video" && kind !== "image")) return null;
   return { layer_id: layer.id, media_id: previewMedia.mediaId, kind };

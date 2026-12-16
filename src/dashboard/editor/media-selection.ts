@@ -47,13 +47,13 @@ function setType(doc: AlertDocument, layer: MediaLayer, type: ListMediaKind): vo
  * - none: `media_id` 0, no list (saving is blocked until something is chosen)
  * - exactly one existing image or video: plain `media_id`, no list
  * - otherwise: a list; entries that no longer exist stay until unticked but decide neither type nor `media_id`
- * A second list in the same alert is refused (the call changes nothing).
+ * Audio entries are dropped. A second list in the same alert is refused (the call changes nothing).
  */
 export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly number[], media: readonly EditorMedia[]): void {
   const layer = doc.layers.find((item) => item.id === layerId);
   if (!isMediaLayer(layer)) return;
-  const unique = [...new Set(ids)].slice(0, MEDIA_LIST_MAX);
-  if (unique.length > 1 && otherListLayer(doc, layerId)) return;
+  const audio = new Set(media.filter((item) => item.kind === "audio").map((item) => item.id));
+  const unique = [...new Set(ids)].filter((id) => !audio.has(id)).slice(0, MEDIA_LIST_MAX);
   const kinds = new Map<number, MediaKind>();
   for (const item of media) if (item.kind === "image" || item.kind === "video") kinds.set(item.id, item.kind);
   const hadList = layer.media_list !== undefined;
@@ -69,10 +69,13 @@ export function setLayerMedia(doc: AlertDocument, layerId: string, ids: readonly
     setType(doc, layer, kinds.get(unique[0]!) as ListMediaKind);
     return;
   }
+  if (otherListLayer(doc, layerId)) return;
   layer.media_list = { ids: unique };
   const primary = primaryMediaId(unique, kinds);
-  if (primary !== null) layer.media_id = primary;
-  setType(doc, layer, unique.some((id) => kinds.get(id) === "video") ? "video" : "image");
+  if (primary !== null) {
+    layer.media_id = primary;
+    setType(doc, layer, unique.some((id) => kinds.get(id) === "video") ? "video" : "image");
+  }
   if (!hadList && doc.duration.exact !== true) {
     doc.duration = { mode: "media", min_ms: EXACT_STILL_DEFAULT_MS, max_ms: EXACT_MAX_MS, exact: true };
   }
