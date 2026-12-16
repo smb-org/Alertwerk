@@ -7,7 +7,7 @@ import type {
   ResolvedScene,
   TextLayer
 } from "./types";
-import { EXACT_MAX_MS, EXACT_MIN_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
+import { EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
 import type { MediaKind } from "./media-list";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
@@ -222,7 +222,8 @@ export function resolveScene(
   const tts = doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
     ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
     : null;
-  const visibleMs = Math.min(60_000, tts
+  const exact = doc.duration.exact === true && doc.duration.mode === "media";
+  const visibleMs = Math.min(exact ? EXACT_VISIBLE_MAX_MS : 60_000, tts
     ? Math.max(visualMs, tts.start_ms + tts.ms + 2_000)
     : visualMs);
   const hasViewerText = state === "neutral";
@@ -288,6 +289,7 @@ export function resolveScene(
   }
   layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
+  const resolvedLayers = layers.map(({ layer }) => layer);
   return {
     canvas: { ...canvas },
     ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
@@ -295,9 +297,12 @@ export function resolveScene(
     visual_ms: visualMs,
     visible_ms: visibleMs,
     volume: doc.volume,
-    sound: doc.sound_media_id !== null && options.soundUrl ? { url: options.soundUrl } : null,
+    sound: doc.sound_media_id !== null && options.soundUrl
+      ? { url: options.soundUrl, ...(exact ? { ms: visibleMs } : {}) }
+      : null,
     tts,
-    layers: layers.map(({ layer }) => layer)
+    layers: resolvedLayers,
+    ...(exact && resolvedLayers.some((layer) => layer.type === "video") ? { start_wait_ms: EXACT_START_WAIT_MS } : {})
   };
 }
 
@@ -363,12 +368,6 @@ export function eventPhrase(type: string, values: Record<string, string>): strin
     case "alertwerk.follow_wave": return "{count} neue Follower";
     default: return "";
   }
-}
-
-/** Browser source for the exact scene resolver used by the overlay worker. */
-export function resolveSceneClientSource(): string {
-  return `${textStyle.toString()};${renderTemplate.toString()};${resolveDuration.toString()};${eventPhrase.toString()};` +
-    `${squareBoundsOnCanvas.toString()};${resolveScene.toString()};`;
 }
 
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {

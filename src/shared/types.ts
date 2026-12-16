@@ -307,7 +307,8 @@ export interface ResolvedScene {
   visual_ms: number;
   visible_ms: number;
   volume: number;
-  sound: { url: string } | null;
+  sound: { url: string; ms?: number } | null;
   tts: { url: string; start_ms: number; ms: number } | null;
   layers: ResolvedLayer[];
+  start_wait_ms?: number;
 }

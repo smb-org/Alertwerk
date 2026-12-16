@@ -435,6 +435,16 @@ describe("alert composition", () => {
     expect(layers[0]).not.toHaveProperty("media_id");
   });
 
+  it("keeps the scene shape without exact: no sound.ms, no start_wait_ms, 60 s limit", () => {
+    const plain = { ...doc, sound_media_id: 9, tts: { ...doc.tts, enabled: true } };
+    const scene = resolveScene(plain, "normal", { type: "channel.follow" }, {
+      soundUrl: "/media/chime.mp3", ttsUrl: "/media/voice.mp3", ttsMs: 70_000
+    });
+    expect(scene.visible_ms).toBe(60_000);
+    expect(scene.sound).toEqual({ url: "/media/chime.mp3" });
+    expect(scene).not.toHaveProperty("start_wait_ms");
+  });
+
   describe("media list and exact duration", () => {
     const kinds = new Map<number, string>([[1, "video"], [2, "image"], [3, "audio"], [4, "video"], [5, "image"]]);
     const base = { x: 0, y: 0, w: 50, h: 50, z: 1, fit: "cover" as const, opacity: 1, enter: animation, exit: animation, states: ["normal" as const] };
