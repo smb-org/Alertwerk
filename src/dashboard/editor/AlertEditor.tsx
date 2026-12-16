@@ -186,6 +186,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
+        {alertId !== null && unsavedChanges && <span className="editor-test-hint" id="editor-test-hint" data-editor-test-hint role="status">
+          Gespielt wird die gespeicherte Fassung</span>}
         <p className="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p>
       </section>
       <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}

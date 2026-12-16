@@ -1184,3 +1184,27 @@ test("at 360 x 740 a list entry is visible and can be ticked by clicking", async
     list: document.querySelector<HTMLElement>("[data-media-list]")!.scrollWidth - document.querySelector<HTMLElement>("[data-media-list]")!.clientWidth }));
   expect(overflow).toEqual({ page: 0, list: 0 });
 });
+
+for (const width of [360, 1280]) {
+  test(`the test hint is fully visible at ${String(width)} px after a change`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 360 ? 740 : 800 });
+    const hint = page.locator("[data-editor-test-hint]");
+    await expect(hint).toHaveCount(0);
+    await page.locator("[data-alert-name]").fill(uniqueName("Hinweis"));
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
+    const box = (await hint.boundingBox())!;
+    const parent = (await page.locator(".canvas-column").boundingBox())!;
+    const toolbar = (await page.locator(".editor-toolbar").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(parent.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);
+    expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(parent.y + parent.height);
+    expect(box.height).toBeLessThanOrEqual(40);
+    const clipped = await hint.evaluate((element) => element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight);
+    expect(clipped).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+    const buttons = await page.locator("[data-editor-test-send]").boundingBox();
+    expect(buttons).not.toBeNull();
+  });
+}

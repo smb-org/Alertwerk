@@ -506,6 +506,9 @@ body {
   .media-checklist-preview{grid-column:2;grid-row:1/span 2}
 }
 
+/* Hinweis "Gespielt wird die gespeicherte Fassung": unten in der Leinwandspalte, umbrechend, nie abgeschnitten */
+.editor-test-hint{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);z-index:5;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);padding:4px 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--ui-surface-2);color:var(--ui-muted);font-size:11px;line-height:16px;text-align:center;pointer-events:none}
+
 /* Unter 900 px: Die Spalten scrollen gemeinsam, die Eigenschaften sind hoch genug für die Anhakliste, die Liste scrollt nicht in sich selbst */
 @media(max-width:899px){
   body[data-editor-open=true] .editor-layout{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-content:start;
