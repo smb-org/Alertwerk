@@ -47,9 +47,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  deploy:
+  # Die Läufe werden nicht unbedingt in Merge-Reihenfolge fertig. Überholte Läufe fallen hier heraus, also vor der
+  # Warteschlange von `deploy`: Dort würden sie den wartenden Deploy des neuesten Stands verdrängen.
+  freshness:
     needs: [test, e2e]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      is_current: ${{ steps.compare.outputs.is_current }}
+    steps:
+      - name: Neuester Stand von main?
+        id: compare
+        run: |
+          set -euo pipefail
+          latest_sha=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          test -n "$latest_sha"
+          if [ "$latest_sha" = "$GITHUB_SHA" ]; then
+            echo "is_current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploy übersprungen: main steht schon auf $latest_sha."
+          fi
+
+  deploy:
+    needs: freshness
+    if: needs.freshness.outputs.is_current == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
