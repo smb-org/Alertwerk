@@ -139,3 +139,29 @@ export function reserveNextMedia(ctx: MediaChoiceContext, alertId: number): Medi
     return { layer_id: list.layerId, media_id: entry.id, kind: entry.kind };
   });
 }
+
+/** Entry the event played, as stored in `render`; replays copy it along. */
+export function playedMedia(render: unknown): { media_id: number; name: string; kind: ListMediaKind } | null {
+  const stored = isRecord(render) ? render.media_choice : null;
+  if (!isRecord(stored) || !Number.isSafeInteger(stored.media_id) || typeof stored.name !== "string" ||
+      stored.name === "" || (stored.kind !== "video" && stored.kind !== "image")) return null;
+  return { media_id: stored.media_id as number, name: stored.name, kind: stored.kind };
+}
+
+/** Event-log summary with the played entry appended. */
+export function summaryWithMedia(summary: string, render: unknown): string {
+  const played = playedMedia(render);
+  if (!played) return summary;
+  return summary === "" ? played.name : `${summary} · ${played.name}`;
+}
+
+/** Media ids in the list of an alert document, in list order. */
+export function listedMediaIds(doc: unknown): number[] {
+  const layers = isRecord(doc) && Array.isArray(doc.layers) ? doc.layers : [];
+  const ids: number[] = [];
+  for (const layer of layers) {
+    const list = isRecord(layer) && isRecord(layer.media_list) ? layer.media_list.ids : null;
+    if (Array.isArray(list)) for (const id of list) if (Number.isSafeInteger(id)) ids.push(id as number);
+  }
+  return ids;
+}

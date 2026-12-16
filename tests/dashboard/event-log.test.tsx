@@ -40,6 +40,32 @@ afterEach(() => {
 });
 
 describe("Event-Log", () => {
+  function openDetail(trace: unknown, playback: unknown, eventPatch: Record<string, unknown> = {}) {
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      if (call.url.pathname.endsWith("/events/41")) return Response.json({ event: { ...event, ...eventPatch },
+        playback, trace, history: [], actions: [] });
+      return Response.json({});
+    });
+  }
+
+  it("hides the selected rule for an alert test", async () => {
+    openDetail({ reason: "alert_test", rules: [] }, { scene: {} }, { rule_id: null });
+    await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(1));
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByText("Alert-Test");
+    expect(screen.queryByText("Ausgewählte Regel")).toBeNull();
+    expect(screen.queryByText("Keine passende Regel")).toBeNull();
+  });
+
+  it("keeps the selected rule for other events and shows the played entry", async () => {
+    openDetail({ reason: "no_rule", rules: [] },
+      { scene: {}, media_choice: { media_id: 7, name: "Intro", kind: "video" } }, { rule_id: null });
+    await waitFor(() => expect(document.querySelectorAll("button[data-event-seq]")).toHaveLength(1));
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByText("Ausgewählte Regel");
+    expect(await screen.findByText("Intro (Video)")).toBeVisible();
+  });
   it("disables replay while the selected event details are still loading", async () => {
     let finishSecondDetail!: (response: Response) => void;
     const secondDetail = new Promise<Response>((resolve) => { finishSecondDetail = resolve; });

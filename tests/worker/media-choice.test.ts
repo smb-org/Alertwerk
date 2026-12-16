@@ -1065,3 +1065,62 @@ describe("alert test without rules", () => {
     for (const id of ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]) expect(await test.instance.eventByMessageIdForTest(id)).toBeNull();
   });
 });
+
+describe("event log and media library", () => {
+  const eventList = async (test: Fixture): Promise<Array<{ message_id: string; summary: string }>> =>
+    (await (await test.request("/events")).json() as { events: Array<{ message_id: string; summary: string }> }).events;
+  const detail = async (test: Fixture, id: string) => await (await test.request(
+    `/events/${String((await test.row(id)).seq)}`)).json() as { playback: { media_choice: unknown } };
+
+  it("names the played entry in list and detail after rename and delete", async () => {
+    const test = await setup();
+    const { ids } = await listAlert(test, ["a", "b"]);
+    await test.play("named");
+    const played = (await test.render("named")).media_choice as { media_id: number; name: string };
+    const plain = (await eventList(test)).find((item) => item.message_id === "named")!.summary;
+    expect(plain).toMatch(/ · [ab]$/u);
+    await test.request(`/media/${String(ids[0])}`, "PATCH", { name: "renamed" });
+    await test.sql("UPDATE media SET pending_deletion = 1 WHERE id = ?", ids[1]!);
+    await test.sql("DELETE FROM media WHERE id = ?", ids[1]!);
+    expect((await eventList(test)).find((item) => item.message_id === "named")!.summary).toBe(plain);
+    expect((await detail(test, "named")).playback.media_choice).toEqual({ ...played, kind: "video" });
+  });
+
+  it("names the same entry for a replay", async () => {
+    const test = await setup();
+    await listAlert(test, ["a", "b"]);
+    await test.play("source");
+    const response = await test.request(`/events/${String((await test.row("source")).seq)}/replay`, "POST");
+    const { message_id: replayId } = await response.json() as { message_id: string };
+    await test.deliver();
+    const original = (await detail(test, "source")).playback.media_choice;
+    expect(original).toMatchObject({ kind: "video" });
+    expect((await detail(test, replayId)).playback.media_choice).toEqual(original);
+    const list = await eventList(test);
+    const suffix = (id: string) => list.find((item) => item.message_id === id)!.summary.split(" · ").at(-1);
+    expect(suffix(replayId)).toBe(suffix("source"));
+  });
+
+  it("keeps the summary of an event without a choice", async () => {
+    const test = await setup();
+    const video = await test.media("video", "plain");
+    await test.useAlert(await test.createAlert(mediaDocument([videoLayer(video)])));
+    await test.play("plain");
+    const summary = (await eventList(test)).find((item) => item.message_id === "plain")!.summary;
+    expect(summary).not.toContain("plain");
+    expect(summary).not.toContain("undefined");
+    expect((await detail(test, "plain")).playback.media_choice).toBeNull();
+  });
+
+  it("protects an entry that is only in a list and names the alert once", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test, ["a", "b"]);
+    for (const id of ids) {
+      const response = await test.request(`/media/${String(id)}`, "DELETE", {});
+      expect(response.status).toBe(409);
+      const body = await response.json() as { error: string; used_by: Array<{ kind: string; id: number }> };
+      expect(body.error).toBe("in_use");
+      expect(body.used_by.filter((ref) => ref.kind === "alert" && ref.id === alertId)).toHaveLength(1);
+    }
+  });
+});
