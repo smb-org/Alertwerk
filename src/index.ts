@@ -33,7 +33,7 @@ import {
   type UserToken
 } from "./twitch";
 import { EVENT_TYPES, type EventType } from "./shared/types";
-import { EVENT_VERSIONS } from "./channel";
+import { EVENT_VERSIONS, type SuspensionResult } from "./channel";
 
 export { ChannelObject } from "./channel";
 export { DirectoryObject } from "./directory";
@@ -59,7 +59,7 @@ interface DirectoryRpc {
   addChannel(input: {
     broadcasterId: string; login: string; displayName: string; createdBy: string
   }): Promise<{ ok: boolean; error?: string }>;
-  setStatus(channelId: string, status: "invited" | "active" | "suspended", afterChannelUnsuspended?: boolean):
+  setStatus(channelId: string, status: "invited" | "active" | "suspended", resuming?: boolean):
     Promise<{ ok: boolean; error?: string }>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
   storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
@@ -89,7 +89,7 @@ interface ChannelRpc {
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
   rotateLink(role: "overlay" | "goal"): Promise<number | null>;
-  setSuspended(suspended: boolean): Promise<void>;
+  setSuspended(suspended: boolean, channelId: string): Promise<SuspensionResult>;
   setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
     Promise<{ ok: boolean; error?: string }>;
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
@@ -350,21 +350,21 @@ export async function handleRequest(
     const parsed = await readJson(request, 1_024);
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
     if (!isRecord(parsed.value)) return errorResponse("invalid_suspension_body", 400);
-    if (parsed.value.suspended !== undefined && parsed.value.suspended !== true) {
+    if (parsed.value.suspended !== undefined && typeof parsed.value.suspended !== "boolean") {
       return errorResponse("invalid_suspended_state", 400);
     }
     const channelId = suspendMatch[1]!;
-    if (!(await directory(env).allChannels()).some((channel) => channel.channelId === channelId)) {
-      return errorResponse("channel_not_found", 404);
-    }
+    let channels: DirectoryChannelRow[];
+    try { channels = await directory(env).allChannels(); } catch { return errorResponse("directory_unavailable", 503); }
+    if (!channels.some((channel) => channel.channelId === channelId)) return errorResponse("channel_not_found", 404);
+    let result: SuspensionResult;
     try {
-      await env.CHANNEL.getByName(channelId).setSuspended(true);
+      result = await env.CHANNEL.getByName(channelId).setSuspended(parsed.value.suspended !== false, channelId);
     } catch {
       return errorResponse("channel_unavailable", 503);
     }
-    const result = await directory(env).setStatus(channelId, "suspended");
-    return result.ok ? Response.json({ channel_id: channelId, status: "suspended" }, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "channel_not_found", 404);
+    return result.ok ? Response.json({ channel_id: channelId, status: result.status }, { headers: noStoreHeaders() }) :
+      errorResponse(result.error, result.error === "active_channel_limit" ? 409 : 503);
   }
 
   const adminTopfiMatch = url.pathname.match(/^\/admin\/c\/([0-9]{1,25})\/topfi\/status$/u);
