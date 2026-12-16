@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
-import { renderOverlayHtml } from "../../src/stage";
+import { renderOverlayHtml, topfiFrameSource } from "../../src/stage";
 
 interface RelayMessage {
   t?: string;
@@ -126,6 +126,69 @@ test("validates the fake widget relay and restores its expectation after reconne
   await sendFromWidget(message("ready"));
   await expect.poll(() => relays.filter((entry) => entry.type === "ready").length).toBe(7);
   expect(relays.filter((entry) => entry.type === "done")).toHaveLength(1);
+});
+
+test("passes OBS source visibility to the Topfi iframe without reloading it", async ({ page }) => {
+  const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+  const overlayUrl = "https://topfi.example/widget#key=fixture-key&stil=3d";
+  const embed = { x: 1245, foot: 818, size: 510, subtitles: true };
+  const scene = { w: 2560, h: 1440 };
+  const { body, contentSecurityPolicy } = renderOverlayHtml(`overlay-${crypto.randomUUID()}`, baseURL,
+    { overlayUrl, embed, scene });
+  // Das Fake-Widget entfernt sein Fragment nach dem Lesen, wie es auch eine echte Widget-Seite tun darf.
+  let widgetLoads = 0;
+  await page.route("https://topfi.example/widget*", async (route) => {
+    widgetLoads += 1;
+    await route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><html><body>fake widget<script>
+      window.seen=[];const take=()=>{const hash=location.hash.slice(1);if(!hash)return;window.seen.push(hash);
+      history.replaceState(null,'',location.pathname+location.search);};
+      addEventListener('hashchange',take);take();</script></body></html>` });
+  });
+  let socket: WebSocketRoute | null = null;
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (route) => {
+    route.onMessage((message) => {
+      if (typeof message !== "string" || !message.includes('"hello"')) return;
+      route.send(JSON.stringify({ t: "stage_expect", event_id: "event-a", job_id: "job-a", deadline_at: Date.now() + 60_000 }));
+      socket = route;
+    });
+  });
+  await page.route(/\/__overlay-visibility-fixture$/u, (route) => route.fulfill({ status: 200, contentType: "text/html", body,
+    headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } }));
+  await page.goto(`${baseURL}/__overlay-visibility-fixture`);
+  const widget = page.frameLocator("#topfi").locator("body");
+  await expect(widget).toContainText("fake widget");
+  await expect.poll(() => socket !== null).toBe(true);
+
+  const seen = () => widget.evaluate(() => (window as unknown as { seen: string[] }).seen);
+  const obsEvent = (name: string, detail: Record<string, boolean>) => page.evaluate(([type, value]) => {
+    window.dispatchEvent(new CustomEvent(type, { detail: value }));
+  }, [name, detail] as const);
+  const fragment = (x: number, visible: 0 | 1) =>
+    `key=fixture-key&stil=3d&topfiX=${x}&topfiFuss=818&topfiGroesse=510&untertitel=1&sichtbar=${visible}`;
+
+  expect(await seen()).toEqual([fragment(1245, 1)]);
+  await obsEvent("obsSourceVisibleChanged", { visible: false });
+  await obsEvent("obsSourceActiveChanged", { active: false });
+  await expect.poll(seen).toEqual([fragment(1245, 1), fragment(1245, 0)]);
+
+  socket!.send(JSON.stringify({ t: "topfi_config", version: 1, scene,
+    src: topfiFrameSource({ overlayUrl, embed: { ...embed, x: 900 }, scene }) }));
+  await expect.poll(seen).toEqual([fragment(1245, 1), fragment(1245, 0), fragment(900, 0)]);
+
+  await obsEvent("obsSourceActiveChanged", { active: true });
+  await obsEvent("obsSourceVisibleChanged", { visible: true });
+  await expect.poll(seen).toEqual([fragment(1245, 1), fragment(1245, 0), fragment(900, 0), fragment(900, 1)]);
+  expect(widgetLoads).toBe(1);
+
+  // Eine geänderte Adresse lädt das iframe neu, aber erst nach dem Auftrag; der verborgene Zustand bleibt dabei erhalten.
+  await obsEvent("obsSourceVisibleChanged", { visible: false });
+  await expect.poll(async () => (await seen()).at(-1)).toBe(fragment(900, 0));
+  socket!.send(JSON.stringify({ t: "topfi_config", version: 2, scene, src: topfiFrameSource({
+    overlayUrl: overlayUrl.replace("widget#", "widget?theme=new#"), embed, scene }) }));
+  socket!.send(JSON.stringify({ t: "stage_clear" }));
+  await expect.poll(() => widgetLoads).toBe(2);
+  // `toPass` statt `poll`: Während der Navigation kann `evaluate()` im alten Dokument abbrechen.
+  await expect(async () => expect(await seen()).toEqual([fragment(1245, 0)])).toPass({ timeout: 5_000 });
 });
 
 test("aligns Shiny with the padded content box of a wrapping text_message preset", async ({ page }) => {
