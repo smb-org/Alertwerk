@@ -323,6 +323,8 @@ describe("overlay rendering helpers", () => {
     const expectAfterOrigin = (source: string) => expect(body.indexOf(source)).toBeGreaterThan(origin);
 
     expect(origin).toBeGreaterThan(mounted);
+    // Ohne start_wait_ms beginnt die Wiedergabe noch im selben Aufruf, direkt nach dem Aufbau.
+    expect(body).toContain("if(startWait===null){begin();return;}");
     expectAfterOrigin("seekEffects(playing)");
     expectAfterOrigin("animate(playing,layer.element,layer.geometry.enter,true");
     expectAfterOrigin("send({t:'started',id:message.id,delivery_id:message.delivery_id})");
@@ -330,6 +332,16 @@ describe("overlay rendering helpers", () => {
     expect(body).toContain("playing.rendered.seekEffects(Math.max(0,timestamp-playing.playbackStartedAt))");
     expect(body).toContain("Math.max(0,atMs-(performance.now()-playing.playbackStartedAt))");
     expect(body).not.toContain("effectStartedAt");
+  });
+
+  it("prefetch wertet full aus", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+
+    expect(body).toContain("const full=kind==='video'&&item.full===true;");
+    expect(body).toContain("media.preload=kind==='audio'||full?'auto':'metadata';");
+    // Die Referenz hält das ganz vorgeladene Medium, bis das nächste Vorladen sie ersetzt.
+    expect(body).toContain("if(full)held.push(media);");
+    expect(body).toContain("heldPrefetch=held;");
   });
 
   it("disposes particle effects at visual completion while TTS audio keeps the alert alive", () => {
