@@ -48,6 +48,7 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 
 export function SettingsPage({ channelId }: { channelId: string }) {
   const [activeSection, setActiveSection] = useState("rules");
+  const [mediaDetour, setMediaDetour] = useState(false);
   const [selectedSceneTarget, setSelectedSceneTarget] = useState<SceneTarget | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
@@ -99,6 +100,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   function selectSection(name: string, focus = false): void {
     if (!canLeaveActiveSection(name)) return;
+    if (name !== "alerts" && name !== "media") setMediaDetour(false);
     setActiveSection(name);
     if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
   }
@@ -170,7 +172,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 }} canOpenAlerts={() => canLeaveActiveSection("alerts")}
                 onOpenAlerts={() => setActiveSection("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
-                onOpenMedia={() => selectSection("media")} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
+                onOpenMedia={() => { setMediaDetour(true); setActiveSection("media"); }}
+                resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
                   key={name} channelId={channelId} active={activeSection === name}
                 /> : <section
                   key={name}

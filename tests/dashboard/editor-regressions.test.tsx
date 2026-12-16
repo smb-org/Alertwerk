@@ -1841,4 +1841,38 @@ describe("composition editor regression behavior", () => {
       await window.happyDOM.abort();
     });
   });
+
+  it("names a single medium of the wrong kind and blocks saving while the media are not loaded", async () => {
+    const alert = fixtureAlert();
+    (alert.doc.layers[0] as { media_id: number }).media_id = 4;
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [alert]);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-media-option]")).not.toBeNull());
+    expect(query<HTMLElement>(window.document, '[data-media-option="4"]')!.closest("li")?.textContent).toContain("kein Bild oder Video");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("kein Bild oder Video"));
+    expect(saveRequests).toEqual([]);
+    await window.happyDOM.abort();
+  });
+
+  it("does not save while the media list is still loading", async () => {
+    const saveRequests: string[] = [];
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { release = resolve; });
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [fixtureAlert()], (request, signal) => request === 1 ? waitForAbortableGate(gate, signal) : Response.json({ media: [] }));
+    expect(query<HTMLElement>(window.document, "[data-media-loading]")).not.toBeNull();
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Medien werden noch geladen"));
+    expect(saveRequests).toEqual([]);
+    release(Response.json({ media: [] }));
+    await window.happyDOM.abort();
+  });
 });

@@ -20,6 +20,7 @@ interface InspectorProps {
   savedSceneSize: CanvasSize;
   channelId?: string;
   onOpenMedia?: () => void;
+  mediaStatus?: "ready" | "loading" | "error";
 }
 
 function effectIssueCopy(issue: { path: string; code: string }): string {
@@ -31,7 +32,7 @@ function effectIssueCopy(issue: { path: string; code: string }): string {
   return `Bitte ${label} des Effekts prüfen.`;
 }
 
-export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia }: InspectorProps) {
+export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
@@ -318,7 +319,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
         </div>
         {selected.type === "avatar" && <h4 className="property-group-title">Medium</h4>}
         {(selected.type === "image" || selected.type === "video") && <MediaChecklist store={store} media={media} layer={selected}
-          channelId={channelId} onOpenMedia={onOpenMedia} />}
+          channelId={channelId} onOpenMedia={onOpenMedia} status={mediaStatus} />}
         {selected.type === "video" && <>
           <PropertyInput label="Ton aktivieren" name="audio" type="checkbox" value={selected.audio} onCommit={(value) => update("audio", value)} />
           <PropertyInput label="Video wiederholen" name="loop" type="checkbox" value={selected.loop} onCommit={(value) => update("loop", value)} />

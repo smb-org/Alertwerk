@@ -43,8 +43,8 @@ export function PropertyInput({ label, name, value, type = "text", step, min, ma
         setInvalid(true);
         const minimum = Number.isFinite(lower) ? String(lower).replace("-", "−") : "−∞";
         const maximum = Number.isFinite(upper) ? String(upper) : "∞";
-        const percentage = ["x", "y", "w", "h", "opacity", "size_pct"].includes(name) ? " Prozent" : "";
-        toast(`${name.toUpperCase()} muss zwischen ${minimum} und ${maximum}${percentage} liegen.`, "error");
+        const percentage = ["x", "y", "w", "h", "opacity", "size_pct"].includes(name) ? " Prozent" : unit ? ` ${unit}` : "";
+        toast(`${name.includes(".") ? label : name.toUpperCase()} muss zwischen ${minimum} und ${maximum}${percentage} liegen.`, "error");
         return;
       }
       setInvalid(false);

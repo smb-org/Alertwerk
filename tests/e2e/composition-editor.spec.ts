@@ -267,8 +267,9 @@ test("short phones can scroll to composition properties while the save bar stays
     return { scrollTop: node.scrollTop, rowTop: row.top, rowBottom: row.bottom, top: bounds.top, bottom: bounds.bottom };
   });
   expect(scrollState.scrollTop).toBeGreaterThan(0);
-  expect(scrollState.rowTop).toBeGreaterThanOrEqual(scrollState.top);
+  // The properties are tall enough for the media list now, so a short window shows their lower part.
   expect(scrollState.rowBottom).toBeLessThanOrEqual(scrollState.bottom);
+  expect(Math.min(scrollState.rowBottom, scrollState.bottom) - Math.max(scrollState.rowTop, scrollState.top)).toBeGreaterThanOrEqual(150);
 
   const saveBounds = await savebar.boundingBox();
   expect(saveBounds).not.toBeNull();
@@ -1111,4 +1112,75 @@ test("changing a rectangular shape to rounded adds its default radius before sav
   await expect(property("radius_pct")).toHaveValue("8");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
+});
+
+test("the link to Medien keeps a new unsaved alert; the uploaded file shows up without reloading", async ({ page }) => {
+  const name = uniqueName("Umweg");
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(name);
+  await addLayer(page, "image");
+  await expect(page.locator("[data-properties] [data-media-checklist]")).toBeVisible();
+  page.on("dialog", (dialog) => { void dialog.dismiss(); });
+  await page.locator("[data-media-open]").click();
+  await expect(page.locator("[data-panel=media]")).toBeVisible();
+  await page.locator("[data-media-upload]").setInputFiles({
+    name: "e2e-umweg.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  });
+  await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
+  const uploaded = await page.evaluate(async () => (await (await fetch("/api/c/4567/media")).json() as
+    { media: Array<{ id: number; name: string }> }).media.filter((item) => item.name === "e2e-umweg.png").map((item) => item.id));
+  uploadedMediaByPage.set(page, uploaded);
+  expect(uploaded).toHaveLength(1);
+
+  await page.getByRole("tab", { name: "Alerts" }).click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  await expect(page.locator("[data-alert-name]")).toHaveValue(name);
+  await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(1);
+  const checklist = page.locator("[data-properties] [data-media-checklist]");
+  const fresh = checklist.locator(`[data-media-option="${String(uploaded[0])}"]`);
+  await expect(fresh).toBeVisible();
+  await fresh.check();
+  await expect(checklist.locator("[data-media-count]")).toHaveText("2 gewählt");
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+});
+
+test("other sections still close the editor", async ({ page }) => {
+  await createAlert(page);
+  await addLayer(page, "image");
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  await page.getByRole("tab", { name: "Regeln" }).click();
+  await page.getByRole("tab", { name: "Alerts" }).click();
+  await expect(page.locator("[data-editor-workspace]")).toBeHidden();
+});
+
+test("at 360 x 740 a list entry is visible and can be ticked by clicking", async ({ page }) => {
+  const ids = await uploadListFixtures(page);
+  await reopenEditor(page);
+  await createAlert(page);
+  await addLayer(page, "video");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.evaluate(() => {
+    const layout = document.querySelector<HTMLElement>(".editor-layout")!;
+    layout.scrollTop = layout.scrollHeight;
+    const properties = document.querySelector<HTMLElement>("[data-properties]")!;
+    const list = document.querySelector<HTMLElement>("[data-media-list]")!;
+    properties.scrollTop += list.getBoundingClientRect().top - properties.getBoundingClientRect().top - 40;
+  });
+  const gif = page.locator(`[data-media-option="${String(ids["e2e-konfetti.gif"])}"]`);
+  const box = await gif.boundingBox();
+  const savebar = await page.locator(".savebar").boundingBox();
+  const timeline = await page.locator("[data-timeline]").boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThan(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(savebar!.y);
+  if (timeline) expect(box!.y + box!.height <= timeline.y || box!.y >= timeline.y + timeline.height).toBe(true);
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("label")?.textContent ?? "",
+    { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 });
+  expect(hit).toContain("e2e-konfetti.gif");
+  await gif.click();
+  await expect(gif).toBeChecked();
+  const overflow = await page.evaluate(() => ({ page: document.documentElement.scrollWidth - window.innerWidth,
+    list: document.querySelector<HTMLElement>("[data-media-list]")!.scrollWidth - document.querySelector<HTMLElement>("[data-media-list]")!.clientWidth }));
+  expect(overflow).toEqual({ page: 0, list: 0 });
 });

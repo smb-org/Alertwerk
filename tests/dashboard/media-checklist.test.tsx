@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Inspector } from "../../src/dashboard/editor/Inspector";
@@ -5,6 +6,7 @@ import { LayerList } from "../../src/dashboard/editor/LayerList";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
 import { selectedMediaIds } from "../../src/dashboard/editor/media-selection";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import type { AlertDocument, CompositionLayer, ImageLayer, VideoLayer } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
@@ -41,15 +43,18 @@ const library = [
   item(3, "video", "jubel.webm", 12_000), item(2, "image", "logo.png"), item(1, "video", "stumm.webm")
 ];
 
-function setup(layers: CompositionLayer[], options: { exact?: boolean; selected?: string; media?: EditorMedia[]; extra?: (doc: AlertDocument) => void } = {}) {
+function setup(layers: CompositionLayer[], options: { exact?: boolean; selected?: string; media?: EditorMedia[]; extra?: (doc: AlertDocument) => void;
+  mediaStatus?: "ready" | "loading" | "error" } = {}) {
   const doc = makeDoc(layers, options.exact);
   options.extra?.(doc);
   const store = createEditorStore({ doc });
   if (options.selected) store.actions.setSelectedLayer(options.selected);
   const media = options.media ?? library;
   const view = renderDashboard(<>
+    <Toasts />
     <LayerList store={store} media={media} onPreviewTypeChange={() => undefined} />
-    <Inspector store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} channelId="1234" />
+    <Inspector store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} channelId="1234"
+      mediaStatus={options.mediaStatus} />
   </>);
   return { store, view };
 }
@@ -212,5 +217,88 @@ describe("neue Ebenen und Dokumente", () => {
     act(() => { fireEvent.click(document.querySelector('[data-add-layer="video"]')!); });
     const videos = store.getSnapshot().doc!.layers.filter((layer): layer is VideoLayer => layer.type === "video");
     expect(videos.map((layer) => layer.audio)).toEqual([true, false]);
+  });
+});
+
+describe("Nachbesserungen", () => {
+  it("shows loading and error states instead of treating every entry as deleted", () => {
+    const first = video("a", 3);
+    first.media_list = { ids: [3, 9] };
+    setup([first], { media: [], mediaStatus: "loading" });
+    expect(document.querySelector("[data-media-loading]")?.textContent).toContain("geladen");
+    expect(document.body.textContent).not.toContain("Medium fehlt");
+    expect(document.querySelector("[data-media-count]")!.textContent).toBe("2 gewählt");
+    expect(document.querySelector("[data-media-required]")).toBeNull();
+    cleanup();
+    setup([first], { media: [], mediaStatus: "error" });
+    expect(document.querySelector("[data-media-load-error]")?.textContent).toContain("konnten nicht geladen werden");
+    expect(document.body.textContent).not.toContain("Medium fehlt");
+    expect(document.querySelectorAll("[data-media-option]")).toHaveLength(0);
+  });
+
+  it("blocks further ticks at the list limit and says why", () => {
+    const many = Array.from({ length: 101 }, (_, index) => item(index + 1, "image", `bild-${String(index + 1)}.png`));
+    const layer = image("a", 1);
+    layer.media_list = { ids: Array.from({ length: 100 }, (_, index) => index + 1) };
+    setup([layer], { media: many, exact: true });
+    expect(document.querySelector("[data-media-count]")!.textContent).toBe("100 gewählt");
+    expect(option(101).disabled).toBe(true);
+    expect(option(1).disabled).toBe(false);
+    expect(document.querySelector("[data-media-limit]")?.textContent).toBe("Höchstens 100 Medien pro Liste. Wähle erst eines ab.");
+  });
+
+  it("warns about cutting only where this tick would create a list or exact media mode applies", () => {
+    // old alert, single video of 41 s: no warning on the only ticked entry
+    const { store } = setup([video("a", 4)]);
+    expect(document.querySelector('[data-media-option="4"]')!.closest("li")!.textContent).not.toContain("abgeschnitten");
+    expect(selectedMediaIds(layerOf(store, "a"))).toEqual([4]);
+    cleanup();
+    // nothing ticked, not exact: a tick makes a single medium, no list, no warning
+    setup([video("a", 0)]);
+    expect(document.body.textContent).not.toContain("abgeschnitten");
+  });
+
+  it("connects hints to their checkbox and names missing entries apart", () => {
+    const first = video("a", 3);
+    first.media_list = { ids: [3, 4, 8, 9] };
+    setup([first], { exact: true });
+    const described = option(4).getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    expect(described).toContain("41 s");
+    expect(described).toContain("wird nach 30 s abgeschnitten");
+    const rows = [...document.querySelectorAll("li.is-missing")].map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain("Nr. 8");
+    expect(rows[1]).toContain("Nr. 9");
+    expect(rows[0]).not.toBe(rows[1]);
+  });
+
+  it("keeps focus on a ticked checkbox and hands it on when a missing entry is unticked", () => {
+    const first = video("a", 3);
+    first.media_list = { ids: [3, 8, 9] };
+    setup([first], { exact: true });
+    option(4).focus();
+    tick(4);
+    expect(document.activeElement).toBe(option(4));
+    option(8).focus();
+    tick(8);
+    expect(document.querySelector('[data-media-option="8"]')).toBeNull();
+    expect(document.activeElement).toBe(option(9));
+    tick(9);
+    expect(document.activeElement?.closest("[data-media-checklist]")).not.toBeNull();
+  });
+
+  it("names the field and its range when the display time is out of range", () => {
+    setup([video("a", 3)], { exact: true });
+    const field = document.querySelector<HTMLInputElement>('[data-property="duration.still_s"]')!;
+    act(() => { fireEvent.input(field, { target: { value: "99" } }); fireEvent.change(field, { target: { value: "99" } }); });
+    const toastText = document.querySelector("[data-toast]")?.textContent ?? "";
+    expect(toastText).toContain("Bilder und GIFs zeigen muss zwischen 1 und 30 Sekunden liegen");
+    expect(toastText).not.toContain("DURATION");
+  });
+
+  it("keeps the amber signal off the plain library link", () => {
+    const css = readFileSync("src/dashboard/styles/app.css", "utf8");
+    const rule = /\.media-checklist-link\{[^}]*\}/u.exec(css)?.[0] ?? "";
+    expect(rule).not.toBe("");
+    expect(rule).not.toContain("--ui-accent");
   });
 });

@@ -496,7 +496,7 @@ body {
 .media-checklist-row.is-missing .media-checklist-meta{padding-left:24px;white-space:normal;font-family:inherit}
 .media-checklist-empty,.media-checklist-help{margin:0;color:var(--ui-muted);font-size:12px}
 .media-checklist-error{margin:0;color:var(--ui-danger);font-size:12px}
-.media-checklist-link{font-size:12px;color:var(--ui-accent);justify-self:start;min-height:24px;display:inline-flex;align-items:center}
+.media-checklist-link{font-size:12px;color:var(--ui-fg);text-decoration:underline;text-underline-offset:3px;justify-self:start;min-height:24px;display:inline-flex;align-items:center}
 .media-checklist-link:focus-visible,.media-checklist-pick:focus-within{outline:2px solid var(--ui-accent);outline-offset:2px}
 .media-checklist-pick:focus-within{outline-offset:-2px;border-radius:4px}
 .media-checklist .property-field{margin:0}
@@ -504,4 +504,12 @@ body {
   .media-checklist-row{grid-template-columns:minmax(0,1fr) auto}
   .media-checklist-meta{grid-column:1;grid-row:2;padding-left:24px}
   .media-checklist-preview{grid-column:2;grid-row:1/span 2}
+}
+
+/* Unter 900 px: Die Spalten scrollen gemeinsam, die Eigenschaften sind hoch genug für die Anhakliste, die Liste scrollt nicht in sich selbst */
+@media(max-width:899px){
+  body[data-editor-open=true] .editor-layout{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-content:start;
+    grid-template-rows:minmax(216px,2fr) minmax(74px,.8fr) 480px}
+  body[data-editor-open=true] .editor-layout>.editor-properties{height:480px;min-height:480px}
+  .media-checklist-list{max-height:none;overflow:visible}
 }
