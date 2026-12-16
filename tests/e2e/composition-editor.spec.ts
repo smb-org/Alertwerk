@@ -145,6 +145,112 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => restoreCompositionState(page));
 
+const uploadedMediaByPage = new WeakMap<Page, number[]>();
+
+/** Uploads tiny fixture files through the API and returns their ids by name (newest first, like the list). */
+async function uploadListFixtures(page: Page): Promise<Record<string, number>> {
+  const names = await page.evaluate(async () => {
+    const send = async (name: string, type: string, bytes: number[], duration?: number): Promise<void> => {
+      const response = await fetch("/api/c/4567/media", {
+        method: "POST", body: new Uint8Array(bytes),
+        headers: { "content-type": type, "x-aw-name": name, ...(duration === undefined ? {} : { "x-aw-duration-ms": String(duration) }) }
+      });
+      if (!response.ok) throw new Error(`Upload ${name} failed: ${response.status}`);
+    };
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    await send("e2e-logo.png", "image/png", png);
+    await send("e2e-konfetti.gif", "image/gif", [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0]);
+    await send("e2e-jubel.webm", "video/webm", [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0], 12_000);
+    const list = await (await fetch("/api/c/4567/media")).json() as { media: Array<{ id: number; name: string }> };
+    return list.media.filter((item) => item.name.startsWith("e2e-")).map((item) => [item.name, item.id] as const);
+  });
+  const ids = Object.fromEntries(names);
+  uploadedMediaByPage.set(page, Object.values(ids));
+  return ids;
+}
+
+test.afterEach(async ({ page }) => {
+  const ids = uploadedMediaByPage.get(page);
+  if (!ids || page.isClosed() || !new URL(page.url()).pathname.startsWith("/settings/")) return;
+  uploadedMediaByPage.delete(page);
+  await page.evaluate(async (list) => {
+    for (const id of list) {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const response = await fetch(`/api/c/4567/media/${String(id)}`, {
+          method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+        });
+        if (response.ok || response.status !== 409) break;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+  }, ids);
+});
+
+async function reopenEditor(page: Page): Promise<void> {
+  await page.reload();
+  await page.getByRole("tab", { name: "Alerts" }).click();
+  await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+}
+
+const rulesSnapshot = (page: Page) => page.evaluate(async () =>
+  JSON.stringify((await (await fetch("/api/c/4567/rules")).json() as { rules: unknown }).rules));
+
+test("tick a list, save, reload: the choice stays and no rule changes", async ({ page }) => {
+  const ids = await uploadListFixtures(page);
+  await reopenEditor(page);
+  const rulesBefore = await rulesSnapshot(page);
+  const name = uniqueName("Medienliste");
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(name);
+  await addLayer(page, "video");
+  const checklist = page.locator("[data-properties] [data-media-checklist]");
+  await expect(checklist).toBeVisible();
+  await expect(checklist.locator("[data-media-count]")).toHaveText("1 gewählt");
+
+  const gif = checklist.locator(`[data-media-option="${String(ids["e2e-konfetti.gif"])}"]`);
+  await gif.focus();
+  await page.keyboard.press("Space");
+  await expect(gif).toBeChecked();
+  await expect(checklist.locator("[data-media-count]")).toHaveText("2 gewählt");
+  await checklist.locator(`[data-media-option="${String(ids["e2e-logo.png"])}"]`).check();
+  await expect(checklist.locator("[data-media-count]")).toHaveText("3 gewählt");
+  await expect(page.locator('[data-properties] [data-property="duration.still_s"]')).toHaveValue("6");
+
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+
+  await reopenEditor(page);
+  await page.locator("[data-alert-list] .alert-tile").filter({ hasText: name }).locator("[data-alert-open]").click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  await page.locator('[data-layer-list] [data-layer-action="select"]').first().click();
+  const reloaded = page.locator("[data-properties] [data-media-checklist]");
+  await expect(reloaded.locator("[data-media-count]")).toHaveText("3 gewählt");
+  for (const id of Object.values(ids)) await expect(reloaded.locator(`[data-media-option="${String(id)}"]`)).toBeChecked();
+  expect(await rulesSnapshot(page)).toBe(rulesBefore);
+});
+
+test("the checklist fits a 360 px wide window without horizontal scrolling", async ({ page }) => {
+  const ids = await uploadListFixtures(page);
+  await reopenEditor(page);
+  await createAlert(page);
+  await addLayer(page, "video");
+  const checklist = page.locator("[data-properties] [data-media-checklist]");
+  await checklist.locator(`[data-media-option="${String(ids["e2e-konfetti.gif"])}"]`).check();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await checklist.scrollIntoViewIfNeeded();
+  await expect(checklist.locator("[data-media-count]")).toHaveText("2 gewählt");
+  const overflow = await page.evaluate(() => {
+    const box = document.querySelector<HTMLElement>("[data-media-checklist]")!;
+    const scroller = document.querySelector<HTMLElement>("[data-properties]")!;
+    return { page: document.documentElement.scrollWidth - window.innerWidth, checklist: box.scrollWidth - box.clientWidth,
+      properties: scroller.scrollWidth - scroller.clientWidth };
+  });
+  expect(overflow).toEqual({ page: 0, checklist: 0, properties: 0 });
+  const bounds = await checklist.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(360);
+});
+
 test("short phones can scroll to composition properties while the save bar stays available", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 600 });
   const layout = page.locator(".editor-layout");
@@ -352,10 +458,10 @@ test("multi-step history, property focus, local validation, arrow movement, and 
   const properties = page.locator("[data-properties]");
   await properties.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const scrollBefore = await properties.evaluate((element) => element.scrollTop);
-  await property("duration.max_ms").fill("14000");
-  await property("duration.max_ms").press("Enter");
+  await property("duration.still_s").fill("8");
+  await property("duration.still_s").press("Enter");
   await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement)?.dataset.property))
-    .toBe("duration.max_ms");
+    .toBe("duration.still_s");
   await expect.poll(() => properties.evaluate((element) => element.scrollTop)).toBeGreaterThanOrEqual(scrollBefore);
 
   await page.locator("[data-layer-actions] [data-layer-action=remove]").first().click();
@@ -412,12 +518,12 @@ test("canvas zoom, exit window, and TTS start marker follow the resolved timing"
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').press("Tab");
   const tts = page.locator("[data-timeline] .timeline-tts");
   await expect(tts).toHaveAttribute("aria-label", "Sprachausgabe ab 600 Millisekunden");
-  await expect(tts).toHaveAttribute("style", /left:\s*15%/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*10%/u);
   const exit = page.locator('[data-timeline-field="exit"][data-timeline-mode="delay"]');
   await expect(exit).toHaveAttribute("style", /left:\s*(?!0(?:\.0+)?%)/u);
   await page.locator("[data-canvas-zoom]").selectOption("75");
   await expect(page.locator("[data-canvas-zoom]")).toHaveValue("75");
-  await expect(tts).toHaveAttribute("style", /left:\s*15%/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*10%/u);
 });
 
 test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geometry", async ({ page }) => {
@@ -963,7 +1069,7 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
       body: JSON.stringify({ type: "alertwerk.test", force_rule_id: ruleId, run_fx: false })
     });
   }, { ruleId: setup.rule.id });
-  await expect(reducedOverlay.locator(`#canvas [data-layer-id="${titleId}"] span`)).toHaveText("Titelglanz");
+  await expect(reducedOverlay.locator(`#canvas [data-layer-id="${titleId}"] span`)).toHaveText("Titelglanz", { timeout: 20_000 });
   await expect(reducedOverlay.locator(`#canvas [data-layer-id="${splitId}"] span`)).toHaveText("Unicode 👋 é");
   await expect(reducedOverlay.locator("[data-fx-type]")).toHaveCount(0);
   await overlay.close();

@@ -1210,7 +1210,7 @@ describe("composition editor regression behavior", () => {
       ] });
       return waitForAbortableGate(request === 2 ? oldMedia : newMedia, signal);
     });
-    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Clip"));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent).toBe("Clip"));
     const oldRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" });
     await vi.waitFor(() => expect(mediaReads).toBe(2));
     const newRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" }, { cancelRefetch: true });
@@ -1218,14 +1218,14 @@ describe("composition editor regression behavior", () => {
       { id: 3, kind: "video", name: "Newest Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/new", used_by: [] }
     ] }));
     await newRefresh;
-    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent)
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent)
       .toBe("Newest Clip"));
     finishOld(Response.json({ media: [
       { id: 3, kind: "video", name: "Old Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/old", used_by: [] }
     ] }));
     await oldRefresh;
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Newest Clip");
+    expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent).toBe("Newest Clip");
     await window.happyDOM.abort();
   });
 
@@ -1711,6 +1711,59 @@ describe("composition editor regression behavior", () => {
     expect(window.document.querySelector('[data-panel="scene"] [data-overlay-url]')).toBeNull();
     copy.click();
     await vi.waitFor(() => expect(copied).toEqual(["https://overlay.example/o/demo"]), { timeout: 500 });
+    await window.happyDOM.abort();
+  });
+
+  it("blocks saving a layer without a medium and names the problem", async () => {
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    });
+    await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="3"]')).not.toBeNull());
+    expect(query<HTMLInputElement>(window.document, '[data-media-option="3"]')!.checked).toBe(true);
+    act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="3"]')!); });
+    expect(query<HTMLElement>(window.document, "[data-media-required]")?.textContent).toBe("Mindestens ein Medium wählen");
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Mindestens ein Medium wählen"));
+    expect(saveRequests).toEqual([]);
+    expect(query<HTMLElement>(window.document, '.layer-row[data-layer-id="clip"]')).not.toBeNull();
+    await window.happyDOM.abort();
+  });
+
+  it("keeps a deleted list entry as 'Medium fehlt', blocks saving and lets it be unticked", async () => {
+    const alert = fixtureAlert();
+    const layer = alert.doc.layers[0] as AlertDocument["layers"][number] & { media_list?: { ids: number[] } };
+    layer.media_list = { ids: [3, 9] };
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [alert]);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="9"]')).not.toBeNull());
+    expect(query<HTMLElement>(window.document, '[data-media-option="9"]')!.closest("li")?.textContent).toContain("Medium fehlt");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Medium fehlt"));
+    expect(saveRequests).toEqual([]);
+    act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="9"]')!); });
+    expect(window.document.querySelector('[data-media-option="9"]')).toBeNull();
+    expect(query<HTMLElement>(window.document, "[data-media-count]")?.textContent).toBe("1 gewählt");
+    await window.happyDOM.abort();
+  });
+
+  it("starts new alerts with an exact duration and leaves an existing alert's duration alone", async () => {
+    const { window } = await initializeEditor();
+    expect(query<HTMLInputElement>(window.document, '[data-property="duration.min_ms"]')!.value).toBe("4000");
+    expect(window.document.querySelector('[data-property="duration.still_s"]')).toBeNull();
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+    query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-name]")).not.toBeNull());
+    const mode = query<HTMLSelectElement>(window.document, '[data-property="duration.mode"]')!;
+    expect(mode.value).toBe("media");
+    expect(window.document.querySelector('[data-property="duration.min_ms"]')).toBeNull();
+    expect(query<HTMLInputElement>(window.document, '[data-property="duration.still_s"]')!.value).toBe("6");
     await window.happyDOM.abort();
   });
 });

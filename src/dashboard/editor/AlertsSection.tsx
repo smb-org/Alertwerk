@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../composition-editor-utils";
 import { validateComposition } from "../../shared/compose";
-import type { AlertDocument, AlertFrame, ScenePlace } from "../../shared/types";
+import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -58,7 +58,7 @@ const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, selectedTarget, onOpenScene = () => undefined,
-  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, activeSection = "alerts" }: {
+  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, activeSection = "alerts" }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
@@ -68,6 +68,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   onOpenAlerts?: () => void;
   canOpenAlerts?: () => boolean;
   onOpenTopfiSettings?: () => void;
+  onOpenMedia?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [store] = useState<EditorStore>(() => createEditorStore());
@@ -390,10 +391,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     }
     const ids = new Set<string>();
     for (const layer of submittedDoc.layers) {
-      const missingMedia = (layer.type === "image" || layer.type === "video") && !media.some((item) => item.id === layer.media_id && item.kind === layer.type);
-      if (missingMedia || ids.has(layer.id)) {
+      const mediaProblem = layerMediaProblem(layer, media);
+      if (mediaProblem || ids.has(layer.id)) {
         store.actions.setInvalidLayer(layer.id, true);
-        toast(missingMedia ? `Ebene „${layer.name}“: Bitte ein verfügbares ${layer.type === "image" ? "Bild" : "Video"} auswählen.` : "Ebenenkennungen müssen eindeutig sein.", "error");
+        toast(mediaProblem ? `Ebene „${layer.name}“: ${mediaProblem}` : "Ebenenkennungen müssen eindeutig sein.", "error");
         return;
       }
       ids.add(layer.id);
@@ -854,7 +855,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onBackgroundChange={(value) => { void changeBackground(value); }}
       onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
       onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
-      <AlertEditor store={store} media={media} voices={voices} onClose={close} onOpenScene={() => onOpenScene()}
+      <AlertEditor store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={onOpenMedia} onOpenScene={() => onOpenScene()}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void reloadConfig(); }}
         alertReloading={alertReloading} configReloading={configReloading}
@@ -865,10 +866,22 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   </div>;
 }
 
+/** Why the media of an image or video layer cannot be saved, or null. Lists are checked entry by entry. */
+function layerMediaProblem(layer: CompositionLayer, media: readonly EditorMedia[]): string | null {
+  if (layer.type !== "image" && layer.type !== "video") return null;
+  const usable = new Set(media.filter((item) => item.kind === "image" || item.kind === "video").map((item) => item.id));
+  if (layer.media_list) {
+    if (layer.media_list.ids.length === 0) return "Mindestens ein Medium wählen.";
+    return layer.media_list.ids.some((id) => !usable.has(id)) ? "Medium fehlt." : null;
+  }
+  if (layer.media_id === 0) return "Mindestens ein Medium wählen.";
+  return media.some((item) => item.id === layer.media_id && item.kind === layer.type) ? null : "Medium fehlt.";
+}
+
 function newAlertDocument(voice?: string): AlertDocument {
   return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
     tts: { enabled: false, provider: "google", voice: voice ?? GOOGLE_TTS_VOICES[0] ?? "de-DE-Neural2-B", read_user_text: false },
-    duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 }, layers: [] };
+    duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true }, layers: [] };
 }
 
 function boxSignature(box: EditorBoxState): string {

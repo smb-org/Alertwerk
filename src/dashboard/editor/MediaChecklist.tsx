@@ -1,0 +1,142 @@
+import { useId, useState } from "react";
+import { EXACT_MAX_MS, EXACT_MIN_MS } from "../../shared/media-list";
+import type { ImageLayer, VideoLayer } from "../../shared/types";
+import { Icon } from "./AlertOverview";
+import { useEditor } from "./hooks";
+import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selection";
+import { PropertyInput } from "./PropertyInput";
+import type { EditorMedia } from "./preview";
+import type { EditorStore } from "./store";
+
+type Filter = "all" | "video" | "image";
+
+const FILTERS: readonly (readonly [Filter, string])[] = [["all", "Alle"], ["video", "Videos"], ["image", "Bilder"]];
+
+interface MediaChecklistProps {
+  store: EditorStore;
+  media: readonly EditorMedia[];
+  layer: VideoLayer | ImageLayer;
+  channelId: string;
+  onOpenMedia?: () => void;
+}
+
+function seconds(ms: number): string {
+  return String(Math.round(ms / 100) / 10).replace(".", ",");
+}
+
+function kindLabel(item: EditorMedia): string {
+  if (item.kind === "video") return "Video";
+  return item.mime === "image/gif" ? "GIF" : "Bild";
+}
+
+/** Videos first; within a kind the order of the API (newest first) stays. Ticking never reorders. */
+function listedMedia(media: readonly EditorMedia[]): EditorMedia[] {
+  const usable = media.filter((item) => item.kind === "video" || item.kind === "image");
+  return [...usable.filter((item) => item.kind === "video"), ...usable.filter((item) => item.kind === "image")];
+}
+
+/** The "Bilder und GIFs zeigen" field; shown while the alert uses exact durations in "Wie Medium" mode. */
+export function StillSecondsField({ store }: { store: EditorStore }) {
+  const minMs = useEditor(store, (snapshot) => snapshot.doc?.duration.min_ms ?? EXACT_MIN_MS);
+  return <PropertyInput label="Bilder und GIFs zeigen" name="duration.still_s" value={minMs / 1000} type="number"
+    step="0.5" min={EXACT_MIN_MS / 1000} max={EXACT_MAX_MS / 1000} unit="Sekunden"
+    onCommit={(value) => store.actions.mutate((doc) => { doc.duration.min_ms = Math.round(Number(value) * 1000); })} />;
+}
+
+export function MediaChecklist({ store, media, layer, channelId, onOpenMedia }: MediaChecklistProps) {
+  const doc = useEditor(store, (snapshot) => snapshot.doc);
+  const previewMedia = useEditor(store, (snapshot) => snapshot.preview.media);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const ids = useId();
+  if (!doc) return null;
+
+  const selected = selectedMediaIds(layer);
+  const selectedSet = new Set(selected);
+  const other = otherListLayer(doc, layer.id);
+  const known = new Set(media.map((item) => item.id));
+  const missing = selected.filter((id) => !known.has(id));
+  const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
+  const mayCreateList = layer.media_list === undefined && other === null;
+  const truncates = exactMedia || (mayCreateList && doc.duration.exact !== true);
+  const stillText = seconds(doc.duration.min_ms);
+  const needle = query.trim().toLocaleLowerCase("de");
+  const visible = listedMedia(media).filter((item) => (filter === "all" || item.kind === filter) &&
+    (needle === "" || item.name.toLocaleLowerCase("de").includes(needle)));
+  const hasLibrary = listedMedia(media).length > 0;
+
+  function choose(next: readonly number[]): void {
+    store.actions.mutate((draft) => { setLayerMedia(draft, layer.id, next, media); });
+  }
+
+  function toggle(id: number, checked: boolean): void {
+    if (other) choose(checked ? [id] : []);
+    else choose(checked ? [...selected, id] : selected.filter((entry) => entry !== id));
+  }
+
+  function togglePreview(id: number): void {
+    const active = previewMedia?.layerId === layer.id && previewMedia.mediaId === id;
+    store.actions.setPreview({ media: active ? null : { layerId: layer.id, mediaId: id } });
+  }
+
+  function note(item: EditorMedia): string | null {
+    if (item.kind !== "video") return null;
+    if (item.duration_ms === null || item.duration_ms <= 0) return `Länge unbekannt, läuft ${stillText} s`;
+    return truncates && item.duration_ms > EXACT_MAX_MS ? `wird nach ${String(EXACT_MAX_MS / 1000)} s abgeschnitten` : null;
+  }
+
+  function meta(item: EditorMedia): string {
+    const length = item.kind === "video" && item.duration_ms !== null && item.duration_ms > 0 ? ` · ${seconds(item.duration_ms)} s` : "";
+    return `${kindLabel(item)}${length}`;
+  }
+
+  return <section className="media-checklist" data-media-checklist aria-label="Medien">
+    <div className="media-checklist-head">
+      <h4 id={`${ids}-title`}>Medien</h4>
+      <span className="media-checklist-count" data-media-count aria-live="polite">{selected.length} gewählt</span>
+    </div>
+    <input type="search" className="media-checklist-search" data-media-search placeholder="Suchen …" aria-label="Medien suchen"
+      value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+    <div className="media-checklist-filters" role="group" aria-label="Medienart">
+      {FILTERS.map(([value, label]) => <button type="button" key={value} data-media-filter={value}
+        aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
+    </div>
+    <ul className="media-checklist-list" data-media-list aria-labelledby={`${ids}-title`}>
+      {missing.map((id) => <li key={`missing-${String(id)}`} className="media-checklist-row is-missing">
+        <label className="media-checklist-pick">
+          <input type="checkbox" data-media-option={id} checked onChange={() => toggle(id, false)}
+            aria-describedby={`${ids}-missing-${String(id)}`} />
+          <span className="media-checklist-name">Medium fehlt</span>
+        </label>
+        <span className="media-checklist-meta" id={`${ids}-missing-${String(id)}`}>wurde gelöscht, abwählen zum Entfernen</span>
+      </li>)}
+      {visible.map((item) => {
+        const text = note(item);
+        const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
+        return <li key={item.id} className="media-checklist-row">
+          <label className="media-checklist-pick">
+            <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
+              aria-describedby={`${ids}-meta-${String(item.id)}`} onChange={(event) => toggle(item.id, event.currentTarget.checked)} />
+            <span className="media-checklist-name" title={item.name}>{item.name}</span>
+          </label>
+          <span className="media-checklist-meta" id={`${ids}-meta-${String(item.id)}`}>{meta(item)}</span>
+          <button type="button" className="media-checklist-preview" data-media-preview={item.id} aria-pressed={previewing}
+            aria-label={`${item.name} in der Vorschau zeigen`} title="In der Vorschau zeigen"
+            onClick={() => togglePreview(item.id)}><Icon name="play" /></button>
+          {text && <span className="media-checklist-note" data-media-note>{text}</span>}
+        </li>;
+      })}
+    </ul>
+    {hasLibrary && visible.length === 0 && <p className="media-checklist-empty" data-media-no-match>Keine passenden Medien.</p>}
+    {!hasLibrary && <p className="media-checklist-empty" data-media-library-empty>Noch keine Videos oder Bilder hochgeladen.</p>}
+    {selected.length === 0 && <p className="media-checklist-error" data-media-required>Mindestens ein Medium wählen</p>}
+    {other ? <p className="media-checklist-help" data-media-single-only>
+      Die Ebene „{other.name}“ hat schon eine Liste. Diese Ebene zeigt nur ein Medium.
+    </p> : <p className="media-checklist-help">Bei jedem Alert läuft zufällig eines der gewählten Medien.</p>}
+    {exactMedia && <StillSecondsField store={store} />}
+    <a className="media-checklist-link" data-media-open href={`/settings/${encodeURIComponent(channelId)}`}
+      onClick={(event) => { if (!onOpenMedia) return; event.preventDefault(); onOpenMedia(); }}>
+      Neue Dateien in der Mediathek hochladen →
+    </a>
+  </section>;
+}

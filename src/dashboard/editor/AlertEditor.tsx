@@ -16,6 +16,8 @@ interface AlertEditorProps {
   media: readonly EditorMedia[];
   voices: readonly string[];
   onClose: () => void;
+  channelId?: string;
+  onOpenMedia?: () => void;
   onOpenScene: () => void;
   onPreviewTypeChange: () => void;
   onReloadAlert: () => void;
@@ -33,7 +35,7 @@ interface AlertEditorProps {
 
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function AlertEditor({ store, media, voices, onClose, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
+export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
   onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
@@ -181,7 +183,8 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
         <p className="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p>
       </section>
-      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} />
+      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}
+        channelId={channelId} onOpenMedia={onOpenMedia} />
     </div>
     <Timeline store={store} media={media} savedSceneSize={savedSceneSize} />
     <span className="sr-only" data-editor-alert-id={alertId ?? "new"} />

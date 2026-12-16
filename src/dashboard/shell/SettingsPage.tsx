@@ -169,7 +169,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                   selectSection("scene");
                 }} canOpenAlerts={() => canLeaveActiveSection("alerts")}
                 onOpenAlerts={() => setActiveSection("alerts")}
-                onOpenTopfiSettings={() => selectSection("topfi")} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
+                onOpenTopfiSettings={() => selectSection("topfi")}
+                onOpenMedia={() => selectSection("media")} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
                   key={name} channelId={channelId} active={activeSection === name}
                 /> : <section
                   key={name}
