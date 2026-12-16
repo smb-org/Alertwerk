@@ -8,7 +8,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 
 - `src/index.ts`: Worker, Routing, OAuth, EventSub-Eingang.
 - `src/channel.ts`: `ChannelObject`, Eventverarbeitung, Alarm-Tick, Overlay-Sockets (sehr groß).
-- `src/channel/`: Teile von `channel.ts`. `base.ts` enthält `ChannelBase`, die abstrakte Basisklasse von `ChannelObject`: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget. Zustandslos sind Schema und Migrationen, Typen, Konstanten und Helfer. `channel.ts` exportiert weiter, was andere Dateien importieren.
+- `src/channel/`: Teile von `channel.ts`. `base.ts` enthält `ChannelBase`, die abstrakte Basisklasse von `ChannelObject`: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget. `topfi.ts` enthält `ChannelTopfi` (Topfi-Zugang, Versand, Relay, Ersatz-Alert, Overlay-Besitzer), `stage.ts` `ChannelStage` (Bühne, Sockets, Queue, Szene, Aktionen); die Kette lautet `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelObject`. Zustandslos sind Schema und Migrationen, Typen, Konstanten und Helfer. `channel.ts` exportiert weiter, was andere Dateien importieren.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema).

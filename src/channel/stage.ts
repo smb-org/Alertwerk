@@ -1,0 +1,917 @@
+import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
+import { resolveScene } from "../shared/compose";
+import { parsePersistedEvent } from "../events";
+import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
+import { isCounterName, resolveCounterDelta } from "../actions/counter";
+import { obsSceneMessage } from "../actions/obs_scene";
+import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "../actions/webhook";
+import { greet } from "../greet";
+import { speak, speakPolicy } from "../voice";
+import { signLink } from "../crypto";
+import { getUsers, getChannelInfo, sendChatMessage } from "../twitch";
+import type { EventSqlRow, AlarmWork, TickFetchBudget, ActionFetcher, WebhookTargetInput } from "./types";
+import {
+  isRecord, parseJson, isTwitchId, numberInRange, getEventActor, readAttachment, send, requiresFx,
+  safeAvatarUrl
+} from "./helpers";
+import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
+import { ChannelTopfi } from "./topfi";
+
+export abstract class ChannelStage extends ChannelTopfi {
+  protected lastChatReplyAt = 0;
+  protected throwNextFxActionForTest = false;
+  protected throwCounterActionAfterValueForTest = false;
+
+  protected abstract readWebhookTarget(id: string): Promise<WebhookTargetInput | null>;
+  protected abstract counterNameIsReserved(name: string): boolean;
+  protected abstract automaticCounterLabel(name: string): string;
+
+  protected queuedWork(): AlarmWork["queued"] {
+    const oldestReceivedAt = this.ctx.storage.sql.exec<{ at: number | null }>(
+      "SELECT MIN(received_at) AS at FROM event WHERE status = 'queued'"
+    ).toArray()[0]?.at;
+    if (oldestReceivedAt === null || oldestReceivedAt === undefined) return null;
+    const next = this.nextQueuedEvent();
+    const plan = next ? parseJson(next.plan) : null;
+    const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+    const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
+      !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
+    return {
+      oldestReceivedAt,
+      deliverable: this.readStageHolder() === null && (this.getOwner("overlay") !== null || hasTopfiWork)
+    };
+  }
+
+  protected nextQueuedEvent(): EventSqlRow | null {
+    return this.ctx.storage.sql.exec<EventSqlRow>(
+      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
+    ).toArray()[0] ?? null;
+  }
+
+  protected async advanceDueTransitions(now: number, fetcher: ActionFetcher = this.fetcher): Promise<void> {
+    const waitJobExpired: EventSqlRow[] = [];
+    let clearStage = false;
+    this.ctx.storage.transactionSync(() => {
+      const queueExpired = this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE status = 'queued' AND received_at <= ?", now - QUEUE_TTL_MS
+      ).toArray();
+      for (const row of queueExpired) this.expireQueueEvent(row.seq, now, "queue_ttl");
+      const overdue = this.ctx.storage.sql.exec<EventSqlRow>(
+        "SELECT * FROM event WHERE deadline_at IS NOT NULL AND deadline_at <= ?", now
+      ).toArray();
+      for (const row of overdue) {
+        if (row.status === "delegating" && row.phase === "wait_job") {
+          waitJobExpired.push(row);
+          continue;
+        }
+        if (row.status === "delegating") {
+          const render = this.topfiRender(row, { state: "failed", attempts: row.attempts,
+            reason: "unclear_deadline", error: "unclear_deadline" });
+          render.reason = "unclear_deadline";
+          this.ctx.storage.sql.exec(
+            `UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, next_try_at = NULL,
+               render = ? WHERE seq = ? AND status = 'delegating' AND phase = ? AND deadline_at <= ?`,
+            JSON.stringify(render), row.seq, row.phase, now);
+          clearStage = true;
+          continue;
+        }
+        if (row.status === "delegated") {
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET deadline_at = NULL WHERE seq = ? AND status = 'delegated' AND deadline_at <= ?",
+            row.seq, now);
+          clearStage = true;
+          continue;
+        }
+        if (row.status === "failed") {
+          this.ctx.storage.sql.exec(
+            "UPDATE event SET deadline_at = NULL WHERE seq = ? AND status = 'failed' AND deadline_at <= ?",
+            row.seq, now);
+          clearStage = true;
+          continue;
+        }
+        const status = row.status === "playing" && row.started_seen === 1 ? "failed" :
+          row.status === "playing" ? "expired" : row.status;
+        const reason = row.status !== "playing" ? null : row.started_seen === 1 ? "playback_deadline" : "stage_ack_timeout";
+        const storedRender = parseJson(row.render);
+        const render = isRecord(storedRender) ? storedRender : {};
+        if (reason) { render.reason = reason; render.at = now; }
+        this.ctx.storage.sql.exec(
+          `UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, next_try_at = NULL, render = ?
+           WHERE seq = ? AND deadline_at IS NOT NULL AND deadline_at <= ?`,
+          status, JSON.stringify(render), row.seq, now
+        );
+      }
+    });
+    if (clearStage) this.sendTopfiClear();
+    for (const row of waitJobExpired) await this.finishTopfiWait(row, now, fetcher);
+  }
+
+  private recordGreetResult(result: Awaited<ReturnType<typeof greet>>): void {
+    this.writeKv("last_greet", JSON.stringify({ at: Date.now(), kind: result.kind, reason: result.reason }));
+  }
+
+  protected handleOverlayAck(socket: WebSocket, value: Record<string, unknown>): boolean {
+    if (value.t === "fx_result") {
+      if (!this.isOwner(socket, "overlay") || typeof value.id !== "string") return false;
+      const rows = this.ctx.storage.sql.exec<{ seq: number; plan: string | null; fx_due_at: number | null }>(
+        "SELECT seq, plan, fx_due_at FROM event WHERE fx_pending = 1 AND plan IS NOT NULL ORDER BY seq"
+      ).toArray();
+      for (const row of rows) {
+        const plan = parseJson(row.plan);
+        if (!isRecord(plan) || !Array.isArray(plan.actions)) continue;
+        const index = plan.actions.findIndex((action) => isRecord(action) && action.type === "obs_scene" &&
+          action.state === "running" && action.fx_id === value.id);
+        if (index < 0) continue;
+        if (row.fx_due_at === null || row.fx_due_at <= Date.now()) {
+          this.saveFxAction(row.seq, index, { state: "unknown", error: "ack_deadline_expired" });
+          return true;
+        }
+        const error = typeof value.error === "string" ? value.error.slice(0, 200) : "obs_failed";
+        this.saveFxAction(row.seq, index, value.ok === true ? { state: "done" } : { state: "failed", error });
+        return true;
+      }
+      return false;
+    }
+    if (value.t !== "started" && value.t !== "done") return false;
+    const attachment = readAttachment(socket);
+    const holder = this.readStageHolder();
+    if (!holder || holder.status !== "playing" || holder.seq.toString() !== value.id ||
+        typeof value.delivery_id !== "string" || holder.deadline_at <= Date.now()) return false;
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+    const currentOwner = this.isOwner(socket, "overlay");
+    if (!row || !["sent", "stopping"].includes(row.phase ?? "") || row.delivery_id !== value.delivery_id) return false;
+    if (value.t === "started") {
+      if (row.phase === "stopping" && !currentOwner) return false;
+      this.ctx.storage.sql.exec(
+        "UPDATE event SET started_seen = 1, owner_gen = ?, phase = 'sent' WHERE seq = ? AND status = 'playing'",
+        currentOwner ? attachment.ownerGen : row.owner_gen, row.seq
+      );
+      return true;
+    }
+    if (row.phase === "stopping" && value.reason === "stopped" &&
+        (attachment.ownerGen === row.owner_gen || currentOwner)) {
+      this.requeuePlayback(row);
+      return true;
+    }
+    const status = value.reason === "ok" ? "done" : "failed";
+    const reason = value.reason === "ok" ? "ok" : "stage_error";
+    const storedRender = parseJson(row.render);
+    const render = isRecord(storedRender) ? storedRender : {};
+    render.reason = reason;
+    render.at = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET status = ?, phase = NULL, deadline_at = NULL, render = ? WHERE seq = ? AND delivery_id = ?",
+      status, JSON.stringify(render), row.seq, value.delivery_id
+    );
+    return true;
+  }
+
+  protected stopPreviousPlayback(previousOwner: WebSocket | null): void {
+    this.ctx.storage.transactionSync(() => {
+      const holder = this.readStageHolder();
+      if (!holder || holder.status !== "playing" || holder.deadline_at <= Date.now()) return;
+      const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+      if (!row || row.phase !== "sent" || row.started_seen === 1) return;
+      if (!previousOwner || previousOwner.readyState !== WebSocket.OPEN ||
+          readAttachment(previousOwner).ownerGen !== row.owner_gen) return;
+      this.ctx.storage.sql.exec("UPDATE event SET phase = 'stopping' WHERE seq = ? AND delivery_id = ?",
+        row.seq, row.delivery_id);
+      send(previousOwner, { t: "stop", delivery_id: row.delivery_id });
+    });
+  }
+
+  protected requeueStoppedPlayback(ownerGeneration: number): void {
+    const holder = this.readStageHolder();
+    if (!holder || holder.status !== "playing") return;
+    const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", holder.seq).toArray()[0];
+    if (!row || !["sent", "stopping"].includes(row.phase ?? "") || row.owner_gen !== ownerGeneration ||
+        row.started_seen === 1) return;
+    this.requeuePlayback(row);
+  }
+
+  private requeuePlayback(row: EventSqlRow): void {
+    if (row.delivery_attempts < 1) {
+      const renderValue = parseJson(row.render);
+      const render = isRecord(renderValue) ? renderValue : {};
+      render.reason = "owner_changed";
+      render.at = Date.now();
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
+           owner_gen = NULL, delivery_attempts = delivery_attempts + 1, render = ? WHERE seq = ?`,
+        JSON.stringify(render), row.seq
+      );
+    } else {
+      const renderValue = parseJson(row.render);
+      const render = isRecord(renderValue) ? renderValue : {};
+      render.reason = "delivery_attempts_exhausted";
+      render.at = Date.now();
+      this.ctx.storage.sql.exec(
+        `UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, delivery_id = NULL,
+           owner_gen = NULL, render = ? WHERE seq = ?`, JSON.stringify(render), row.seq
+      );
+    }
+  }
+
+  protected async processFx(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher,
+    budget?: TickFetchBudget): Promise<void> {
+    let actionBudget = 5;
+    const rows = this.ctx.storage.sql.exec<EventSqlRow>(
+      `SELECT * FROM event WHERE fx_pending = 1 AND (fx_due_at IS NULL OR fx_due_at <= ?)
+       ORDER BY received_at, seq LIMIT 20`, now
+    ).toArray();
+    for (const row of rows) {
+      const plan = parseJson(row.plan);
+      if (!isRecord(plan) || !Array.isArray(plan.actions)) {
+        this.ctx.storage.sql.exec("UPDATE event SET fx_pending = 0, fx_due_at = NULL WHERE seq = ?", row.seq);
+        continue;
+      }
+      let actions = plan.actions.filter(isRecord);
+      const runningIndex = actions.findIndex((action) => requiresFx(action) && action.state === "running");
+      if (runningIndex >= 0) {
+        if (actionBudget <= 0) return;
+        actionBudget -= 1;
+        this.saveFxAction(row.seq, runningIndex, { state: "unknown", error: "outcome_unknown" });
+        actions = this.readPlanActions(row.seq);
+      }
+      for (let index = 0; index < actions.length; index += 1) {
+        const action = actions[index]!;
+            if (!requiresFx(action) || action.state !== "pending") continue;
+        if (actionBudget <= 0 || Date.now() >= deadlineAt) return;
+        actionBudget -= 1;
+        try {
+          if (this.throwNextFxActionForTest) {
+            this.throwNextFxActionForTest = false;
+            throw new Error("fixture_fx_exception");
+          }
+          if (action.type === "counter" || action.type === "ignore") {
+            this.applyCounterAction(row, index, action);
+            continue;
+          }
+          if (action.type === "obs_scene") {
+            const owner = this.getOwner("overlay");
+            if (!owner) {
+              this.saveFxAction(row.seq, index, { state: "failed", error: "overlay_unavailable" });
+              continue;
+            }
+            const fxId = crypto.randomUUID();
+            this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now(), fx_id: fxId }, Date.now() + 3_000);
+            await this.nextWake();
+            send(owner, obsSceneMessage(fxId, action as RuleAction & { type: "obs_scene" }));
+            break;
+          }
+          if (action.type === "chat_reply") {
+            await this.executeChatReply(row, index, action, deadlineAt, fetcher, budget);
+            continue;
+          }
+          if (action.type === "webhook") await this.executeWebhook(row, index, action, deadlineAt, fetcher);
+        } catch {
+          this.saveFxAction(row.seq, index, { state: "failed", error: "fx_exception" });
+        }
+      }
+    }
+  }
+
+  private async executeChatReply(row: EventSqlRow, index: number, action: Record<string, unknown>,
+    deadlineAt: number, fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<void> {
+    const channelId = this.readKv("channel_id");
+    const actionEnv = this.actionEnvironment();
+    if (!channelId || !actionEnv.TWITCH_CLIENT_ID) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "chat_unconfigured" });
+      return;
+    }
+    const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+    if (!parsed.ok) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "event_payload_invalid" });
+      return;
+    }
+    const blocked = row.blocked === 1;
+    const placeholders = parsed.event.placeholders;
+    const maxChars = Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200;
+    let replyText: string | null = null;
+    if (action.mode === "fixed" && typeof action.text === "string") {
+      replyText = renderSafeChatReply(action.text, placeholders, blocked, this.blockTerms(), maxChars);
+    } else if (action.mode === "claude" && typeof action.prompt === "string") {
+      const terms = this.blockTerms();
+      if (typeof action.generated_text === "string") {
+        replyText = renderSafeChatReply(action.generated_text, {}, blocked, terms, maxChars);
+      } else if (Date.now() >= deadlineAt) {
+        this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+        return;
+      } else {
+        const result = await greet({
+          prompt: action.prompt,
+          fallbackText: typeof action.fallback_text === "string" ? action.fallback_text : "",
+          maxChars: Number.isSafeInteger(action.max_chars) ? action.max_chars as number : 200,
+          data: { event: parsed.event.placeholders.event ?? parsed.event.phrase,
+            ...placeholders, ...(blocked ? { name: "", message: "", args: "", command: "" } : {}) },
+          blockTerms: terms,
+          blocked,
+          timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
+        }, actionEnv, fetcher);
+        this.recordGreetResult(result);
+        if (result.kind === "claude") replyText = renderSafeChatReply(result.text, {}, blocked, terms, maxChars);
+        else if (typeof action.fallback_text === "string") {
+          replyText = renderSafeChatReply(action.fallback_text, placeholders, blocked, terms, maxChars);
+        }
+        if (replyText) {
+          this.saveFxAction(row.seq, index, { generated_text: replyText });
+          action.generated_text = replyText;
+        }
+      }
+    }
+    if (!replyText) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "reply_unavailable" });
+      return;
+    }
+    replyText = capChatReply(replyText, maxChars);
+    if (!replyText) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "reply_unavailable" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      if (action.mode === "claude" && typeof action.generated_text === "string") return;
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    let token: string;
+    try { token = await this.getUserAccessToken(fetcher, budget); } catch {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "chat_auth_unavailable" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      if (action.mode === "claude" && typeof action.generated_text === "string") return;
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
+    const event = parseJson(row.payload);
+    const replyParentMessageId = action.reply_to_trigger === true && row.event_type === "channel.chat.message" &&
+      isRecord(event) && typeof event.message_id === "string" ? event.message_id : undefined;
+    this.lastChatReplyAt = Date.now();
+    const result = await sendChatMessage({ broadcasterId: channelId, senderId: channelId, token,
+      clientId: actionEnv.TWITCH_CLIENT_ID!, message: replyText, fetcher,
+      ...(replyParentMessageId ? { replyParentMessageId } : {}), timeoutMs: Math.min(2_000,
+        Math.max(1, deadlineAt - Date.now())) });
+    if (result.sent) {
+      this.saveFxAction(row.seq, index, { state: "done", status: result.status });
+    } else {
+      this.saveFxAction(row.seq, index, { state: result.unknown ? "unknown" : "failed",
+        status: result.status, ...(result.dropReason ? { drop_reason: result.dropReason } : {}) });
+    }
+  }
+
+  private async executeWebhook(row: EventSqlRow, index: number, action: Record<string, unknown>,
+    deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
+    if (typeof action.target_id !== "string" || typeof action.template !== "string") {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "invalid_action" });
+      return;
+    }
+    const target = await this.readWebhookTarget(action.target_id);
+    if (!target || !validateDiscordWebhookUrl(target.url)) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "webhook_target_unavailable" });
+      return;
+    }
+    const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+    if (!parsed.ok) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "event_payload_invalid" });
+      return;
+    }
+    const content = renderDiscordWebhookTemplate(action.template, parsed.event.placeholders, row.blocked === 1,
+      this.blockTerms());
+    if (!content) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "webhook_policy" });
+      return;
+    }
+    if (Date.now() >= deadlineAt) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "deadline_exceeded" });
+      return;
+    }
+    this.saveFxAction(row.seq, index, { state: "running", attempt_at: Date.now() });
+    const result = await sendDiscordWebhook(target.url, content, fetcher,
+      Math.min(3_000, Math.max(1, deadlineAt - Date.now())));
+    this.saveFxAction(row.seq, index, { state: result.state, host: target.host,
+      ...(result.status !== undefined ? { status: result.status } : {}) });
+  }
+
+  private applyCounterAction(row: EventSqlRow, index: number, action: Record<string, unknown>): void {
+    const name = action.type === "ignore" ? action.count_as : action.counter;
+    if (name === undefined || name === null) {
+      this.saveFxAction(row.seq, index, { state: "done" });
+      return;
+    }
+    if (typeof name !== "string" || !isCounterName(name)) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "counter_name_invalid" });
+      return;
+    }
+    let delta: number | null;
+    if (action.type === "ignore") delta = 1;
+    else {
+      const parsed = parsePersistedEvent(row.event_type, row.event_version, parseJson(row.payload));
+      const amount = parsed.ok && typeof parsed.event.placeholders.amount === "number"
+        ? parsed.event.placeholders.amount : null;
+      delta = resolveCounterDelta(action.delta as number | "{amount}", amount);
+    }
+    if (delta === null) {
+      this.saveFxAction(row.seq, index, { state: "failed", error: "amount_unavailable" });
+      return;
+    }
+    let value: { name: string; label: string; value: number; goal: number | null } | null = null;
+    this.ctx.storage.transactionSync(() => {
+      if (this.counterNameIsReserved(name)) {
+        this.updateFxActionInTransaction(row.seq, index, { state: "skipped", error: "counter_deleted" });
+        return;
+      }
+      const existing = this.ctx.storage.sql.exec<{ value: number; label: string }>(
+        "SELECT value, label FROM counter WHERE name = ?", name
+      ).toArray()[0];
+      const current = existing?.value ?? 0;
+      if (!Number.isSafeInteger(current) || !Number.isSafeInteger(current + delta)) {
+        this.updateFxActionInTransaction(row.seq, index, { state: "failed", error: "counter_overflow" });
+        return;
+      }
+      const label = existing?.label ?? this.automaticCounterLabel(name);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, NULL, ?)
+         ON CONFLICT(name) DO UPDATE SET value = counter.value + excluded.value, updated_at = excluded.updated_at`,
+        name, label, delta, Date.now()
+      );
+      if (this.throwCounterActionAfterValueForTest) {
+        this.throwCounterActionAfterValueForTest = false;
+        throw new Error("fixture_counter_transaction_failure");
+      }
+      value = this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+        "SELECT name, label, value, goal FROM counter WHERE name = ?", name
+      ).toArray()[0] ?? null;
+      this.updateFxActionInTransaction(row.seq, index, { state: "done" });
+    });
+    if (value) this.broadcastCounter(value);
+  }
+
+  protected saveFxAction(seq: number, index: number, patch: Record<string, unknown>, fxDueAt: number | null = null): void {
+    this.ctx.storage.transactionSync(() => this.updateFxActionInTransaction(seq, index, patch, fxDueAt));
+  }
+
+  private updateFxActionInTransaction(seq: number, index: number, patch: Record<string, unknown>,
+    fxDueAt: number | null = null): void {
+    const row = this.ctx.storage.sql.exec<{ plan: string | null; render: string | null }>(
+      "SELECT plan, render FROM event WHERE seq = ?", seq
+    ).toArray()[0];
+    const plan = parseJson(row?.plan ?? null);
+    if (!isRecord(plan) || !Array.isArray(plan.actions) || !isRecord(plan.actions[index])) return;
+    const actions = plan.actions.filter(isRecord);
+    const action = actions[index];
+    if (!action) return;
+    Object.assign(action, patch);
+    const renderValue = parseJson(row?.render ?? null);
+    const render = isRecord(renderValue) ? renderValue : {};
+    const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+    const at = Date.now();
+    const result = { i: index, type: action.type, state: action.state,
+      ...pickFxFields(patch), at };
+    const existingIndex = fx.findIndex((entry) => entry.i === index);
+    if (existingIndex >= 0) fx[existingIndex] = result;
+    else fx.push(result);
+    fx.sort((left, right) => Number(left.i) - Number(right.i));
+    render.fx = fx;
+    render.at = at;
+    const pending = actions.some((candidate) => requiresFx(candidate) &&
+      (candidate.state === "pending" || candidate.state === "running"));
+    this.ctx.storage.sql.exec(
+      "UPDATE event SET plan = ?, render = ?, fx_pending = ?, fx_due_at = ? WHERE seq = ?",
+      JSON.stringify(plan), JSON.stringify(render), pending ? 1 : 0, pending ? fxDueAt : null, seq
+    );
+  }
+
+  private readPlanActions(seq: number): Record<string, unknown>[] {
+    const plan = parseJson(this.ctx.storage.sql.exec<{ plan: string | null }>(
+      "SELECT plan FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.plan ?? null);
+    return isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+  }
+
+  protected broadcastCounter(counter: { name: string; label: string; value: number; goal: number | null }): void {
+    const message = { t: "counter", ...counter };
+    for (const socket of this.getWebSockets("goal")) {
+      if (readAttachment(socket).counter === counter.name && socket.readyState === WebSocket.OPEN) send(socket, message);
+    }
+  }
+
+  protected sendCounterToSocket(socket: WebSocket, name: string): void {
+    const counter = this.ctx.storage.sql.exec<{ name: string; label: string; value: number; goal: number | null }>(
+      "SELECT name, label, value, goal FROM counter WHERE name = ?", name
+    ).toArray()[0];
+    if (counter) send(socket, { t: "counter", ...counter });
+    else {
+      send(socket, { t: "counter", name, label: "", value: 0, goal: null });
+      send(socket, { t: "counter_removed", name });
+    }
+  }
+
+  protected broadcastCounterRemoved(name: string): void {
+    const compatible = { t: "counter", name, label: "", value: 0, goal: null };
+    const message = { t: "counter_removed", name };
+    for (const socket of this.getWebSockets("goal")) {
+      if (readAttachment(socket).counter === name && socket.readyState === WebSocket.OPEN) {
+        send(socket, compatible);
+        send(socket, message);
+      }
+    }
+  }
+
+  protected async processQueuedAlert(now: number, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<void> {
+    if (this.readStageHolder()) return;
+    const owner = this.getOwner("overlay");
+    if (!owner) return;
+    const row = this.nextQueuedEvent();
+    if (!row) return;
+    if (row.received_at <= now - QUEUE_TTL_MS) {
+      this.expireQueueEvent(row.seq, now, "queue_ttl");
+      return;
+    }
+    const queuedPlan = parseJson(row.plan);
+    const queuedActions = isRecord(queuedPlan) && Array.isArray(queuedPlan.actions)
+      ? queuedPlan.actions.filter(isRecord) : [];
+    const topfiAction = queuedActions.find((action) => action.type === "topfi");
+    if (topfiAction && !(isRecord(queuedPlan) && isRecord(queuedPlan.topfi) &&
+        typeof queuedPlan.topfi.local === "string")) return;
+    const attachment = readAttachment(owner);
+    const queuedRenderValue = parseJson(row.render);
+    const queuedRender: Record<string, unknown> = isRecord(queuedRenderValue) ? { ...queuedRenderValue } : {};
+    delete queuedRender.reason;
+    delete queuedRender.at;
+    const reserved = this.ctx.storage.transactionSync(() => {
+      if (this.readStageHolder() || this.getOwner("overlay") !== owner) return false;
+      const updated = this.ctx.storage.sql.exec(
+        `UPDATE event SET status = 'playing', phase = 'prep', deadline_at = ?, owner_gen = ?, render = ?
+         WHERE seq = ? AND status = 'queued'`, now + 10_000, attachment.ownerGen,
+        JSON.stringify(queuedRender), row.seq
+      );
+      return updated.rowsWritten === 1 || this.ctx.storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM event WHERE seq = ? AND status = 'playing' AND phase = 'prep' AND owner_gen = ?",
+        row.seq, attachment.ownerGen
+      ).toArray().length === 1;
+    });
+    if (!reserved) return;
+    await this.buildAndSendReservedAlert(row, owner, attachment.ownerGen, deadlineAt, fetcher);
+  }
+
+  protected async buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number,
+    deadlineAt: number, fetcher: typeof fetch): Promise<void> {
+    let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin?: string;
+      ttsText?: string | null; ttsVoice?: string | null; cacheHit?: boolean | null };
+    const plan = parseJson(row.plan);
+    const replay = isRecord(plan) && Number.isSafeInteger(plan.replay_of);
+    try {
+      if (replay) {
+        const storedRender = parseJson(row.render);
+        const scene = isRecord(storedRender) ? storedRender.scene : null;
+        if (!isRecord(scene)) throw new Error("replay_scene_unavailable");
+        const deadlineMs = isRecord(storedRender) && numberInRange(storedRender.deadline_ms, 1, 60_000)
+          ? storedRender.deadline_ms : numberInRange(scene.visible_ms, 1, 60_000) ? scene.visible_ms : 5_000;
+        built = { scene: refreshSceneMediaCredentials(scene, this.readKv("overlay_media_token")) as ResolvedScene,
+          deadlineMs, ttsIssue: null };
+      } else built = await this.buildAlertScene(row, deadlineAt, fetcher);
+    } catch {
+      const reason = replay ? "replay_scene_unavailable" : "scene_build_failed";
+      const latestRender = parseJson(this.ctx.storage.sql.exec<{ render: string | null }>(
+        "SELECT render FROM event WHERE seq = ?", row.seq).toArray()[0]?.render ?? null);
+      const render: Record<string, unknown> = isRecord(latestRender) ? { ...latestRender } : {};
+      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+      fx.push({ type: "system", reason });
+      render.fx = fx; render.reason = reason; render.at = Date.now();
+      this.ctx.storage.sql.exec(`UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL,
+        render = ? WHERE seq = ? AND phase = 'prep'`, JSON.stringify(render), row.seq);
+      return;
+    }
+    const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
+    const liveAttachment = readAttachment(owner);
+    if (!current || current.status !== "playing" || current.phase !== "prep" ||
+        current.owner_gen !== ownerGen || liveAttachment.ownerGen !== ownerGen ||
+        !this.isOwner(owner, "overlay")) {
+      if (current?.status === "playing" && current.phase === "prep" && current.started_seen === 0) {
+        const currentRender = parseJson(current.render);
+        const render: Record<string, unknown> = isRecord(currentRender) ? { ...currentRender } : {};
+        render.reason = "owner_changed";
+        render.at = Date.now();
+        this.ctx.storage.sql.exec(
+          `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, delivery_id = NULL,
+             owner_gen = NULL, render = ? WHERE seq = ? AND phase = 'prep' AND owner_gen = ?`,
+          JSON.stringify(render), row.seq, current.owner_gen
+        );
+      }
+      return;
+    }
+    const deliveryId = crypto.randomUUID();
+    const playbackDeadlineAt = Date.now() + built.deadlineMs + 3_000;
+    const existingRender = parseJson(current.render);
+    const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
+    render.scene = built.scene;
+    render.deadline_ms = built.deadlineMs;
+    if (!replay) {
+      render.ai_origin = built.aiOrigin ?? "template";
+      render.tts_text = built.ttsText ?? null;
+      render.tts_voice = built.ttsVoice ?? null;
+      render.cache_hit = built.cacheHit ?? null;
+    }
+    if (built.ttsIssue) {
+      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+      fx.push({ type: "tts", reason: built.ttsIssue });
+      render.fx = fx;
+    }
+    this.ctx.storage.sql.exec(
+      `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
+         deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
+      deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
+    );
+    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: built.deadlineMs, scene: built.scene });
+    await this.sendNextAlertPrefetch(owner);
+  }
+
+  private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
+    scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin: "claude" | "template" | "neutral";
+    ttsText: string | null; ttsVoice: string | null; cacheHit: boolean | null
+  }> {
+    const planValue = parseJson(row.plan);
+    const actions = isRecord(planValue) && Array.isArray(planValue.actions) ? planValue.actions.filter(isRecord) : [];
+    const alertAction = actions.find((action) => action.type === "alert" || action.type === "topfi");
+    const alertId = alertAction?.type === "topfi" ? alertAction.fallback_alert_id : alertAction?.alert_id;
+    if (!Number.isSafeInteger(alertId) || (alertId as number) < 1) throw new Error("alert_not_selected");
+    const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
+    if (!alertRow) throw new Error("alert_not_found");
+    const doc = JSON.parse(alertRow.doc) as AlertDocument;
+    const event = parseJson(row.payload);
+    if (!isRecord(event)) throw new Error("event_payload_invalid");
+    const mediaIds = new Set<number>();
+    for (const layer of doc.layers) {
+      if ((layer.type === "image" || layer.type === "video") && Number.isSafeInteger(layer.media_id)) mediaIds.add(layer.media_id);
+    }
+    if (doc.sound_media_id !== null) mediaIds.add(doc.sound_media_id);
+    const mediaUrls = new Map<number, { url: string; kind: "image" | "video" }>();
+    const mediaDurations = new Map<number, number>();
+    const available = new Set<number>();
+    let soundUrl: string | null = null;
+    const linkToken = this.readKv("overlay_media_token");
+    if (linkToken) {
+      for (const mediaId of mediaIds) {
+        const media = this.ctx.storage.sql.exec<{
+          r2_key: string; kind: "image" | "video" | "audio"; duration_ms: number | null
+        }>("SELECT r2_key, kind, duration_ms FROM media WHERE id = ?", mediaId).toArray()[0];
+        if (!media) continue;
+        const url = `/media/${encodeURIComponent(media.r2_key)}?t=${encodeURIComponent(linkToken)}`;
+        if (media.kind === "audio" && mediaId === doc.sound_media_id) soundUrl = url;
+        if (media.kind === "image" || media.kind === "video") {
+          available.add(mediaId);
+          mediaUrls.set(mediaId, { url, kind: media.kind });
+        }
+        if (media.duration_ms !== null) mediaDurations.set(mediaId, media.duration_ms);
+      }
+    }
+    const parsedEvent = parsePersistedEvent(row.event_type, row.event_version, event);
+    if (!parsedEvent.ok) throw new Error("event_payload_invalid");
+    const isAnonymous = row.event_type === "channel.cheer" && event.is_anonymous === true;
+    const neutral = row.blocked === 1 || isAnonymous;
+    const actor = getEventActor(event, row.event_type);
+    const raiderId = typeof event.from_broadcaster_user_id === "string" ? event.from_broadcaster_user_id : null;
+    const [avatarUrl, raidCategory] = await Promise.all([
+      neutral ? Promise.resolve(null) : this.resolveAvatar(actor.id, fetcher),
+      row.event_type === "channel.raid" && !neutral ? this.resolveRaidCategory(raiderId, deadlineAt, fetcher) : Promise.resolve("")
+    ]);
+    const canvas = this.sceneSize();
+    const placeholders = { ...parsedEvent.event.placeholders };
+    if (row.event_type === "channel.raid") placeholders.category = raidCategory;
+    const planTextOverride = isRecord(planValue) && typeof planValue.text_override === "string"
+      ? planValue.text_override : null;
+    const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
+    const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
+    const ttsTemplate = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
+    const spokenFallback = planTextOverride ?? ttsTemplate ??
+      (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
+    const readUserText = isRecord(planValue) && typeof planValue.tts_user_text === "boolean"
+      ? planValue.tts_user_text : doc.tts.read_user_text;
+    const actionEnv = this.actionEnvironment();
+    let aiText: string | null = null;
+    if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
+      const aiPlaceholders = { ...placeholders };
+      if (!readUserText) {
+        delete aiPlaceholders.message;
+        delete aiPlaceholders.args;
+      }
+      const greeting = await greet({
+        prompt: doc.ai.prompt, fallbackText, data: { event: parsedEvent.event.phrase, ...aiPlaceholders },
+        blockTerms: this.blockTerms(), blocked: false,
+        timeoutMs: Math.min(3_000, Math.max(1, deadlineAt - Date.now()))
+      }, actionEnv, fetcher);
+      this.recordGreetResult(greeting);
+      if (greeting.kind === "claude") aiText = greeting.text;
+    }
+    let ttsUrl: string | null = null;
+    let ttsMs = 0;
+    let ttsIssue: string | null = null;
+    let ttsText: string | null = null;
+    let ttsVoice: string | null = null;
+    let cacheHit: boolean | null = null;
+    if (doc.tts.enabled && (mainTemplate || ttsTemplate) && !neutral && linkToken && Date.now() < deadlineAt) {
+      const speech = speakPolicy({
+        template: aiText ?? spokenFallback,
+        placeholders,
+        literal: aiText !== null,
+        viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
+          .map(String).join(" "),
+        readUserText,
+        blockTerms: this.blockTerms()
+      });
+      if (!speech.ok) ttsIssue = "policy";
+      else {
+        ttsText = speech.text;
+        ttsVoice = doc.tts.voice;
+        if (actionEnv.GOOGLE_TTS_API_KEY || actionEnv.GOOGLE_SA_KEY_B64) {
+          const voice = await speak({ text: speech.text, channelId: this.readKv("channel_id") ?? "",
+            voice: doc.tts.voice, mediaToken: linkToken, env: actionEnv, bucket: this.env.MEDIA,
+            timeoutMs: Math.min(4_000, Math.max(1, deadlineAt - Date.now())), fetcher });
+          if (voice) { ttsUrl = voice.url; ttsMs = voice.ms; cacheHit = voice.cache_hit; }
+          else ttsIssue = "unavailable";
+        } else ttsIssue = "unconfigured";
+      }
+    }
+    const scene = resolveScene(doc, "normal", {
+      type: row.event_type,
+      phrase: parsedEvent.event.phrase,
+      placeholders,
+      avatarUrl,
+      blocked: row.blocked === 1,
+      isAnonymous
+    }, {
+      canvas,
+      mediaUrls,
+      mediaDurations,
+      availableMediaIds: available,
+      soundUrl,
+      ttsAt: Math.min(doc.sound_media_id === null ? 0 : mediaDurations.get(doc.sound_media_id) ?? 0, 4_000),
+      ttsUrl,
+      ttsMs,
+      textOverride: planTextOverride,
+      aiText
+    });
+    const mediaMs = Math.max(scene.visual_ms, ...mediaDurations.values(), 0);
+    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue,
+      aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit };
+  }
+
+  private async resolveAvatar(userId: string | null, fetcher: typeof fetch = this.fetcher): Promise<string | null> {
+    if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return null;
+    const cached = this.ctx.storage.sql.exec<{ profile_image_url: string | null; fetched_at: number }>(
+      "SELECT profile_image_url, fetched_at FROM user_cache WHERE user_id = ?", userId
+    ).toArray()[0];
+    if (cached && cached.fetched_at > Date.now() - USER_CACHE_TTL_MS) return safeAvatarUrl(cached.profile_image_url);
+    try {
+      const users = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, [userId],
+        fetcher), fetcher);
+      const user = users[0];
+      if (!isRecord(user)) return null;
+      const image = safeAvatarUrl(typeof user.profile_image_url === "string" ? user.profile_image_url : null);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO user_cache (user_id, login, display_name, profile_image_url, created_at_twitch, roles, fetched_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(user_id) DO UPDATE SET login = excluded.login,
+         display_name = excluded.display_name, profile_image_url = excluded.profile_image_url,
+         created_at_twitch = excluded.created_at_twitch, fetched_at = excluded.fetched_at`,
+        userId,
+        typeof user.login === "string" ? user.login : null,
+        typeof user.display_name === "string" ? user.display_name : null,
+        image,
+        typeof user.created_at === "string" ? user.created_at : null,
+        Date.now()
+      );
+      return image;
+    } catch { return null; }
+  }
+
+  private async resolveRaidCategory(userId: string | null, deadlineAt: number,
+    fetcher: typeof fetch = this.fetcher): Promise<string> {
+    if (!userId || !isTwitchId(userId) || !this.env.TWITCH_CLIENT_ID) return "";
+    const timeoutMs = Math.min(2_000, deadlineAt - Date.now());
+    if (timeoutMs <= 0) return "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const channel = await Promise.race([
+        this.withAppAccessToken((token) => getChannelInfo(token, this.env.TWITCH_CLIENT_ID!, userId, fetcher), fetcher),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })
+      ]);
+      return isRecord(channel) && typeof channel.game_name === "string" ? channel.game_name.slice(0, 100) : "";
+    } catch { return ""; }
+    finally { if (timer !== undefined) clearTimeout(timer); }
+  }
+
+  private async sendNextAlertPrefetch(owner: WebSocket): Promise<void> {
+    const next = this.ctx.storage.sql.exec<EventSqlRow>(
+      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
+    ).toArray()[0];
+    if (!next) return;
+    try {
+      const plan = parseJson(next.plan);
+      const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
+      const action = actions.find((item) => item.type === "alert" || item.type === "topfi");
+      const alertId = action?.type === "topfi" ? action.fallback_alert_id : action?.alert_id;
+      if (!Number.isSafeInteger(alertId)) return;
+      const alert = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
+      if (!alert) return;
+      const doc = JSON.parse(alert.doc) as AlertDocument;
+      const ids = new Map<number, "image" | "video" | "audio">();
+      for (const layer of doc.layers) {
+        if (layer.type === "image" || layer.type === "video") ids.set(layer.media_id, layer.type);
+      }
+      if (doc.sound_media_id !== null) ids.set(doc.sound_media_id, "audio");
+      const token = this.getOverlayToken();
+      if (!token) return;
+      const mediaItems: Array<{ url: string; kind: "image" | "video" | "audio" }> = [];
+      for (const [id, kind] of [...ids].slice(0, 10)) {
+        const media = this.ctx.storage.sql.exec<{ r2_key: string; kind: "image" | "video" | "audio" }>(
+          "SELECT r2_key, kind FROM media WHERE id = ?", id).toArray()[0];
+        if (media) {
+          mediaItems.push({ url: `/media/${encodeURIComponent(media.r2_key)}?t=${encodeURIComponent(token)}`,
+            kind: media.kind ?? kind });
+        }
+      }
+      if (mediaItems.length > 0) send(owner, { t: "prefetch", media: mediaItems });
+    } catch { /* Prefetch must never delay the current alert. */ }
+  }
+
+  private getOverlayToken(): string | null {
+    return this.readKv("overlay_media_token");
+  }
+
+  protected async refreshOverlayMediaToken(channelId: string): Promise<void> {
+    if (!this.env.LINK_KEY || !isTwitchId(channelId)) {
+      if (this.readKv("overlay_media_token") !== "") this.writeKv("overlay_media_token", "");
+      return;
+    }
+    const token = await signLink(this.env.LINK_KEY, channelId, "o", this.readLinkGenerations().overlay);
+    if (this.readKv("overlay_media_token") !== token) this.writeKv("overlay_media_token", token);
+  }
+
+  protected enforceQueueLimit(incomingSeq: number, priority: number, now: number): void {
+    const config = parseJson(this.readKv("config"));
+    const queueMax = isRecord(config) && numberInRange(config.queue_max, 1, 100) ? Math.floor(config.queue_max) : 20;
+    const count = this.ctx.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
+    ).one().n;
+    if (count <= queueMax) return;
+    const candidate = this.ctx.storage.sql.exec<{ seq: number }>(
+      `SELECT seq FROM event WHERE status = 'queued' AND priority = 0
+       ORDER BY CASE WHEN json_extract(plan, '$.replay_of') IS NOT NULL THEN 0 ELSE 1 END, seq ASC LIMIT 1`
+    ).toArray()[0];
+    const victim = candidate?.seq === incomingSeq ? undefined : candidate?.seq;
+    if (victim === undefined) {
+      this.expireQueueEvent(incomingSeq, now);
+      return;
+    }
+    const victimMessage = this.ctx.storage.sql.exec<{ message_id: string }>(
+      "SELECT message_id FROM event WHERE seq = ?", victim
+    ).toArray()[0]?.message_id;
+    this.expireQueueEvent(victim, now);
+    if (victimMessage) this.ctx.storage.sql.exec("DELETE FROM sub_merge WHERE message_id = ?", victimMessage);
+  }
+
+  protected expireQueueEvent(seq: number, now: number, reason = "queue_full"): void {
+    const storedRender = this.ctx.storage.sql.exec<{ render: string | null }>(
+      "SELECT render FROM event WHERE seq = ?", seq
+    ).toArray()[0]?.render;
+    const current = parseJson(storedRender ?? null);
+    const render = isRecord(current) ? { ...current } : {};
+    const fx = Array.isArray(render.fx) ? render.fx : [];
+    render.fx = [...fx, { type: "system", reason }];
+    render.reason = reason;
+    render.at = now;
+    this.ctx.storage.sql.exec("UPDATE event SET status = 'expired', render = ? WHERE seq = ?",
+      JSON.stringify(render), seq);
+  }
+}
+
+function pickFxFields(value: Record<string, unknown>): Record<string, string | number> {
+  const output: Record<string, string | number> = {};
+  for (const key of ["error", "drop_reason", "host", "status", "reason"] as const) {
+    if (typeof value[key] === "string" || typeof value[key] === "number") output[key] = value[key] as string | number;
+  }
+  return output;
+}
+
+function refreshMediaUrl(value: unknown, token: string | null): unknown {
+  if (typeof value !== "string" || !value.startsWith("/media/")) return value;
+  if (!token) throw new Error("replay_media_token_unavailable");
+  const url = new URL(value, "https://alertwerk.invalid");
+  url.searchParams.set("t", token);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function refreshSceneMediaCredentials(value: unknown, token: string | null): unknown {
+  if (!isRecord(value)) return value;
+  const scene = structuredClone(value);
+  if (isRecord(scene.sound)) scene.sound.url = refreshMediaUrl(scene.sound.url, token);
+  if (isRecord(scene.tts)) scene.tts.url = refreshMediaUrl(scene.tts.url, token);
+  if (Array.isArray(scene.layers)) {
+    scene.layers = scene.layers.map((layer) => {
+      if (!isRecord(layer) || !isRecord(layer.media)) return layer;
+      return { ...layer, media: { ...layer.media, url: refreshMediaUrl(layer.media.url, token) } };
+    });
+  }
+  return scene;
+}
