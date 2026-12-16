@@ -356,9 +356,37 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ?", alertId);
   }
 
+  private dropAlertMediaColumnsForTest(): void {
+    const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(alert)").toArray()
+      .map((column) => column.name);
+    for (const name of ["media_last_id", "media_next_id"]) {
+      if (columns.includes(name)) this.ctx.storage.sql.exec(`ALTER TABLE alert DROP COLUMN ${name}`);
+    }
+  }
+
+  async prepareSchema13ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.dropAlertMediaColumnsForTest();
+      this.writeKv("schema_version", "13");
+    });
+  }
+
+  async alertMediaStateForTest(alertId: number): Promise<{
+    media_last_id: number | null; media_next_id: number | null; revision: number; updated_at: number;
+  }> {
+    this.requireTestMode();
+    const row = this.ctx.storage.sql.exec<{
+      media_last_id: number | null; media_next_id: number | null; revision: number; updated_at: number;
+    }>("SELECT media_last_id, media_next_id, revision, updated_at FROM alert WHERE id = ?", alertId).toArray()[0];
+    if (!row) throw new Error("test_alert_not_found");
+    return row;
+  }
+
   async prepareSchema8ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
+      this.dropAlertMediaColumnsForTest();
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
@@ -377,6 +405,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   async prepareSchema9ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
+      this.dropAlertMediaColumnsForTest();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
@@ -392,6 +421,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   async prepareSchema10ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
+      this.dropAlertMediaColumnsForTest();
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "10");
     });
@@ -722,6 +752,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
         !Number.isSafeInteger(row.position) || typeof row.name !== "string" || !isRecord(row.conditions) ||
         !Array.isArray(row.always_actions) || !Array.isArray(row.choices))) throw new TypeError("invalid_rule_migration_fixture");
     this.ctx.storage.transactionSync(() => {
+      this.dropAlertMediaColumnsForTest();
       const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
       if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
         this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");

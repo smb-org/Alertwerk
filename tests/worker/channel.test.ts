@@ -65,6 +65,10 @@ interface ChannelTestStub {
   prepareSchema8ForTest(): Promise<void>;
   prepareSchema9ForTest(): Promise<void>;
   prepareSchema10ForTest(): Promise<void>;
+  prepareSchema13ForTest(): Promise<void>;
+  alertMediaStateForTest(alertId: number): Promise<{
+    media_last_id: number | null; media_next_id: number | null; revision: number; updated_at: number;
+  }>;
   installVersion11RuleFixtureForTest(rows: Array<Record<string, unknown>>, counters?: string[]): Promise<void>;
   setCooldownForTest(ruleId: number, scopeKey: string, untilMs: number): Promise<void>;
   rulesForTest(eventType: string): Promise<Array<Record<string, unknown>>>;
@@ -2573,7 +2577,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
 
     let version = 7;
     let columnAdds = 0;
@@ -2644,7 +2648,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2667,7 +2671,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("13");
+    expect(snapshot.schemaVersion).toBe("14");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2879,7 +2883,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -3004,7 +3008,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("13");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -3032,13 +3036,62 @@ describe("ChannelObject schema and seed", () => {
       .resolves.toMatchObject({ attempts: 2, delivery_attempts: 1 });
   });
 
+  it("migrates to version 14 from empty, 8, 9, 10, 11 and 13 and keeps alerts with empty media columns", async () => {
+    const fixtureRows = [{ event_type: "channel.subscribe", position: 1, name: "Fixture", conditions: {},
+      always_actions: [], choices: [] }];
+    const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
+      ["empty", async () => {}],
+      ["8", (instance) => instance.prepareSchema8ForTest()],
+      ["9", (instance) => instance.prepareSchema9ForTest()],
+      ["10", (instance) => instance.prepareSchema10ForTest()],
+      ["11", (instance) => instance.installVersion11RuleFixtureForTest(fixtureRows)],
+      ["13", (instance) => instance.prepareSchema13ForTest()]
+    ];
+    for (const [label, prepare] of starts) {
+      const channelId = syntheticTwitchId();
+      const instance = channel(`migration-14-${label}`);
+      await instance.activate(channelId);
+      const before = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
+        { alerts: Array<{ id: number; name: string; doc: unknown }> };
+      expect(before.alerts.length).toBeGreaterThan(0);
+      await prepare(instance);
+      await instance.runMigrationsForTest(false);
+      expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+      const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
+        { alerts: Array<{ id: number; name: string; doc: unknown }> };
+      expect(after.alerts.map(({ id, name, doc }) => ({ id, name, doc })))
+        .toEqual(before.alerts.map(({ id, name, doc }) => ({ id, name, doc })));
+      for (const alert of after.alerts) {
+        await expect(instance.alertMediaStateForTest(alert.id)).resolves
+          .toMatchObject({ media_last_id: null, media_next_id: null });
+      }
+    }
+  });
+
+  it("keeps the document of a duplicated alert and leaves both media columns empty", async () => {
+    const instance = channel("duplicate-alert-media");
+    await instance.activate(syntheticTwitchId());
+    const list = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
+      { alerts: Array<{ id: number; doc: unknown }> };
+    const source = list.alerts[0]!;
+    const created = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Kopie", doc: source.doc, expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    const copy = await created.json() as { id: number; doc: unknown };
+    expect(copy.doc).toEqual(source.doc);
+    await expect(instance.alertMediaStateForTest(copy.id)).resolves
+      .toMatchObject({ media_last_id: null, media_next_id: null, revision: 1 });
+  });
+
   it("seeds once with one Sonst rule per event type and starter alerts", async () => {
     const instance = channel("seed");
     await instance.ensureSeeded();
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("13");
+    expect(snapshot.schemaVersion).toBe("14");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
