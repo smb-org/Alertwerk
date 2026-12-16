@@ -1378,9 +1378,11 @@ export function goalValueText(value: number, goal: number | null): string {
 export function topfiFrameSource(config: Pick<TopfiOverlayConfig, "overlayUrl" | "embed" | "scene">): string {
   const { overlayUrl, embed, scene } = config;
   const place = topfiScenePlacement(embed, scene);
-  const size = Math.round(place.sw / 100 * scene.w);
-  const x = Math.round(place.x / 100 * scene.w);
-  const foot = Math.round(place.y / 100 * scene.h) + size;
+  // Topfis /widget erwartet das 1920x1080-Raster und skaliert selbst mit min(w/1920, h/1080).
+  const fit = Math.min(scene.w / 1920, scene.h / 1080);
+  const size = Math.round(place.sw / 100 * scene.w / fit);
+  const x = Math.round(place.x / 100 * scene.w / fit);
+  const foot = Math.round(place.y / 100 * scene.h / fit) + size;
   const params = new URLSearchParams(new URL(overlayUrl).hash.slice(1));
   params.set("topfiX", String(x));
   params.set("topfiFuss", String(foot));
