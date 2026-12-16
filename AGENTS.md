@@ -7,8 +7,8 @@ Alertwerk ist ein Cloudflare Worker (TypeScript) mit einem SQLite-Durable-Object
 Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.md#architektur-im-überblick).
 
 - `src/index.ts`: Worker, Routing, OAuth, EventSub-Eingang.
-- `src/channel.ts`: `ChannelObject`, Eventverarbeitung, Alarm-Tick, Overlay-Sockets (sehr groß).
-- `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelSubscriptions` → `ChannelIngest` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
+- `src/channel.ts`: `ChannelObject`, nur Einstiegspunkte und Scheduler: Konstruktor, `fetch`, `alarm`, `alarmTick`, `nextWake`, WebSocket-Handler, Lebenszyklus (`prepare`, `activate`), Migration und Seed.
+- `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelSubscriptions` → `ChannelIngest` → `ChannelAdmin` → `ChannelTestHooks` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
   - `base.ts`: `ChannelBase`, abstrakte Basisklasse: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget.
   - `topfi.ts`: `ChannelTopfi`: Topfi-Zugang, Versand, Relay, Ersatz-Alert, Overlay-Besitzer.
   - `stage.ts`: `ChannelStage`: Bühne, Sockets, Queue, Szene, Aktionen.
@@ -16,7 +16,15 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `evaluation.ts`: `ChannelEvaluation`: Auswertungskontext, Cooldown, Chat-Schutz, Follow-Welle, Caches.
   - `subscriptions.ts`: `ChannelSubscriptions`: Sub-Bestand und Sub-Snapshot, Sub-Übergänge, Zusammenführen von Sub-Ereignis und Chat-Hinweis.
   - `ingest.ts`: `ChannelIngest`: Eingang `ingest`, Ablage der Ereignisse, ausstehende Auswertungen.
+  - `admin.ts`: `ChannelAdmin`: Verwaltungs-API (Regeln, Alerts, Medien, Listen, Event-Log, Webhooks, Zähler).
+  - `test-hooks.ts`: `ChannelTestHooks`: alle `…ForTest`-Methoden, nur mit `TEST_MODE` nutzbar.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
+- Regeln für `src/channel*`:
+  - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
+  - Neue Logik kommt als eigenes Modul mit freien Funktionen und schmalem Kontext (Vorbild `src/actions/`), nicht als weitere Methoden der Kette.
+  - Keine Datei unter `src/channel*` hat mehr als 2.000 Zeilen.
+  - Neue `…ForTest`-Methoden stehen nur in `src/channel/test-hooks.ts`.
+  - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema).
