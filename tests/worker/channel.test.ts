@@ -1417,6 +1417,7 @@ describe("ChannelObject schema and seed", () => {
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.hype_train.progress"));
     const rulesBody = await rulesResponse.json() as { rules: Array<{
       id: number; record_id: string; revision: number; is_fallback: boolean
@@ -1691,6 +1692,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const failed = await instance.beginEventSubReconcile();
     if (!failed) throw new Error("expected_failed_reconcile_lease");
     await instance.endEventSubReconcile(failed.leaseId, false);
@@ -1711,6 +1713,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.setEventSubRetryForTest(4, 3_600_000);
     const queued = await instance.eventSubRetryForTest();
     if (!queued) throw new Error("expected_fixture_retry");
@@ -2210,6 +2213,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
@@ -3074,6 +3078,7 @@ describe("ChannelObject schema and seed", () => {
   it("does not write a subscription merge row when a queued subscription is rejected", async () => {
     const instance = channel("7641");
     await instance.activate("7641");
+    await instance.suppressAlarmsForTest(true);
     await instance.setConfigForTest({ queue_max: 1 });
     await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 });
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
@@ -5950,6 +5955,7 @@ describe("ChannelObject action execution", () => {
     const refreshStub = trackedChannelStub(refreshId);
     const refresh = refreshStub as unknown as ChannelTestStub;
     await refresh.activate(refreshId);
+    await refresh.suppressAlarmsForTest(true);
     await refresh.storeUserToken(refreshId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
       expiresAt: Date.now() - 1, scopes: ["user:write:chat", "user:bot"] });
     const refreshRule = await setFallbackActions(refresh, "channel.chat.message", [
@@ -5963,6 +5969,8 @@ describe("ChannelObject action execution", () => {
     await refresh.ingest("channel.chat.message", "1", "chat-refresh-failed", now,
       fixtureFor("channel.chat.message", { broadcasterId: refreshId }),
       { isTest: true, runFx: true, forceRuleId: refreshRule });
+    await refresh.suppressAlarmsForTest(false);
+    await refresh.scheduleAlarmForTest(Date.now() + 60_000);
     await runDurableObjectAlarm(refreshStub);
     await vi.waitFor(async () => expect(await refresh.eventByMessageIdForTest("chat-refresh-failed"))
       .toMatchObject({ fx_pending: 0 }));
@@ -6492,6 +6500,7 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const target = await instance.addWebhookTarget("Recovery fixture", "https://discord.com/api/webhooks/6/fake-token");
     expect(target.ok).toBe(true);
     const cases = [
@@ -7629,6 +7638,7 @@ describe("ChannelObject WebSocket roles", () => {
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const ruleId = await createFollowRule(instance, { name: "Owner change result fixture", conditions: [], actions: [
