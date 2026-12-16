@@ -4,6 +4,8 @@ Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro 
 
 ## Einrichtung
 
+Wie man mitarbeitet (Ablauf, Prüfungen, Merge und Deploy), steht in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Voraussetzungen: Node.js 24 oder neuer, pnpm 12 oder neuer und ein Cloudflare-Konto. Installiere Abhängigkeiten mit `pnpm install` und kopiere `.dev.vars.example` nach `.dev.vars`. Ersetze die Platzhalter lokal durch Entwicklungswerte. `SUPER_ADMIN_IDS` enthält die Twitch-User-IDs der Super-Admins; `TOPFI_ALLOWED_ORIGINS` ist die kommaseparierte Allowlist der HTTPS-Origins, die Super-Admins Kanälen zuweisen dürfen.
 
 ## Ersten Kanal einrichten
