@@ -376,33 +376,42 @@ export function createLayerEffectFactory(
     const animatedCount = Math.min(48, graphemes.length);
     const textStyle = view?.getComputedStyle(text);
     const prefixSource = graphemes.slice(0, animatedCount).map((part) => part.segment).join("");
+    // Kerning only moves glyph origins, which the slots already follow. Any other advance difference
+    // (ligatures, contextual forms) means an isolated grapheme would not match the native glyph.
     const measureNativeShaping = (container: HTMLElement): boolean | null => {
+      const scaleX = element.offsetWidth > 0 ? element.getBoundingClientRect().width / element.offsetWidth : 1;
+      if (!Number.isFinite(scaleX) || scaleX <= 0) return null;
       const meter = doc.createElement("span");
       meter.dataset.fxShapeMeasure = "true";
       Object.assign(meter.style, { position: "absolute", left: "0px", top: "0px", visibility: "hidden",
         display: "inline-block", whiteSpace: "pre", font: "inherit" });
+      meter.style.fontKerning = "none";
       container.appendChild(meter);
-      const readWidth = (value: string, purpose: string, end = value.length): number | null => {
+      const setText = (value: string, purpose: string): void => {
         meter.dataset.fxShapeMeasure = purpose;
         meter.textContent = value;
+      };
+      const readAdvance = (from: number, to: number): number | null => {
         const node = meter.firstChild;
-        if (!node) return value.length === 0 ? 0 : null;
+        if (!node) return null;
         const range = doc.createRange();
-        range.setStart(node, 0);
-        range.setEnd(node, end);
-        const measured = range.getBoundingClientRect().width;
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        const measured = range.getBoundingClientRect().width / scaleX;
         return Number.isFinite(measured) && measured >= 0 ? measured : null;
       };
       try {
-        const nativeWidth = readWidth(source, "prefix", prefixSource.length);
-        if (nativeWidth === null) return null;
-        let isolatedWidth = 0;
-        for (const part of graphemes.slice(0, animatedCount)) {
-          const width = readWidth(part.segment, "grapheme");
-          if (width === null) return null;
-          isolatedWidth += width;
+        const parts = graphemes.slice(0, animatedCount);
+        setText(source, "native");
+        const nativeAdvances = parts.map((part) => readAdvance(part.index, part.index + part.segment.length));
+        for (const [index, part] of parts.entries()) {
+          const native = nativeAdvances[index] ?? null;
+          setText(part.segment, "grapheme");
+          const isolated = readAdvance(0, part.segment.length);
+          if (native === null || isolated === null) return null;
+          if (Math.abs(native - isolated) > 0.5) return false;
         }
-        return Math.abs(nativeWidth - isolatedWidth) <= 0.5;
+        return true;
       } catch {
         return null;
       } finally {
@@ -513,7 +522,7 @@ export function createLayerEffectFactory(
       Object.assign(glyph.style, {
         position: "absolute", left: `${String(slot.left)}px`, top: `${String(slot.top)}px`,
         width: `${String(slot.width)}px`, height: `${String(slot.height)}px`, boxSizing: "border-box",
-        display: "flex", alignItems: "center", justifyContent: "center", whiteSpace: "pre",
+        display: "flex", alignItems: "center", justifyContent: "flex-start", whiteSpace: "pre",
         textAlign: "center", color: "inherit", font: "inherit"
       });
       Object.assign(content.style, { display: "inline-block", whiteSpace: "pre", font: "inherit",
@@ -619,6 +628,7 @@ export function createLayerEffectFactory(
       glyph.content.textContent = value;
       glyph.content.style.transform = "none";
       glyph.element.style.overflow = replacement ? "hidden" : "";
+      glyph.element.style.justifyContent = replacement ? "center" : "flex-start";
       if (replacement && value) {
         let width = replacementWidths.get(value);
         if (width === undefined) {

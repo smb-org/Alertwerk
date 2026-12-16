@@ -181,13 +181,16 @@ describe("stage text effects", () => {
     }
   });
 
-  it("falls back to native text when shaping changes isolated grapheme advances", async () => {
+  it("keeps effects on kerned text and left-aligns glyphs at their native origins", async () => {
     const window = new Window();
     enableTextMeasurements(window, (range) => {
       const value = range.toString();
       const measure = range.startContainer.parentElement?.closest<HTMLElement>("[data-fx-shape-measure]");
-      const width = measure?.dataset.fxShapeMeasure === "grapheme" ? 10 : value === "AV" ? 18 : 5;
-      return box(120, 65, width, 10);
+      if (measure) {
+        const kerned = value === "AV" && measure.style.fontKerning !== "none";
+        return box(120, 65, kerned ? 16 : value.length * 10, 10);
+      }
+      return value === "A" ? box(120, 65, 6, 10) : box(126, 65, 10, 10);
     });
     const canvas = browserDocument(window).createElement("div");
     const rendered = renderScene(canvas as unknown as HTMLElement,
@@ -196,9 +199,34 @@ describe("stage text effects", () => {
 
     try {
       const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]');
+      expect(layer?.dataset.fxFallback).toBeUndefined();
+      const glyphs = [...(layer?.querySelectorAll<HTMLElement>("[data-fx-glyph]") ?? [])];
+      expect(glyphs.map((glyph) => [glyph.textContent, glyph.style.left, glyph.style.justifyContent]))
+        .toEqual([["A", "20px", "flex-start"], ["V", "26px", "flex-start"]]);
+    } finally {
+      rendered.disposeEffects();
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("falls back to native text when shaping changes isolated grapheme advances", async () => {
+    const window = new Window();
+    enableTextMeasurements(window, (range) => {
+      const value = range.toString();
+      const measure = range.startContainer.parentElement?.closest<HTMLElement>("[data-fx-shape-measure]");
+      const width = measure?.dataset.fxShapeMeasure === "grapheme" ? 10 : value.length * 8;
+      return box(120, 65, width, 10);
+    });
+    const canvas = browserDocument(window).createElement("div");
+    const rendered = renderScene(canvas as unknown as HTMLElement,
+      textScene("fi", { type: "split", duration_ms: 400, direction: "forward" }),
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+
+    try {
+      const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]');
       expect(layer?.dataset.fxFallback).toBe("shaping");
       expect(layer?.querySelector('[data-fx-type="split"]')).toBeNull();
-      expect(layer?.querySelector(":scope > span")?.textContent).toBe("AV");
+      expect(layer?.querySelector(":scope > span")?.textContent).toBe("fi");
     } finally {
       rendered.disposeEffects();
       await window.happyDOM.abort();
