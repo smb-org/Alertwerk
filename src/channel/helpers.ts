@@ -1,0 +1,173 @@
+import type { AlertDocument, EventType } from "../shared/types";
+import { createStandardAlertDocument } from "../composition-presets";
+import { isCounterName } from "../actions/counter";
+import { getEventActor as parseEventActor, type SubUpgradeInfo } from "../events";
+import { boundDecisionTrace, type DecisionTrace } from "../rules";
+import type { SocketAttachment, EventActor, SubscriptionTier, SubscriptionNotice } from "./types";
+import { SOCKET_ROLES, ACCEPTED_EVENT_TYPES } from "./constants";
+
+export function eventSubTypesChanged(before: readonly string[], after: readonly string[]): boolean {
+  const afterTypes = new Set(after);
+  return before.length !== afterTypes.size || before.some((type) => !afterTypes.has(type));
+}
+
+export function standardDocument(): AlertDocument {
+  return createStandardAlertDocument();
+}
+
+export function readAttachment(socket: WebSocket): SocketAttachment {
+  const value = socket.deserializeAttachment() as Partial<SocketAttachment> | null;
+  return {
+    role: isSocketRole(value?.role) ? value.role : "overlay",
+    helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
+    ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
+    counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null
+  };
+}
+
+export function requiresFx(action: Record<string, unknown>): boolean {
+  return action.type === "chat_reply" || action.type === "webhook" || action.type === "obs_scene" ||
+    action.type === "counter" || action.type === "ignore" && typeof action.count_as === "string";
+}
+
+export function isSocketRole(value: unknown): value is SocketAttachment["role"] {
+  return typeof value === "string" && (SOCKET_ROLES as readonly string[]).includes(value);
+}
+
+export function isEventType(value: unknown): value is EventType {
+  return typeof value === "string" && ACCEPTED_EVENT_TYPES.includes(value as EventType);
+}
+
+export function getEventActor(event: Record<string, unknown>, type: EventType): EventActor {
+  return parseEventActor(type, event) ?? { id: null, login: null, name: null };
+}
+
+export function safeAvatarUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "static-cdn.jtvnw.net" ? url.toString() : null;
+  } catch { return null; }
+}
+
+export function categoryFromHelix(value: unknown): { id: string | null; name: string | null } | null {
+  if (!isRecord(value)) return null;
+  return {
+    id: typeof value.game_id === "string" && value.game_id ? value.game_id : null,
+    name: typeof value.game_name === "string" && value.game_name ? value.game_name.slice(0, 100) : null
+  };
+}
+
+export function asRecords(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+export function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
+  const kindValue = fields["ctx.upgrade_kind"];
+  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
+      kindValue === "none" ? kindValue : "tier";
+  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
+  const upgrade = explicitUpgrade ?? kind !== "none";
+  if (!upgrade) kind = "none";
+  else if (kind === "none") kind = "tier";
+  const previousTier = upgrade
+    ? Object.hasOwn(fields, "ctx.previous_tier")
+      ? isSubscriptionTier(fields["ctx.previous_tier"]) ? fields["ctx.previous_tier"] : null
+      : "1000"
+    : null;
+  const durationValue = fields["ctx.duration_months"];
+  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
+    ? durationValue as number : 1;
+  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
+    known: true, notice: "matched" };
+}
+
+export function closeSocket(socket: WebSocket, reason: string): void {
+  try { socket.close(1008, reason); } catch { /* The socket may already be closed. */ }
+}
+
+export function send(socket: WebSocket, value: unknown): void {
+  try { socket.send(JSON.stringify(value)); } catch { /* Hibernated sockets can close during a send. */ }
+}
+
+export function isSubscriptionTier(value: unknown): value is SubscriptionTier {
+  return value === "1000" || value === "2000" || value === "3000";
+}
+
+export function subscriptionNoticeMatchesTier(notice: Pick<SubscriptionNotice, "kind" | "tier">,
+  tier: unknown): boolean {
+  return isSubscriptionTier(tier) && (notice.tier === tier || notice.tier === null && notice.kind === "gift");
+}
+
+export function subscriptionNoticeDeadline(plan: Record<string, unknown>): number | null {
+  if (Number.isSafeInteger(plan.notice_deadline_at)) return plan.notice_deadline_at as number;
+  if (Number.isSafeInteger(plan.cooldown_blocked_seq)) return null;
+  return Number.isSafeInteger(plan.hold_until) ? plan.hold_until as number : null;
+}
+
+export function parseJson(value: string | null): unknown | null {
+  if (value === null) return null;
+  try { return JSON.parse(value) as unknown; } catch { return null; }
+}
+
+export function reboundStoredDecisionTrace(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.rules)) return value;
+  return boundDecisionTrace(value as unknown as DecisionTrace);
+}
+
+export function readGeneration(value: string | null): number {
+  const generation = Number(value);
+  return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
+}
+
+export function isTwitchId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
+}
+
+export function numberInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: string | undefined): string | null {
+  if (typeof candidate !== "string" || !allowedOrigins) return null;
+  const origin = normalizeHttpsOrigin(candidate);
+  if (!origin) return null;
+  const allowed = allowedOrigins.split(",").map((value) => normalizeHttpsOrigin(value.trim())).filter(Boolean);
+  return allowed.includes(origin) ? origin : null;
+}
+
+export function topfiApiEndpoint(apiUrl: string, endpoint: "events" | "status"): URL {
+  const base = new URL(apiUrl);
+  const path = base.pathname === "/" ? "/api/v1/" : `${base.pathname.replace(/\/+$/u, "")}/`;
+  return new URL(endpoint, `${base.origin}${path}`);
+}
+
+export function normalizeHttpsOrigin(candidate: string): string | null {
+  let url: URL;
+  try { url = new URL(candidate); } catch { return null; }
+  const withoutDefaultPort = candidate.endsWith(":443") ? candidate.slice(0, -4) : candidate;
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password || url.pathname !== "/" ||
+      url.search || url.hash || url.origin !== withoutDefaultPort) return null;
+  return url.origin;
+}
+
+export function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: string; bytes: Uint8Array }> {
+  if (!value) return [];
+  const keys: Array<{ kid: string; bytes: Uint8Array }> = [];
+  for (const item of value.split(",")) {
+    const separator = item.indexOf(":");
+    if (separator < 1) continue;
+    const kid = item.slice(0, separator).trim();
+    const encoded = item.slice(separator + 1).trim();
+    if (!/^[A-Za-z0-9_-]{1,32}$/u.test(kid) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) continue;
+    try {
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      if (bytes.byteLength === 32) keys.push({ kid, bytes });
+    } catch { /* Malformed stale keys are ignored; a valid older key may still decrypt values. */ }
+  }
+  return keys;
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

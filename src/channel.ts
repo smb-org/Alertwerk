@@ -17,8 +17,10 @@ import {
 import { resolveScene, validateComposition } from "./shared/compose";
 import { CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent, SUB_UPGRADE_CONTEXT_FIELDS,
   uncoveredLeaves } from "./shared/catalog";
-import { applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, getChatBadgeRoles,
-  getEventActor as parseEventActor, type ParsedEvent, type SubUpgradeInfo } from "./events";
+import {
+  applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, getChatBadgeRoles, type ParsedEvent,
+  type SubUpgradeInfo
+} from "./events";
 import {
   boundDecisionTrace, evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision,
   matchesLocal, type DecisionTrace, type EvalEnv
@@ -37,7 +39,7 @@ import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, 
   persistMediaMetadata, storeMediaUpload } from "./media";
 import { matchesBlockTerms } from "./text-policy";
 import { topfiFrameSource, topfiScenePlacement, type TopfiEmbed, type TopfiOverlayConfig } from "./stage";
-import { STARTER_COMPOSITIONS, createRaidAlertDocument, createStandardAlertDocument } from "./composition-presets";
+import { STARTER_COMPOSITIONS, createRaidAlertDocument } from "./composition-presets";
 import { decryptAesGcm, encryptAesGcm, signLink, verifyLink, type AesGcmEnvelope, type LinkRole } from "./crypto";
 import {
   MAX_ENVELOPE_BYTES, TOPFI_JOB_HOLD_GRACE_MS, TOPFI_MAX_AGE_MS, TOPFI_MAX_JOB_MS, TOPFI_POST_LIMIT,
@@ -53,32 +55,39 @@ import {
   subscriptionMatches, validateUserToken, OAUTH_REQUIRED_SCOPES, type EventSubCreateIntent, type SubscriptionState,
   type UserToken
 } from "./twitch";
+import type {
+  EventSqlRow, RuleSqlRow, TopfiSecret, AlarmWork, SocketAttachment, SubscriptionTier,
+  SubscriptionNotice, LinkGenerations, TickFetchBudget, ActionFetcher,
+  CachedSubscriptionNoticeEvidence, EventActor, RoleSource, WebhookTargetInput
+} from "./channel/types";
+import {
+  isRecord, parseJson, isTwitchId, parseAllowedHttpsOrigin, isSocketRole, isEventType, numberInRange,
+  readGeneration, eventSubTypesChanged, subscriptionUpgradeTestStamp, getEventActor, standardDocument,
+  closeSocket, readAttachment, parseTokenEncryptionKeys, send, subscriptionNoticeMatchesTier,
+  requiresFx, isSubscriptionTier, subscriptionNoticeDeadline, asRecords, reboundStoredDecisionTrace,
+  categoryFromHelix, safeAvatarUrl, topfiApiEndpoint
+} from "./channel/helpers";
+import {
+  QUEUE_TTL_MS, EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT,
+  EVENTSUB_RECONCILE_DELAYS, CLEANUP_INTERVAL_MS, TOKEN_REVALIDATION_INTERVAL_MS,
+  REMOTE_FETCH_CONCURRENCY, SUB_NOTICE_TTL_MS, PENDING_CHAT_EVAL_LIMIT, SUB_NOTICE_HOLD_MS,
+  PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, CATEGORY_CACHE_TTL_MS, ACCOUNT_AGE_CACHE_TTL_MS,
+  PENDING_EVAL_TTL_MS, LIVE_STATE_REFRESH_MS, SEEN_ID_TTL_MS, USER_CACHE_TTL_MS, ROLE_CACHE_TTL_MS,
+  SUB_MERGE_WINDOW_MS
+} from "./channel/constants";
+import {
+  MIGRATION10_SEEN_ID_BACKFILL_SQL, MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_VERSION,
+  runVersionedMigrations, MIGRATIONS
+} from "./channel/schema";
+export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
+export { runVersionedMigrations } from "./channel/schema";
+export type { AlarmWork } from "./channel/types";
+export { parseAllowedHttpsOrigin } from "./channel/helpers";
 
-const SCHEMA_VERSION = 13;
-const QUEUE_TTL_MS = 120_000;
-const SEEN_ID_TTL_MS = 60 * 60_000;
 const SUB_MERGE_TTL_MS = 5 * 60_000;
-const SUB_MERGE_WINDOW_MS = 60_000;
 const RECENT_TTL_MS = 24 * 60 * 60_000;
-const PENDING_EVAL_TTL_MS = 5 * 60_000;
-const USER_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
-const ACCOUNT_AGE_CACHE_TTL_MS = 24 * 60 * 60_000;
-const ROLE_CACHE_TTL_MS = 60 * 60_000;
-const CATEGORY_CACHE_TTL_MS = 60_000;
-const PENDING_EVAL_LIMIT = 10;
-const PENDING_CHAT_EVAL_LIMIT = 10;
 const PENDING_CHAT_WORK_WINDOW_MS = 60_000;
-const REMOTE_FETCH_CONCURRENCY = 6;
-const ALERT_LIMIT = 100;
-const USER_LIST_LIMIT = 100;
-const LIST_MEMBER_LIMIT = 5_000;
-const CLEANUP_INTERVAL_MS = 60 * 60_000;
-const TOKEN_REVALIDATION_INTERVAL_MS = 60 * 60_000;
-const LIVE_STATE_REFRESH_MS = 10 * 60_000;
-const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
-export const SUB_NOTICE_HOLD_MS = 3_000;
-export const SUB_NOTICE_TTL_MS = 60_000;
 export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
 export const SUB_STATE_ENDED_TTL_MS = 60 * 60_000;
 export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
@@ -87,57 +96,8 @@ export const SUB_SNAPSHOT_PAGES_PER_TICK = 3;
 const SUBSCRIPTION_COVERAGE_TYPES = new Set([
   "channel.subscribe", "channel.subscription.end", "channel.subscription.message", "channel.chat.notification"
 ]);
-const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
-const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
-  SELECT seen_id.message_id, event.seq AS event_seq,
-    SUM(CASE WHEN event.seq IS NULL THEN 1 ELSE 0 END) OVER (
-      ORDER BY seen_id.seen_at, seen_id.message_id
-      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    ) AS orphan_rank
-  FROM seen_id
-  LEFT JOIN event ON event.message_id = seen_id.message_id
-), max_event_seq AS (
-  SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event
-)
-UPDATE seen_id
-SET arrival_seq = COALESCE(assigned.event_seq, max_event_seq.max_seq + assigned.orphan_rank)
-FROM assigned CROSS JOIN max_event_seq
-WHERE seen_id.message_id = assigned.message_id`;
-const PENDING_EVAL_WAKE_SQL = `MAX(
-  COALESCE(json_extract(event.plan, '$.notice_received_at'), json_extract(event.plan, '$.hold_until'), 0),
-  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
-    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
-      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
-    FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.cooldown_blocked_seq')), 0),
-  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
-    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
-      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
-    FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.merge_blocked_seq')), 0),
-  COALESCE((WITH RECURSIVE deferred_predecessors(seq, wake_at) AS (
-    SELECT predecessor.seq,
-      COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
-        json_extract(predecessor.plan, '$.hold_until'), 0)
-    FROM event AS predecessor
-    WHERE predecessor.seq = json_extract(event.plan, '$.defer_until_seq')
-      AND predecessor.seq < event.seq AND predecessor.status = 'pending_eval'
-    UNION ALL
-    SELECT parent.seq,
-      COALESCE(json_extract(parent.plan, '$.notice_received_at'), json_extract(parent.plan, '$.hold_until'), 0)
-    FROM deferred_predecessors
-    JOIN event AS child ON child.seq = deferred_predecessors.seq
-    JOIN event AS parent ON parent.seq = json_extract(child.plan, '$.defer_until_seq')
-    WHERE parent.seq < child.seq AND parent.status = 'pending_eval'
-  ) SELECT MAX(wake_at) FROM deferred_predecessors), 0),
-  COALESCE((SELECT MAX(blocking.next_at) FROM sub_end_reconcile AS target
-    JOIN sub_end_reconcile AS blocking ON blocking.user_id = target.user_id AND blocking.seq <= target.seq
-    WHERE target.seq = json_extract(event.plan, '$.defer_until_end_seq')
-      AND target.defer_until_seq IS NOT NULL), 0)
-)`;
 export const EVENTSUB_RECONCILE_LEASE_TTL_MS = 120_000;
 const EVENTSUB_LEASE_DRAIN_MS = 10_000;
-const SOCKET_ROLES = ["overlay", "goal"] as const;
 interface EventSubLeaseRecord { leaseId: string; generation: number | null; expiresAt: number }
 interface PendingChatCreateIntent {
   type: "channel.chat.message";
@@ -149,7 +109,6 @@ interface PendingChatCreateIntent {
   generation: number;
 }
 const EVENT_TYPES_TO_SEED: RuleEventType[] = [...RULE_EVENT_TYPES];
-const ACCEPTED_EVENT_TYPES: EventType[] = [...EVENT_TYPES];
 
 function slugCounterLabel(label: string): string {
   const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
@@ -158,363 +117,12 @@ function slugCounterLabel(label: string): string {
   return slug || "zaehler";
 }
 
-export const EVENT_VERSIONS: Record<EventType, string> = {
-  "channel.raid": "1",
-  "channel.follow": "2",
-  "stream.online": "1",
-  "stream.offline": "1",
-  "channel.subscribe": "1",
-  "channel.subscription.gift": "1",
-  "channel.subscription.message": "1",
-  "channel.cheer": "1",
-  "channel.bits.use": "1",
-  "channel.channel_points_custom_reward_redemption.add": "1",
-  "channel.shoutout.create": "1",
-  "channel.shoutout.receive": "1",
-  "channel.hype_train.begin": "2",
-  "channel.hype_train.progress": "2",
-  "channel.hype_train.end": "2",
-  "channel.chat.message": "1",
-  "alertwerk.test": "1",
-  "alertwerk.follow_wave": "1"
-};
-
-const SCHEMA_STATEMENTS = [
-  `CREATE TABLE media (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    r2_key TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('image','video','audio')),
-    mime TEXT NOT NULL,
-    bytes INTEGER NOT NULL,
-    duration_ms INTEGER,
-    width INTEGER,
-    height INTEGER,
-    name TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE alert (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    doc TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE user_list (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    system INTEGER NOT NULL DEFAULT 0
-  )`,
-  `CREATE TABLE list_member (
-    user_id TEXT NOT NULL,
-    list_id INTEGER NOT NULL REFERENCES user_list(id) ON DELETE CASCADE,
-    login TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    added_at INTEGER NOT NULL,
-    PRIMARY KEY (user_id, list_id)
-  )`,
-  `CREATE INDEX list_member_list ON list_member(list_id)`,
-  `CREATE TABLE rule (
-    id INTEGER PRIMARY KEY,
-    event_type TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_fallback = 0 OR enabled = 1),
-    name TEXT NOT NULL,
-    conditions TEXT NOT NULL,
-    text_override TEXT,
-    cooldown_s INTEGER NOT NULL DEFAULT 0,
-    cooldown_scope TEXT NOT NULL DEFAULT 'rule' CHECK (cooldown_scope IN ('rule','user')),
-    priority INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0,1)),
-    is_fallback INTEGER NOT NULL DEFAULT 0,
-    always_actions TEXT NOT NULL DEFAULT '[]',
-    choices TEXT NOT NULL DEFAULT '[]',
-    needs_remote INTEGER NOT NULL DEFAULT 0,
-    tts_user_text INTEGER,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE INDEX rule_type_pos ON rule(event_type, position)`,
-  `CREATE UNIQUE INDEX rule_one_fallback ON rule(event_type) WHERE is_fallback = 1`,
-  `CREATE TABLE cooldown (
-    rule_id INTEGER NOT NULL REFERENCES rule(id) ON DELETE CASCADE,
-    scope_key TEXT NOT NULL,
-    until_ms INTEGER NOT NULL,
-    PRIMARY KEY (rule_id, scope_key)
-  )`,
-  `CREATE TABLE seen_id (
-    message_id TEXT PRIMARY KEY,
-    seen_at INTEGER NOT NULL
-  ) WITHOUT ROWID`,
-  `CREATE TABLE event (
-    seq INTEGER PRIMARY KEY,
-    message_id TEXT NOT NULL UNIQUE,
-    event_type TEXT NOT NULL,
-    event_version TEXT NOT NULL,
-    topfi_id TEXT,
-    user_id TEXT,
-    user_login TEXT,
-    user_name TEXT,
-    received_at INTEGER NOT NULL,
-    occurred_at INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN
-      ('pending_eval','queued','playing','done','failed','expired','ignored','cooldown','delegating','delegated')),
-    phase TEXT,
-    rule_id INTEGER,
-    choice_index INTEGER,
-    blocked INTEGER NOT NULL DEFAULT 0,
-    is_test INTEGER NOT NULL DEFAULT 0,
-    opts TEXT,
-    priority INTEGER NOT NULL DEFAULT 0,
-    delivery_id TEXT,
-    owner_gen INTEGER,
-    started_seen INTEGER NOT NULL DEFAULT 0,
-    deadline_at INTEGER,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    next_try_at INTEGER,
-    fx_pending INTEGER NOT NULL DEFAULT 0,
-    fx_due_at INTEGER,
-    payload TEXT NOT NULL,
-    plan TEXT,
-    render TEXT
-  )`,
-  `CREATE INDEX event_queue ON event(status, priority DESC, seq)`,
-  `CREATE INDEX event_fx ON event(fx_due_at) WHERE fx_pending = 1`,
-  `CREATE INDEX event_recent ON event(received_at)`,
-  `CREATE UNIQUE INDEX event_one_holder ON event((CASE WHEN deadline_at IS NOT NULL THEN 1 END)) WHERE deadline_at IS NOT NULL`,
-  `CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  `CREATE TABLE counter (
-    name TEXT PRIMARY KEY,
-    label TEXT NOT NULL,
-    value INTEGER NOT NULL DEFAULT 0,
-    goal INTEGER,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE session (
-    id INTEGER PRIMARY KEY,
-    started_at INTEGER NOT NULL,
-    ended_at INTEGER
-  )`,
-  `CREATE TABLE stat (
-    session_id INTEGER NOT NULL,
-    event_type TEXT NOT NULL,
-    n INTEGER NOT NULL DEFAULT 0,
-    amount INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (session_id, event_type)
-  )`,
-  `CREATE TABLE raider (
-    user_id TEXT PRIMARY KEY,
-    raids INTEGER NOT NULL,
-    first_at INTEGER NOT NULL,
-    last_at INTEGER NOT NULL,
-    last_viewers INTEGER NOT NULL
-  )`,
-  `CREATE TABLE sub_seen (user_id TEXT PRIMARY KEY, first_at INTEGER NOT NULL)`,
-  `CREATE TABLE sub_merge (
-    user_id TEXT PRIMARY KEY,
-    first_received_at INTEGER NOT NULL,
-    message_id TEXT NOT NULL
-  )`,
-  `CREATE TABLE recent (event_type TEXT NOT NULL, user_id TEXT, at_ms INTEGER NOT NULL)`,
-  `CREATE INDEX recent_type_at ON recent(event_type, at_ms)`,
-  `CREATE TABLE user_cache (
-    user_id TEXT PRIMARY KEY,
-    login TEXT,
-    display_name TEXT,
-    profile_image_url TEXT,
-    created_at_twitch TEXT,
-    roles TEXT,
-    fetched_at INTEGER NOT NULL
-  )`
-] as const;
-
-interface SchemaMigration {
-  version: number;
-  statements: readonly string[];
-}
-
-const TABLE_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE TABLE"));
-const INDEX_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE INDEX") ||
-  statement.startsWith("CREATE UNIQUE INDEX"));
-const MIGRATIONS: readonly SchemaMigration[] = [
-  { version: 1, statements: TABLE_STATEMENTS },
-  { version: 2, statements: INDEX_STATEMENTS.slice(0, 4) },
-  { version: 3, statements: INDEX_STATEMENTS.slice(4) },
-  { version: 4, statements: [
-    "ALTER TABLE rule ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE alert ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE user_list ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
-  ] },
-  { version: 5, statements: [
-    "ALTER TABLE rule ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE alert ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE user_list ADD COLUMN record_id TEXT NOT NULL DEFAULT ''",
-    "UPDATE rule SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
-    "UPDATE alert SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
-    "UPDATE user_list SET record_id = lower(hex(randomblob(16))) WHERE record_id = ''",
-    "CREATE UNIQUE INDEX rule_record_identity ON rule(record_id)",
-    "CREATE UNIQUE INDEX alert_record_identity ON alert(record_id)",
-    "CREATE UNIQUE INDEX list_record_identity ON user_list(record_id)"
-  ] },
-  { version: 6, statements: ["ALTER TABLE user_cache ADD COLUMN account_age_fetched_at INTEGER"] },
-  { version: 7, statements: [
-    "ALTER TABLE user_cache ADD COLUMN roles_fetched_at INTEGER",
-    `UPDATE user_cache SET roles_fetched_at = CASE WHEN json_valid(roles) THEN MAX(
-       COALESCE(CAST(json_extract(roles, '$.at') AS INTEGER), 0),
-       COALESCE(CAST(json_extract(roles, '$.follower_at') AS INTEGER), 0)) ELSE fetched_at END WHERE roles IS NOT NULL`
-  ] },
-  { version: 8, statements: [
-    "ALTER TABLE media ADD COLUMN pending_deletion INTEGER NOT NULL DEFAULT 0 CHECK (pending_deletion IN (0,1))",
-    `CREATE TABLE media_upload_reservation (
-      reservation_id TEXT PRIMARY KEY,
-      bytes INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
-    )`
-  ] },
-  { version: 9, statements: [
-    "ALTER TABLE event ADD COLUMN trace TEXT",
-    "ALTER TABLE event ADD COLUMN history TEXT",
-    `UPDATE event SET history = json_array(json_object('status', status, 'phase', phase, 'at', NULL,
-      'reason', 'legacy_snapshot'))
-      WHERE history IS NULL`,
-    `CREATE TRIGGER event_log_history AFTER UPDATE OF status, phase ON event
-      WHEN NEW.status <> OLD.status OR NEW.phase IS NOT OLD.phase
-      BEGIN
-        UPDATE event SET history = json_insert(COALESCE(NEW.history, '[]'), '$[#]', json_patch(
-          json_object('status', NEW.status, 'phase', NEW.phase,
-            'at', CAST((julianday('now') - (2440 * 1000 + 587.5)) * 864 * 1000 * 100 AS INTEGER)),
-          CASE WHEN json_type(NEW.render, '$.reason') = 'text'
-            AND json_extract(NEW.render, '$.reason') IS NOT json_extract(OLD.render, '$.reason')
-            THEN json_object('reason', json_extract(NEW.render, '$.reason')) ELSE '{}' END
-        )) WHERE seq = NEW.seq;
-      END`
-  ] },
-  { version: 10, statements: [
-    "ALTER TABLE seen_id ADD COLUMN arrival_seq INTEGER NOT NULL DEFAULT 0",
-    MIGRATION10_SEEN_ID_BACKFILL_SQL,
-    `CREATE TABLE sub_state (
-      user_id TEXT PRIMARY KEY,
-      login TEXT,
-      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
-      source TEXT NOT NULL CHECK (source IN ('paid','gift','prime')),
-      ended_at INTEGER,
-      ended_event_at INTEGER,
-      updated_at INTEGER NOT NULL,
-      source_event_at INTEGER NOT NULL,
-      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
-    ) WITHOUT ROWID`,
-    "CREATE INDEX sub_state_ended ON sub_state(ended_at) WHERE ended_at IS NOT NULL",
-    `CREATE TABLE sub_notice (
-      user_id TEXT NOT NULL,
-      tier_key TEXT NOT NULL CHECK (tier_key IN ('1000','2000','3000','gift','unknown')),
-      kind TEXT NOT NULL CHECK (kind IN ('sub','prime','gift')),
-      is_prime INTEGER NOT NULL DEFAULT 0,
-      duration_months INTEGER,
-      received_at INTEGER NOT NULL,
-      arrival_seq INTEGER NOT NULL,
-      tier TEXT CHECK (tier IS NULL OR tier IN ('1000','2000','3000')),
-      PRIMARY KEY (user_id, tier_key)
-    ) WITHOUT ROWID`,
-    `CREATE TABLE sub_end_reconcile (
-      seq INTEGER PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      message_id TEXT NOT NULL UNIQUE,
-      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
-      is_gift INTEGER NOT NULL CHECK (is_gift IN (0,1)),
-      received_at INTEGER NOT NULL,
-      next_at INTEGER NOT NULL,
-      source_event_at INTEGER NOT NULL,
-      defer_until_seq INTEGER,
-      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
-    )`,
-    "CREATE INDEX sub_end_reconcile_due ON sub_end_reconcile(next_at, received_at, seq)",
-    `CREATE TABLE sub_message_reconcile (
-      user_id TEXT PRIMARY KEY,
-      login TEXT,
-      tier TEXT NOT NULL CHECK (tier IN ('1000','2000','3000')),
-      is_gift INTEGER CHECK (is_gift IS NULL OR is_gift IN (0,1)),
-      is_prime INTEGER NOT NULL DEFAULT 0 CHECK (is_prime IN (0,1)),
-      received_at INTEGER NOT NULL,
-      next_at INTEGER NOT NULL,
-      source_event_at INTEGER NOT NULL,
-      arrival_seq INTEGER NOT NULL,
-      defer_until_seq INTEGER,
-      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
-    ) WITHOUT ROWID`,
-    "CREATE INDEX sub_message_reconcile_due ON sub_message_reconcile(next_at, received_at)",
-    `CREATE TABLE sub_transition (
-      user_id TEXT PRIMARY KEY,
-      previous_tier TEXT NOT NULL CHECK (previous_tier IN ('1000','2000','3000')),
-      previous_source TEXT NOT NULL CHECK (previous_source IN ('paid','gift','prime')),
-      transition_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL,
-      baseline_generation INTEGER NOT NULL DEFAULT 0 CHECK (baseline_generation >= 0)
-    ) WITHOUT ROWID`,
-    `INSERT OR IGNORE INTO kv (key, value)
-      SELECT 'sub_arrival_seq', CAST(MAX(COALESCE((SELECT MAX(seq) FROM event), 0),
-        COALESCE((SELECT MAX(arrival_seq) FROM seen_id), 0)) AS TEXT)`,
-    `INSERT OR IGNORE INTO kv (key, value) VALUES ('${MIGRATION10_AUX_RECONCILE_KEY}', 'true')`
-  ] },
-  { version: 11, statements: [
-    "ALTER TABLE event ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0",
-    `UPDATE event SET delivery_attempts = attempts, attempts = 0 WHERE NOT EXISTS (
-      SELECT 1 FROM json_each(CASE WHEN json_valid(event.plan)
-        THEN COALESCE(json_extract(event.plan, '$.actions'), '[]') ELSE '[]' END) AS action
-      WHERE json_extract(action.value, '$.type') = 'topfi')`,
-    `UPDATE event SET
-       delivery_attempts = MAX(0, attempts - CASE
-         WHEN json_valid(render) AND json_type(render, '$.topfi.attempts') = 'integer'
-           THEN MIN(attempts, MAX(0, CAST(json_extract(render, '$.topfi.attempts') AS INTEGER)))
-         ELSE 0 END),
-       attempts = CASE
-         WHEN json_valid(render) AND json_type(render, '$.topfi.attempts') = 'integer'
-           THEN MIN(attempts, MAX(0, CAST(json_extract(render, '$.topfi.attempts') AS INTEGER)))
-         ELSE 0 END
-     WHERE EXISTS (
-       SELECT 1 FROM json_each(CASE WHEN json_valid(event.plan)
-         THEN COALESCE(json_extract(event.plan, '$.actions'), '[]') ELSE '[]' END) AS action
-       WHERE json_extract(action.value, '$.type') = 'topfi')`,
-    `UPDATE kv SET value = json_set(value, '$.enabled', json('false'))
-       WHERE key = 'topfi' AND json_valid(value)`
-  ] },
-  { version: 12, statements: [] },
-  { version: 13, statements: [] }
-];
-
-export function runVersionedMigrations(
-  currentVersion: number,
-  migrations: readonly SchemaMigration[],
-  applyStep: (migration: SchemaMigration) => void
-): number {
-  let version = currentVersion;
-  for (const migration of migrations) {
-    if (version < migration.version) {
-      applyStep(migration);
-      version = migration.version;
-    }
-  }
-  return version;
-}
-
-export interface AlarmWork {
-  holderDeadline?: number | null;
-  followWaveEnd?: number | null;
-  retryAt?: number | null;
-  fxAt?: number | null;
-  hasPendingEval?: boolean;
-  queued?: { oldestReceivedAt: number | null; deliverable: boolean } | null;
-  cleanupAt?: number | null;
-}
-
 export interface StageHolderRow {
   [key: string]: string | number | null;
   seq: number;
   status: EventStatus;
   phase: string | null;
   deadline_at: number;
-}
-
-interface SocketAttachment {
-  role: "overlay" | "goal";
-  helloAt: number;
-  ownerGen: number;
-  counter?: string | null;
 }
 
 interface FixtureEventOptions {
@@ -546,41 +154,6 @@ interface StoredAppToken {
   clientId: string;
 }
 
-interface EventSqlRow extends Record<string, string | number | null> {
-  seq: number;
-  message_id: string;
-  topfi_id: string | null;
-  event_type: EventType;
-  event_version: string;
-  user_id: string | null;
-  user_login: string | null;
-  user_name: string | null;
-  received_at: number;
-  occurred_at: number;
-  status: EventStatus;
-  phase: string | null;
-  rule_id: number | null;
-  choice_index: number | null;
-  blocked: number;
-  is_test: number;
-  opts: string | null;
-  priority: number;
-  delivery_id: string | null;
-  owner_gen: number | null;
-  started_seen: number;
-  attempts: number;
-  delivery_attempts: number;
-  next_try_at: number | null;
-  fx_pending: number;
-  fx_due_at: number | null;
-  deadline_at: number | null;
-  payload: string;
-  plan: string | null;
-  render: string | null;
-  trace: string | null;
-  history: string | null;
-}
-
 interface PendingEvalWork {
   row: EventSqlRow;
   planJson: string | null;
@@ -604,14 +177,6 @@ interface RemoteFetchTask {
   value?: unknown;
 }
 
-interface TickFetchBudget {
-  requestCount: number;
-  deadlineAt: number;
-  activeConnections: number;
-  connectionWaiters: Array<() => void>;
-  cancelSignal?: AbortSignal;
-}
-
 interface TestFetchRequestGate {
   path: string;
   entered: Promise<void>;
@@ -620,9 +185,6 @@ interface TestFetchRequestGate {
   release: Promise<void>;
   resolveRelease(): void;
 }
-
-type ActionFetcher = (input: RequestInfo | URL, init?: RequestInit,
-  prepareDispatch?: () => Promise<(() => void) | void>) => Promise<Response>;
 
 type TopfiDispatchGuardReason = "disabled" | "origin_changed" | "unclear_deadline" | "event_changed" | "suspended";
 
@@ -643,44 +205,6 @@ interface SubSnapshotState {
   held_users?: string[];
 }
 
-type SubscriptionTier = "1000" | "2000" | "3000";
-
-interface SubscriptionNotice {
-  kind: "sub" | "prime" | "gift";
-  is_prime: boolean;
-  duration_months: number | null;
-  tier: SubscriptionTier | null;
-}
-
-interface CachedSubscriptionNoticeEvidence {
-  notice: SubscriptionNotice;
-  consumed: Array<{ tier_key: string; received_at: number }>;
-}
-
-type RoleSource = "vip" | "mod" | "sub" | "follower";
-
-interface RuleSqlRow extends Record<string, string | number | null> {
-  id: number;
-  record_id: string;
-  event_type: string;
-  position: number;
-  enabled: number;
-  name: string;
-  conditions: string;
-  cooldown_s: number;
-  cooldown_scope: "rule" | "user";
-  priority: number;
-  is_fallback: number;
-  is_legacy_fallback: number;
-  always_actions: string;
-  choices: string;
-  text_override: string | null;
-  needs_remote: number;
-  tts_user_text: number | null;
-  updated_at: number;
-  revision: number;
-}
-
 function sameRuleEffect(left: RuleSqlRow, right: RuleSqlRow): boolean {
   const normalize = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(normalize);
@@ -695,28 +219,11 @@ function sameRuleEffect(left: RuleSqlRow, right: RuleSqlRow): boolean {
   return effect(left) === effect(right);
 }
 
-function eventSubTypesChanged(before: readonly string[], after: readonly string[]): boolean {
-  const afterTypes = new Set(after);
-  return before.length !== afterTypes.size || before.some((type) => !afterTypes.has(type));
-}
-
 function cooldownOrderingEventTypes(eventType: EventType): readonly [EventType, EventType] {
   if (ruleEventTypeFor(eventType) === "alertwerk.sub") {
     return ["channel.subscribe", "channel.subscription.message"];
   }
   return [eventType, eventType];
-}
-
-interface EventActor {
-  id: string | null;
-  login: string | null;
-  name: string | null;
-}
-
-interface TopfiSecret {
-  overlayUrl: string;
-  apiUrl: string;
-  apiKey: string;
 }
 
 type TopfiSecretInput =
@@ -743,8 +250,6 @@ interface StoredWebhookTarget {
   ct: string;
 }
 
-interface WebhookTargetInput { id: string; name: string; host: string; url: string }
-
 interface TopfiStatusBody {
   ready?: boolean;
   reason?: TopfiStatusReason | null;
@@ -761,11 +266,6 @@ interface TopfiStatusBody {
 }
 
 type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted" | "unavailable";
-
-interface LinkGenerations {
-  overlay: number;
-  goal: number;
-}
 
 export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   const candidates: number[] = [];
@@ -11546,10 +11046,6 @@ export class ChannelObject extends DurableObject<Env> {
   }
 }
 
-function standardDocument(): AlertDocument {
-  return createStandardAlertDocument();
-}
-
 function raidDocument(): AlertDocument {
   return createRaidAlertDocument();
 }
@@ -11573,21 +11069,6 @@ function followWaveDocument(): AlertDocument {
   return doc;
 }
 
-function readAttachment(socket: WebSocket): SocketAttachment {
-  const value = socket.deserializeAttachment() as Partial<SocketAttachment> | null;
-  return {
-    role: isSocketRole(value?.role) ? value.role : "overlay",
-    helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
-    ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
-    counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null
-  };
-}
-
-function requiresFx(action: Record<string, unknown>): boolean {
-  return action.type === "chat_reply" || action.type === "webhook" || action.type === "obs_scene" ||
-    action.type === "counter" || action.type === "ignore" && typeof action.count_as === "string";
-}
-
 function pickFxFields(value: Record<string, unknown>): Record<string, string | number> {
   const output: Record<string, string | number> = {};
   for (const key of ["error", "drop_reason", "host", "status", "reason"] as const) {
@@ -11596,40 +11077,8 @@ function pickFxFields(value: Record<string, unknown>): Record<string, string | n
   return output;
 }
 
-function isSocketRole(value: unknown): value is SocketAttachment["role"] {
-  return typeof value === "string" && (SOCKET_ROLES as readonly string[]).includes(value);
-}
-
-function isEventType(value: unknown): value is EventType {
-  return typeof value === "string" && ACCEPTED_EVENT_TYPES.includes(value as EventType);
-}
-
 function isEventSubType(value: EventType): boolean {
   return value.startsWith("channel.") || value.startsWith("stream.");
-}
-
-function getEventActor(event: Record<string, unknown>, type: EventType): EventActor {
-  return parseEventActor(type, event) ?? { id: null, login: null, name: null };
-}
-
-function safeAvatarUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "static-cdn.jtvnw.net" ? url.toString() : null;
-  } catch { return null; }
-}
-
-function categoryFromHelix(value: unknown): { id: string | null; name: string | null } | null {
-  if (!isRecord(value)) return null;
-  return {
-    id: typeof value.game_id === "string" && value.game_id ? value.game_id : null,
-    name: typeof value.game_name === "string" && value.game_name ? value.game_name.slice(0, 100) : null
-  };
-}
-
-function asRecords(value: unknown): Array<Record<string, unknown>> {
-  return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
 function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -11698,26 +11147,6 @@ function remoteFixtureValue(field: string): unknown {
   return null;
 }
 
-function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
-  const kindValue = fields["ctx.upgrade_kind"];
-  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
-      kindValue === "none" ? kindValue : "tier";
-  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
-  const upgrade = explicitUpgrade ?? kind !== "none";
-  if (!upgrade) kind = "none";
-  else if (kind === "none") kind = "tier";
-  const previousTier = upgrade
-    ? Object.hasOwn(fields, "ctx.previous_tier")
-      ? isSubscriptionTier(fields["ctx.previous_tier"]) ? fields["ctx.previous_tier"] : null
-      : "1000"
-    : null;
-  const durationValue = fields["ctx.duration_months"];
-  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
-    ? durationValue as number : 1;
-  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
-    known: true, notice: "matched" };
-}
-
 function subscriptionUpgradeTestValue(stamp: Record<string, unknown>, field: string): unknown {
   if (field === "ctx.upgrade") return stamp.upgrade;
   if (field === "ctx.upgrade_kind") return stamp.kind;
@@ -11764,45 +11193,12 @@ function isValidHello(role: SocketAttachment["role"], value: Record<string, unkn
   return true;
 }
 
-function closeSocket(socket: WebSocket, reason: string): void {
-  try { socket.close(1008, reason); } catch { /* The socket may already be closed. */ }
-}
-
-function send(socket: WebSocket, value: unknown): void {
-  try { socket.send(JSON.stringify(value)); } catch { /* Hibernated sockets can close during a send. */ }
-}
-
 function addCandidate(values: number[], value: number | null | undefined): void {
   if (typeof value === "number" && Number.isFinite(value)) values.push(value);
 }
 
-function isSubscriptionTier(value: unknown): value is SubscriptionTier {
-  return value === "1000" || value === "2000" || value === "3000";
-}
-
-function subscriptionNoticeMatchesTier(notice: Pick<SubscriptionNotice, "kind" | "tier">,
-  tier: unknown): boolean {
-  return isSubscriptionTier(tier) && (notice.tier === tier || notice.tier === null && notice.kind === "gift");
-}
-
 function subscriptionNoticeTierKey(tier: SubscriptionTier | null, kind: SubscriptionNotice["kind"]): string {
   return tier ?? (kind === "gift" ? "gift" : "unknown");
-}
-
-function subscriptionNoticeDeadline(plan: Record<string, unknown>): number | null {
-  if (Number.isSafeInteger(plan.notice_deadline_at)) return plan.notice_deadline_at as number;
-  if (Number.isSafeInteger(plan.cooldown_blocked_seq)) return null;
-  return Number.isSafeInteger(plan.hold_until) ? plan.hold_until as number : null;
-}
-
-function parseJson(value: string | null): unknown | null {
-  if (value === null) return null;
-  try { return JSON.parse(value) as unknown; } catch { return null; }
-}
-
-function reboundStoredDecisionTrace(value: unknown): unknown {
-  if (!isRecord(value) || !Array.isArray(value.rules)) return value;
-  return boundDecisionTrace(value as unknown as DecisionTrace);
 }
 
 function parseEventFilterNumber(value: string | null): number | null {
@@ -11927,21 +11323,12 @@ function validGeneration(value: unknown): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
 }
 
-function readGeneration(value: string | null): number {
-  const generation = Number(value);
-  return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
-}
-
 function linkRoleName(role: LinkRole): keyof LinkGenerations {
   return role === "o" ? "overlay" : "goal";
 }
 
 function linkRoleCode(role: SocketAttachment["role"]): LinkRole {
   return role === "overlay" ? "o" : "g";
-}
-
-function isTwitchId(value: unknown): value is string {
-  return typeof value === "string" && /^[0-9]{1,25}$/u.test(value);
 }
 
 function isLogin(value: string): boolean { return /^[a-z0-9_]{1,25}$/iu.test(value); }
@@ -12019,10 +11406,6 @@ function isHelixUserRecord(value: unknown): value is HelixUserRecord {
     typeof value.display_name === "string" && isDisplayName(value.display_name);
 }
 
-function numberInRange(value: unknown, min: number, max: number): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-}
-
 function contextAmount(type: EventType, event: Record<string, unknown>): number | null {
   if (type === "channel.raid" && Number.isSafeInteger(event.viewers)) return event.viewers as number;
   if (type === "channel.subscription.gift" && Number.isSafeInteger(event.total)) return event.total as number;
@@ -12049,14 +11432,6 @@ function selectableChoiceActions(value: unknown): unknown[] {
     (choice.weight_pct as number) > 0 && Array.isArray(choice.actions) ? choice.actions : []);
 }
 
-export function parseAllowedHttpsOrigin(candidate: unknown, allowedOrigins: string | undefined): string | null {
-  if (typeof candidate !== "string" || !allowedOrigins) return null;
-  const origin = normalizeHttpsOrigin(candidate);
-  if (!origin) return null;
-  const allowed = allowedOrigins.split(",").map((value) => normalizeHttpsOrigin(value.trim())).filter(Boolean);
-  return allowed.includes(origin) ? origin : null;
-}
-
 function parseAllowedHttpsUrl(candidate: unknown, allowedOrigins: string | undefined): { href: string; origin: string } | null {
   if (typeof candidate !== "string" || candidate.length < 1 || candidate.length > 2_048) return null;
   let url: URL;
@@ -12075,12 +11450,6 @@ function parseAllowedHttpsApiUrl(candidate: unknown, allowedOrigins: string | un
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       !parseAllowedHttpsOrigin(url.origin, allowedOrigins)) return null;
   return url.href;
-}
-
-function topfiApiEndpoint(apiUrl: string, endpoint: "events" | "status"): URL {
-  const base = new URL(apiUrl);
-  const path = base.pathname === "/" ? "/api/v1/" : `${base.pathname.replace(/\/+$/u, "")}/`;
-  return new URL(endpoint, `${base.origin}${path}`);
 }
 
 function normalizeTopfiSecretInput(value: unknown, allowedOrigins: string | undefined):
@@ -12131,32 +11500,6 @@ export async function decryptTopfiSecret(keyBytes: Uint8Array, envelope: AesGcmE
   }
 }
 
-function normalizeHttpsOrigin(candidate: string): string | null {
-  let url: URL;
-  try { url = new URL(candidate); } catch { return null; }
-  const withoutDefaultPort = candidate.endsWith(":443") ? candidate.slice(0, -4) : candidate;
-  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password || url.pathname !== "/" ||
-      url.search || url.hash || url.origin !== withoutDefaultPort) return null;
-  return url.origin;
-}
-
-function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: string; bytes: Uint8Array }> {
-  if (!value) return [];
-  const keys: Array<{ kid: string; bytes: Uint8Array }> = [];
-  for (const item of value.split(",")) {
-    const separator = item.indexOf(":");
-    if (separator < 1) continue;
-    const kid = item.slice(0, separator).trim();
-    const encoded = item.slice(separator + 1).trim();
-    if (!/^[A-Za-z0-9_-]{1,32}$/u.test(kid) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) continue;
-    try {
-      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
-      if (bytes.byteLength === 32) keys.push({ kid, bytes });
-    } catch { /* Malformed stale keys are ignored; a valid older key may still decrypt values. */ }
-  }
-  return keys;
-}
-
 function normalizeTopfiStatusReason(reason: unknown): TopfiStatusReason | null {
   return reason === "busy" || reason === "no_widget" || reason === "budget_exhausted" ||
     reason === "unavailable" ? reason : null;
@@ -12170,10 +11513,6 @@ function isTopfiStageFree(status: Pick<TopfiStatus, "busy" | "currentJob">, occu
   deadlineAt: number | null, now: number): boolean {
   return !status.busy || occupyingJobId !== null && status.currentJob?.id === occupyingJobId &&
     deadlineAt !== null && now >= deadlineAt;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isRulePlaybackAction(value: unknown): boolean {

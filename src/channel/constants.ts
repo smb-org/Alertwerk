@@ -1,0 +1,77 @@
+import { type EventType, EVENT_TYPES } from "../shared/types";
+
+export const QUEUE_TTL_MS = 120_000;
+export const SEEN_ID_TTL_MS = 60 * 60_000;
+export const SUB_MERGE_WINDOW_MS = 60_000;
+export const PENDING_EVAL_TTL_MS = 5 * 60_000;
+export const USER_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
+export const ACCOUNT_AGE_CACHE_TTL_MS = 24 * 60 * 60_000;
+export const ROLE_CACHE_TTL_MS = 60 * 60_000;
+export const CATEGORY_CACHE_TTL_MS = 60_000;
+export const PENDING_EVAL_LIMIT = 10;
+export const PENDING_CHAT_EVAL_LIMIT = 10;
+export const REMOTE_FETCH_CONCURRENCY = 6;
+export const ALERT_LIMIT = 100;
+export const USER_LIST_LIMIT = 100;
+export const LIST_MEMBER_LIMIT = 5_000;
+export const CLEANUP_INTERVAL_MS = 60 * 60_000;
+export const TOKEN_REVALIDATION_INTERVAL_MS = 60 * 60_000;
+export const LIVE_STATE_REFRESH_MS = 10 * 60_000;
+export const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;
+export const SUB_NOTICE_HOLD_MS = 3_000;
+export const SUB_NOTICE_TTL_MS = 60_000;
+export const PENDING_EVAL_WAKE_SQL = `MAX(
+  COALESCE(json_extract(event.plan, '$.notice_received_at'), json_extract(event.plan, '$.hold_until'), 0),
+  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
+    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.cooldown_blocked_seq')), 0),
+  COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'
+    THEN COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+      json_extract(predecessor.plan, '$.hold_until'), 0) ELSE 0 END
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.merge_blocked_seq')), 0),
+  COALESCE((WITH RECURSIVE deferred_predecessors(seq, wake_at) AS (
+    SELECT predecessor.seq,
+      COALESCE(json_extract(predecessor.plan, '$.notice_received_at'),
+        json_extract(predecessor.plan, '$.hold_until'), 0)
+    FROM event AS predecessor
+    WHERE predecessor.seq = json_extract(event.plan, '$.defer_until_seq')
+      AND predecessor.seq < event.seq AND predecessor.status = 'pending_eval'
+    UNION ALL
+    SELECT parent.seq,
+      COALESCE(json_extract(parent.plan, '$.notice_received_at'), json_extract(parent.plan, '$.hold_until'), 0)
+    FROM deferred_predecessors
+    JOIN event AS child ON child.seq = deferred_predecessors.seq
+    JOIN event AS parent ON parent.seq = json_extract(child.plan, '$.defer_until_seq')
+    WHERE parent.seq < child.seq AND parent.status = 'pending_eval'
+  ) SELECT MAX(wake_at) FROM deferred_predecessors), 0),
+  COALESCE((SELECT MAX(blocking.next_at) FROM sub_end_reconcile AS target
+    JOIN sub_end_reconcile AS blocking ON blocking.user_id = target.user_id AND blocking.seq <= target.seq
+    WHERE target.seq = json_extract(event.plan, '$.defer_until_end_seq')
+      AND target.defer_until_seq IS NOT NULL), 0)
+)`;
+export const SOCKET_ROLES = ["overlay", "goal"] as const;
+export const ACCEPTED_EVENT_TYPES: EventType[] = [...EVENT_TYPES];
+
+export const EVENT_VERSIONS: Record<EventType, string> = {
+  "channel.raid": "1",
+  "channel.follow": "2",
+  "stream.online": "1",
+  "stream.offline": "1",
+  "channel.subscribe": "1",
+  "channel.subscription.gift": "1",
+  "channel.subscription.message": "1",
+  "channel.cheer": "1",
+  "channel.bits.use": "1",
+  "channel.channel_points_custom_reward_redemption.add": "1",
+  "channel.shoutout.create": "1",
+  "channel.shoutout.receive": "1",
+  "channel.hype_train.begin": "2",
+  "channel.hype_train.progress": "2",
+  "channel.hype_train.end": "2",
+  "channel.chat.message": "1",
+  "alertwerk.test": "1",
+  "alertwerk.follow_wave": "1"
+};
