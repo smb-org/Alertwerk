@@ -442,6 +442,7 @@ describe("shared composition renderer", () => {
 
     expect(canvas.querySelector('[data-layer-id="title"] > span')?.textContent).toBe("<b>safe</b> ✨ e\u0301");
     expect(canvas.querySelector('[data-layer-id="title"]')?.getAttribute("data-fx-fallback")).toBe("reduced_motion");
+    expect((canvas.querySelector('[data-layer-id="title"]') as unknown as HTMLElement).style.fontVariantLigatures).toBe("");
     expect(canvas.querySelector('[data-layer-id="panel"]')?.getAttribute("data-fx-fallback")).toBe("reduced_motion");
     expect(canvas.querySelectorAll("[data-fx-type]")).toHaveLength(0);
     await window.happyDOM.abort();

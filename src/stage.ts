@@ -376,33 +376,48 @@ export function createLayerEffectFactory(
     const animatedCount = Math.min(48, graphemes.length);
     const textStyle = view?.getComputedStyle(text);
     const prefixSource = graphemes.slice(0, animatedCount).map((part) => part.segment).join("");
+    // Isolated graphemes cannot reproduce ligatures or contextual alternates, even at equal advances.
+    // The layer therefore drops them for the native text too, before, during, and after the effect.
+    const setLigatures = (enabled: boolean): void => {
+      element.style.fontVariantLigatures = enabled ? "" : "none";
+    };
+    // Kerning only moves glyph origins, which the slots already follow. Any other advance difference
+    // (joining scripts, required ligatures) means an isolated grapheme would not match the native glyph.
     const measureNativeShaping = (container: HTMLElement): boolean | null => {
+      // The preview shrinks the font itself, so compare in scene pixels rather than CSS pixels.
+      const sceneScale = element.getBoundingClientRect().width / width;
+      if (!Number.isFinite(sceneScale) || sceneScale <= 0) return null;
       const meter = doc.createElement("span");
       meter.dataset.fxShapeMeasure = "true";
       Object.assign(meter.style, { position: "absolute", left: "0px", top: "0px", visibility: "hidden",
         display: "inline-block", whiteSpace: "pre", font: "inherit" });
+      meter.style.fontKerning = "none";
       container.appendChild(meter);
-      const readWidth = (value: string, purpose: string, end = value.length): number | null => {
+      const setText = (value: string, purpose: string): void => {
         meter.dataset.fxShapeMeasure = purpose;
         meter.textContent = value;
+      };
+      const readAdvance = (from: number, to: number): number | null => {
         const node = meter.firstChild;
-        if (!node) return value.length === 0 ? 0 : null;
+        if (!node) return null;
         const range = doc.createRange();
-        range.setStart(node, 0);
-        range.setEnd(node, end);
-        const measured = range.getBoundingClientRect().width;
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        const measured = range.getBoundingClientRect().width / sceneScale;
         return Number.isFinite(measured) && measured >= 0 ? measured : null;
       };
       try {
-        const nativeWidth = readWidth(source, "prefix", prefixSource.length);
-        if (nativeWidth === null) return null;
-        let isolatedWidth = 0;
-        for (const part of graphemes.slice(0, animatedCount)) {
-          const width = readWidth(part.segment, "grapheme");
-          if (width === null) return null;
-          isolatedWidth += width;
+        const parts = graphemes.slice(0, animatedCount);
+        setText(source, "native");
+        const nativeAdvances = parts.map((part) => readAdvance(part.index, part.index + part.segment.length));
+        for (const [index, part] of parts.entries()) {
+          const native = nativeAdvances[index] ?? null;
+          setText(part.segment, "grapheme");
+          const isolated = readAdvance(0, part.segment.length);
+          if (native === null || isolated === null) return null;
+          if (Math.abs(native - isolated) > 0.5) return false;
         }
-        return Math.abs(nativeWidth - isolatedWidth) <= 0.5;
+        return true;
       } catch {
         return null;
       } finally {
@@ -469,11 +484,16 @@ export function createLayerEffectFactory(
       }
       return measuredSlots;
     };
+    const fallbackWithLigatures = (reason: string): null => {
+      setLigatures(true);
+      return fallback(reason);
+    };
+    setLigatures(false);
     const slots = measureSlots(text, (part) => ({ node: sourceNode, start: part.index }));
-    if (!slots) return fallback("unsupported");
+    if (!slots) return fallbackWithLigatures("unsupported");
     const shapingMatches = measureNativeShaping(text);
-    if (shapingMatches === null) return fallback("unsupported");
-    if (!shapingMatches) return fallback("shaping");
+    if (shapingMatches === null) return fallbackWithLigatures("unsupported");
+    if (!shapingMatches) return fallbackWithLigatures("shaping");
 
     const originalTextShadow = element.style.textShadow;
     const viewport = doc.createElement("div");
@@ -513,8 +533,10 @@ export function createLayerEffectFactory(
       Object.assign(glyph.style, {
         position: "absolute", left: `${String(slot.left)}px`, top: `${String(slot.top)}px`,
         width: `${String(slot.width)}px`, height: `${String(slot.height)}px`, boxSizing: "border-box",
-        display: "flex", alignItems: "center", justifyContent: "center", whiteSpace: "pre",
-        textAlign: "center", color: "inherit", font: "inherit"
+        display: "flex", alignItems: "center", justifyContent: "flex-start", whiteSpace: "pre",
+        textAlign: "center", color: "inherit", font: "inherit",
+        // The slot is the glyph's font box; a matching line height keeps the native baseline rounding.
+        lineHeight: `${String(slot.height)}px`
       });
       Object.assign(content.style, { display: "inline-block", whiteSpace: "pre", font: "inherit",
         transformOrigin: "center center" });
@@ -548,6 +570,7 @@ export function createLayerEffectFactory(
     const restoreForFallback = (reason: string): void => {
       element.dataset.fxFallback = reason;
       restoreNative();
+      setLigatures(true);
     };
     const remeasure = (): void => {
       const prefixText = prefix.firstChild;
@@ -578,7 +601,8 @@ export function createLayerEffectFactory(
         Object.assign(glyph.slot, nextSlot);
         Object.assign(glyph.element.style, {
           left: `${String(glyph.slot.left)}px`, top: `${String(glyph.slot.top)}px`,
-          width: `${String(glyph.slot.width)}px`, height: `${String(glyph.slot.height)}px`
+          width: `${String(glyph.slot.width)}px`, height: `${String(glyph.slot.height)}px`,
+          lineHeight: `${String(glyph.slot.height)}px`
         });
       }
       delete element.dataset.fxFallback;
@@ -588,6 +612,7 @@ export function createLayerEffectFactory(
     const activate = (): void => {
       if (disposed || active) return;
       active = true;
+      setLigatures(false);
       text.replaceChildren(prefix, suffixNode);
       element.style.textShadow = "none";
       element.appendChild(viewport);
@@ -619,6 +644,7 @@ export function createLayerEffectFactory(
       glyph.content.textContent = value;
       glyph.content.style.transform = "none";
       glyph.element.style.overflow = replacement ? "hidden" : "";
+      glyph.element.style.justifyContent = replacement ? "center" : "flex-start";
       if (replacement && value) {
         let width = replacementWidths.get(value);
         if (width === undefined) {

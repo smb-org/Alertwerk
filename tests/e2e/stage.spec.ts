@@ -220,6 +220,138 @@ test("aligns Shiny with the padded content box of a wrapping text_message preset
   expect(layout.textAlign[1]).toBe(layout.textAlign[0]);
 });
 
+test("animates kerned text at its native glyph positions in a full-size overlay", async ({ page }) => {
+  const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+  const text = "AVATAR Tom";
+  const noMotion = { type: "none", delay_ms: 0, duration_ms: 0 };
+  const scene = {
+    canvas: { w: 1920, h: 1080 }, state: "normal", visual_ms: 8000, visible_ms: 8000,
+    volume: 0, sound: null, tts: null,
+    layers: [{
+      id: "name", type: "text", x: 5, y: 10, w: 90, h: 20, z: 0, opacity: 1, enter: noMotion, exit: noMotion, text,
+      style: { font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null,
+        align: "left", valign: "middle", max_lines: 1, bg: null },
+      fx: { type: "wave", amplitude_em: 0.12, period_ms: 1600, direction: "forward" }
+    }]
+  };
+  const { body, contentSecurityPolicy } = renderOverlayHtml("kerning-token", baseURL);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (socket) => {
+    socket.onMessage((message) => {
+      if (typeof message !== "string" || (JSON.parse(message) as { t?: string }).t !== "hello") return;
+      socket.send(JSON.stringify({ t: "alert", id: "kerning", delivery_id: "kerning-delivery",
+        deadline_ms: 9000, scene }));
+    });
+  });
+  await page.route("**/__overlay-kerning-fixture", (route) => route.fulfill({ status: 200,
+    contentType: "text/html", body,
+    headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } }));
+  await page.goto(`${baseURL}/__overlay-kerning-fixture`);
+  const layer = page.locator('#canvas [data-layer-id="name"]');
+  await expect(layer).toBeVisible();
+  const result = await layer.evaluate(async (element) => {
+    const loaded = await document.fonts.load('700 86px "Schibsted Grotesk"');
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const prefix = element.querySelector(":scope > span > span")?.firstChild;
+    const nativeLefts = prefix ? [...(prefix.textContent ?? "")].flatMap((character, index) => {
+      if (character === " ") return [];
+      const range = document.createRange();
+      range.setStart(prefix, index);
+      range.setEnd(prefix, index + 1);
+      return [range.getBoundingClientRect().left];
+    }) : [];
+    return {
+      fonts: loaded.length, fallback: element.dataset.fxFallback ?? null, nativeLefts,
+      glyphLefts: [...element.querySelectorAll("[data-fx-glyph] > span")].map((glyph) => glyph.getBoundingClientRect().left)
+    };
+  });
+  expect(result.fonts).toBe(1);
+  expect(result.fallback).toBeNull();
+  expect(result.glyphLefts).toHaveLength(9);
+  for (const [index, left] of result.glyphLefts.entries()) expect(left).toBeCloseTo(result.nativeLefts[index]!, 1);
+});
+
+test("keeps letter effects pixel-identical to the text left after the effect", async ({ page }) => {
+  const baseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+  const noMotion = { type: "none", delay_ms: 0, duration_ms: 0 };
+  let scene: unknown = null;
+  const { body, contentSecurityPolicy } = renderOverlayHtml("ligature-token", baseURL);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (socket) => {
+    socket.onMessage((message) => {
+      if (typeof message !== "string" || (JSON.parse(message) as { t?: string }).t !== "hello") return;
+      socket.send(JSON.stringify({ t: "alert", id: "ligature", delivery_id: crypto.randomUUID(),
+        deadline_ms: 9000, scene }));
+    });
+  });
+  await page.route("**/__overlay-ligature-fixture", (route) => route.fulfill({ status: 200,
+    contentType: "text/html", body,
+    headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } }));
+  const layer = page.locator('#canvas [data-layer-id="name"]');
+  const effect = layer.locator('[data-fx-type="split"]');
+  const open = async (font: string, text: string, durationMs: number): Promise<void> => {
+    scene = {
+      canvas: { w: 1920, h: 1080 }, state: "normal", visual_ms: 8000, visible_ms: 8000,
+      volume: 0, sound: null, tts: null,
+      layers: [{
+        id: "name", type: "text", x: 5, y: 10, w: 90, h: 20, z: 0, opacity: 1, enter: noMotion, exit: noMotion, text,
+        style: { font, weight: 700, size_pct: 8, color: "#000000", stroke: null, shadow: null,
+          align: "left", valign: "middle", max_lines: 2, bg: null },
+        fx: { type: "split", duration_ms: durationMs, direction: "forward" }
+      }]
+    };
+    await page.goto(`${baseURL}/__overlay-ligature-fixture`);
+    await expect(layer).toBeVisible();
+    expect(await page.evaluate(async (family) => {
+      const loaded = await document.fonts.load(`700 86px "${family}"`);
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      document.body.style.background = "#ffffff";
+      return loaded.length;
+    }, font)).toBe(1);
+  };
+  const capture = async (): Promise<string> => (await page.screenshot({
+    clip: { x: 0, y: 80, width: 1920, height: 280 }
+  })).toString("base64");
+
+  for (const [font, text] of [["Schibsted Grotesk", "AV staff"], ["Schibsted Grotesk", "Waffel Schiff"],
+    ["Schibsted Grotesk", "Steffi office"], ["Commit Mono", "illi mmm www"],
+    ["Schibsted Grotesk", "Tom\nAnna"]] as const) {
+    await open(font, text, 4000);
+    await expect(effect, `${font}: ${text}`).toHaveCount(1);
+    // Freeze a fully revealed copy so the comparison does not depend on animation timing.
+    await layer.evaluate((element) => {
+      const copy = element.cloneNode(true) as HTMLElement;
+      for (const glyph of copy.querySelectorAll<HTMLElement>("[data-fx-glyph]")) glyph.style.opacity = "1";
+      element.replaceWith(copy);
+    });
+    const animated = await capture();
+    await open(font, text, 200);
+    await expect(effect).toHaveCount(0);
+    await expect(layer).not.toHaveAttribute("data-fx-fallback");
+    const settled = await capture();
+    const comparison = await page.evaluate(async (images) => {
+      const [left, right] = await Promise.all(images.map(async (image) => {
+        const bytes = Uint8Array.from(atob(image), (character) => character.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      }));
+      let ink = 0;
+      let different = 0;
+      for (let index = 0; index < left!.length; index += 4) {
+        if (right![index]! < 128) ink += 1;
+        if (Math.abs(left![index]! - right![index]!) > 16) different += 1;
+      }
+      return { ink, different };
+    }, [animated, settled]);
+    expect(comparison.ink, `${font}: ${text}`).toBeGreaterThan(1000);
+    expect(comparison.different, `${font}: ${text}`).toBe(0);
+  }
+});
+
 test("captures a Topfi rule variant and the write-only secrets panel at desktop and phone sizes", async ({ page }) => {
   const port = process.env.E2E_PORT ?? "22175";
   const origin = `http://localhost:${port}`;
