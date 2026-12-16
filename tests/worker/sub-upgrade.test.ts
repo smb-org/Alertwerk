@@ -934,6 +934,8 @@ describe("subscription upgrade derivation", () => {
     const snapshotAt = Date.parse("2026-11-29T12:00:00.000Z");
     vi.setSystemTime(new Date(snapshotAt));
     const instance = channel("sub-held-snapshot-transition-expiry");
+    // Fake time sits in the real past, so native alarms would release the held event before trim runs.
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     await addUpgradeRule(instance);
@@ -1524,6 +1526,7 @@ describe("subscription upgrade derivation", () => {
 
   it("reconciles an old same-tier end against the current subscription", async () => {
     const instance = channel("sub-end-current-state");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     const now = Date.now();
@@ -1902,6 +1905,7 @@ describe("subscription upgrade derivation", () => {
 
   it("defers an ambiguous end without token scope and does not misclassify a later purchase", async () => {
     const instance = channel("sub-end-reconcile-no-scope");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71", ["user:read:chat"]);
     await addUpgradeRule(instance);
@@ -1914,6 +1918,7 @@ describe("subscription upgrade derivation", () => {
       endSignal("71", "72"), signalOptions("71", "end"));
     const processedAt = Date.now();
     await instance.processSubscriptionEndReconciliationsForTest(processedAt);
+    await instance.setAlarmSuppressionForTest(false);
     await instance.nextWakeForTest(processedAt);
 
     expect(await instance.fetchCallsForTest()).toEqual([]);
@@ -2202,6 +2207,7 @@ describe("subscription upgrade ingest", () => {
 
   it("waits for fresh remote enrichment when a released waiter becomes locally applicable", async () => {
     const instance = channel("sub-upgrade-released-waiter-remote-enrichment");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     const savedResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub"));
     const savedRules = (await savedResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number;
@@ -2327,6 +2333,7 @@ describe("subscription upgrade ingest", () => {
 
   it("persists Prime source when a cooldown-deferred subscribe receives its notice during a renewed hold", async () => {
     const instance = channel("sub-upgrade-prime-notice-after-cooldown-release");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await addUpgradeRule(instance, 30);
     const now = Date.now();
@@ -3318,6 +3325,7 @@ describe("subscription upgrade ingest", () => {
 
   it("updates Prime state when its matching chat notice predates the subscribe webhook", async () => {
     const instance = channel("sub-upgrade-prime-notice-older-timestamp");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
     await addUpgradeRule(instance);
     const purchaseAt = Date.now();
@@ -4780,8 +4788,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-rule-change-during-enrichment");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and upgrade fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -4848,8 +4856,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-duration-rule-cached-notice");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -4925,8 +4933,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-duration-existing-deadline");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -5006,8 +5014,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-fifo");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and upgrade fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -5073,8 +5081,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-expiry-state");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     await addBasicRule(instance, "channel.subscribe", "Age fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -5117,8 +5125,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-prime-evidence-preserves-snapshot");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     await storeSnapshotToken(instance, "71");
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
@@ -5165,8 +5173,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-prime-evidence-timeout-source");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     const ruleId = await addBasicRule(instance, "channel.subscribe", "Age and duration fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -5205,8 +5213,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-prime-expiry");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     await addBasicRule(instance, "channel.subscribe", "Age fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
@@ -5255,8 +5263,8 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-08T07:30:00.000Z"));
     const instance = channel("sub-upgrade-late-evidence-hold-prime-expiry-waiter");
+    await instance.setAlarmSuppressionForTest(true);
     await configureSignals(instance, "71");
-    await instance.suppressPendingEvalAlarmForTest(true);
     await addBasicRule(instance, "channel.subscribe", "Age fixture", [
       { field: "ctx.account_age_days", op: "lte", value: 7 }
     ], [{ type: "alert", alert_id: 1 }]);
