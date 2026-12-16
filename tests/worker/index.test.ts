@@ -71,6 +71,7 @@ interface ChannelFixtureRpc {
     redirect?: RequestRedirect; topfiApiKeyMatchesSecret?: boolean }>>;
   processTopfiForTest(now: number): Promise<void>;
   eventSubRetryForTest(): Promise<Record<string, unknown> | null>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
 }
@@ -1560,6 +1561,7 @@ describe("multichannel Worker routes", () => {
   it("runs the Topfi status probe from the channel object and never returns its key", async () => {
     const { channelId, login } = await addActiveChannel();
     const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
+    await topfi.suppressAlarmsForTest(true);
     await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" });
     await topfi.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
