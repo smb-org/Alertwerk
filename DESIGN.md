@@ -1,0 +1,279 @@
+---
+name: Alertwerk
+description: Regiepult für Twitch-Alerts, Regeln und Overlay
+colors:
+  bg: "#17181b"
+  rail: "#141518"
+  surface: "#1f2125"
+  surface-raised: "#292c31"
+  line: "#3b3f46"
+  line-strong: "#6c7078"
+  ink: "#ece9e2"
+  muted: "#a6a39b"
+  amber: "#e9a23b"
+  amber-ink: "#17181b"
+  ok: "#6fcf97"
+  danger: "#f28b7d"
+  conflict-bg: "#2a2418"
+  conflict-line: "#6a5428"
+typography:
+  display:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "28px"
+    fontWeight: 700
+    lineHeight: "34px"
+    letterSpacing: "-0.02em"
+  headline:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "20px"
+    fontWeight: 700
+    lineHeight: 1.2
+  title:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "16px"
+    fontWeight: 700
+    lineHeight: "20px"
+  body:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1.45
+  control:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: 1.2
+  label:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "13px"
+    fontWeight: 700
+    lineHeight: "18px"
+    letterSpacing: "0.06em"
+  small:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "12px"
+    fontWeight: 400
+    lineHeight: 1.35
+  mono:
+    fontFamily: "Commit Mono, ui-monospace, SFMono-Regular, monospace"
+    fontSize: "12px"
+    fontWeight: 400
+    fontFeature: "tnum"
+rounded:
+  sm: "4px"
+  md: "8px"
+  pill: "999px"
+spacing:
+  xs: "4px"
+  sm: "8px"
+  md: "12px"
+  lg: "16px"
+  xl: "24px"
+  page: "28px"
+components:
+  button:
+    backgroundColor: "{colors.bg}"
+    textColor: "{colors.ink}"
+    typography: "{typography.control}"
+    rounded: "{rounded.sm}"
+    padding: "0 10px"
+    height: "32px"
+  button-primary:
+    backgroundColor: "{colors.amber}"
+    textColor: "{colors.amber-ink}"
+    rounded: "{rounded.sm}"
+    padding: "0 18px"
+    height: "44px"
+  button-quiet:
+    backgroundColor: "transparent"
+    textColor: "{colors.amber}"
+    rounded: "{rounded.sm}"
+  input:
+    backgroundColor: "{colors.bg}"
+    textColor: "{colors.ink}"
+    typography: "{typography.control}"
+    rounded: "{rounded.sm}"
+    padding: "0 10px"
+    height: "32px"
+  card:
+    backgroundColor: "{colors.surface}"
+    rounded: "{rounded.md}"
+    padding: "16px"
+  chip:
+    backgroundColor: "transparent"
+    textColor: "{colors.muted}"
+    typography: "{typography.small}"
+    rounded: "{rounded.pill}"
+    padding: "0 10px"
+    height: "24px"
+  nav-item:
+    backgroundColor: "transparent"
+    textColor: "{colors.muted}"
+    rounded: "{rounded.sm}"
+    padding: "0 12px"
+    height: "36px"
+  nav-item-active:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.ink}"
+  savebar:
+    backgroundColor: "{colors.surface}"
+    padding: "12px 28px"
+    height: "69px"
+  toast:
+    backgroundColor: "{colors.surface-raised}"
+    rounded: "{rounded.md}"
+    padding: "12px 16px"
+---
+
+# Design System: Alertwerk
+
+## Overview
+
+**Creative North Star: "Das Regiepult"**
+
+Alertwerk sieht aus wie das Pult neben dem Sendebild. Der Raum ist dunkel und gedämpft, damit OBS und das eigene Stream-Bild daneben nicht überstrahlt werden. Ein einziges warmes Bernstein-Signal markiert, was an ist, was ausgewählt ist und was gleich live geht. Alles andere bleibt in Graustufen mit leicht warmem Papierweiß als Schrift.
+
+Die Dichte entspricht einem Werkzeug: 13-px-Bedienelemente, 8-px-Raster, Karten mit feinen Linien statt Schatten. Zahlen, URLs und Maße stehen in Commit Mono mit festen Ziffernbreiten, damit Werte beim Tippen nicht springen. Fest stehen die Navigation links, die Speichern-Leiste unten und die Toasts oben rechts. Die Inhalte dazwischen verschieben sich nie durch Meldungen.
+
+Das Overlay selbst gehört nicht zum Pult. Es ist eine transparente Bühne, die die Gestaltung jedes Kanals aus dem Szenen-Editor abspielt. Das Dashboard zeigt es nur in Vorschauen auf einem Schachbrett-Hintergrund.
+
+**Key Characteristics:**
+- dunkel, warm-neutral, ein Akzent (Bernstein)
+- flach, Tiefe über Flächenstufen und 1-px-Linien
+- dichte 13/14-px-Typografie, Mono für alles Messbare
+- feste Ränder: Seitenleiste, Kopfzeile, Speichern-Leiste, Toast-Bereich
+- Vorschau und „Test senden“ sind überall in Reichweite
+
+## Colors
+
+Eine warm-graue Nachtpalette mit einem einzigen Signalton.
+
+### Primary
+- **Regie-Bernstein** (`amber`): Hauptaktion („Test senden“, „Speichern“ bei Änderungen), aktive Schalter, ausgewählte Ebene, gewählter Reiter, Fokus-Umriss und der Punkt „ungespeicherte Änderungen“. Auf Bernstein steht immer `amber-ink`.
+
+### Neutral
+- **Sendeschwarz** (`bg`): Seitengrund und Grund von Eingabefeldern. Felder liegen dadurch eine Stufe *unter* der Karte.
+- **Pultschiene** (`rail`): Grund der Seitenleiste und der Editor-Leinwandspalte, eine Stufe dunkler als die Seite.
+- **Pultfläche** (`surface`): Karten, Speichern-Leiste, Editor-Spalten.
+- **Gehobene Fläche** (`surface-raised`): aktiver Nav-Eintrag, ausgewählte Regelzeile, Toast, Popover.
+- **Haarlinie** (`line`): alle Rahmen und Trenner. **Feste Linie** (`line-strong`) nur für Hover-Rahmen.
+- **Papierweiß** (`ink`): Text. **Grauton** (`muted`): Beschreibungen, Labels, inaktive Navigation.
+
+### Status
+- **Signalgrün** (`ok`): verbunden, gültig, TTS-Spur in der Zeitleiste.
+- **Warnrot** (`danger`): getrennt, nicht autorisiert, Fehler, Löschen.
+- **Konflikt-Bernstein** (`conflict-bg` mit `conflict-line`): Hinweisflächen bei Revisionskonflikten und Box-Konflikten.
+
+### Named Rules
+**Die Ein-Signal-Regel.** Bernstein bedeutet „an, gewählt oder gleich live“. Für Dekoration, Überschriften oder Links ohne Zustand wird es nie verwendet. Pro Ansicht gibt es höchstens eine gefüllte Bernstein-Schaltfläche.
+
+**Die Status-Chip-Regel.** Verbindungs- und Dienstzustände sind Pillen mit Punkt und Text in der Statusfarbe, etwa „Overlay getrennt“ oder „Teilweise verfügbar“. Farbe allein trägt nie die Bedeutung.
+
+## Typography
+
+**Display Font:** Schibsted Grotesk (mit Arial, sans-serif), variabel 100–900, lokal aus `/fonts/`
+**Body Font:** Schibsted Grotesk
+**Label/Mono Font:** Commit Mono 400/700 (mit ui-monospace)
+
+**Character:** Eine kantige, zeitungshafte Grotesk für alles Gesprochene. Dazu eine ruhige Mono für alles Gemessene. Beide Schriften stehen auch im Szenen-Editor als einzige Overlay-Schriften zur Wahl, damit Dashboard und Stream zusammenpassen.
+
+### Hierarchy
+- **Display** (700, 28/34 px, −0.02em): ein Seitentitel je Bereich („Regeln“, „Topfi“).
+- **Headline** (700, 20 px): Titel des geöffneten Regel-Editors.
+- **Title** (700, 16/20 px): Kartenköpfe („Twitch“, „Vorschau“, „Testen“).
+- **Body** (400, 14/1.45): Fließtext, Regelsätze, Beschreibungen unter dem Seitentitel.
+- **Control** (400, 13 px): Schaltflächen, Felder, Navigation.
+- **Label** (700, 13 px, 0.06em, Versalien, `muted`): Abschnittsköpfe in Karten und Editor-Spalten („EBENEN“, „ZUGANGSDATEN“).
+- **Small** (12 px): Chips, Hinweise, Tabellenzellen im Event-Log.
+- **Mono** (12–13 px, tabellarische Ziffern): Zahlenfelder, Maße, URLs, Zähler, Zeitangaben.
+
+### Named Rules
+**Die Messwert-Regel.** Alles, was man zählen, messen oder kopieren kann, steht in Commit Mono: `input[type=number]`, Pixel, Prozent, Millisekunden, URLs und IDs. Alles, was man liest, steht in Schibsted Grotesk.
+
+## Layout
+
+- **Desktop (ab 1280 px):** Seitenleiste von 200 px, Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Die meisten Bereiche haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px mit Vorschau, Testen und Status, die beim Scrollen stehen bleibt (`top: 88px`). Alerts (Editor) und Event-Log nutzen die volle Breite.
+- **Editor offen:** Die Seite wird zur Arbeitsfläche ohne Seiten-Scroll. Links liegen die Ebenen, in der Mitte die Leinwand, rechts die Eigenschaften und darunter die Zeitleiste.
+- **900–1279 px:** Die Seitenspalte wandert unter den Inhalt.
+- **Unter 900 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich. Die Seitenspalte klappt als `details` zusammen.
+- **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte.
+- **Rhythmus:** 8 px ist der Grundschritt, 4/12/16/24 px sind Zwischenwerte. Abstände in Gruppen betragen 8 px, zwischen Karten 16–24 px.
+- **Feste Ränder:** Die Speichern-Leiste (69 px) liegt fest am unteren Rand, deshalb haben Seiten 96 px Abstand nach unten. Toasts liegen fest oben rechts in einem 52 px hohen reservierten Bereich und schieben nichts.
+
+## Elevation & Depth
+
+Das Pult ist flach. Tiefe entsteht über vier Flächenstufen: `rail` → `bg` → `surface` → `surface-raised`. Dazu kommen 1-px-Linien in `line`. Eingabefelder liegen bewusst dunkler als ihre Karte, also eingelassen statt aufgesetzt.
+
+### Shadow Vocabulary
+- **Schwebend** (`box-shadow: 0 8px 30px #0008`): nur für den Toast.
+- **Popover** (`box-shadow: 0 12px 28px #0009`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen).
+- **Auswahlkante** (`box-shadow: inset 3px 0 var(--ui-accent)`): ausgewählte Regelzeile. Mobil wird daraus der Reiter-Unterstrich `inset 0 -2px`.
+
+### Named Rules
+**Die Flach-Regel.** Ruhende Flächen haben keinen Schatten. Schatten bekommt nur, was über anderem schwebt (Toast, Popover). Auswahl wird über eine Bernstein-Kante gezeigt, nicht über einen Schatten.
+
+## Shapes
+
+Leicht gerundete Ecken, kein weiches Konsumenten-UI.
+- **4 px:** Bedienelemente (Schaltflächen, Felder, Selects, Nav-Einträge).
+- **8 px:** Behälter (Karten, Toast, Leinwand, Popover).
+- **Pille (999 px):** Chips, Status-Chips, Schalter.
+- **Kreis:** Avatare, Statuspunkte, Schalterknopf.
+
+Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestrichelte Bernstein-Linie für den Szenenrahmen.
+
+## Components
+
+### Buttons
+- **Shape:** 4 px Radius, 32 px hoch (klein) oder 44 px (Hauptaktion, Speichern-Leiste).
+- **Standard:** Grund `bg`, 1-px-Rahmen `line`, Text `ink`. Bei Hover wird der Rahmen zu `line-strong`. Übergänge dauern 150 ms für Farbe und Rahmen.
+- **Primär:** Bernstein gefüllt, Text `amber-ink`, fett. Höchstens eine je Ansicht.
+- **Leise:** transparent ohne Rahmen, Text Bernstein. Für Hinzufügen-Aktionen im Fluss („+ Bedingung“).
+- **Fokus:** 2-px-Bernstein-Umriss mit Abstand, für alle Bedienelemente gleich.
+- **Deaktiviert (Speichern):** transparent, Text `muted`, Rahmen `line`.
+
+### Chips
+- **Style:** Pille von 24 px, Rahmen `line`, Text `muted` 12 px.
+- **Status-Chip:** Punkt von 8 px plus Text in der Statusfarbe, Rahmen in der Statusfarbe.
+
+### Cards / Containers
+- **Corner Style:** 8 px.
+- **Background:** `surface`, Rahmen 1 px `line`, Innenabstand 16 px.
+- **Kopf:** mindestens 44 px, Titel links und Aktionen rechts, darunter eine Trennlinie mit 12 px Abstand.
+
+### Inputs / Fields
+- **Style:** 32 px hoch, Grund `bg`, Rahmen `line`, 4 px Radius, 13 px Schrift. Zahlenfelder in Mono.
+- **Label:** über dem Feld, `muted`, 12–13 px. Einheiten (`ms`) stehen klein im Feld.
+- **Focus:** Bernstein-Umriss. Native Kontrollen erben `accent-color: amber`.
+
+### Navigation
+- **Seitenleiste:** Einträge von 36 px, `muted`. Der aktive Eintrag hat den Grund `surface-raised`, Text `ink` und ist halbfett. Mobil wird daraus eine Reiterleiste mit Bernstein-Unterstrich.
+- **Ereignis-Reiter (Regeln):** Text mit Zähler in Mono, der aktive Reiter ist mit Bernstein unterstrichen.
+
+### Speichern-Leiste (Signatur)
+Sie liegt fest am unteren Rand. Links steht der Zustand („Alle Änderungen gespeichert“, bei Änderungen in Bernstein mit Punkt), rechts „Verwerfen“ und „Speichern“. Sie gilt für alle Bereiche einschließlich Editor, zusammen mit Rückgängig und Wiederholen.
+
+### Regelzeile und Regelsatz (Signatur)
+Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen. Die feste Zeile „Sonst“ steht immer am Ende. Im Editor wird die Regel als Satz gelesen: „Bei **Raid**: ■ **Alert ‚Standard‘**. Danach **ohne Pause**.“ Darunter folgen die Abschnitte „Wann?“ und „Was passiert?“.
+
+### Szenen-Editor (Signatur)
+Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bernstein-Umriss mit Maßfahne („Panel · 76,0 × 26,0 %“). Die Zeitleiste zeigt Ein- und Ausgänge als Bernstein-Balken und die Sprachausgabe als grüne Spur.
+
+### Toggle
+Ein Schalter von 36 × 20 px. Aus heißt `line`-Grund mit hellem Knopf, an heißt Bernstein-Grund mit dunklem Knopf. Der Knopf gleitet in 150 ms.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** Farben nur über die Tokens (`--ui-*`) setzen. Neue Zustände bekommen ein benanntes Token, keinen neuen Hex-Wert im Selektor.
+- **Do** Zahlen, Maße, URLs und Zeiten in Commit Mono mit tabellarischen Ziffern setzen.
+- **Do** Meldungen als Toast oder in einem reservierten festen Bereich zeigen. Nichts schiebt den Inhalt nach unten.
+- **Do** jede neue Einstellung mit Vorschau oder „Test senden“ prüfbar machen.
+- **Do** Radien auf 4 px (Bedienelement), 8 px (Behälter) und Pille beschränken.
+
+### Don't:
+- **Don't** Bernstein für Dekoration, Überschriften oder mehrere gefüllte Schaltflächen nebeneinander verwenden.
+- **Don't** ruhenden Karten Schatten geben.
+- **Don't** weitere Schriften einführen. Overlay und Dashboard teilen Schibsted Grotesk und Commit Mono.
+- **Don't** helle Flächen oder weiße Karten im Dashboard verwenden. Sie überstrahlen OBS daneben.
+- **Don't** Rohwerte ohne Einheit zeigen (Sekunden, Pixel, Prozent).
