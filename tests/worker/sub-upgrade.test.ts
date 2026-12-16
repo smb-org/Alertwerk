@@ -4,7 +4,7 @@ import { fixtureFor } from "../../src/fixtures";
 import { EVENTSUB_DEFINITIONS } from "../../src/twitch";
 import { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, SUB_SNAPSHOT_RETRY_MS, SUB_SWITCH_GRACE_MS } from "../../src/channel";
 import { env } from "cloudflare:test";
-import { cleanupWorkerTestEnvironment } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, holdFetchRequest } from "./test-lifecycle";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 
@@ -801,16 +801,15 @@ describe("subscription upgrade derivation", () => {
     await instance.setSubStateForTest([
       { user_id: "72", tier: "1000", source: "paid", ended_at: null, updated_at: runAt - 1 }
     ]);
-    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", delayMs: 400,
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions",
       body: { data: [helixSubscription("72")], pagination: {} } }]);
 
+    const held = await holdFetchRequest(instance, "/helix/subscriptions");
     const snapshot = instance.refreshSubSnapshotForTest(runAt);
-    await vi.waitFor(async () => {
-      expect((await instance.fetchCallsForTest()).some((call) => new URL(call.url).pathname ===
-        "/helix/subscriptions")).toBe(true);
-    }, { interval: 1, timeout: 1_000 });
+    await held.reached();
     const ended = await instance.ingest("channel.subscription.end", "1", "fixture-race-end", Date.now(),
       endSignal("71", "72"), signalOptions("71", "end"));
+    await held.release();
     await snapshot;
 
     expect(ended).toBe("silent");
@@ -830,20 +829,19 @@ describe("subscription upgrade derivation", () => {
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
       updated_at: runAt - SUB_SWITCH_GRACE_MS - 1 }]);
     await instance.setFetchFixturesForTest([
-      { path: "/helix/subscriptions", delayMs: 200,
+      { path: "/helix/subscriptions",
         body: { data: [helixSubscription("72", "3000")], pagination: {} } },
       { path: "/helix/subscriptions", body: { data: [helixSubscription("72", "3000")] } }
     ]);
 
+    const held = await holdFetchRequest(instance, "/helix/subscriptions");
     const snapshot = instance.refreshSubSnapshotForTest(runAt);
-    await vi.waitFor(async () => {
-      expect((await instance.fetchCallsForTest()).some((call) => new URL(call.url).pathname ===
-        "/helix/subscriptions")).toBe(true);
-    }, { interval: 1, timeout: 1_000 });
+    await held.reached();
     const endAt = Date.now();
     await instance.ingest("channel.subscription.end", "1", "fixture-transition-grace-end", endAt,
       endSignal("71", "72"), signalOptions("71", "end"));
     await instance.processSubscriptionEndReconciliationsForTest(endAt + 1);
+    await held.release();
     await snapshot;
 
     expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
@@ -860,19 +858,18 @@ describe("subscription upgrade derivation", () => {
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
       updated_at: runAt - SUB_SWITCH_GRACE_MS - 1 }]);
     await instance.setFetchFixturesForTest([
-      { path: "/helix/subscriptions", delayMs: 200, body: { data: [], pagination: {} } },
+      { path: "/helix/subscriptions", body: { data: [], pagination: {} } },
       { path: "/helix/subscriptions", body: { data: [helixSubscription("72", "3000")] } }
     ]);
 
+    const held = await holdFetchRequest(instance, "/helix/subscriptions");
     const snapshot = instance.refreshSubSnapshotForTest(runAt);
-    await vi.waitFor(async () => {
-      expect((await instance.fetchCallsForTest()).some((call) => new URL(call.url).pathname ===
-        "/helix/subscriptions")).toBe(true);
-    }, { interval: 1, timeout: 1_000 });
+    await held.reached();
     const endAt = Date.now();
     await instance.ingest("channel.subscription.end", "1", "fixture-absent-transition-grace-end", endAt,
       endSignal("71", "72"), signalOptions("71", "end"));
     await instance.processSubscriptionEndReconciliationsForTest(endAt + 1);
+    await held.release();
     await snapshot;
 
     expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
@@ -1187,17 +1184,16 @@ describe("subscription upgrade derivation", () => {
     await storeSnapshotToken(instance, "71");
     await instance.setEventSubState({ ids: [] });
     const runAt = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", delayMs: 400,
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions",
       body: { data: [helixSubscription("72", "3000")], pagination: {} } }]);
 
+    const held = await holdFetchRequest(instance, "/helix/subscriptions");
     const snapshot = instance.refreshSubSnapshotForTest(runAt);
-    await vi.waitFor(async () => {
-      expect((await instance.fetchCallsForTest()).some((call) => new URL(call.url).pathname ===
-        "/helix/subscriptions")).toBe(true);
-    }, { interval: 1, timeout: 1_000 });
+    await held.reached();
     await instance.setSuspended(true);
     await instance.setSuspended(false);
     const resumedState = await instance.subSnapshotForTest();
+    await held.release();
     await snapshot;
 
     expect((await instance.subStateForTest()).find((row) => row.user_id === "72")).toBeUndefined();
@@ -1985,18 +1981,17 @@ describe("subscription upgrade ingest", () => {
   it("does not await a slow Helix snapshot before processing a default subscribe", async () => {
     const instance = channel("sub-upgrade-snapshot-background");
     await storeSnapshotToken(instance, "71");
-    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions", delayMs: 1_000,
+    await instance.setFetchFixturesForTest([{ path: "/helix/subscriptions",
       body: { data: [], pagination: {} } }]);
 
+    // The request stays held until the ingest is done: an ingest that waited for it would never return.
+    const held = await holdFetchRequest(instance, "/helix/subscriptions");
     await instance.scheduleSubSnapshotForTest();
-    const outcome = await Promise.race([
-      instance.ingest("channel.subscribe", "1", "fixture-background-sub", Date.now(), subscribe("71", "72", "1000"))
-        .then((result) => ({ kind: "ingest", result })),
-      new Promise<{ kind: "blocked" }>((resolve) => setTimeout(() => resolve({ kind: "blocked" }), 250))
-    ]);
-
-    expect(outcome).toEqual({ kind: "ingest", result: "accepted" });
+    await held.reached();
+    expect(await instance.ingest("channel.subscribe", "1", "fixture-background-sub", Date.now(),
+      subscribe("71", "72", "1000"))).toBe("accepted");
     expect(await instance.eventByMessageIdForTest("fixture-background-sub")).toMatchObject({ status: "queued" });
+    await held.release();
     await instance.waitForSubSnapshotForTest();
   });
 
@@ -2654,19 +2649,17 @@ describe("subscription upgrade ingest", () => {
       signalOptions("71", "chat"));
     const held = await instance.eventByMessageIdForTest("fixture-notice-race-sub");
     const deadlineAt = Number((JSON.parse(String(held?.plan)) as Record<string, unknown>).notice_deadline_at);
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 200, body: { data: [
+    const userLookup = { path: "/helix/users", body: { data: [
       { id: "72", created_at: new Date(deadlineAt - 30 * 24 * 60 * 60_000).toISOString() }
-    ] } }]);
+    ] } };
+    await instance.setFetchFixturesForTest([userLookup, userLookup]);
 
+    const userFetch = await holdFetchRequest(instance, "/helix/users");
     const inFlight = instance.processPendingEvaluationsForTest(deadlineAt);
-    let userFetchStarted = false;
-    for (let attempt = 0; attempt < 50 && !userFetchStarted; attempt += 1) {
-      userFetchStarted = (await instance.fetchCallsForTest()).some((call) => new URL(call.url).pathname === "/helix/users");
-      if (!userFetchStarted) await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(userFetchStarted).toBe(true);
+    await userFetch.reached();
     await instance.ingest("channel.chat.notification", "1", "fixture-notice-race-prime", Date.now(),
       chatSignal("71", "72", "prime_paid_upgrade", { sub_tier: "3000" }), signalOptions("71", "chat"));
+    await userFetch.release();
     await inFlight;
 
     const stillPending = await instance.eventByMessageIdForTest("fixture-notice-race-sub");
@@ -3751,6 +3744,9 @@ describe("subscription upgrade ingest", () => {
   });
 
   it("keeps long subscription waiter chains asleep until the root hold expires", async () => {
+    // The test clock keeps all waiters inside the root hold, however long the ingests really take.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.now();
     const instance = channel("sub-upgrade-held-long-waiter-chain");
     await instance.activate("71");
     await addUpgradeRule(instance);
@@ -3762,6 +3758,7 @@ describe("subscription upgrade ingest", () => {
     const deadlineAt = Number((JSON.parse(String(parent?.plan)) as Record<string, unknown>).hold_until);
 
     for (let index = 0; index < 66; index += 1) {
+      vi.setSystemTime(startedAt + index + 1);
       await instance.ingest("channel.subscription.message", "1", `fixture-long-chain-${index}`, Date.now(), {
         ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }), tier: "3000"
       });

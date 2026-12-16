@@ -33,6 +33,50 @@ export async function fireAlarmsNatively(channel: object): Promise<void> {
   });
 }
 
+interface FetchGateStub {
+  deferFetchRequestForTest(path: string): Promise<void>;
+  waitForFetchRequestForTest(): Promise<void>;
+  resumeFetchRequestForTest(): Promise<void>;
+}
+
+let resumeRequestTimeouts: (() => void) | null = null;
+
+// Request timeouts run in real time and would abort a held request on a slow machine. Those created while a request is
+// held therefore start to run when it is released.
+function pauseRequestTimeouts(): void {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  let resume!: () => void;
+  const resumed = new Promise<void>((resolve) => { resume = resolve; });
+  const paused = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    void resumed.then(() => {
+      const signal = timeout(ms);
+      signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+    });
+    return controller.signal;
+  });
+  resumeRequestTimeouts = () => {
+    resumeRequestTimeouts = null;
+    paused.mockRestore();
+    resume();
+  };
+}
+
+/** Keeps the channel's next request to `path` in flight until release(), no matter how slow the machine is. */
+export async function holdFetchRequest(channel: object, path: string):
+Promise<{ reached(): Promise<void>; release(): Promise<void> }> {
+  const stub = channel as FetchGateStub;
+  await stub.deferFetchRequestForTest(path);
+  pauseRequestTimeouts();
+  return {
+    reached: () => stub.waitForFetchRequestForTest(),
+    async release() {
+      resumeRequestTimeouts?.();
+      await stub.resumeFetchRequestForTest();
+    }
+  };
+}
+
 export interface ChannelAlarmStub {
   cancelAndDrainAlarmForTest?(): Promise<void>;
   closeSocketsForTest?(): Promise<void> | void;
@@ -97,6 +141,7 @@ export async function cleanupWorkerTestEnvironment<T extends ChannelAlarmStub>(
   } finally {
     await runForEach(channelStubs, (stub) => stub.setAlarmSuppressionForTest(false));
     nativeAlarmStorages = new WeakSet();
+    resumeRequestTimeouts?.();
     vi.useRealTimers();
     channelStubs.clear();
     executionContexts.clear();

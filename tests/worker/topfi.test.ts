@@ -12,7 +12,7 @@ import {
   topfiStageHoldDeadline, normalizeTopfiReason
 } from "../../src/topfi";
 import { uniqueTwitchId } from "./test-ids";
-import { cleanupWorkerTestEnvironment, fireAlarmsNatively, type ChannelAlarmStub } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
 const sentId = "message-for-test";
 
@@ -1053,7 +1053,7 @@ describe("Topfi alarm delivery", () => {
       { path: "/api/v1/status", body: { ready: true, reason: null, busy: false, current_job: null,
         budget: { available: true } } },
       { path: "/api/v1/events", status: 503, headers: { "content-type": "text/html" },
-        text: "gateway failure", delayMs: 100 }
+        text: "gateway failure" }
     ]);
     await instance.ingest("channel.subscribe", "1", eventId, now,
       { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
@@ -1065,14 +1065,14 @@ describe("Topfi alarm delivery", () => {
     expect(await instance.fetchCallsForTest()).toHaveLength(1);
     expect(afterStatus?.next_try_at).toEqual(expect.any(Number));
 
+    const held = await holdFetchRequest(instance, "/api/v1/events");
     const postTick = instance.processTopfiForTest();
-    for (let poll = 0; poll < 50 && (await instance.fetchCallsForTest()).length < 2; poll++) {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
+    await held.reached();
     const callsBeforeResponse = await instance.fetchCallsForTest();
     expect(callsBeforeResponse).toHaveLength(2);
     const duringPost = await instance.eventByMessageIdForTest(eventId);
     expect(duringPost).toMatchObject({ status: "delegating", phase: "posting", attempts: 1 });
+    await held.release();
     await postTick;
     const afterPost = await instance.eventByMessageIdForTest(eventId);
     expect(afterPost).toMatchObject({ status: "delegating", phase: "retry", attempts: 1 });
@@ -1452,14 +1452,15 @@ describe("Topfi alarm delivery", () => {
     await instance.processTopfiForTest(occurredAt);
     await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
       headers: { "content-type": "application/json" },
-      body: job({ event_id: eventId, latest_end_at: new Date(occurredAt + 60_000).toISOString() }), delayMs: 100 }]);
+      body: job({ event_id: eventId, latest_end_at: new Date(occurredAt + 60_000).toISOString() }) }]);
 
+    const held = await holdFetchRequest(instance, "/api/v1/events");
     const pendingPost = instance.processTopfiForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      call.url.endsWith("/api/v1/events"))).toBe(true));
+    await held.reached();
     await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
     expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `api-${crypto.randomUUID()}`,
       widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+    await held.release();
     await pendingPost;
 
     const event = await instance.eventByMessageIdForTest(eventId);
@@ -1482,16 +1483,17 @@ describe("Topfi alarm delivery", () => {
     const occurredAt = Date.now();
     await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
     await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
-      headers: { "content-type": "text/html" }, text: "gateway failure", delayMs: 100 }]);
+      headers: { "content-type": "text/html" }, text: "gateway failure" }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
 
+    const held = await holdFetchRequest(instance, "/api/v1/events");
     const pendingPost = instance.processTopfiForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      call.url.endsWith("/api/v1/events"))).toBe(true));
+    await held.reached();
     expect(await instance.setTopfiSecret({ origin: "https://topfi-next.example", apiKey: `new-api-${crypto.randomUUID()}`,
       widgetKey: `new-widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+    await held.release();
     await pendingPost;
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
       .toMatchObject({ status: "failed" }));
