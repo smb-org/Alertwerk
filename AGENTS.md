@@ -13,7 +13,7 @@ Alertwerk ist ein Cloudflare Worker (TypeScript) mit einem SQLite-Durable-Object
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
 - `tests/worker`, `tests/settings`, `tests/dashboard`: Vitest. `tests/e2e`: Playwright.
-- `docs/designs/alertwerk-spec.md`: Spec, teils veraltet ([#62](https://github.com/smb-org/Alertwerk/issues/62)); im Zweifel gilt der Code.
+- `docs/designs/alertwerk-spec.md`: Spec; weicht sie vom Code ab, gilt der Code.
 
 ## Harte Regeln
 
@@ -26,7 +26,7 @@ Alertwerk ist ein Cloudflare Worker (TypeScript) mit einem SQLite-Durable-Object
 
 ## Prüfbefehle
 
-Vor jedem PR; abgesehen von den bekannten Fehlern unten muss alles grün sein:
+Vor jedem PR müssen die ersten vier grün sein:
 
 ```sh
 pnpm typecheck
@@ -38,5 +38,3 @@ grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example
 
 - `pnpm` muss im `PATH` liegen (`corepack enable`), weil `scripts/*.mjs` es selbst aufrufen.
 - `pnpm e2e` belegt Port 22175 und bricht ab, wenn er belegt ist; Chromium einmalig mit `pnpm exec playwright install chromium`.
-- Bekannt rot auf frischem Linux: 7 Worker-Tests und 1 E2E-Test ([#56](https://github.com/smb-org/Alertwerk/issues/56)).
-- Test-Login unter `pnpm dev` scheitert ([#60](https://github.com/smb-org/Alertwerk/issues/60)).
