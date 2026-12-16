@@ -31,15 +31,43 @@ describe("channel picker", () => {
     expect(await screen.findByRole("heading", { name: "Fixture Channel" })).toBeInTheDocument();
     expect(screen.getByText("@fixture_channel")).toBeInTheDocument();
     expect(screen.getByText("Besitzer")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Einstellungen öffnen" })).toHaveAttribute("href", "/settings/1111");
+    // Super-admins may now open invited channels too (issue #84).
+    expect(screen.getAllByRole("link", { name: "Einstellungen öffnen" }).map((link) => link.getAttribute("href")))
+      .toEqual(["/settings/1111", "/settings/2222", "/settings/3333"]);
     expect(screen.getByRole("heading", { name: "Invited Owner" }).parentElement).toHaveTextContent("Noch nicht autorisiert");
     expect(screen.getByRole("link", { name: "Autorisieren" })).toHaveAttribute("href", "/auth/authorize?c=2222");
     expect(screen.getByRole("heading", { name: "Invited Manager" }).parentElement?.parentElement)
-      .toHaveTextContent("Der Besitzer muss diesen Kanal bei Twitch autorisieren.");
+      .toHaveTextContent("Vorbereiten möglich; Twitch-Funktionen erst nach Autorisierung.");
     expect(screen.getByText("Manager")).toBeInTheDocument();
     expect(screen.getAllByText("Super-Admin")).toHaveLength(2);
     expect(screen.getByText("Gesperrt")).toBeInTheDocument();
     expect(screen.getByText("Dieser Kanal ist gesperrt.")).toBeInTheDocument();
+  });
+
+  it("lets super-admins open invited channels they do not own", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "9999", super_admin: true, channels: [
+      channel({ channelId: "2222", login: "invited_other", displayName: "Invited Other", role: "admin", status: "invited" })
+    ] })));
+
+    renderDashboard(<ChannelsPage />);
+
+    const card = (await screen.findByRole("heading", { name: "Invited Other" })).closest("article")!;
+    expect(card).toHaveTextContent("Noch nicht autorisiert");
+    expect(card).toHaveTextContent("Vorbereiten möglich; Twitch-Funktionen erst nach Autorisierung.");
+    expect(screen.getByRole("link", { name: "Einstellungen öffnen" })).toHaveAttribute("href", "/settings/2222");
+    expect(screen.queryByRole("link", { name: "Autorisieren" })).toBeNull();
+  });
+
+  it("lets managers open invited channels", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "9999", channels: [
+      channel({ channelId: "2222", login: "invited_other", displayName: "Invited Other", role: "manager", status: "invited" })
+    ] })));
+
+    renderDashboard(<ChannelsPage />);
+
+    await screen.findByRole("heading", { name: "Invited Other" });
+    expect(screen.getByRole("link", { name: "Einstellungen öffnen" })).toHaveAttribute("href", "/settings/2222");
+    expect(screen.queryByRole("link", { name: "Autorisieren" })).toBeNull();
   });
 
   it("renders a hostile display name as text rather than markup", async () => {

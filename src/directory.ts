@@ -84,8 +84,14 @@ export class DirectoryObject extends DurableObject<Env> {
       "SELECT role FROM member WHERE channel_id = ? AND user_id = ?", channelId, userId
     ).toArray()[0];
     if (!member) return null;
-    if (channel.status === "invited" && member.role !== "owner") return null;
     return member.role;
+  }
+
+  channelStatus(channelId: string): DirectoryChannelStatus | null {
+    if (!isChannelId(channelId)) return null;
+    return this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
+      "SELECT status FROM channel WHERE broadcaster_id = ?", channelId
+    ).toArray()[0]?.status ?? null;
   }
 
   channelsFor(userId: string, epoch: number): DirectoryChannelRow[] {
@@ -105,7 +111,6 @@ export class DirectoryObject extends DurableObject<Env> {
       `SELECT c.broadcaster_id, c.login, c.display_name, c.status, m.role
        FROM channel c JOIN member m ON m.channel_id = c.broadcaster_id
        WHERE m.user_id = ? AND c.status != 'suspended'
-         AND (c.status = 'active' OR m.role = 'owner')
        ORDER BY c.login COLLATE NOCASE`, userId
     ).toArray().map((row) => ({
       channelId: row.broadcaster_id,
@@ -273,7 +278,7 @@ export class DirectoryObject extends DurableObject<Env> {
     const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
       "SELECT status FROM channel WHERE broadcaster_id = ?", channelId
     ).toArray()[0];
-    if (!channel || channel.status !== "active") return false;
+    if (!channel || channel.status === "suspended") return false;
     return this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO member (channel_id, user_id, login, role, added_by, added_at)
        VALUES (?, ?, ?, ?, ?, ?)`, channelId, userId, login, role, addedBy, addedAt

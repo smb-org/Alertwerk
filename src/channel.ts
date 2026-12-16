@@ -2916,6 +2916,25 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Lets an invited channel be configured before its owner authorizes it: stores the channel id (needed for
+   * media keys and the overlay media token) and keeps the channel inactive. No EventSub, no token use.
+   * `activate` later keeps all prepared data.
+   */
+  async prepare(channelId: string): Promise<boolean> {
+    if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
+    if (this.isSuspended()) return false;
+    const current = this.readKv("channel_id");
+    if (current) {
+      if (current !== channelId) throw new Error("channel_id_mismatch");
+      return true;
+    }
+    this.writeKv("channel_id", channelId);
+    this.writeKv("channel_active", "false");
+    await this.refreshOverlayMediaToken(channelId);
+    return true;
+  }
+
   async activate(channelId: string): Promise<boolean> {
     if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
     if (this.isSuspended()) return false;
