@@ -16,6 +16,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.
 - `tests/worker`, `tests/settings`, `tests/dashboard`: Vitest. `tests/e2e`: Playwright.
 - `docs/designs/alertwerk-spec.md`: Spec; weicht sie vom Code ab, gilt der Code.
+- `PRODUCT.md`, `DESIGN.md`: Zielgruppe, Grundsätze und Design-System (Farben, Schrift, Komponenten). Neue UI hält sich daran; offene UI-Vorschläge stehen in `docs/designs/ui-optimierungen.md`.
 
 ## Harte Regeln
 
