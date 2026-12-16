@@ -364,7 +364,7 @@ describe("Topfi credentials", () => {
       overlayUrl: secret.overlayUrl, embed: { x: 1245, foot: 818, size: 510, subtitles: true },
       scene: { w: 1920, h: 1080 }
     });
-    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;topfiX=1245&amp;topfiFuss=818&amp;topfiGroesse=510&amp;untertitel=1"');
+    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;topfiX=1245&amp;topfiFuss=818&amp;topfiGroesse=510&amp;untertitel=1&amp;sichtbar=1"');
   });
 
   it("never returns saved Topfi URLs or the API key in the settings response", async () => {

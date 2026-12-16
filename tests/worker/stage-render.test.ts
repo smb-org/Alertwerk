@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createOverlayReloadGuard, createOverlayTopfiExpectation, goalValueText, overlayAnimationStyle, overlayApplyTopfiConfig,
+  overlayApplyTopfiVisibility, overlayTopfiSource,
   overlayCanvasFit, overlayCanFinish, overlayFlushTopfiConfig,
   overlayPlacement, overlayTiming,
   overlayCanReload, overlaySceneFit, topfiFrameSource, topfiScenePlacement,
@@ -65,7 +66,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain('allow="autoplay" referrerpolicy="no-referrer"');
     expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1920px;height:1080px");
     expect(rendered.body).toContain("#topfi-canvas{position:absolute;left:50%;top:50%;width:1920px;height:1080px;overflow:hidden;transform-origin:center center;z-index:0");
-    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;keep=this&amp;topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0"');
+    expect(rendered.body).toContain('src="https://topfi.example/widget#key=widget-key&amp;keep=this&amp;topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0&amp;sichtbar=1"');
     expect(rendered.body).toContain("event.origin!==topfiState.expectedOrigin");
     expect(rendered.body).toContain("event.source!==topfiState.frame.contentWindow");
     expect(rendered.body).toContain("data.source!=='topfi'||data.version!==1");
@@ -82,7 +83,7 @@ describe("overlay rendering helpers", () => {
     }).body;
 
     expect(body).toContain("value.t==='topfi_config'");
-    expect(body).toContain("state.frame.src = nextUrl.href");
+    expect(body).toContain("state.frame.src = nextSrc");
     expect(body).toContain("state.expectedOrigin = nextUrl.origin");
     expect(body).toContain("const overlayApplyTopfiConfig=" + overlayApplyTopfiConfig.toString());
     expect(body).toContain("const createOverlayTopfiExpectation=" + createOverlayTopfiExpectation.toString());
@@ -302,7 +303,7 @@ describe("overlay rendering helpers", () => {
       embed: { x: 1200, foot: 800, size: 500, subtitles: false }, scene: { w: 1920, h: 1080 }
     });
 
-    expect(rendered.body).toContain('src="https://topfi.example/widget?marker=$&amp;$%27$`#topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0"');
+    expect(rendered.body).toContain('src="https://topfi.example/widget?marker=$&amp;$%27$`#topfiX=1200&amp;topfiFuss=800&amp;topfiGroesse=500&amp;untertitel=0&amp;sichtbar=1"');
   });
 
   it("scales Topfi placement to the configured scene inside the alert overlay", () => {
@@ -394,6 +395,141 @@ describe("overlay rendering helpers", () => {
     expect(Math.abs(sentSize * fit - wantedSize)).toBeLessThanOrEqual(fit / 2 + 1e-9);
     expect(Math.abs((sentFoot - sentSize) * fit - wantedY)).toBeLessThanOrEqual(fit + 1e-9);
     if (scene.w === 1920 && scene.h === 1080) expect([sentX, sentFoot, sentSize]).toEqual([x, foot, size]);
+  });
+
+  it.each([
+    [{ w: 1920, h: 1080 }, "1245", "818", "510"],
+    [{ w: 2560, h: 1440 }, "1245", "818", "510"],
+    [{ w: 1280, h: 720 }, "1245", "818", "510"],
+    [{ w: 1080, h: 1920 }, "1245", "1483", "510"],
+    [{ w: 3840, h: 400 }, "6723", "3062", "2754"],
+    [{ w: 4096, h: 200 }, "14342", "6183", "5875"],
+    [{ w: 200, h: 4096 }, "1245", "11724", "510"]
+  ])("divides the default Topfi placement by the widget scale exactly once for scene %j", (scene, x, foot, size) => {
+    const params = new URLSearchParams(new URL(topfiFrameSource({ overlayUrl: "https://topfi.example/widget#key=k",
+      embed: { x: 1245, foot: 818, size: 510, subtitles: true }, scene })).hash.slice(1));
+    expect([params.get("topfiX"), params.get("topfiFuss"), params.get("topfiGroesse")]).toEqual([x, foot, size]);
+  });
+
+  it("keeps every storable placement inside the widget's value range for extreme scenes", () => {
+    for (const scene of [{ w: 4096, h: 200 }, { w: 200, h: 4096 }, { w: 200, h: 200 }, { w: 4096, h: 4096 }]) {
+      for (const x of [0, 1920]) for (const foot of [0, 1080]) for (const size of [100, 1920]) {
+        const params = new URLSearchParams(new URL(topfiFrameSource({ overlayUrl: "https://topfi.example/widget",
+          embed: { x, foot, size, subtitles: true }, scene })).hash.slice(1));
+        for (const name of ["topfiX", "topfiFuss"]) {
+          expect(Math.abs(Number(params.get(name)))).toBeLessThanOrEqual(100_000);
+        }
+        expect(Number(params.get("topfiGroesse"))).toBeGreaterThanOrEqual(20);
+        expect(Number(params.get("topfiGroesse"))).toBeLessThanOrEqual(100_000);
+      }
+    }
+  });
+
+  it("overrides managed parameters entered in the overlay URL and keeps all others", () => {
+    const src = topfiFrameSource({
+      overlayUrl: "https://topfi.example/widget#topfiX=1&key=a%2Bb&stil=3d&sichtbar=0&topfiGroesse=2&topfiX=3&vorlauf=0.5",
+      embed: { x: 1245, foot: 818, size: 510, subtitles: true }, scene: { w: 2560, h: 1440 }
+    });
+    expect(src).toBe("https://topfi.example/widget#topfiX=1245&key=a%2Bb&stil=3d&sichtbar=1&topfiGroesse=510" +
+      "&vorlauf=0.5&topfiFuss=818&untertitel=1");
+  });
+
+  describe("OBS source visibility", () => {
+    const VISIBLE = "obsSourceVisibleChanged";
+    const ACTIVE = "obsSourceActiveChanged";
+    const source = (key: string, visible: string, x = "1245") =>
+      `https://topfi.example/widget?theme=a#key=${key}&topfiX=${x}&stil=3d&sichtbar=${visible}`;
+    const runtime = (initial = source("k%2B1", "1")) => {
+      const writes: string[] = [];
+      let src = initial;
+      const frame = Object.defineProperty({ remove() {} }, "src", {
+        get: () => src,
+        set: (value: string) => { src = value; writes.push(value); }
+      }) as unknown as HTMLIFrameElement;
+      const canvas = { style: {}, remove() {} } as unknown as HTMLElement;
+      const state: Parameters<typeof overlayApplyTopfiVisibility>[2] = {
+        version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+        frame, canvas, scene: { w: 1920, h: 1080 } };
+      const config = (version: number, next: string | null, job = false) => overlayApplyTopfiConfig(
+        { version, src: next, scene: { w: 1920, h: 1080 } }, state, () => {}, () => {}, () => {}, job);
+      return { writes, state, config, src: () => src };
+    };
+
+    it("changes only the visibility parameter and only when the combined state changes", () => {
+      const { writes, state } = runtime();
+      overlayApplyTopfiVisibility(VISIBLE, { visible: true }, state);
+      overlayApplyTopfiVisibility(ACTIVE, { active: true }, state);
+      expect(writes).toEqual([]);
+      overlayApplyTopfiVisibility(VISIBLE, { visible: false }, state);
+      overlayApplyTopfiVisibility(ACTIVE, { active: false }, state);
+      overlayApplyTopfiVisibility(VISIBLE, { visible: false }, state);
+      expect(writes).toEqual([source("k%2B1", "0")]);
+      overlayApplyTopfiVisibility(ACTIVE, { active: true }, state);
+      expect(writes).toHaveLength(1);
+      overlayApplyTopfiVisibility(VISIBLE, { visible: true }, state);
+      expect(writes).toEqual([source("k%2B1", "0"), source("k%2B1", "1")]);
+    });
+
+    it.each([
+      [VISIBLE, { visible: false }, ACTIVE, { active: false }],
+      [ACTIVE, { active: false }, VISIBLE, { visible: false }]
+    ])("hides on the first event when %s arrives first", (first, firstDetail, second, secondDetail) => {
+      const { writes, state } = runtime();
+      overlayApplyTopfiVisibility(first, firstDetail, state);
+      expect(writes).toEqual([source("k%2B1", "0")]);
+      overlayApplyTopfiVisibility(second, secondDetail, state);
+      expect(writes).toHaveLength(1);
+    });
+
+    it("ignores malformed event details", () => {
+      const { writes, state } = runtime();
+      for (const detail of [undefined, null, false, {}, { visible: "false" }, { visible: 0 }, { active: false }]) {
+        overlayApplyTopfiVisibility(VISIBLE, detail, state);
+      }
+      expect(writes).toEqual([]);
+    });
+
+    it("keeps the hidden state when a later or repeated config arrives", () => {
+      const { writes, state, config, src } = runtime();
+      overlayApplyTopfiVisibility(VISIBLE, { visible: false }, state);
+      expect(config(1, source("k%2B1", "1"))).toBe(true);
+      expect(writes).toHaveLength(1);
+      expect(config(2, source("k2", "1", "900"))).toBe(true);
+      expect(src()).toBe(source("k2", "0", "900"));
+      expect(writes).toHaveLength(2);
+      overlayApplyTopfiVisibility(VISIBLE, { visible: true }, state);
+      expect(src()).toBe(source("k2", "1", "900"));
+    });
+
+    it("applies visibility during a job and again to a navigation deferred by that job", () => {
+      const { state, config, src } = runtime();
+      const next = "https://topfi.example/other#key=k2&sichtbar=1";
+      config(2, next, true);
+      overlayApplyTopfiVisibility(ACTIVE, { active: false }, state);
+      expect(src()).toBe(source("k%2B1", "0"));
+      overlayFlushTopfiConfig(state);
+      expect(src()).toBe("https://topfi.example/other#key=k2&sichtbar=0");
+    });
+
+    it("remembers events without an iframe", () => {
+      const { writes, state, config } = runtime();
+      config(2, null);
+      expect(() => overlayApplyTopfiVisibility(VISIBLE, { visible: false }, state)).not.toThrow();
+      expect(writes).toEqual([]);
+    });
+
+    it("treats a missing parameter as visible", () => {
+      expect(overlayTopfiSource("https://topfi.example/widget", {})).toBe("https://topfi.example/widget");
+      expect(overlayTopfiSource("https://topfi.example/widget", { sourceActive: false }))
+        .toBe("https://topfi.example/widget#sichtbar=0");
+    });
+
+    it("embeds the handlers in the overlay page", () => {
+      const body = renderOverlayHtml("overlay-token", "https://alertwerk.test").body;
+      for (const helper of [overlayTopfiSource, overlayApplyTopfiVisibility]) {
+        expect(body).toContain(`const ${helper.name}=${helper.toString()}`);
+      }
+    });
   });
 
   it("renders a goal bar in fixed label and value areas and updates a progress fill", () => {

@@ -1020,6 +1020,31 @@ interface OverlayTopfiRuntimeState {
   canvas: HTMLElement | null;
   scene: CanvasSize;
   pendingSrc?: string | null;
+  sourceVisible?: boolean;
+  sourceActive?: boolean;
+}
+
+/** Sets `sichtbar` in the fragment and leaves every other parameter untouched; an unreported OBS state counts as visible. */
+export function overlayTopfiSource(src: string,
+  state: Pick<OverlayTopfiRuntimeState, "sourceVisible" | "sourceActive">): string {
+  const value = state.sourceVisible !== false && state.sourceActive !== false ? "1" : "0";
+  const hashAt = src.indexOf("#");
+  const params = hashAt < 0 ? [] : src.slice(hashAt + 1).split("&").filter((param) => param !== "");
+  const index = params.findIndex((param) => param.startsWith("sichtbar="));
+  if ((index < 0 ? "sichtbar=1" : params[index]) === `sichtbar=${value}`) return src;
+  params.splice(index < 0 ? params.length : index, 1, `sichtbar=${value}`);
+  return `${hashAt < 0 ? src : src.slice(0, hashAt)}#${params.join("&")}`;
+}
+
+export function overlayApplyTopfiVisibility(type: string, detail: unknown, state: OverlayTopfiRuntimeState): void {
+  if (!detail || typeof detail !== "object") return;
+  const { visible, active } = detail as { visible?: unknown; active?: unknown };
+  if (type === "obsSourceVisibleChanged" && typeof visible === "boolean") state.sourceVisible = visible;
+  else if (type === "obsSourceActiveChanged" && typeof active === "boolean") state.sourceActive = active;
+  else return;
+  if (!state.frame) return;
+  const src = overlayTopfiSource(state.frame.src, state);
+  if (state.frame.src !== src) state.frame.src = src;
 }
 
 export function overlayApplyTopfiConfig(value: unknown, state: OverlayTopfiRuntimeState,
@@ -1074,7 +1099,8 @@ export function overlayApplyTopfiConfig(value: unknown, state: OverlayTopfiRunti
   if (hasActiveTopfiJob && replacesDocument) state.pendingSrc = nextUrl.href;
   else {
     state.pendingSrc = undefined;
-    if (state.frame.src !== nextUrl.href) state.frame.src = nextUrl.href;
+    const nextSrc = overlayTopfiSource(nextUrl.href, state);
+    if (state.frame.src !== nextSrc) state.frame.src = nextSrc;
   }
   return true;
 }
@@ -1093,7 +1119,8 @@ export function overlayFlushTopfiConfig(state: OverlayTopfiRuntimeState): void {
   }
   if (!state.frame) return;
   state.expectedOrigin = new URL(pendingSrc).origin;
-  if (state.frame.src !== pendingSrc) state.frame.src = pendingSrc;
+  const nextSrc = overlayTopfiSource(pendingSrc, state);
+  if (state.frame.src !== nextSrc) state.frame.src = nextSrc;
 }
 
 function socketClientRuntime(): string {
@@ -1186,6 +1213,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const overlayCanReload=${overlayCanReload.toString()};
     const createOverlayReloadGuard=${createOverlayReloadGuard.toString()};
     const createOverlayTopfiExpectation=${createOverlayTopfiExpectation.toString()};
+    const overlayTopfiSource=${overlayTopfiSource.toString()};
+    const overlayApplyTopfiVisibility=${overlayApplyTopfiVisibility.toString()};
     const overlayApplyTopfiConfig=${overlayApplyTopfiConfig.toString()};
     const overlayFlushTopfiConfig=${overlayFlushTopfiConfig.toString()};
     const EFFECT_RENDERER_CATALOGUE=JSON.parse(${safeScriptJson(JSON.stringify(EFFECT_RENDERER_CATALOGUE))});
@@ -1228,6 +1257,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       if(client){const relay={t:'topfi_msg',type:data.type};for(const key of ['job_id','event_id','duration_ms','latest_end_at','reason','sent_to_widget'])if(data[key]!==undefined)relay[key]=data[key];client.send(relay);}
     };
     if(topfiState.frame)window.addEventListener('message',handleTopfiMessage);
+    for(const type of ['obsSourceVisibleChanged','obsSourceActiveChanged'])addEventListener(type,event=>overlayApplyTopfiVisibility(type,event.detail,topfiState));
       const changeObsScene=(message)=>{
       if(!obsSettings){send({t:'fx_result',id:message.id,ok:false,error:'obs_not_configured'});return;}
       let socket;let settled=false;let acknowledged=false;let returning=false;let returnDelayTimer=null;let returnTimer=null;let returnPending=false;let returnSettled=false;let requestId='aw-'+message.id;
@@ -1414,6 +1444,8 @@ export function topfiFrameSource(config: Pick<TopfiOverlayConfig, "overlayUrl" |
   params.set("topfiFuss", String(foot));
   params.set("topfiGroesse", String(size));
   params.set("untertitel", embed.subtitles ? "1" : "0");
+  // Startwert; den echten Stand kennt nur die Overlay-Seite aus den OBS-Ereignissen.
+  params.set("sichtbar", "1");
   const url = new URL(overlayUrl);
   url.hash = params.toString().replace(/\+/gu, "%20");
   return url.href;

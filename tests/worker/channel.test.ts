@@ -8010,7 +8010,7 @@ describe("Topfi scheduler integration", () => {
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
       api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(messages.some((message) => message.t === "topfi_config" &&
-      message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1245&topfiFuss=818&topfiGroesse=510&untertitel=1"))
+      message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1245&topfiFuss=818&topfiGroesse=510&untertitel=1&sichtbar=1"))
       .toBe(true));
     const settings = await instance.fetch(new Request("https://channel.internal/topfi", {
       method: "PUT", headers: { "content-type": "application/json" },
@@ -8018,7 +8018,7 @@ describe("Topfi scheduler integration", () => {
     }));
     expect(settings.status).toBe(200);
     await vi.waitFor(() => expect(messages.some((message) => message.t === "topfi_config" &&
-      message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1200&topfiFuss=800&topfiGroesse=500&untertitel=0"))
+      message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1200&topfiFuss=800&topfiGroesse=500&untertitel=0&sichtbar=1"))
       .toBe(true));
     expect(messages.some((message) => message.t === "reload")).toBe(false);
     overlay.close();
@@ -8141,7 +8141,7 @@ describe("Topfi scheduler integration", () => {
     await vi.waitFor(() => expect(messages.some((message) => {
       const scene = message.scene as { w?: unknown; h?: unknown } | undefined;
       return message.t === "topfi_config" && scene?.w === 1600 && scene.h === 400 &&
-        message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=2801&topfiFuss=1456&topfiGroesse=1148&untertitel=1";
+        message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=2801&topfiFuss=1456&topfiGroesse=1148&untertitel=1&sichtbar=1";
     }))
       .toBe(true));
     overlay.close();
