@@ -87,7 +87,7 @@ Der Test-Login legt den Kanal `4567` an und meldet dich als dessen Besitzer an. 
 3. Führe in der Browser-Konsole (F12) diese Zeile aus. Der Browser übernimmt das Session-Cookie aus der Antwort und öffnet das Dashboard:
 
    ```js
-   fetch("/__test/session", { method: "POST" }).then((r) => r.json()).then((s) => location.assign(s.settings))
+   fetch("/__test/session", { method: "POST" }).then(async (r) => { const s = await r.json(); if (r.ok) location.assign(s.settings); else console.error(r.status, s); })
    ```
 
 4. Löse im Dashboard mit „Test senden“ einen Test-Alert aus, oder in derselben Konsole:
@@ -96,7 +96,7 @@ Der Test-Login legt den Kanal `4567` an und meldet dich als dessen Besitzer an. 
    fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "channel.raid", fixture: { viewers: 5 } }) }).then((r) => r.json()).then(console.log)
    ```
 
-Um den Alert zu sehen, öffne vorher den Overlay-Link aus dem Bereich „Verbindung und Status“. Das Cookie gilt 24 Stunden, danach Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
+Um den Alert zu sehen, öffne vorher den Overlay-Link aus dem Bereich „Verbindung und Status“. Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
 
 ## Prüfen
 
