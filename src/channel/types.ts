@@ -8,6 +8,7 @@ export interface AlarmWork {
   hasPendingEval?: boolean;
   queued?: { oldestReceivedAt: number | null; deliverable: boolean } | null;
   cleanupAt?: number | null;
+  prefetchAt?: number | null;
 }
 
 export interface SocketAttachment {
@@ -15,6 +16,8 @@ export interface SocketAttachment {
   helloAt: number;
   ownerGen: number;
   counter?: string | null;
+  /** `nextPrefetchKey` after the last prefetch attempt on this socket. */
+  prefetchKey?: string;
 }
 
 export interface EventSqlRow extends Record<string, string | number | null> {

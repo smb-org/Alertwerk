@@ -17,6 +17,7 @@ import {
 } from "./helpers";
 import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
+import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import { ChannelTopfi } from "./topfi";
 
 export abstract class ChannelStage extends ChannelTopfi {
@@ -636,7 +637,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
     send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: built.deadlineMs, scene: built.scene });
-    await this.sendNextAlertPrefetch(owner);
+    this.prefetchIfDue();
   }
 
   private async buildAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
@@ -815,38 +816,37 @@ export abstract class ChannelStage extends ChannelTopfi {
     finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
-  private async sendNextAlertPrefetch(owner: WebSocket): Promise<void> {
-    const next = this.ctx.storage.sql.exec<EventSqlRow>(
-      "SELECT * FROM event WHERE status = 'queued' ORDER BY priority DESC, seq ASC LIMIT 1"
-    ).toArray()[0];
-    if (!next) return;
+  /** Overlay owner that has yet to load the media of the next alert while the stage is taken, otherwise null. */
+  protected prefetchTarget(now: number): WebSocket | null {
+    const holder = this.readStageHolder();
+    if (!holder || holder.phase === "prep" || holder.deadline_at <= now) return null;
+    const key = nextPrefetchKey(this.ctx.storage.sql);
+    if (key === null) return null;
+    const owner = this.getOwner("overlay");
+    return owner && readAttachment(owner).prefetchKey !== key ? owner : null;
+  }
+
+  /** Sends the media of the next alert ahead, at most once per state of the queue. */
+  protected prefetchIfDue(): void {
+    const owner = this.prefetchTarget(Date.now());
+    if (!owner) return;
     try {
-      const plan = parseJson(next.plan);
-      const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
-      const action = actions.find((item) => item.type === "alert" || item.type === "topfi");
-      const alertId = action?.type === "topfi" ? action.fallback_alert_id : action?.alert_id;
-      if (!Number.isSafeInteger(alertId)) return;
-      const alert = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
-      if (!alert) return;
-      const doc = JSON.parse(alert.doc) as AlertDocument;
-      const ids = new Map<number, "image" | "video" | "audio">();
-      for (const layer of doc.layers) {
-        if (layer.type === "image" || layer.type === "video") ids.set(layer.media_id, layer.type);
-      }
-      if (doc.sound_media_id !== null) ids.set(doc.sound_media_id, "audio");
       const token = this.getOverlayToken();
       if (!token) return;
-      const mediaItems: Array<{ url: string; kind: "image" | "video" | "audio" }> = [];
-      for (const [id, kind] of [...ids].slice(0, 10)) {
-        const media = this.ctx.storage.sql.exec<{ r2_key: string; kind: "image" | "video" | "audio" }>(
-          "SELECT r2_key, kind FROM media WHERE id = ?", id).toArray()[0];
-        if (media) {
-          mediaItems.push({ url: `/media/${encodeURIComponent(media.r2_key)}?t=${encodeURIComponent(token)}`,
-            kind: media.kind ?? kind });
-        }
-      }
-      if (mediaItems.length > 0) send(owner, { t: "prefetch", media: mediaItems });
+      const media = planNextPrefetch(this.mediaChoiceContext()).map(({ media_id: id, kind, full }) => {
+        const { r2_key: key } = this.ctx.storage.sql.exec<{ r2_key: string }>(
+          "SELECT r2_key FROM media WHERE id = ?", id).one();
+        return { url: `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`, kind,
+          ...(full ? { full } : {}) };
+      });
+      if (media.length > 0) send(owner, { t: "prefetch", media });
     } catch { /* Prefetch must never delay the current alert. */ }
+    finally {
+      // Read anew, because the attempt may have reserved an entry. Failed attempts count too: otherwise the attempt
+      // stays due and the alarm fires without end.
+      const key = nextPrefetchKey(this.ctx.storage.sql);
+      owner.serializeAttachment({ ...readAttachment(owner), ...(key === null ? {} : { prefetchKey: key }) });
+    }
   }
 
   private getOverlayToken(): string | null {

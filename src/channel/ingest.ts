@@ -498,7 +498,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       throw error;
     }
     if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
-    if (outcome !== "duplicate" && outcome !== "silent") await this.nextWake(now);
+    if (outcome !== "duplicate" && outcome !== "silent") await this.wakeForNewEvent(now);
     return outcome as "duplicate" | "accepted" | "silent";
   }
 

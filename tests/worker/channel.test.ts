@@ -5609,6 +5609,11 @@ describe("computeNextAlarm", () => {
   it("wakes immediately when pending remote evaluations exist", () => {
     expect(computeNextAlarm(2_000, { ...noWork, hasPendingEval: true })).toBe(2_000);
   });
+
+  it("takes a due prefetch into account", () => {
+    expect(computeNextAlarm(2_000, { ...noWork, holderDeadline: 5_000, prefetchAt: 2_000 })).toBe(2_000);
+    expect(computeNextAlarm(2_000, { ...noWork, holderDeadline: 5_000, prefetchAt: null })).toBe(5_000);
+  });
 });
 
 describe("ChannelObject alarm", () => {

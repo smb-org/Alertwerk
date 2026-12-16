@@ -53,6 +53,12 @@ function freshEntries(list: AlertMediaList): ListEntry[] {
   return fresh.length > 0 ? fresh : list.entries;
 }
 
+/** Existing entry the event is already bound to; a choice made for another alert does not count. */
+function boundEntry(list: AlertMediaList | null, alertId: number | null, stored: unknown): ListEntry | null {
+  if (!isRecord(stored) || stored.alert_id !== alertId) return null;
+  return list?.entries.find((entry) => entry.id === stored.media_id) ?? null;
+}
+
 function draw(entries: readonly ListEntry[], random: () => number): ListEntry | null {
   return entries[Math.min(entries.length - 1, Math.floor(random() * entries.length))] ?? null;
 }
@@ -80,8 +86,7 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     const list = readMediaList(ctx.sql, alertId);
     const stored = isRecord(plan.media_choice) ? plan.media_choice : null;
     const forced = list !== null && stored?.forced === true;
-    const kept = stored?.alert_id === alertId
-      ? list?.entries.find((entry) => entry.id === stored?.media_id) ?? null : null;
+    const kept = boundEntry(list, alertId, stored);
     let entry = kept;
     if (!entry && list) {
       const fresh = freshEntries(list);
@@ -109,6 +114,15 @@ export function chooseMedia(ctx: MediaChoiceContext, seq: number): {
     }
     return { plan, choice: { layer_id: list.layerId, media_id: entry.id, kind: entry.kind } };
   });
+}
+
+/** Entry an event is already bound to by its plan, without changing anything. */
+export function storedMedia(sql: SqlStorage, plan: Record<string, unknown>): MediaChoice | null {
+  if (!isRecord(plan.media_choice)) return null;
+  const alertId = alertIdFromPlan(plan);
+  const list = readMediaList(sql, alertId);
+  const entry = boundEntry(list, alertId, plan.media_choice);
+  return list && entry ? { layer_id: list.layerId, media_id: entry.id, kind: entry.kind } : null;
 }
 
 /** Entry the next event without a choice of its own will play, so that it can be loaded ahead. */

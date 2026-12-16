@@ -21,7 +21,8 @@ export function readAttachment(socket: WebSocket): SocketAttachment {
     role: isSocketRole(value?.role) ? value.role : "overlay",
     helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
     ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
-    counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null
+    counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null,
+    ...(typeof value?.prefetchKey === "string" ? { prefetchKey: value.prefetchKey } : {})
   };
 }
 

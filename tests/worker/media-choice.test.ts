@@ -31,6 +31,10 @@ interface MediaChannel {
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown }>): Promise<void>;
+  runAlarmForTest(deadlineMs?: number): Promise<void>;
+  nextWakeForTest(now: number): Promise<void>;
+  getAlarmForTest(): Promise<number | null>;
+  overlayMediaTokenForTest(): Promise<string | null>;
 }
 
 interface AlertMessage { id: string; delivery_id: string; deadline_ms: number; scene: {
@@ -619,5 +623,352 @@ describe("alertIdFromPlan", () => {
     expect(alertIdFromPlan({ actions: [{ type: "topfi", fallback_alert_id: 5 }] })).toBe(5);
     for (const plan of [null, {}, { actions: [] }, { actions: [{ type: "alert", alert_id: 0 }] },
       { actions: [{ type: "topfi" }] }]) expect(alertIdFromPlan(plan)).toBeNull();
+  });
+});
+
+describe("prefetching the next entry", () => {
+  type Prefetched = { url: string; kind: string; full?: true };
+
+  function prefetches(overlay: Overlay): Prefetched[][] {
+    return overlay.messages.filter((message) => message.t === "prefetch").map((message) => message.media as Prefetched[]);
+  }
+
+  /** Alarms are stored but never fire by themselves; the tests run them one at a time. */
+  async function setupPrefetch(): Promise<Fixture> {
+    const test = await setup();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new URL(String(input)).pathname.endsWith("/oauth2/token")
+      ? Response.json({ access_token: "fixture-app-token", expires_in: 3_600 }) : Response.json({ data: [] })));
+    await test.instance.suppressAlarmsForTest(false);
+    return test;
+  }
+
+  /** Time until the next alarm as the scheduler computes it now. */
+  async function wakeDelay(test: Fixture): Promise<number> {
+    const now = Date.now();
+    await test.instance.nextWakeForTest(now);
+    return (await test.instance.getAlarmForTest())! - now;
+  }
+
+  async function prefetchKey(test: Fixture): Promise<string | undefined> {
+    return runInDurableObject(test.stub, (instance) => ((instance as unknown as {
+      getOwner(role: "overlay"): WebSocket }).getOwner("overlay").deserializeAttachment() as { prefetchKey?: string }).prefetchKey);
+  }
+
+  /** Runs the due prefetch and proves that neither this nor further alarms ask for another one. */
+  async function expectSingleAttempt(test: Fixture, sent: number): Promise<void> {
+    expect(await wakeDelay(test)).toBe(0);
+    await test.instance.runAlarmForTest();
+    expect(await test.instance.getAlarmForTest()).toBeGreaterThan(Date.now());
+    const key = await prefetchKey(test);
+    expect(key).toEqual(expect.any(String));
+    for (let round = 0; round < 3; round += 1) {
+      expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+      await test.instance.runAlarmForTest();
+      expect(await prefetchKey(test)).toBe(key);
+    }
+    expect(prefetches(test.overlay)).toHaveLength(sent);
+  }
+
+  it("plays the entry it loaded and loads it in full, before the other media", async () => {
+    const test = await setupPrefetch();
+    const ids = [await test.media("video", "a"), await test.media("video", "b"), await test.media("video", "c")];
+    const image = await test.media("image", "backdrop");
+    const sound = await test.sound(2_000);
+    const alertId = await test.createAlert(mediaDocument([
+      { ...videoLayer(image), id: "backdrop", type: "image", audio: undefined, loop: undefined } as unknown as VideoLayer,
+      videoLayer(ids[0]!, ids)], { sound_media_id: sound }));
+    await test.useAlert(alertId);
+    await test.enqueue("first");
+    await test.enqueue("second");
+    const first = await test.deliver();
+    await vi.waitFor(() => expect(prefetches(test.overlay)).toHaveLength(1));
+    const reserved = (await test.instance.alertMediaStateForTest(alertId)).media_next_id!;
+    expect(reserved).not.toBe(await test.chosen("first"));
+    const media = prefetches(test.overlay)[0]!;
+    expect(media.map(({ kind, full }) => [kind, full])).toEqual([["video", true], ["image", undefined], ["audio", undefined]]);
+    await test.finish("first", first);
+    const second = await test.deliver();
+    expect(await test.chosen("second")).toBe(reserved);
+    expect(clip(second)?.media?.url).toBe(media[0]!.url);
+  });
+
+  it("loads an event's own choice and leaves media_next_id alone", async () => {
+    const test = await setupPrefetch();
+    const { alertId, ids } = await listAlert(test, ["a", "b", "c"]);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.instance.setAlertMediaStateForTest(alertId, ids[0]!, ids[1]!);
+    await test.enqueue("own");
+    await test.sql("UPDATE event SET plan = json_set(plan, '$.media_choice', json(?)) WHERE message_id = 'own'",
+      JSON.stringify({ alert_id: alertId, layer_id: "clip", media_id: ids[2] }));
+    await expectSingleAttempt(test, 1);
+    expect(prefetches(test.overlay)[0]).toEqual([
+      { url: expect.stringContaining("media%2Fc") as string, kind: "video", full: true }]);
+    expect(await test.instance.alertMediaStateForTest(alertId)).toMatchObject({ media_last_id: ids[0], media_next_id: ids[1] });
+  });
+
+  it("loads for an event that arrives during playback with the next alarm and sends nothing without a change", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+    await test.enqueue("arriving");
+    expect(prefetches(test.overlay)).toHaveLength(0);
+    expect(await test.instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now());
+    await expectSingleAttempt(test, 1);
+    expect((await test.instance.alertMediaStateForTest(alertId)).media_next_id).not.toBeNull();
+
+    await test.enqueue("behind");
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+  });
+
+  it("loads again when the alert at the head was edited", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 1);
+    await test.sql("UPDATE alert SET revision = revision + 1 WHERE id = ?", alertId);
+    await expectSingleAttempt(test, 2);
+  });
+
+  /** Lets the next tick hang on the account lookup of a raid. */
+  async function holdTick(test: Fixture, actions: unknown[]) {
+    const raiderId = uniqueTwitchId();
+    const rule = await test.request("/rules", "POST", { event_type: "channel.raid", name: "Kontoalter", enabled: true,
+      priority: 0, conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "gte", value: 0 }] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: actions.filter((action) => (action as { type: string }).type !== "alert"),
+      choices: actions.some((action) => (action as { type: string }).type === "alert")
+        ? [{ weight_pct: 100, actions }] : [], expected_revision: 0 });
+    expect(rule.status, await rule.clone().text()).toBe(201);
+    await test.instance.setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
+      { path: "/helix/users", body: { data: [{ id: raiderId,
+        created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
+    expect(await test.instance.ingest("channel.raid", "1", `raid-${raiderId}`, Date.now(),
+      fixtureFor("channel.raid", { broadcasterId: test.channelId, actorId: raiderId }))).toBe("accepted");
+    expect(await test.row(`raid-${raiderId}`)).toMatchObject({ status: "pending_eval" });
+    const held = await holdFetchRequest(test.instance, "/helix/users");
+    let finished = false;
+    const tick = test.instance.runAlarmForTest().then(() => { finished = true; });
+    await held.reached();
+    return { held, tick, finished: () => finished, raid: `raid-${raiderId}` };
+  }
+
+  it("loads within a tick that hangs on the network, before done", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    const { held, tick, finished } = await holdTick(test, [{ type: "ignore", count_as: null }]);
+    expect(prefetches(test.overlay)).toHaveLength(0);
+    await test.enqueue("arriving");
+    await vi.waitFor(() => expect(prefetches(test.overlay)).toHaveLength(1));
+    expect(finished()).toBe(false);
+    expect(await test.row("playing")).toMatchObject({ status: "playing" });
+    await held.release();
+    await tick;
+    expect(prefetches(test.overlay)).toHaveLength(1);
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+  });
+
+  it("loads for an event whose pending evaluation ends in this tick", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    const { held, tick, raid } = await holdTick(test, [{ type: "alert", alert_id: alertId }]);
+    await held.release();
+    await tick;
+    expect(await test.row(raid)).toMatchObject({ status: "queued" });
+    expect(prefetches(test.overlay)).toHaveLength(1);
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+  });
+
+  it("does not load while the holder is still being prepared", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await test.sql("UPDATE event SET phase = 'prep' WHERE message_id = 'playing'");
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+    await test.sql("UPDATE event SET phase = 'sent' WHERE message_id = 'playing'");
+    expect(await wakeDelay(test)).toBe(0);
+  });
+
+  it("does not loop for an invalid alert document", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.sql("UPDATE alert SET doc = '{' WHERE id = ?", alertId);
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 0);
+  });
+
+  it("does not loop for a deleted alert or a malformed plan", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await test.sql("DELETE FROM alert WHERE id = ?", alertId);
+    await expectSingleAttempt(test, 0);
+    await test.sql("UPDATE event SET plan = '{' WHERE message_id = 'next'");
+    await expectSingleAttempt(test, 0);
+  });
+
+  it("does not loop for a head without media", async () => {
+    const test = await setupPrefetch();
+    await test.useAlert(await test.createAlert(createStandardAlertDocument()));
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 0);
+  });
+
+  it("does not loop for a replay at the head and reserves nothing for it", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.play("original");
+    const before = await test.instance.alertMediaStateForTest(alertId);
+    await test.enqueue("playing");
+    await test.deliver();
+    const { media_last_id: lastId } = await test.instance.alertMediaStateForTest(alertId);
+    const replay = await test.request(`/events/${String((await test.row("original")).seq)}/replay`, "POST");
+    expect(replay.status).toBe(202);
+    await expectSingleAttempt(test, 0);
+    expect(await test.instance.alertMediaStateForTest(alertId)).toEqual({ ...before, media_last_id: lastId });
+  });
+
+  it("does not loop without an overlay media token", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.sql("UPDATE kv SET value = '' WHERE key = 'overlay_media_token'");
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 0);
+  });
+
+  it("does not loop when reserving the entry fails", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await runInDurableObject(test.stub, (instance) => {
+      (instance as unknown as { mediaRandom: () => number }).mediaRandom = () => { throw new Error("fixture_random"); };
+    });
+    await expectSingleAttempt(test, 0);
+  });
+
+  it("loads only metadata of the fallback video while Topfi may still take the event", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.useActions([{ type: "topfi", fallback_alert_id: alertId, after_busy: "fallback" }]);
+    await test.enqueue("topfi");
+    await expectSingleAttempt(test, 1);
+    expect(prefetches(test.overlay)[0]).toEqual([{ url: expect.any(String) as string, kind: "video" }]);
+
+    await test.sql("UPDATE event SET plan = json_set(plan, '$.topfi.local', 'disabled') WHERE message_id = 'topfi'");
+    await expectSingleAttempt(test, 2);
+    expect(prefetches(test.overlay)[1]).toEqual([{ ...prefetches(test.overlay)[0]![0]!, full: true }]);
+  });
+
+  it("plays the loaded entry for an overtaking event with the same alert and gives the overtaken one a new entry", async () => {
+    const test = await setupPrefetch();
+    const { alertId } = await listAlert(test, ["a", "b", "c"]);
+    await test.enqueue("playing");
+    const playing = await test.deliver();
+    await test.enqueue("overtaken");
+    await expectSingleAttempt(test, 1);
+    const loaded = (await test.instance.alertMediaStateForTest(alertId)).media_next_id;
+    await test.enqueue("overtaking");
+    await test.sql("UPDATE event SET priority = 1 WHERE message_id = 'overtaking'");
+    await expectSingleAttempt(test, 2);
+    expect(prefetches(test.overlay)[1]).toEqual(prefetches(test.overlay)[0]);
+
+    await test.finish("playing", playing);
+    const overtaking = await test.deliver();
+    expect(await test.chosen("overtaking")).toBe(loaded);
+    await vi.waitFor(() => expect(prefetches(test.overlay)).toHaveLength(3));
+    const renewed = (await test.instance.alertMediaStateForTest(alertId)).media_next_id;
+    expect(renewed).not.toBe(loaded);
+    await test.finish("overtaking", overtaking);
+    expect(clip(await test.deliver())?.media?.url).toBe(prefetches(test.overlay)[2]![0]!.url);
+    expect(await test.chosen("overtaken")).toBe(renewed);
+  });
+
+  it("puts the chosen entry first when the alert has more than ten media", async () => {
+    const test = await setupPrefetch();
+    const ids = [await test.media("video", "a"), await test.media("video", "b")];
+    const layers: VideoLayer[] = [];
+    for (let index = 0; index < 11; index += 1) {
+      layers.push({ ...videoLayer(await test.media("video", `other-${index}`)), id: `other-${index}` });
+    }
+    const alertId = await test.createAlert(mediaDocument([]));
+    const doc = mediaDocument([...layers, videoLayer(ids[0]!, ids)]);
+    await test.sql("UPDATE alert SET doc = ? WHERE id = ?", JSON.stringify(doc), alertId);
+    await test.useAlert(alertId);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 1);
+    const media = prefetches(test.overlay)[0]!;
+    const reserved = (await test.instance.alertMediaStateForTest(alertId)).media_next_id;
+    expect(media).toHaveLength(10);
+    expect(media[0]).toEqual({ url: expect.stringContaining(reserved === ids[0] ? "media%2Fa" : "media%2Fb") as string,
+      kind: "video", full: true });
+    expect(media.filter((item) => item.full)).toHaveLength(1);
+  });
+
+  it("sends the same media as before for an alert without a list", async () => {
+    const test = await setupPrefetch();
+    const video = await test.media("video", "plain");
+    const sound = await test.sound(2_000);
+    await test.useAlert(await test.createAlert(mediaDocument([videoLayer(video)], { sound_media_id: sound })));
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 1);
+    const token = encodeURIComponent((await test.instance.overlayMediaTokenForTest())!);
+    expect(prefetches(test.overlay)[0]).toEqual([
+      { url: `/media/${encodeURIComponent("c/fixture/media/plain")}?t=${token}`, kind: "video" },
+      { url: `/media/${encodeURIComponent("c/fixture/media/sound")}?t=${token}`, kind: "audio" }]);
+  });
+
+  it("keeps the loaded state for a repeated hello and loads again for a new owner", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    const playing = await test.deliver();
+    test.overlay.socket.send(JSON.stringify({ t: "started", id: playing.id, delivery_id: playing.delivery_id }));
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 1);
+    const key = await prefetchKey(test);
+
+    const helloAt = (await test.instance.ownerHelloAtForTest("overlay"))!;
+    test.overlay.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await test.instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(helloAt));
+    expect(await prefetchKey(test)).toBe(key);
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+
+    const second = await openOverlay(test.instance, test.channelId);
+    expect(await wakeDelay(test)).toBe(0);
+    await test.instance.runAlarmForTest();
+    expect(prefetches(second)).toEqual(prefetches(test.overlay));
+    expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+
+    const secondHelloAt = (await test.instance.ownerHelloAtForTest("overlay"))!;
+    test.overlay.socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await test.instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(secondHelloAt));
+    expect(await wakeDelay(test)).toBe(0);
   });
 });
