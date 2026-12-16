@@ -26,3 +26,12 @@ export function forbiddenDeployArgs(args) {
     arg !== "--dry-run" && arg !== "--outdir" && !arg.startsWith("--outdir=") &&
     !(args[index - 1] === "--outdir" && !arg.startsWith("-")));
 }
+
+/** Build der Testinstanz; `outDir` muss je Aufruf neu sein, damit kein anderer Lauf die geprüften Dateien ändert. */
+export function testBuild(outDir) {
+  return {
+    args: ["node_modules/vite/bin/vite.js", "build", "--config", "scripts/vite.test-instance.config.mjs", "--outDir", outDir],
+    env: { ...process.env, CLOUDFLARE_ENV: "test" },
+    configPath: `${outDir}/alertwerk/wrangler.json`
+  };
+}

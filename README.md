@@ -96,11 +96,11 @@ Lege die benötigten Cloudflare-Secrets mit `pnpm exec wrangler secret put <NAME
 
 Das Konto braucht ein [R2-Abo](https://developers.cloudflare.com/r2/get-started/) (im Dashboard abschließen, Freikontingent enthalten). Für die SQLite-Durable-Objects [genügt der Free-Plan](https://developers.cloudflare.com/workers/platform/pricing/).
 
-1. Anmelden und Bucket anlegen. Bei Zugriff auf mehrere Konten vorher `CLOUDFLARE_ACCOUNT_ID` auf das eigene setzen.
+1. Anmelden und Bucket anlegen. Bei Zugriff auf mehrere Konten vorher `CLOUDFLARE_ACCOUNT_ID` auf das eigene setzen. Ohne `--no-update-config` bietet Wrangler an, den Bucket in den Produktionsteil von `wrangler.jsonc` einzutragen.
 
    ```sh
    pnpm exec wrangler login
-   pnpm exec wrangler r2 bucket create alertwerk-test-media
+   pnpm exec wrangler r2 bucket create alertwerk-test-media --no-update-config
    ```
 
 2. `pnpm run deploy:test`. Beim ersten Mal fragt Wrangler eventuell nach einer `workers.dev`-Subdomain. Die ausgegebene Adresse `https://alertwerk-test.<subdomain>.workers.dev` ist deine `PUBLIC_BASE_URL` (ohne Pfad). Bis zu den Secrets antworten Login und Admin-API mit `503`.

@@ -1,35 +1,52 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { forbiddenDeployArgs, TEST_WORKER, testInstanceProblems } from "./test-instance.mjs";
-
-// Eigenes Verzeichnis, damit ein paralleler Produktions-Build die geprüfte Konfiguration nicht überschreibt.
-const outDir = "dist/test";
-const configPath = `${outDir}/alertwerk/wrangler.json`;
-
-function abort(message) {
-  console.error(`Abbruch, nichts deployt: ${message}`);
-  process.exit(1);
-}
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { forbiddenDeployArgs, TEST_WORKER, testBuild, testInstanceProblems } from "./test-instance.mjs";
 
 const deployArgs = process.argv.slice(2);
 while (deployArgs[0] === "--") deployArgs.shift();
-const forbidden = forbiddenDeployArgs(deployArgs);
-if (forbidden.length > 0) abort(`nur --dry-run und --outdir sind erlaubt, nicht ${forbidden.join(" ")}`);
 
-rmSync(outDir, { recursive: true, force: true });
-const build = spawnSync("pnpm", ["run", "build", "--outDir", outDir], {
-  stdio: "inherit",
-  env: { ...process.env, CLOUDFLARE_ENV: "test" },
-});
-if (build.status !== 0) process.exit(build.status ?? 1);
-if (!existsSync(configPath)) abort(`der Build hat ${configPath} nicht erzeugt`);
-const problems = testInstanceProblems(JSON.parse(readFileSync(configPath, "utf8")));
-if (problems.length > 0) abort(problems.join("; "));
+let child;
+let interrupted = false;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    interrupted = true;
+    child?.kill(signal);
+  });
+}
 
-const deploy = spawnSync("pnpm", ["exec", "wrangler", "deploy", "--config", configPath, ...deployArgs], {
-  stdio: "inherit",
+// Direkt mit Node statt über pnpm: Sonst überlebt Vite ein SIGTERM und schreibt nach dem Aufräumen weiter.
+async function run(args, env) {
+  child = spawn(process.execPath, args, { stdio: "inherit", env });
+  const status = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+  return interrupted ? 130 : status ?? 1;
+}
+
+async function deployTestInstance(outDir) {
+  const build = testBuild(outDir);
+  const status = await run(build.args, build.env);
+  if (status !== 0) return status;
+  const problems = testInstanceProblems(JSON.parse(readFileSync(build.configPath, "utf8")));
+  if (problems.length > 0) throw new Error(problems.join("; "));
   // Die gebaute Konfiguration ist schon aufgelöst: Ein gesetztes CLOUDFLARE_ENV hinge "-test" ein zweites Mal an,
   // und WRANGLER_CI_OVERRIDE_NAME hätte Vorrang vor dem geprüften Namen.
-  env: { ...process.env, CLOUDFLARE_ENV: "", WRANGLER_CI_OVERRIDE_NAME: TEST_WORKER },
-});
-process.exitCode = deploy.status ?? 1;
+  return run(["node_modules/wrangler/bin/wrangler.js", "deploy", "--config", build.configPath, ...deployArgs],
+    { ...process.env, CLOUDFLARE_ENV: "", WRANGLER_CI_OVERRIDE_NAME: TEST_WORKER });
+}
+
+let outDir;
+try {
+  const forbidden = forbiddenDeployArgs(deployArgs);
+  if (forbidden.length > 0) throw new Error(`nur --dry-run und --outdir sind erlaubt, nicht ${forbidden.join(" ")}`);
+  mkdirSync("dist", { recursive: true });
+  outDir = mkdtempSync("dist/test-");
+  console.log(`Testinstanz: Build in ${outDir}`);
+  process.exitCode = await deployTestInstance(outDir);
+} catch (error) {
+  console.error(`Abbruch, nichts deployt: ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  if (outDir) rmSync(outDir, { recursive: true, force: true });
+}

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { forbiddenDeployArgs, TEST_BUCKET, TEST_WORKER, testInstanceProblems } from "./test-instance.mjs";
+import { forbiddenDeployArgs, TEST_BUCKET, TEST_WORKER, testBuild, testInstanceProblems } from "./test-instance.mjs";
 
 const wranglerConfig = readFileSync("wrangler.jsonc", "utf8");
 assert.match(wranglerConfig, /"build"\s*:\s*\{\s*"command"\s*:\s*"pnpm run build"/u,
@@ -35,31 +35,68 @@ assert.equal(production.workers_dev, false, "production stays off workers.dev");
 assert.deepEqual(production.routes, [{ pattern: "alertwerk.esembe.app", custom_domain: true }], "production keeps its route");
 assert.deepEqual(production.r2_buckets, [{ binding: "MEDIA", bucket_name: "alertwerk-media" }], "production keeps its bucket");
 
-const testOutdir = mkdtempSync(join(tmpdir(), "alertwerk-deploy-test-dry-run-"));
-const deployTest = (args, env = {}) => {
-  const result = spawnSync("pnpm", ["run", "deploy:test", "--", "--dry-run", ...args], {
-    env: { ...process.env, ...env },
-    encoding: "utf8"
+const deployRedirect = () => readFileSync(".wrangler/deploy/config.json", "utf8");
+assert.match(deployRedirect(), /dist\/alertwerk\/wrangler\.json/u, "production build owns the Wrangler redirect");
+
+/** Startet `deploy:test` als Trockenlauf; `onBuild` läuft, sobald das Build-Verzeichnis feststeht. */
+const deployTest = (args, { env = {}, onBuild } = {}) => new Promise((resolve, reject) => {
+  const child = spawn(process.execPath, ["scripts/deploy-test.mjs", "--", "--dry-run", ...args], {
+    env: { ...process.env, ...env }
   });
-  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
-};
+  let output = "";
+  let buildDir;
+  const collect = (chunk) => {
+    output += chunk;
+    const found = /Build in (dist\/test-\S+)\n/u.exec(output)?.[1];
+    if (buildDir || !found) return;
+    buildDir = found;
+    onBuild?.(child);
+  };
+  child.stdout.on("data", collect);
+  child.stderr.on("data", collect);
+  child.once("error", reject);
+  child.once("close", (status) => resolve({ status, output, buildDir }));
+});
+
+const testOutdir = mkdtempSync(join(tmpdir(), "alertwerk-deploy-test-dry-run-"));
 try {
-  // Ein liegen gebliebener Produktions-Build und störende Umgebungsvariablen dürfen das Ziel nicht ändern.
-  mkdirSync("dist/test/alertwerk", { recursive: true });
-  writeFileSync("dist/test/alertwerk/wrangler.json", JSON.stringify(production));
-  const { status, output } = deployTest(["--outdir", testOutdir],
-    { CLOUDFLARE_ENV: "production", WRANGLER_CI_OVERRIDE_NAME: "alertwerk" });
-  assert.equal(status, 0, output);
-  assert.ok(output.includes(TEST_BUCKET), "test dry-run binds the test bucket");
-  assert.doesNotMatch(output, /alertwerk-media|alertwerk\.esembe\.app|alertwerk-test-test|Failed to match Worker name/u,
-    "test dry-run never mentions a production target or a doubled name");
+  // Störende Umgebungsvariablen dürfen das Ziel nicht ändern. Nacheinander, weil Vite parallele Builds ablehnt.
+  const runs = [
+    await deployTest(["--outdir", testOutdir], { env: { CLOUDFLARE_ENV: "production", WRANGLER_CI_OVERRIDE_NAME: "alertwerk" } }),
+    await deployTest([])
+  ];
+  for (const { status, output, buildDir } of runs) {
+    assert.equal(status, 0, output);
+    assert.ok(output.includes(TEST_BUCKET), "test dry-run binds the test bucket");
+    assert.ok(output.includes(`${buildDir}/client`), "Wrangler deploys from the directory that was checked");
+    assert.doesNotMatch(output, /alertwerk-media|alertwerk\.esembe\.app|alertwerk-test-test|Failed to match Worker name/u,
+      "test dry-run never mentions a production target or a doubled name");
+    assert.ok(!existsSync(buildDir), "test dry-run removes its build directory");
+  }
+  assert.notEqual(runs[0].buildDir, runs[1].buildDir, "every run builds into its own directory");
   assert.ok(readFileSync(join(testOutdir, "index.js"), "utf8").length > 0, "test dry-run bundles the Worker");
 } finally {
   rmSync(testOutdir, { recursive: true, force: true });
 }
-assert.deepEqual(builtConfig("dist/alertwerk/wrangler.json"), production, "test deploy leaves the production build alone");
 
-const test = builtConfig("dist/test/alertwerk/wrangler.json");
+const interrupted = await deployTest([], { onBuild: (child) => child.kill("SIGTERM") });
+assert.notEqual(interrupted.status, 0, "an interrupted test deploy fails");
+assert.doesNotMatch(interrupted.output, /dry-run: exiting now/u, "an interrupted test deploy never reaches Wrangler");
+assert.ok(interrupted.buildDir && !existsSync(interrupted.buildDir), "an interrupted test deploy removes its build directory");
+
+// Eigener Build, weil deploy:test sein Verzeichnis löscht; die Fixtures unten bleiben im Speicher.
+const fixtureDir = mkdtempSync("dist/test-fixture-");
+let test;
+try {
+  const { args, env, configPath } = testBuild(fixtureDir);
+  const build = spawnSync(process.execPath, args, { env, encoding: "utf8" });
+  assert.equal(build.status, 0, `${build.stdout ?? ""}${build.stderr ?? ""}`);
+  test = builtConfig(configPath);
+} finally {
+  rmSync(fixtureDir, { recursive: true, force: true });
+}
+assert.deepEqual(builtConfig("dist/alertwerk/wrangler.json"), production, "test deploy leaves the production build alone");
+assert.match(deployRedirect(), /dist\/alertwerk\/wrangler\.json/u, "test builds leave the Wrangler redirect alone");
 assert.deepEqual(testInstanceProblems(test), []);
 // Bindings werden nicht vererbt: Alles außer Name, Adresse und Bucket muss der Produktion gleichen.
 const { targetEnvironment, ...testShared } = test;
@@ -89,8 +126,8 @@ for (const args of [["--name", "alertwerk"], ["--name=alertwerk"], ["--domain", 
   ["--config", "dist/alertwerk/wrangler.json"], ["--outdir", "--name=alertwerk"]]) {
   assert.notDeepEqual(forbiddenDeployArgs(args), [], `guard rejects ${args.join(" ")}`);
 }
-const renamed = deployTest(["--name", "alertwerk"]);
+const renamed = await deployTest(["--name", "alertwerk"]);
 assert.notEqual(renamed.status, 0, "test deploy rejects a different Worker name");
 assert.match(renamed.output, /Abbruch, nichts deployt/u);
-assert.doesNotMatch(renamed.output, /vite/u, "test deploy rejects forbidden arguments before the build");
+assert.equal(renamed.buildDir, undefined, "test deploy rejects forbidden arguments before the build");
 console.log(`Test instance dry-run targets only ${TEST_WORKER} and ${TEST_BUCKET}`);
