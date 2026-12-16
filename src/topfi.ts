@@ -22,7 +22,8 @@ const TOPFI_KNOWN_REASONS = new Set([
   "busy", "no_widget", "budget_exhausted", "after_busy", "unclear", "unclear_deadline", "origin_changed",
   "forbidden", "duplicate", "status_unclear", "busy_unknown", "unknown", "topfi_test", "wrong_channel",
   "channel_mismatch", "widget_mismatch", "token_invalid", "unsupported_event_type", "timeout", "network_error",
-  "gift_recipient", "platform_gift", "duplicate_user", "not_eligible", "invalid"
+  "gift_recipient", "platform_gift", "duplicate_user", "not_eligible", "invalid",
+  "start_timeout", "content_check", "generation_failed", "voice_failed", "widget_lost", "canceled", "shutdown"
 ]);
 
 export function topfiStageHoldDeadline(occurredAt: number, responseReceivedAt: number,
@@ -62,6 +63,7 @@ export interface TopfiJob {
   state: "accepted" | "speaking" | "done" | "discarded";
   latestEndAt: number;
   sentToWidget: boolean;
+  discardReason: string | null;
   duplicate: boolean;
 }
 
@@ -128,6 +130,7 @@ export function parseJob(value: unknown, sentId: string): TopfiJob | null {
     state: value.state as TopfiJob["state"],
     latestEndAt: Date.parse(value.latest_end_at),
     sentToWidget: value.sent_to_widget,
+    discardReason: typeof value.discard_reason === "string" ? value.discard_reason : null,
     duplicate: value.duplicate === true
   };
 }
