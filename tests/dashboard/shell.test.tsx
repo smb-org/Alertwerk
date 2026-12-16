@@ -188,6 +188,42 @@ describe("settings shell", () => {
     expect(await screen.findByRole("heading", { name: "Kanal nicht gefunden" })).toBeInTheDocument();
   });
 
+  it("shows a fixed not-authorized banner for a super-admin in an invited channel", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "invited", role: "admin" }
+      ] });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      return Response.json({});
+    }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByText(
+      "Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert."))
+      .toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).toBeInTheDocument();
+  });
+
+  it("shows the settings page with the banner for a manager in an invited channel", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "invited", role: "manager" }
+      ] });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      return Response.json({});
+    }));
+
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    expect(await screen.findByText(
+      "Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert."))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Kanal nicht gefunden" })).toBeNull();
+  });
+
   it("shows a retryable error when the channel lookup fails", async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response('{"error":"temporary_failure"}', { status: 503 }))

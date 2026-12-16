@@ -83,7 +83,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     <p className="panel-intro">Bitte versuche es erneut.</p>
     <button type="button" className="btn-small" onClick={() => { void channelsQuery.refetch(); }}>Erneut laden</button>
   </main>;
-  if (!channel || channel.status !== "active") return <NotFound />;
+  const invited = channel?.status === "invited" && channel.role !== "owner";
+  if (!channel || channel.status !== "active" && !invited) return <NotFound />;
 
   function canLeaveActiveSection(name: string): boolean {
     const activeDraft = getDraftSnapshot().get(activeSection);
@@ -139,7 +140,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
           >{label}</button>)}
         </div>
       </nav>
-      <div className="workspace">
+      <div className="workspace" data-invited={invited ? "true" : undefined}>
         <header className="global-header">
           <div className="global-brand">
             <strong>Alertwerk</strong>
@@ -152,6 +153,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
             <LogoutButton />
           </div>
         </header>
+        {invited && <p className="invited-banner" role="status">
+          Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.
+        </p>}
         <main className="workspace-main">
           <div className="section-layout" data-active-panel={activeSection}>
             <div className="sections">

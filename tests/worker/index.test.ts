@@ -655,7 +655,8 @@ describe("multichannel Worker routes", () => {
         identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
         markIdentityTokenValidated: async () => true,
         invalidateIdentityToken: async () => 1,
-        authorize: async () => "admin"
+        authorize: async () => "admin",
+        channelStatus: async () => "active"
       }) },
       CHANNEL: { getByName: () => ({ setTopfiSecret }) }
     } as unknown as WorkerEnvironment;
@@ -1447,7 +1448,8 @@ describe("multichannel Worker routes", () => {
         markIdentityTokenValidated: async () => true,
         invalidateIdentityToken: async () => 1,
         bumpEpoch: async () => 1,
-        authorize: async () => "owner"
+        authorize: async () => "owner",
+        channelStatus: async () => "active"
       }) },
       CHANNEL: { getByName }
     } as unknown as WorkerEnvironment;
@@ -1480,7 +1482,8 @@ describe("multichannel Worker routes", () => {
         markIdentityTokenValidated: async () => true,
         invalidateIdentityToken: async () => 1,
         bumpEpoch: async () => 1,
-        authorize: async () => "owner"
+        authorize: async () => "owner",
+        channelStatus: async () => "active"
       }) },
       CHANNEL: { getByName }
     } as unknown as WorkerEnvironment);
@@ -3248,5 +3251,146 @@ describe("lifting a channel suspension", () => {
       expect(await response.json()).toEqual({ error: "invalid_suspended_state" });
     }
     await expectState(channelId, "suspended");
+  });
+});
+
+describe("preparing an invited channel", () => {
+  async function addInvited(): Promise<{ channelId: string; login: string }> {
+    const channelId = nextNumericId();
+    const login = `invited_${fixtureSequence}`;
+    await directory().touchUser(channelId, login);
+    await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    trackedWorkerChannel(channelId);
+    return { channelId, login };
+  }
+
+  function apiCall(channelId: string, cookie: string, resolver?: Parameters<typeof handleRequest>[2]) {
+    return (path: string, method = "GET", body?: unknown) => handleRequest(sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+      method, headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    }), env, resolver);
+  }
+
+  async function addManager(channelId: string): Promise<ReturnType<typeof apiCall>> {
+    await directory().touchUser("2469", "manager_user");
+    await (directory() as unknown as { addMember(c: string, u: string, l: string, r: "manager", by: string): Promise<boolean> })
+      .addMember(channelId, "2469", "manager_user", "manager", channelId);
+    return apiCall(channelId, await sessionCookie("2469", "manager_user"));
+  }
+
+  const followRule = (name: string) => ({
+    event_type: "channel.follow", name, enabled: true, priority: 0,
+    conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0
+  });
+
+  it("lets a super-admin read and write the configuration of an invited channel", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    const call = apiCall(channelId, await sessionCookie("9001", "admin"));
+
+    expect((await call("/rules")).status).toBe(200);
+    const rule = await call("/rules", "POST", followRule("Vorbereitet"));
+    expect(rule.status).toBe(201);
+    const counter = await call("/counters", "POST", { label: "Vorbereitet" });
+    expect(counter.status).toBe(201);
+    const alerts = await (await call("/alerts")).json() as { alerts: Array<{ doc: unknown }> };
+    const alert = await call("/alerts", "POST", { name: "Vorbereitet", doc: alerts.alerts[0]!.doc, expected_revision: 0 });
+    expect(alert.status).toBe(201);
+    expect((await call("/voices")).status).toBe(200);
+    const upload = await call("/media", "POST", {});
+    expect(upload.status).not.toBe(503);
+    expect(upload.status).not.toBe(404);
+  });
+
+  it("lets managers read and write an invited channel while strangers stay out", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("2468", "stranger");
+    expect((await apiCall(channelId, await sessionCookie("2468", "stranger"))("/rules")).status).toBe(404);
+    const call = await addManager(channelId);
+    expect((await call("/rules")).status).toBe(200);
+    expect((await call("/rules", "POST", followRule("Manager"))).status).toBe(201);
+  });
+
+  it("lets a manager prepare a rule that survives the later activation without duplicates", async () => {
+    const { channelId } = await addInvited();
+    const call = await addManager(channelId);
+    expect((await call("/rules", "POST", followRule("Vorbereitet"))).status).toBe(201);
+    expect(await activateChannel(testEnv, channelId)).toEqual({ ok: true });
+    const after = await (await call("/rules")).json() as { rules: Array<{ name: string }> };
+    expect(after.rules.filter((rule) => rule.name === "Vorbereitet")).toHaveLength(1);
+  });
+
+  it("lets a super-admin add a manager to an invited channel who can then open it", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    await directory().touchUser("2469", "helper");
+    const admin = apiCall(channelId, await sessionCookie("9001", "admin"),
+      async (login) => ({ id: "2469", login, displayName: login }));
+    const added = await admin("/members", "POST", { login: "helper" });
+    expect(added.status).toBe(201);
+    expect(await added.json()).toMatchObject({ user_id: "2469", login: "helper", role: "manager" });
+    expect((await admin("/members", "POST", { login: "helper" })).status).toBe(409);
+    const manager = apiCall(channelId, await sessionCookie("2469", "helper"));
+    expect((await manager("/rules")).status).toBe(200);
+  });
+
+  it("lists invited channels for their managers", async () => {
+    const { channelId } = await addInvited();
+    await addManager(channelId);
+    const response = await handleRequest(sessionRequest("/api/channels", await sessionCookie("2469", "manager_user")), env);
+    const body = await response.json() as { channels: Array<{ channelId: string; role: string; status: string }> };
+    expect(body.channels).toContainEqual(expect.objectContaining({ channelId, role: "manager", status: "invited" }));
+  });
+
+  it("answers Twitch-dependent endpoints of an invited channel with channel_not_active", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    const call = apiCall(channelId, await sessionCookie("9001", "admin"));
+    const fetcher = vi.fn(async () => { throw new Error("inactive_channel_must_not_call_twitch"); });
+    vi.stubGlobal("fetch", fetcher);
+
+    for (const [path, method, body] of [
+      ["/subscriptions/reconcile", "POST", {}],
+      ["/links/overlay/rotate", "POST", {}]
+    ] as const) {
+      const response = await call(path, method, body);
+      expect(response.status, path).toBe(409);
+      expect(await response.json(), path).toMatchObject({ error: "channel_not_active" });
+    }
+    expect((await call("/links")).status).toBe(409);
+    const members = apiCall(channelId, await sessionCookie("9001", "admin"),
+      async (login) => ({ id: nextNumericId(), login, displayName: login }));
+    expect((await members("/members", "POST", { login: "someone" })).status).toBe(201);
+    const chatRule = await call("/rules", "POST", { ...followRule("Chat"), event_type: "channel.chat.message",
+      always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo" }] });
+    expect(chatRule.status).toBe(409);
+    expect(await chatRule.json()).toMatchObject({ error: "channel_not_active" });
+    expect(fetcher).not.toHaveBeenCalled();
+    const test = await call("/test", "POST", { type: "channel.follow" });
+    expect(test.status).toBeLessThan(500);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps prepared rules and alerts, without duplicates, when the owner authorizes later", async () => {
+    const { channelId } = await addInvited();
+    await directory().touchUser("9001", "admin");
+    const call = apiCall(channelId, await sessionCookie("9001", "admin"));
+    expect((await call("/rules", "POST", followRule("Vorbereitet"))).status).toBe(201);
+    const alerts = await (await call("/alerts")).json() as { alerts: Array<{ id: number; name: string; doc: unknown }> };
+    expect((await call("/alerts", "POST", { name: "Vorbereitet", doc: alerts.alerts[0]!.doc, expected_revision: 0 })).status).toBe(201);
+    const rulesBefore = await (await call("/rules")).json() as { rules: Array<{ id: number; name: string }> };
+    const alertsBefore = await (await call("/alerts")).json() as { alerts: Array<{ id: number; name: string }> };
+
+    const activated = await activateChannel(testEnv, channelId);
+    expect(activated).toEqual({ ok: true });
+    await call("/rules", "GET");
+
+    const rulesAfter = await (await call("/rules")).json() as { rules: Array<{ id: number; name: string }> };
+    const alertsAfter = await (await call("/alerts")).json() as { alerts: Array<{ id: number; name: string }> };
+    expect(rulesAfter.rules.map((rule) => [rule.id, rule.name])).toEqual(rulesBefore.rules.map((rule) => [rule.id, rule.name]));
+    expect(alertsAfter.alerts.map((row) => [row.id, row.name])).toEqual(alertsBefore.alerts.map((row) => [row.id, row.name]));
+    expect(rulesAfter.rules.filter((rule) => rule.name === "Vorbereitet")).toHaveLength(1);
+    expect((await call("/links")).status).toBe(200);
   });
 });

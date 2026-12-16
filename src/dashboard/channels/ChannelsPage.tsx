@@ -80,12 +80,19 @@ function ChannelCard({ channel, currentUserId }: { channel: Channel; currentUser
   const statusLabel = channel.status === "active" ? "Aktiv" :
     channel.status === "invited" ? "Noch nicht autorisiert" : "Gesperrt";
   const state = channel.status === "active" ? "ok" : channel.status === "invited" ? "warning" : "error";
-  const action = channel.status === "active"
-    ? <a className="channel-action" href={settingsHref(channel.channelId)}>Einstellungen öffnen</a>
-    : channel.status === "invited" && currentUserId === channel.channelId
-      ? <a className="channel-action" href={`/auth/authorize?c=${encodeURIComponent(channel.channelId)}`}>Autorisieren</a>
-      : null;
-  const note = channel.status === "invited" && currentUserId !== channel.channelId
+  const preparable = channel.status === "invited" && channel.role !== "owner";
+  const authorize = channel.status === "invited" && currentUserId === channel.channelId
+    ? <a className="channel-action" href={`/auth/authorize?c=${encodeURIComponent(channel.channelId)}`}>Autorisieren</a>
+    : null;
+  const action = channel.status === "active" || preparable || authorize
+    ? <>
+      {(channel.status === "active" || preparable) &&
+        <a className="channel-action" href={settingsHref(channel.channelId)}>Einstellungen öffnen</a>}
+      {authorize}
+    </> : null;
+  const note = preparable && currentUserId !== channel.channelId
+    ? "Vorbereiten möglich; Twitch-Funktionen erst nach Autorisierung."
+    : channel.status === "invited" && currentUserId !== channel.channelId
     ? "Der Besitzer muss diesen Kanal bei Twitch autorisieren."
     : channel.status === "suspended" ? "Dieser Kanal ist gesperrt." : null;
 

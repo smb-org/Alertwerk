@@ -52,6 +52,7 @@ interface DirectoryRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
   consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
   authorize(userId: string, epoch: number, channelId: string): Promise<DirectoryRole | null>;
+  channelStatus(channelId: string): Promise<DirectoryChannelRow["status"] | null>;
   isOwner(userId: string, epoch: number, channelId: string): Promise<boolean>;
   channelsFor(userId: string, epoch: number): Promise<DirectoryChannelRow[]>;
   sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
@@ -84,6 +85,7 @@ interface DirectoryRpc {
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
+  prepare(channelId: string): Promise<boolean>;
   checkLink(channelId: string, role: LinkRole, generation: number): Promise<boolean>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
@@ -837,6 +839,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (!session) return errorResponse("unauthorized", 401);
   const role = await directory(env).authorize(session.uid, session.epoch, channelId);
   if (!role) return new Response(null, { status: 404, headers: noStoreHeaders() });
+  // Invited channels can be prepared (rules, media, lists ...) before the owner authorizes them.
+  const channelStatus = await directory(env).channelStatus(channelId);
+  if (channelStatus === "invited") await env.CHANNEL.getByName(channelId).prepare(channelId);
 
   if (channelPath === "/media" && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
@@ -965,6 +970,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!linkConfig) return errorResponse("link_signing_unavailable", 503);
     const linkRole = rotateMatch[1] as "overlay" | "goal";
     const code: LinkRole = linkRole === "overlay" ? "o" : "g";
+    if (channelStatus !== "active") return errorResponse("channel_not_active", 409);
     const stub = env.CHANNEL.getByName(channelId);
     const generation = await stub.rotateLink(linkRole);
     if (generation === null) return errorResponse("channel_not_active", 409);
@@ -987,6 +993,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!isRecord(parsed.value) || typeof parsed.value.login !== "string" || !isLogin(parsed.value.login)) {
       return errorResponse("invalid_login", 400);
     }
+    if (channelStatus === "suspended") return errorResponse("channel_not_active", 409);
     let resolved: HelixUser | null;
     try {
       resolved = await resolveHelixLogin(parsed.value.login);
@@ -999,7 +1006,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     if (!await directory(env).addMember(channelId, resolved.id, resolved.login.toLowerCase(), "manager", session.uid)) {
       const channel = (await directory(env).allChannels()).find((row) => row.channelId === channelId);
-      return channel?.status === "active"
+      return channel && channel.status !== "suspended"
         ? errorResponse("member_exists", 409)
         : errorResponse("channel_not_active", 409);
     }
@@ -1183,6 +1190,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const chatRuleMutation = creatingChatRule || updatingChatRule;
     const intendsChatOutput = chatRuleMutation && body.enabled !== false && ruleCanHaveChatOutput(body);
     const store = directory(env);
+    if (intendsChatOutput && channelStatus !== "active") return errorResponse("channel_not_active", 409);
     const reservationId = intendsChatOutput ? crypto.randomUUID() : null;
     const previousChatRule = updatingChatRule ? await readChatRule(channel, channelPath) : null;
     if (reservationId && !await store.reserveChatSlot(channelId, reservationId)) {
