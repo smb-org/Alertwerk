@@ -1391,7 +1391,7 @@ describe("Topfi alarm delivery", () => {
       const overlay = await openOverlay(instance, channel);
       const eventId = `fallback-connected-overlay-${eventType}`;
       await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
-        headers: { "content-type": "text/html" }, text: "unavailable" }]);
+        headers: { "content-type": "text/html" }, text: "unavailable" }, noAvatar]);
       await instance.ingest(eventType, "1", eventId, Date.now(),
         { ...fixtureFor(eventType), broadcaster_user_id: channel });
       await instance.processTopfiForTest();
@@ -1414,7 +1414,7 @@ describe("Topfi alarm delivery", () => {
     await instance.ingest("channel.subscribe", "1", waitingId, Date.now(), { ...fixtureFor("channel.subscribe",
       { actorId: uniqueTwitchId() }), broadcaster_user_id: channel });
     await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
-      headers: { "content-type": "text/html" }, text: "unavailable" }]);
+      headers: { "content-type": "text/html" }, text: "unavailable" }, noAvatar, noAvatar]);
     await instance.processTopfiForTest();
     expect(await instance.eventByMessageIdForTest(waitingId)).toMatchObject({ status: "queued", phase: null });
     expect(overlay.alerts()).toHaveLength(0);
@@ -2040,6 +2040,9 @@ describe("Topfi alarm delivery", () => {
 });
 
 const discardJobId = "job_discarded1";
+/** Answers the avatar lookup of a rendered alert; without it the request would reach the real Twitch API. */
+const noAvatar = { path: "/helix/users", body: { data: [] } };
+
 const readyStatus = { path: "/api/v1/status", body: {
   ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
 } };
