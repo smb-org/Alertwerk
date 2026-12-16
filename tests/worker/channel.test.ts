@@ -1652,6 +1652,7 @@ describe("ChannelObject schema and seed", () => {
       beginEventSubReconcile(): Promise<{ generation: number; leaseId: string } | null>;
       endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
       queueEventSubReconcileForTest(): Promise<void>;
+      suppressAlarmsForTest(suppress: boolean): Promise<void>;
       persistPendingChatCreateIntent(generation: number, value: {
         type: string; version: string; condition: Record<string, string>; callback: string;
         baselineIds: string[]; secretVersion: string
@@ -1662,6 +1663,7 @@ describe("ChannelObject schema and seed", () => {
       }, definitiveRejection?: boolean): Promise<boolean>;
     };
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     const original = await instance.beginEventSubReconcile();
     if (!original) throw new Error("expected_original_reconcile");
     const oldIntent = { type: "channel.chat.message", version: "1",
@@ -1866,6 +1868,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.storeUserToken(channelId, {
       accessToken: "old-access-token", refreshToken: "old-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
@@ -4371,6 +4374,7 @@ describe("ChannelObject schema and seed", () => {
     const userId = syntheticTwitchId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
@@ -4433,6 +4437,7 @@ describe("ChannelObject schema and seed", () => {
     const channelId = syntheticTwitchId();
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await createRule(instance, { eventType: "channel.chat.message", name: "Own reply guard after enrichment",
@@ -6862,6 +6867,7 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "subs");
     const messages: Array<Record<string, unknown>> = [];
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -6885,7 +6891,8 @@ describe("ChannelObject action execution", () => {
       from_broadcaster_user_id: "fixture-raider", from_broadcaster_user_login: "fixture_raider",
       from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: channelId, viewers: 5
     }, { isTest: true, runFx: true, forceRuleId: rule.id })).toBe("accepted");
-    await instance.scheduleAlarmForTest(Date.now());
+    await instance.suppressAlarmsForTest(false);
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await vi.waitFor(async () => expect(await instance.listCounters()).toContainEqual({
       name: "subs", label: "Subs", value: 1, goal: 5
@@ -7183,6 +7190,7 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -7201,7 +7209,8 @@ describe("ChannelObject action execution", () => {
       from_broadcaster_user_id: "fixture-raider", from_broadcaster_user_login: "fixture_raider",
       from_broadcaster_user_name: "Fixture Raider", to_broadcaster_user_id: channelId, viewers: 5
     }, { isTest: true, runFx: true, forceRuleId: rule.id });
-    await instance.scheduleAlarmForTest(Date.now());
+    await instance.suppressAlarmsForTest(false);
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await vi.waitFor(() => expect(messages.some((message) => message.t === "obs" && message.scene === "Starting")).toBe(true));
     const action = messages.find((message) => message.t === "obs")!;
