@@ -1,7 +1,37 @@
-import { waitOnExecutionContext } from "cloudflare:test";
-import { vi } from "vitest";
+import { env, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { beforeAll, vi } from "vitest";
 
 const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+
+// Workerd fires due alarms in real time, in parallel to the test. Every alarm is therefore stored far in the future
+// and read back with its requested time: it stays visible to getAlarm() and runDurableObjectAlarm(), but never fires
+// by itself. Tests that need the runtime to fire alarms opt in per channel with fireAlarmsNatively().
+const PARKED_ALARM_OFFSET_MS = 100 * 365 * 24 * 60 * 60_000;
+let nativeAlarmStorages = new WeakSet<DurableObjectStorage>();
+
+beforeAll(async () => {
+  await runInDurableObject(env.DIRECTORY.getByName("alarm-parking"), (_instance, state) => {
+    const prototype = Object.getPrototypeOf(state.storage) as DurableObjectStorage;
+    const { getAlarm, setAlarm } = prototype;
+    prototype.setAlarm = function (this: DurableObjectStorage, scheduledTime, options) {
+      const offset = nativeAlarmStorages.has(this) ? 0 : PARKED_ALARM_OFFSET_MS;
+      return setAlarm.call(this, Number(scheduledTime) + offset, options);
+    };
+    prototype.getAlarm = async function (this: DurableObjectStorage, options) {
+      const at = await getAlarm.call(this, options);
+      return at !== null && at >= PARKED_ALARM_OFFSET_MS ? at - PARKED_ALARM_OFFSET_MS : at;
+    };
+  });
+});
+
+/** Lets the runtime fire this channel's alarms, including one already scheduled, until the test cleanup. */
+export async function fireAlarmsNatively(channel: object): Promise<void> {
+  await runInDurableObject(channel as DurableObjectStub<undefined>, async (_instance, state) => {
+    nativeAlarmStorages.add(state.storage);
+    const at = await state.storage.getAlarm();
+    if (at !== null) await state.storage.setAlarm(at);
+  });
+}
 
 export interface ChannelAlarmStub {
   cancelAndDrainAlarmForTest?(): Promise<void>;
@@ -66,6 +96,7 @@ export async function cleanupWorkerTestEnvironment<T extends ChannelAlarmStub>(
     await runForEach(channelStubs, (stub) => stub.deleteAlarmForTest(), true);
   } finally {
     await runForEach(channelStubs, (stub) => stub.setAlarmSuppressionForTest(false));
+    nativeAlarmStorages = new WeakSet();
     vi.useRealTimers();
     channelStubs.clear();
     executionContexts.clear();
