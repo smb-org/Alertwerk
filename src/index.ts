@@ -1018,7 +1018,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   }
 
   if (channelPath === "/topfi/secrets" && request.method === "PUT") {
-    if (role !== "admin" || !isConfiguredSuperAdmin(session.uid, env.SUPER_ADMIN_IDS)) {
+    if (role !== "owner" && role !== "manager" &&
+        !(role === "admin" && isConfiguredSuperAdmin(session.uid, env.SUPER_ADMIN_IDS))) {
       return errorResponse("forbidden", 403);
     }
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);

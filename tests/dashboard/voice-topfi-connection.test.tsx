@@ -272,11 +272,17 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
   });
 
-  it("keeps Topfi credentials write-only for non-super-admins", async () => {
-    await setup({ role: "owner" });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    expect(screen.queryByLabelText("Erlaubter Ursprung")).not.toBeInTheDocument();
-    expect(screen.getByText("Die Zugangsdaten können nur von Super-Admins verwaltet werden.")).toBeInTheDocument();
+  it("shows write-only Topfi credential fields to owners and managers", async () => {
+    // Behavior changed (issue #83): owner and manager manage the credentials too.
+    for (const role of ["owner", "manager"]) {
+      const { unmount } = await setup({ role });
+      fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+      expect(await screen.findByLabelText("Overlay-URL")).toHaveValue("");
+      expect(screen.getByLabelText("API-URL")).toBeInTheDocument();
+      expect(screen.getByLabelText("API-Key")).toHaveAttribute("type", "password");
+      expect(screen.queryByText("Die Zugangsdaten können nur von Super-Admins verwaltet werden.")).not.toBeInTheDocument();
+      unmount();
+    }
   });
 
   it("shows a rate-limit explanation when a Topfi connection check is rejected", async () => {
