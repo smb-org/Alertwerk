@@ -1145,7 +1145,8 @@ describe("subscription upgrade derivation", () => {
     ]);
     await instance.setAlarmSuppressionForTest(false);
     await instance.setEventSubRetryForTest(0, 0);
-    await instance.scheduleAlarmForTest(Date.now());
+    // Fake time sits in the real past, so a past alarm would fire natively before the harness runs it.
+    await instance.scheduleAlarmForTest(vi.getRealSystemTime() + 60 * 60_000);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
@@ -4532,6 +4533,7 @@ describe("subscription upgrade ingest", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
     const instance = channel("sub-upgrade-deferred-merge-receipt");
+    await instance.setAlarmSuppressionForTest(true);
     await addUpgradeRule(instance);
     const firstReceivedAt = Date.now();
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
