@@ -151,7 +151,10 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
       <button type="button" className="icon-toggle" data-preview-sound aria-label={preview.sound ? "Ton ausschalten" : "Ton einschalten"}
         title={preview.sound ? "Ton ausschalten" : "Ton einschalten"} aria-pressed={preview.sound}
         onClick={() => store.actions.setPreview({ sound: !preview.sound })}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4Z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" data-sound-icon={preview.sound ? "on" : "off"}>
+          <path d="M4 10v4h4l5 4V6l-5 4H4Z" />
+          {preview.sound ? <path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /> : <path d="M3 3l18 18" />}
+        </svg>
       </button>
       <label><input type="checkbox" data-preview-loop checked={preview.loop}
         onChange={(event) => store.actions.setPreview({ loop: event.currentTarget.checked })} />Schleife</label>
