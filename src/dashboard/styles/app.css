@@ -464,3 +464,9 @@ body {
   .satz-save-row{align-items:flex-start}
   .satz-save-actions{width:100%;justify-content:flex-end}
 }
+
+.add-channel{display:grid;gap:8px;margin-bottom:16px}
+.add-channel-row{display:flex;gap:8px}
+.add-channel-row input{flex:1;min-width:0}
+.add-channel-result{display:flex;align-items:center;gap:8px;min-height:36px;overflow-wrap:anywhere}
+.add-channel-error{color:var(--color-danger)}

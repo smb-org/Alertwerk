@@ -1464,6 +1464,18 @@ describe("multichannel Worker routes", () => {
       .toMatch(/^http:\/\/localhost:22173\//u);
   });
 
+  it("flags only configured super-admins in the channel list", async () => {
+    const adminId = "9001";
+    const ownerId = nextNumericId();
+    await directory().touchUser(adminId, "admin");
+    await directory().touchUser(ownerId, "plain_user");
+    const admin = await handleRequest(sessionRequest("/api/channels", await sessionCookie(adminId, "admin")), env);
+    const plain = await handleRequest(sessionRequest("/api/channels", await sessionCookie(ownerId, "plain_user")), env);
+
+    expect((await admin.json() as { super_admin: boolean }).super_admin).toBe(true);
+    expect((await plain.json() as { super_admin: boolean }).super_admin).toBe(false);
+  });
+
   it("creates invited channels through an injected Helix resolver and suspends them", async () => {
     const adminId = "9001";
     await directory().touchUser(adminId, "admin");

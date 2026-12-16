@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type FormEvent } from "react";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { LoginScreen } from "../shell/LoginScreen";
@@ -13,7 +14,16 @@ interface Channel {
   role: "owner" | "manager" | "admin";
 }
 
-interface ChannelListResponse { user_id: string; channels: Channel[] }
+interface ChannelListResponse { user_id: string; super_admin?: boolean; channels: Channel[] }
+
+const addErrors: Record<string, string> = {
+  invalid_login: "Ungültiger Login.",
+  channel_not_found: "Diesen Twitch-Kanal gibt es nicht.",
+  channel_exists: "Der Kanal ist schon angelegt.",
+  helix_unavailable: "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
+  invalid_helix_response: "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
+  unauthorized: "Dafür fehlt die Berechtigung."
+};
 
 const roleLabels: Record<Channel["role"], string> = {
   owner: "Besitzer", manager: "Manager", admin: "Super-Admin"
@@ -48,6 +58,7 @@ export function ChannelsPage() {
           <h1>Deine Kanäle</h1>
           <p className="panel-intro">Wähle einen Kanal, um die Alertwerk-Einstellungen zu öffnen.</p>
         </header>
+        {query.data?.super_admin === true && <AddChannelForm />}
         {loading ? <section className="card channel-empty" aria-label="Kanäle werden geladen" /> : channels.length > 0
           ? <div className="channel-list" aria-label="Deine Kanäle">
             {channels.map((channel) => <ChannelCard key={channel.channelId} channel={channel}
@@ -92,4 +103,50 @@ function ChannelCard({ channel, currentUserId }: { channel: Channel; currentUser
       {action && <div className="channel-actions">{action}</div>}
     </div>
   </article>;
+}
+
+function AddChannelForm() {
+  const queryClient = useQueryClient();
+  const [login, setLogin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [link, setLink] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true); setError(""); setLink(""); setCopied(false);
+    try {
+      const created = await request<{ settings_url: string }>("/admin/channels", {
+        method: "POST", body: { login: login.trim() }
+      });
+      setLink(`${window.location.origin}${created.settings_url}`);
+      setLogin("");
+      await queryClient.invalidateQueries({ queryKey: keys.channels });
+    } catch (caught) {
+      setError(caught instanceof ApiError ? addErrors[caught.code] ?? "Der Kanal konnte nicht angelegt werden." :
+        "Der Kanal konnte nicht angelegt werden.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className="card add-channel" onSubmit={(event) => { void submit(event); }}>
+    <label htmlFor="add-channel-login">Twitch-Login</label>
+    <div className="add-channel-row">
+      <input id="add-channel-login" value={login} autoComplete="off" onChange={(event) => setLogin(event.target.value)} />
+      <button type="submit" className="btn-small" disabled={busy || login.trim() === ""} aria-busy={busy}>
+        {busy ? "Wird angelegt …" : "Kanal hinzufügen"}
+      </button>
+    </div>
+    <div className="add-channel-result" role="status" aria-live="polite">
+      {error ? <span className="add-channel-error">{error}</span> : link ? <>
+        <code>{link}</code>
+        <button type="button" className="btn-small" onClick={() => {
+          void navigator.clipboard?.writeText(link).then(() => setCopied(true), () => undefined);
+        }}>{copied ? "Kopiert" : "Link kopieren"}</button>
+      </> : null}
+    </div>
+  </form>;
 }

@@ -95,3 +95,80 @@ describe("channel picker", () => {
       .every(([, init]) => init?.method === "POST")).toBe(true);
   });
 });
+
+describe("add channel form", () => {
+  const list = (superAdmin: boolean, channels: unknown[] = []) => Response.json({ user_id: "1", super_admin: superAdmin, channels });
+  const fill = async (value = "new_channel") => {
+    fireEvent.change(await screen.findByLabelText("Twitch-Login"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Kanal hinzufügen" }));
+  };
+  const created = () => Response.json({ channel_id: "5555", login: "new_channel", display_name: "New Channel",
+    status: "invited", settings_url: "/settings/5555" }, { status: 201 });
+
+  it("hides the form from non-super-admins", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => list(false, [channel()])));
+    renderDashboard(<ChannelsPage />);
+    await screen.findByRole("heading", { name: "Fixture Channel" });
+    expect(screen.queryByLabelText("Twitch-Login")).toBeNull();
+  });
+
+  it("shows the absolute invitation link and the new list entry after success", async () => {
+    let done = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/admin/channels") {
+        expect(JSON.parse(String(init?.body))).toEqual({ login: "new_channel" });
+        done = true;
+        return created();
+      }
+      return list(true, done ? [channel({ channelId: "5555", login: "new_channel", displayName: "New Channel",
+        role: "admin", status: "invited" })] : []);
+    }));
+    renderDashboard(<ChannelsPage />);
+    await fill();
+    expect(await screen.findByText(`${window.location.origin}/settings/5555`)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "New Channel" })).toBeInTheDocument();
+  });
+
+  it("copies the link and then shows Kopiert", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/admin/channels" ? created() : list(true)));
+    renderDashboard(<ChannelsPage />);
+    await fill();
+    fireEvent.click(await screen.findByRole("button", { name: "Link kopieren" }));
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/settings/5555`);
+    expect(await screen.findByRole("button", { name: "Kopiert" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["invalid_login", 400, "Ungültiger Login."],
+    ["channel_not_found", 404, "Diesen Twitch-Kanal gibt es nicht."],
+    ["channel_exists", 409, "Der Kanal ist schon angelegt."],
+    ["helix_unavailable", 502, "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal."],
+    ["invalid_helix_response", 502, "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal."]
+  ])("shows the text for %s in the result area", async (code, status, text) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/admin/channels"
+      ? new Response(JSON.stringify({ error: code }), { status, headers: { "content-type": "application/json" } })
+      : list(true)));
+    renderDashboard(<ChannelsPage />);
+    await fill();
+    expect((await screen.findByText(text)).closest(".add-channel-result")).not.toBeNull();
+  });
+
+  it("blocks a second submit while the request runs", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => String(input) === "/admin/channels"
+      ? new Promise<Response>((resolve) => { release = resolve; })
+      : Promise.resolve(list(true)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderDashboard(<ChannelsPage />);
+    await fill();
+    const button = await screen.findByRole("button", { name: "Wird angelegt …" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    fireEvent.submit(screen.getByLabelText("Twitch-Login").closest("form") as HTMLFormElement);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/admin/channels")).toHaveLength(1);
+    release(created());
+    await screen.findByText(/\/settings\/5555/u);
+  });
+});

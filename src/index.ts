@@ -286,7 +286,12 @@ export async function handleRequest(
     if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
     const session = await currentSession(request, env);
     if (!session) return errorResponse("unauthorized", 401);
-    return Response.json({ user_id: session.uid, channels: await directory(env).channelsFor(session.uid, session.epoch) }, {
+    return Response.json({
+      user_id: session.uid,
+      // Display hint only; /admin/channels re-checks the session on every call.
+      super_admin: isConfiguredSuperAdmin(session.uid, env.SUPER_ADMIN_IDS),
+      channels: await directory(env).channelsFor(session.uid, session.epoch)
+    }, {
       headers: noStoreHeaders()
     });
   }
