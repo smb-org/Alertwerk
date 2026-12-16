@@ -1048,6 +1048,11 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .panel[data-panel=topfi] .card>p.muted{margin:12px 0 0;color:var(--ui-muted);font-size:13px}
 .block-term-group{margin-top:16px;padding-top:16px;border-top:1px solid var(--ui-line)}
 .block-term-group>label{gap:8px}
+.gift-card{display:grid;gap:12px}
+.gift-card>.card-head{margin:0}
+.gift-card>p{margin:0}
+.gift-card .gift-user-id{display:grid;gap:6px;max-width:320px}
+.gift-card .gift-user-id input{width:100%}
 .term-chips:empty{min-height:0;padding:0}
 .member-add-row{margin-bottom:0}
 .member-empty{padding:8px!important;color:var(--ui-muted);font-size:13px;font-weight:400}

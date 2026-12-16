@@ -1897,7 +1897,8 @@ export class ChannelObject extends DurableObject<Env> {
   private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
-    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms", "scene_bg"];
+    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms", "scene_bg",
+      "platform_gift_user_id", "suppress_anonymous_gifts"];
     const unknown = Object.keys(value).find((key) => !allowed.includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const currentRevision = Number(this.readKv("settings_revision") ?? 1);
@@ -1952,6 +1953,18 @@ export class ChannelObject extends DurableObject<Env> {
         return apiValidation([{ field: "follow_wave", code: "shape" }]);
       }
       next.follow_wave = { threshold: value.follow_wave.threshold, window_s: value.follow_wave.window_s };
+    }
+    if (value.platform_gift_user_id !== undefined) {
+      if (value.platform_gift_user_id !== null && !isTwitchId(value.platform_gift_user_id)) {
+        return apiValidation([{ field: "platform_gift_user_id", code: "twitch_id" }]);
+      }
+      next.platform_gift_user_id = value.platform_gift_user_id;
+    }
+    if (value.suppress_anonymous_gifts !== undefined) {
+      if (typeof value.suppress_anonymous_gifts !== "boolean") {
+        return apiValidation([{ field: "suppress_anonymous_gifts", code: "boolean" }]);
+      }
+      next.suppress_anonymous_gifts = value.suppress_anonymous_gifts;
     }
     let terms: string[] | null = null;
     if (value.block_terms !== undefined) {
@@ -10670,6 +10683,9 @@ export class ChannelObject extends DurableObject<Env> {
       const config = parseJson(this.readKv("config"));
       if (isRecord(config) && typeof config.platform_gift_user_id === "string" &&
           actor.id === config.platform_gift_user_id) return "platform_gift";
+      if (isRecord(config) && config.suppress_anonymous_gifts === true && event.is_anonymous === true) {
+        return "anonymous_gift";
+      }
     }
     if ((type === "channel.subscribe" || type === "channel.subscription.message") && actor.id) {
       const prior = this.ctx.storage.sql.exec<{ first_received_at: number; message_id: string }>(

@@ -645,6 +645,113 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.eventByMessageIdForTest("follow-test")).resolves.toMatchObject({ status: "queued", is_test: 1 });
   });
 
+  describe("gift system filters", () => {
+    async function giftChannel(config: Record<string, unknown>) {
+      const channelId = syntheticChannelId();
+      const instance = channel(channelId);
+      await instance.activate(channelId);
+      await instance.suppressAlarmsForTest(true);
+      const current = await instance.fetch(new Request("https://channel.internal/config"));
+      const { revision } = await current.json() as { revision: number };
+      const saved = await instance.fetch(new Request("https://channel.internal/config", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, ...config })
+      }));
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      return { channelId, instance };
+    }
+    const gift = (channelId: string, extra: Record<string, unknown>) => ({
+      broadcaster_user_id: channelId, broadcaster_user_login: "fixture_channel",
+      broadcaster_user_name: "Fixture Channel", tier: "1000", total: 2, cumulative_total: 2, ...extra
+    });
+    const viewerGift = { user_id: "6031", user_login: "fixture_viewer", user_name: "Fixture Viewer", is_anonymous: false };
+    const anonymousGift = { user_id: null, user_login: null, user_name: null, is_anonymous: true };
+    const platformGift = { user_id: "6032", user_login: "fixture_platform", user_name: "Fixture Platform", is_anonymous: false };
+
+    it("ignores platform gifts once platform_gift_user_id is set and lets viewer gifts through", async () => {
+      const { channelId, instance } = await giftChannel({ platform_gift_user_id: "6032" });
+      await instance.ingest("channel.subscription.gift", "1", "pg-platform", Date.now(), gift(channelId, platformGift));
+      await instance.ingest("channel.subscription.gift", "1", "pg-viewer", Date.now(), gift(channelId, viewerGift));
+      const platform = await instance.eventByMessageIdForTest("pg-platform");
+      expect(platform).toMatchObject({ status: "ignored" });
+      expect(JSON.parse(String(platform?.render))).toMatchObject({ fx: [{ type: "system", reason: "platform_gift" }] });
+      await expect(instance.eventByMessageIdForTest("pg-viewer")).resolves.toMatchObject({ status: "queued" });
+      expect(await instance.statsForTest()).toEqual([{ session_id: 0, event_type: "channel.subscription.gift", n: 1, amount: 2 }]);
+    });
+
+    it("does not filter platform gifts after platform_gift_user_id is cleared", async () => {
+      const { channelId, instance } = await giftChannel({ platform_gift_user_id: "6032" });
+      const current = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as { revision: number };
+      const cleared = await instance.fetch(new Request("https://channel.internal/config", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: current.revision, platform_gift_user_id: null })
+      }));
+      expect(await cleared.json()).toMatchObject({ config: { platform_gift_user_id: null } });
+      await instance.ingest("channel.subscription.gift", "1", "pg-off", Date.now(), gift(channelId, platformGift));
+      await expect(instance.eventByMessageIdForTest("pg-off")).resolves.toMatchObject({ status: "queued" });
+    });
+
+    it("ignores anonymous gifts only while suppress_anonymous_gifts is on", async () => {
+      const on = await giftChannel({ suppress_anonymous_gifts: true });
+      await on.instance.ingest("channel.subscription.gift", "1", "an-on", Date.now(), gift(on.channelId, anonymousGift));
+      await on.instance.ingest("channel.subscription.gift", "1", "an-viewer", Date.now(), gift(on.channelId, viewerGift));
+      const ignored = await on.instance.eventByMessageIdForTest("an-on");
+      expect(ignored).toMatchObject({ status: "ignored" });
+      expect(JSON.parse(String(ignored?.render))).toMatchObject({ fx: [{ type: "system", reason: "anonymous_gift" }] });
+      await expect(on.instance.eventByMessageIdForTest("an-viewer")).resolves.toMatchObject({ status: "queued" });
+      expect(await on.instance.statsForTest()).toEqual([{ session_id: 0, event_type: "channel.subscription.gift", n: 1, amount: 2 }]);
+
+      const off = await giftChannel({});
+      await off.instance.ingest("channel.subscription.gift", "1", "an-off", Date.now(), gift(off.channelId, anonymousGift));
+      await expect(off.instance.eventByMessageIdForTest("an-off")).resolves.toMatchObject({ status: "queued" });
+    });
+
+    it("keeps counting gift recipients while the gifter is suppressed", async () => {
+      const { channelId, instance } = await giftChannel({ suppress_anonymous_gifts: true });
+      await instance.ingest("channel.subscription.gift", "1", "an-bomb", Date.now(), gift(channelId, anonymousGift));
+      await instance.ingest("channel.subscribe", "1", "an-recipient", Date.now(), {
+        broadcaster_user_id: channelId, user_id: "6033", user_login: "fixture_recipient", user_name: "Fixture Recipient",
+        tier: "1000", is_gift: true
+      });
+      await expect(instance.eventByMessageIdForTest("an-bomb")).resolves.toMatchObject({ status: "ignored" });
+      await expect(instance.eventByMessageIdForTest("an-recipient")).resolves.toMatchObject({ status: "ignored" });
+      expect(await instance.statsForTest()).toEqual([{ session_id: 0, event_type: "channel.subscribe", n: 1, amount: 1 }]);
+    });
+
+    it("starts new channels with both filters off and validates the new config keys", async () => {
+      const channelId = syntheticChannelId();
+      const instance = channel(channelId);
+      await instance.activate(channelId);
+      const read = async () => await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+        { config: Record<string, unknown>; revision: number };
+      const first = await read();
+      expect(first.config).toMatchObject({ platform_gift_user_id: null, suppress_anonymous_gifts: false });
+      const put = (body: Record<string, unknown>) => instance.fetch(new Request("https://channel.internal/config", {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+      }));
+      for (const bad of [{ platform_gift_user_id: 6032 }, { platform_gift_user_id: "" }, { platform_gift_user_id: "abc" },
+        { platform_gift_user_id: "12 3" }, { platform_gift_user_id: "1".repeat(26) }, { platform_gift_user_id: false }]) {
+        const response = await put({ expected_revision: first.revision, ...bad });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "validation_failed",
+          fields: [expect.objectContaining({ field: "platform_gift_user_id", code: "twitch_id" })] });
+      }
+      for (const bad of ["true", 1, null]) {
+        const response = await put({ expected_revision: first.revision, suppress_anonymous_gifts: bad });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          fields: [expect.objectContaining({ field: "suppress_anonymous_gifts", code: "boolean" })] });
+      }
+      expect((await read()).revision).toBe(first.revision);
+      const stale = await put({ expected_revision: first.revision - 1, suppress_anonymous_gifts: true });
+      expect(stale.status).toBe(409);
+      const ok = await put({ expected_revision: first.revision, platform_gift_user_id: "6032", suppress_anonymous_gifts: true });
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toMatchObject({ config: { platform_gift_user_id: "6032", suppress_anonymous_gifts: true },
+        revision: first.revision + 1 });
+    });
+  });
+
   it("logs a gift bomb once for the gifter and counts recipients without alerting them", async () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
