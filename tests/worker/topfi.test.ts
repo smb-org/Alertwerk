@@ -488,6 +488,8 @@ describe("Topfi alarm delivery", () => {
     await instance.ingest("channel.cheer", "1", eventId, Date.now(),
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.setFetchFixturesForTest([readyStatus]);
+    await instance.processTopfiForTest();
     await instance.deferTopfiPostSendForTest();
 
     const postStep = instance.processTopfiForTest();
@@ -958,13 +960,14 @@ describe("Topfi alarm delivery", () => {
   it("strips internal subscription enrichment before sending the EventSub payload to Topfi", async () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-original-eventsub-payload";
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 202,
       headers: { "content-type": "application/json" }, body: job({ event_id: eventId }) }]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(), {
       ...fixtureFor("channel.cheer"), broadcaster_user_id: channel,
       alertwerk_sub: { upgrade: true }, alertwerk_sub_notice: { kind: "sub", is_prime: true }
     });
 
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
 
     const post = (await instance.fetchCallsForTest()).find((call) => call.method === "POST");
@@ -1161,7 +1164,7 @@ describe("Topfi alarm delivery", () => {
     expect(JSON.parse(calls[0]!.body)).toMatchObject({ id: eventId, type: "channel.subscribe" });
   });
 
-  it("sends cheer once and records the expected unsupported-type fallback without a status round trip", async () => {
+  it("checks the status before sending a cheer and records the expected unsupported-type fallback", async () => {
     const channel = channelId();
     const instance = env.CHANNEL.getByName(channel) as unknown as {
       activate(id: string): Promise<boolean>;
@@ -1199,20 +1202,133 @@ describe("Topfi alarm delivery", () => {
     expect(rule.status).toBe(201);
     const eventId = "cheer-unsupported-event";
     const now = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
-      headers: { "content-type": "application/problem+json" },
-      body: { reason: "unsupported_type", fallback: "allowed" } }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
+      { path: "/api/v1/events", status: 422, headers: { "content-type": "application/problem+json" },
+        body: { reason: "unsupported_type", fallback: "allowed" } }
+    ]);
     await instance.ingest("channel.cheer", "1", eventId, now,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.processTopfiForTest();
+    await instance.processTopfiForTest();
 
     const calls = await instance.fetchCallsForTest();
-    expect(calls.map((call) => call.url)).toEqual(["https://topfi.example/api/v1/events"]);
+    expect(calls.map((call) => call.url)).toEqual(["https://topfi.example/api/v1/status",
+      "https://topfi.example/api/v1/events"]);
     const event = await instance.eventByMessageIdForTest(eventId);
     expect(event).toMatchObject({ status: "queued", attempts: 1, next_try_at: null });
     expect(JSON.parse(event?.plan as string)).toMatchObject({ topfi: { local: "unsupported_type" } });
     expect(JSON.parse(event?.render as string)).toMatchObject({ topfi: {
       state: "local", reason: "unsupported_type", fallback: true
+    } });
+  });
+
+  it("falls back locally for a cheer when the status probe answers 503 without sending a POST", async () => {
+    const channel = channelId();
+    const instance = env.CHANNEL.getByName(channel) as unknown as {
+      activate(id: string): Promise<boolean>;
+      fetch(request: Request): Promise<Response>;
+      setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
+      setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; text?: string;
+        headers?: Record<string, string> }>): Promise<void>;
+      fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
+      ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>): Promise<string>;
+      processTopfiForTest(now?: number): Promise<void>;
+      eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
+    };
+    await trackTopfiChannel(instance);
+    await instance.activate(channel);
+    const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `api-${crypto.randomUUID()}`,
+      widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Topfi cheer status fallback", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const eventId = "cheer-status-503";
+    const now = Date.now();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
+      headers: { "content-type": "text/html" }, text: "unavailable" }]);
+    await instance.ingest("channel.cheer", "1", eventId, now,
+      { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
+    await instance.processTopfiForTest();
+
+    expect(await instance.fetchCallsForTest()).toMatchObject([{ url: "https://topfi.example/api/v1/status", method: "GET" }]);
+    const event = await instance.eventByMessageIdForTest(eventId);
+    expect(event).toMatchObject({ status: "queued", next_try_at: null });
+    expect(JSON.parse(event?.plan as string)).toMatchObject({ topfi: { local: "status_unclear" } });
+    expect(JSON.parse(event?.render as string)).toMatchObject({ topfi: {
+      state: "local", reason: "status_unclear", fallback: true
+    } });
+  });
+
+  it("falls back locally for a cheer when Topfi is not ready without sending a POST", async () => {
+    const channel = channelId();
+    const instance = env.CHANNEL.getByName(channel) as unknown as {
+      activate(id: string): Promise<boolean>;
+      fetch(request: Request): Promise<Response>;
+      setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
+      setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
+        { overlay_url: string; api_url: string; api_key: string } | { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
+      setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; text?: string; body?: unknown;
+        headers?: Record<string, string> }>): Promise<void>;
+      fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
+      ingest(type: string, version: string, id: string, at: number, event: Record<string, unknown>): Promise<string>;
+      processTopfiForTest(now?: number): Promise<void>;
+      eventByMessageIdForTest(id: string): Promise<Record<string, unknown> | null>;
+    };
+    await trackTopfiChannel(instance);
+    await instance.activate(channel);
+    const tokenKey = base64(crypto.getRandomValues(new Uint8Array(32)));
+    await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: `test:${tokenKey}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
+    expect(await instance.setTopfiSecret({ origin: "https://topfi.example", apiKey: `api-${crypto.randomUUID()}`,
+      widgetKey: `widget-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+    const rule = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        event_type: "channel.cheer", name: "Topfi cheer status fallback", enabled: true, priority: 1,
+        conditions: { v: 1, all: [] }, text_override: null,
+        cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
+        expected_revision: 0
+      })
+    }));
+    expect(rule.status).toBe(201);
+
+    const eventId = "cheer-status-not-ready";
+    const now = Date.now();
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
+      ready: false, reason: "no_widget", busy: false, current_job: null, budget: { available: false }
+    } }]);
+    await instance.ingest("channel.cheer", "1", eventId, now,
+      { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
+    await instance.processTopfiForTest();
+
+    expect(await instance.fetchCallsForTest()).toMatchObject([{ url: "https://topfi.example/api/v1/status", method: "GET" }]);
+    const event = await instance.eventByMessageIdForTest(eventId);
+    expect(event).toMatchObject({ status: "queued", next_try_at: null });
+    expect(JSON.parse(event?.plan as string)).toMatchObject({ topfi: { local: "no_widget" } });
+    expect(JSON.parse(event?.render as string)).toMatchObject({ topfi: {
+      state: "local", reason: "no_widget", fallback: true
     } });
   });
 
@@ -1267,6 +1383,49 @@ describe("Topfi alarm delivery", () => {
     expect(JSON.parse(event?.render as string)).toMatchObject({ topfi: {
       state: "local", reason: "status_unclear", fallback: true
     } });
+  });
+
+  it.each(["channel.subscribe", "channel.cheer"] as const)(
+    "sends the local fallback of a %s to an overlay that connected before the event", async (eventType) => {
+      const { channel, instance } = await configuredTopfi(eventType);
+      const overlay = await openOverlay(instance, channel);
+      const eventId = `fallback-connected-overlay-${eventType}`;
+      await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
+        headers: { "content-type": "text/html" }, text: "unavailable" }, noAvatar]);
+      await instance.ingest(eventType, "1", eventId, Date.now(),
+        { ...fixtureFor(eventType), broadcaster_user_id: channel });
+      await instance.processTopfiForTest();
+
+      await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(1));
+      expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "playing", phase: "sent" });
+      expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.render as string))
+        .toMatchObject({ topfi: { state: "fallback", reason: "status_unclear", fallback: true } });
+      await finishFallback(instance, overlay, eventId);
+      expect(await instance.getStageHolder()).toBeNull();
+      expect((await instance.fetchCallsForTest()).filter((call) => call.method === "POST")).toHaveLength(0);
+    });
+
+  it("keeps a queued event waiting while the stage is held and then sends its fallback to the connected overlay", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const holderId = "fallback-stage-holder";
+    const waitingId = "fallback-stage-waiting";
+    await delegateToTopfi(instance, channel, holderId);
+    await instance.ingest("channel.subscribe", "1", waitingId, Date.now(), { ...fixtureFor("channel.subscribe",
+      { actorId: uniqueTwitchId() }), broadcaster_user_id: channel });
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
+      headers: { "content-type": "text/html" }, text: "unavailable" }, noAvatar, noAvatar]);
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(waitingId)).toMatchObject({ status: "queued", phase: null });
+    expect(overlay.alerts()).toHaveLength(0);
+
+    overlay.relay(holderId);
+    await expectQueuedFallback(instance, holderId, "start_timeout");
+    await playFallback(instance, overlay, holderId);
+    await instance.processTopfiForTest();
+
+    await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(2));
+    expect(await instance.eventByMessageIdForTest(waitingId)).toMatchObject({ status: "playing", phase: "sent" });
   });
 
   it("restores the original stage deadline when a status poll releases a busy job for retopfi", async () => {
@@ -1417,12 +1576,14 @@ describe("Topfi alarm delivery", () => {
     const eventId = "topfi-post-retry-hold";
     const occurredAt = Date.now();
     await instance.setFetchFixturesForTest([
+      readyStatus,
       { path: "/api/v1/events", status: 503, headers: { "content-type": "text/html" }, text: "gateway failure" },
       { path: "/api/v1/events", status: 503, headers: { "content-type": "text/html" }, text: "gateway failure" }
     ]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest(occurredAt);
     await instance.processTopfiForTest(occurredAt + 1_000);
 
     const firstPost = await instance.eventByMessageIdForTest(eventId);
@@ -1437,7 +1598,7 @@ describe("Topfi alarm delivery", () => {
     const secondPossiblePlay = JSON.parse(secondPost?.plan as string).topfi.may_play_until as number;
     expect(secondPost).toMatchObject({ status: "delegating", phase: "retry", deadline_at: originalDeadline, attempts: 2 });
     expect(secondPossiblePlay).toBeGreaterThan(firstPossiblePlay);
-    expect(await instance.fetchCallsForTest()).toHaveLength(2);
+    expect(await instance.fetchCallsForTest()).toHaveLength(3);
   });
 
   it("keeps the stage reserved to the possible job when credentials change during a POST", async () => {
@@ -1482,11 +1643,12 @@ describe("Topfi alarm delivery", () => {
     const eventId = "topfi-post-unclear-credential-race";
     const occurredAt = Date.now();
     await instance.setActionEnvironmentForTest({ TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example" });
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 503,
       headers: { "content-type": "text/html" }, text: "gateway failure" }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest(occurredAt);
 
     const held = await holdFetchRequest(instance, "/api/v1/events");
     const pendingPost = instance.processTopfiForTest();
@@ -1508,11 +1670,12 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-post-unclear-disabled";
     const occurredAt = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 503,
       headers: { "content-type": "text/html" }, text: "gateway failure", delayMs: 100 }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest(occurredAt);
 
     const pendingPost = instance.processTopfiForTest(occurredAt);
     await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
@@ -1541,11 +1704,12 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-post-unclear-suspended";
     const occurredAt = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 503,
       headers: { "content-type": "text/html" }, text: "gateway failure" }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest(occurredAt);
     await instance.deferTopfiPostResponseForTest();
 
     const pendingPost = instance.processTopfiForTest();
@@ -1573,13 +1737,14 @@ describe("Topfi alarm delivery", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer", "retopfi");
     const eventId = "topfi-after-job-clears-uncertainty";
     const occurredAt = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 422,
       headers: { "content-type": "application/problem+json" },
       body: { reason: "busy", fallback: "after_job", current_job_id: "job_other001",
         latest_end_at: new Date(occurredAt + 20_000).toISOString(), retry_after_s: 2 } }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
 
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
@@ -1613,6 +1778,8 @@ describe("Topfi alarm delivery", () => {
     await instance.ingest("channel.cheer", "1", eventId, occurredAt,
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
     await instance.deleteAlarmForTest();
+    await instance.setFetchFixturesForTest([readyStatus]);
+    await instance.processTopfiForTest(occurredAt);
     await instance.deferTopfiPostSendForTest();
 
     const pendingPost = instance.processTopfiForTest(occurredAt + 1_000);
@@ -1628,7 +1795,7 @@ describe("Topfi alarm delivery", () => {
     const event = await instance.eventByMessageIdForTest(eventId);
     expect(event).toMatchObject({ status: "failed", phase: null, deadline_at: null, attempts: 0 });
     expect(JSON.parse(event?.render as string)).toMatchObject({ topfi: { reason: "origin_changed" } });
-    expect(await instance.fetchCallsForTest()).toHaveLength(0);
+    expect((await instance.fetchCallsForTest()).filter((call) => call.method === "POST")).toHaveLength(0);
     expect(await instance.getStageHolder()).toBeNull();
   });
 
@@ -1706,11 +1873,12 @@ describe("Topfi alarm delivery", () => {
   it("clears the Cheer precheck reason when Topfi accepts the event", async () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-success-clears-rejection";
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 202,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 202,
       headers: { "content-type": "application/json" }, body: job({ event_id: eventId }) }]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(),
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
 
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
 
     const event = await instance.eventByMessageIdForTest(eventId);
@@ -1829,11 +1997,12 @@ describe("Topfi alarm delivery", () => {
   it("returns Topfi fallback diagnostics in the event detail action", async () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const eventId = "topfi-detail-diagnostic";
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
+    await instance.setFetchFixturesForTest([readyStatus, { path: "/api/v1/events", status: 422,
       headers: { "content-type": "application/problem+json" },
       body: { reason: "unsupported_type", fallback: "allowed" } }]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(),
       { ...fixtureFor("channel.cheer"), broadcaster_user_id: channel });
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
     const event = await instance.eventByMessageIdForTest(eventId);
     const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(event?.seq)}`));
@@ -1871,6 +2040,9 @@ describe("Topfi alarm delivery", () => {
 });
 
 const discardJobId = "job_discarded1";
+/** Answers the avatar lookup of a rendered alert; without it the request would reach the real Twitch API. */
+const noAvatar = { path: "/helix/users", body: { data: [] } };
+
 const readyStatus = { path: "/api/v1/status", body: {
   ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
 } };
@@ -2341,10 +2513,11 @@ describe("Topfi discards before anything was audible", () => {
     const { channel, instance } = await configuredTopfi("channel.cheer");
     const overlay = await openOverlay(instance, channel);
     const eventId = "topfi-discard-anonymous";
-    await instance.setFetchFixturesForTest([jobResponse(eventId,
+    await instance.setFetchFixturesForTest([readyStatus, jobResponse(eventId,
       { state: "discarded", discard_reason: "content_check" })]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(), { ...fixtureFor("channel.cheer"),
       broadcaster_user_id: channel, is_anonymous: true, user_id: null, user_login: null, user_name: null });
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
     await expectQueuedFallback(instance, eventId, "content_check");
     await playFallback(instance, overlay, eventId);
