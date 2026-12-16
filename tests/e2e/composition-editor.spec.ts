@@ -440,7 +440,12 @@ test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geom
       const guide = page.locator("[data-guides] .snap-guide-x");
       await expect(guide).toHaveCount(1);
       await expect(guide).toHaveAttribute("style", /left:\s*50%/u);
-    } else await expect(page.locator("[data-guides] .snap-guide")).toHaveCount(0);
+    } else {
+      // Erst loslassen, wenn der Editor alle Zwischenschritte verarbeitet hat: Der Alt-Zug endet ohne Raster
+      // genau bei 40,5. Ohne diese Wartezeit zählt die Geometrie des letzten bereits verarbeiteten Moves.
+      await expect(property("w")).toHaveValue("40.5");
+      await expect(page.locator("[data-guides] .snap-guide")).toHaveCount(0);
+    }
     await page.mouse.up();
     if (alt) await page.keyboard.up("Alt");
   };
