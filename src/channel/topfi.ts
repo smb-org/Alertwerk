@@ -540,7 +540,6 @@ export abstract class ChannelTopfi extends ChannelBase {
           }
           if (!secret || !configuration) return;
           const deadlineAt = topfiStageHoldDeadline(currentQueued.occurred_at, now);
-          const cheerNeedsSinglePost = currentQueued.event_type === "channel.cheer";
           const reserved = this.ctx.storage.transactionSync(() => {
             if (this.readStageHolder()) return false;
             const queueHead = this.nextQueuedEvent();
@@ -559,21 +558,18 @@ export abstract class ChannelTopfi extends ChannelBase {
             currentPlan.topfi = currentTopfi;
             const renderValue = parseJson(current.render);
             const render = isRecord(renderValue) ? { ...renderValue } : {};
-            render.topfi = { state: cheerNeedsSinglePost ? "posting" : "status", attempts: current.attempts,
-              ...(cheerNeedsSinglePost ? { reason: "unsupported_type" } : {}) };
+            render.topfi = { state: "status", attempts: current.attempts };
             const result = this.ctx.storage.sql.exec(
-              `UPDATE event SET status = 'delegating', phase = ?, deadline_at = ?,
+              `UPDATE event SET status = 'delegating', phase = 'status', deadline_at = ?,
                  next_try_at = ?, plan = ?, render = ? WHERE seq = ? AND status = 'queued'`,
-              cheerNeedsSinglePost ? "retry" : "status", deadlineAt, now,
+              deadlineAt, now,
               JSON.stringify(currentPlan), JSON.stringify(render), currentQueued.seq);
             return result.rowsWritten > 0;
           });
           if (!reserved) return;
           this.sendTopfiExpect(topfiId, null, deadlineAt);
           const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", currentQueued.seq).toArray()[0];
-          if (row && cheerNeedsSinglePost) {
-            await this.processTopfiPostRow(row, configuration, now, fetcher);
-          } else if (row) await this.processTopfiStatusRow(row, configuration, now, fetcher);
+          if (row) await this.processTopfiStatusRow(row, configuration, now, fetcher);
           return;
         }
       }

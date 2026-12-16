@@ -6894,6 +6894,9 @@ describe("ChannelObject action execution", () => {
     expect(rule.status).toBe(201);
     const namedId = "unsupported-named-cheer";
     await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
       { path: "/api/v1/events", status: 422, headers: { "content-type": "application/problem+json" },
         body: { reason: "unsupported_type", fallback: "allowed" } },
       { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600, token_type: "bearer" } },
@@ -6907,6 +6910,7 @@ describe("ChannelObject action execution", () => {
       ...fixtureFor("channel.cheer", { broadcasterId: channelId, actorId }), user_name: "Named Cheer"
     });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
     expect(await instance.eventByMessageIdForTest(namedId)).toMatchObject({ status: "queued" });
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -6937,13 +6941,19 @@ describe("ChannelObject action execution", () => {
     overlay.close();
 
     const anonymousId = "unsupported-anonymous-cheer";
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 422,
-      headers: { "content-type": "application/problem+json" }, body: { reason: "unsupported_type", fallback: "allowed" } }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
+      { path: "/api/v1/events", status: 422,
+        headers: { "content-type": "application/problem+json" }, body: { reason: "unsupported_type", fallback: "allowed" } }
+    ]);
     await instance.ingest("channel.cheer", "1", anonymousId, Date.now(), {
       ...fixtureFor("channel.cheer", { broadcasterId: channelId }), is_anonymous: true,
       user_id: null, user_login: null, user_name: null
     });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(anonymousId))
       .toMatchObject({ status: "queued" }));
@@ -6964,7 +6974,7 @@ describe("ChannelObject action execution", () => {
     expect(JSON.stringify(anonymousRender.scene)).not.toContain("Named Cheer");
     expect(anonymousRender.ai_origin).toBe("neutral");
     expect(anonymousRender.tts_text).toBeNull();
-    expect(await instance.fetchCallsForTest()).toHaveLength(1);
+    expect((await instance.fetchCallsForTest()).filter((call) => call.method === "POST")).toHaveLength(1);
     anonymousOverlay.close();
   });
 
@@ -6992,6 +7002,9 @@ describe("ChannelObject action execution", () => {
     expect(rule.status).toBe(201);
     const eventId = "topfi-fallback-reconnect-budget";
     await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
       { path: "/api/v1/events", status: 422, headers: { "content-type": "application/problem+json" },
         body: { reason: "unsupported_type", fallback: "allowed" } },
       { path: "/helix/users", body: { data: [{ id: "1", login: "fixture_viewer", display_name: "Reconnect Viewer",
@@ -6999,6 +7012,7 @@ describe("ChannelObject action execution", () => {
     ]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(),
       { ...fixtureFor("channel.cheer", { broadcasterId: channelId }), user_name: "Reconnect Viewer" });
+    await instance.processTopfiForTest();
     await instance.processTopfiForTest();
     expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "queued" });
     await fireAlarmsNatively(stub);
@@ -8658,12 +8672,18 @@ describe("Topfi scheduler integration", () => {
     overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
     const eventId = "relay-done-before-post-response";
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
-      headers: { "content-type": "text/html" }, body: "gateway failure", delayMs: 500 }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
+      { path: "/api/v1/events", status: 503,
+      headers: { "content-type": "text/html" }, body: "gateway failure", delayMs: 500 }
+    ]);
     await instance.ingest("channel.cheer", "1", eventId, Date.now(), {
       ...fixtureFor("channel.cheer"), broadcaster_user_id: channelId
     });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
     const pendingPost = instance.processTopfiForTest();
     await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
       call.url.endsWith("/api/v1/events"))).toBe(true));
@@ -8714,12 +8734,18 @@ describe("Topfi scheduler integration", () => {
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
     const eventId = "relay-done-after-uncertain-failure";
     const occurredAt = Date.now();
-    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
-      headers: { "content-type": "text/html" }, body: "gateway failure" }]);
+    await instance.setFetchFixturesForTest([
+      { path: "/api/v1/status", body: {
+        ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+      } },
+      { path: "/api/v1/events", status: 503,
+        headers: { "content-type": "text/html" }, body: "gateway failure" }
+    ]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt, {
       ...fixtureFor("channel.cheer"), broadcaster_user_id: channelId
     });
     await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
     const held = await holdFetchRequest(instance, "/api/v1/events");
     const pendingPost = instance.processTopfiForTest();
     await held.reached();
