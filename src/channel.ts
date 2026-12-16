@@ -1873,7 +1873,8 @@ export class ChannelObject extends DurableObject<Env> {
       }
     }
     for (const event of this.ctx.storage.sql.exec<{ seq: number; plan: string | null; status: string }>(
-      "SELECT seq, plan, status FROM event WHERE status IN ('queued','playing','pending_eval','delegating')"
+      `SELECT seq, plan, status FROM event
+       WHERE status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL`
     ).toArray()) {
       const plan = parseJson(event.plan);
       if (isRecord(plan) && Array.isArray(plan.actions) && plan.actions.some((action) => isRecord(action) &&
@@ -9991,8 +9992,12 @@ export class ChannelObject extends DurableObject<Env> {
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
     if (result.kind === "job") {
       const latestEndAt = topfiStageHoldDeadline(row.occurred_at, now, result.job.latestEndAt);
-      const completed = result.job.state === "done" ||
-        result.job.state === "discarded" && result.job.sentToWidget === false;
+      if (result.job.state === "discarded" && !result.job.sentToWidget) {
+        this.queueDiscardedTopfiFallback(row, now, result.job.id, result.job.discardReason,
+          { status: httpStatus, latestEndAt });
+        return;
+      }
+      const completed = result.job.state === "done";
       const updatedTopfi: Record<string, unknown> = { ...topfiPlan, job_id: result.job.id, latest_end_at: latestEndAt,
         current_job_id: null, last_reason: null };
       delete updatedTopfi.may_play_until;
@@ -10248,6 +10253,31 @@ export class ChannelObject extends DurableObject<Env> {
     await this.buildAndSendReservedAlert(updated.row, owner, updated.ownerGen, deadlineAt, fetcher);
   }
 
+  /**
+   * Topfi took the event but dropped it before anything was audible. The row returns to the queue marked as local, so
+   * the regular queue path plays the fallback alert and no further POST is sent. Only the stage holder can make this
+   * transition, which makes repeated reports no-ops, and only with a report received before its deadline: a later one
+   * has no effect, whether or not the alarm already released the stage.
+   */
+  private queueDiscardedTopfiFallback(row: EventSqlRow, receivedAt: number, jobId: string, discardReason: unknown,
+    response?: { status: number | null; latestEndAt: number }): boolean {
+    const reason = safeTopfiReason(discardReason);
+    const planValue = parseJson(row.plan);
+    const plan = isRecord(planValue) ? planValue : {};
+    const topfi: Record<string, unknown> = { ...(isRecord(plan.topfi) ? plan.topfi : {}), job_id: jobId,
+      local: reason, last_reason: reason, ...(response ? { latest_end_at: response.latestEndAt } : {}) };
+    delete topfi.may_play_until;
+    const updated = this.ctx.storage.sql.exec(
+      `UPDATE event SET status = 'queued', phase = NULL, deadline_at = NULL, next_try_at = NULL, plan = ?, render = ?
+       WHERE seq = ? AND status IN ('delegating', 'delegated', 'failed') AND attempts = ? AND deadline_at > ?`,
+      JSON.stringify({ ...plan, topfi }), JSON.stringify(this.topfiRender(row, { state: "local",
+        attempts: row.attempts, reason, fallback: true, ...(response ? { status: response.status } : {}) })),
+      row.seq, row.attempts, receivedAt);
+    if (updated.rowsWritten === 0) return false;
+    this.sendTopfiClear();
+    return true;
+  }
+
   private sendTopfiExpect(eventId: string, jobId: string | null, deadlineAt: number): void {
     const owner = this.getOwner("overlay");
     if (owner) send(owner, { t: "stage_expect", event_id: eventId, job_id: jobId, deadline_at: deadlineAt });
@@ -10282,17 +10312,21 @@ export class ChannelObject extends DurableObject<Env> {
     this.earlyTopfiMessages.delete(eventId);
     if (!buffered || now - buffered.at > 30_000 || buffered.value.job_id !== jobId) return;
     const row = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", seq).toArray()[0];
-    if (row) this.applyTopfiRelay(row, buffered.value);
+    if (row) this.applyTopfiRelay(row, buffered.value, buffered.at);
   }
 
-  private applyTopfiRelay(row: EventSqlRow, value: Record<string, unknown>): void {
+  private applyTopfiRelay(row: EventSqlRow, value: Record<string, unknown>, receivedAt: number): void {
     if (value.event_id !== row.topfi_id) return;
     const planValue = parseJson(row.plan);
     const plan = isRecord(planValue) ? planValue : {};
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
     if (typeof topfiPlan.job_id !== "string" || value.job_id !== topfiPlan.job_id) return;
     if (row.status !== "delegated" && row.status !== "failed") return;
-    if (value.type !== "done" && !(value.type === "discarded" && value.sent_to_widget === false)) return;
+    if (value.type === "discarded" && value.sent_to_widget === false) {
+      this.queueDiscardedTopfiFallback(row, receivedAt, value.job_id, value.reason);
+      return;
+    }
+    if (value.type !== "done") return;
     const render = this.topfiRender(row, { state: value.type, attempts: row.attempts,
       ...(typeof value.reason === "string" ? { reason: safeTopfiReason(value.reason) } : {}) });
     this.ctx.storage.sql.exec(
@@ -10302,13 +10336,15 @@ export class ChannelObject extends DurableObject<Env> {
     this.sendTopfiClear();
   }
 
-  private completeUncertainTopfiPost(row: EventSqlRow, value: Record<string, unknown>): boolean {
-    if (value.type !== "done" && !(value.type === "discarded" && value.sent_to_widget === false)) return false;
+  private completeUncertainTopfiPost(row: EventSqlRow, value: Record<string, unknown>, receivedAt: number): boolean {
+    const discarded = value.type === "discarded" && value.sent_to_widget === false;
+    if (value.type !== "done" && !discarded) return false;
     if (value.event_id !== row.topfi_id || !isValidTopfiJobId(value.job_id)) return false;
     const planValue = parseJson(row.plan);
     const plan = isRecord(planValue) ? { ...planValue } : {};
     const topfiPlan = isRecord(plan.topfi) ? { ...plan.topfi } : {};
     if (!this.topfiHasUncertainDelivery(topfiPlan)) return false;
+    if (discarded) return this.queueDiscardedTopfiFallback(row, receivedAt, value.job_id, value.reason);
     topfiPlan.job_id = value.job_id;
     topfiPlan.last_reason = null;
     delete topfiPlan.may_play_until;
@@ -10325,8 +10361,9 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private handleTopfiRelay(value: Record<string, unknown>): void {
+    const now = Date.now();
     if (value.type === "ready" || value.type === "offline") {
-      this.writeKv("topfi_stage", JSON.stringify({ at: Date.now(), state: value.type }));
+      this.writeKv("topfi_stage", JSON.stringify({ at: now, state: value.type }));
       return;
     }
     const holder = this.readStageHolder();
@@ -10337,10 +10374,9 @@ export class ChannelObject extends DurableObject<Env> {
     const plan = isRecord(planValue) ? planValue : {};
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
     if ((row.status === "delegating" || row.status === "failed") && topfiPlan.job_id == null) {
-      if (this.completeUncertainTopfiPost(row, value)) return;
+      if (this.completeUncertainTopfiPost(row, value, now)) return;
     }
     if (row.status === "delegating" && topfiPlan.job_id == null) {
-      const now = Date.now();
       for (const [eventId, buffered] of this.earlyTopfiMessages) {
         if (now - buffered.at > 30_000) this.earlyTopfiMessages.delete(eventId);
       }
@@ -10351,7 +10387,7 @@ export class ChannelObject extends DurableObject<Env> {
       this.earlyTopfiMessages.set(row.topfi_id!, { at: now, value: structuredClone(value) });
       return;
     }
-    this.applyTopfiRelay(row, value);
+    this.applyTopfiRelay(row, value, now);
   }
 
   private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{

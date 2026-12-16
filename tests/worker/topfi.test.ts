@@ -1,8 +1,10 @@
-import { env } from "cloudflare:test";
+import { abortAllDurableObjects, env } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { decryptTopfiSecret } from "../../src/channel";
-import { encryptAesGcm } from "../../src/crypto";
+import { encryptAesGcm, signLink } from "../../src/crypto";
 import { renderOverlayHtml } from "../../src/stage";
 import {
   MAX_ENVELOPE_BYTES, TOPFI_MAX_AGE_MS, TOPFI_MAX_JOB_MS, TOPFI_STAGE_DEADLINE_OFFSET_MS, TOPFI_TYPES, buildEnvelope, classifyPost,
@@ -15,8 +17,9 @@ import { cleanupWorkerTestEnvironment, fireAlarmsNatively, type ChannelAlarmStub
 const sentId = "message-for-test";
 
 const topfiTestChannels = new Set<ChannelAlarmStub>();
+const topfiTestSockets = new Set<WebSocket>();
 
-afterEach(async () => cleanupWorkerTestEnvironment(topfiTestChannels, new Set(), new Set()));
+afterEach(async () => cleanupWorkerTestEnvironment(topfiTestChannels, new Set(), topfiTestSockets));
 
 function job(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -92,6 +95,14 @@ type TopfiTestChannel = {
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
   fetchCallsForTest(): Promise<Array<{ url: string; method: string; headers: Record<string, string>; body: string }>>;
   insertFixtureEvents(input: { count: number; status: string; priority?: number; receivedAt?: number }): Promise<unknown>;
+  getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
+  ownerHelloAtForTest(role: "overlay" | "goal"): Promise<number | null>;
+  processQueuedAlertForTest(now?: number): Promise<void>;
+  listCounters(): Promise<Array<{ name: string; value: number }>>;
+  setBlockTermsForTest(terms: string[]): Promise<void>;
+  setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
+  rulesForTest(eventType: string): Promise<Array<Record<string, unknown>>>;
+  setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
 };
 
 async function configuredTopfi(eventType = "channel.subscribe", afterBusy: "fallback" | "retopfi" = "fallback",
@@ -156,6 +167,15 @@ describe("Topfi protocol helpers", () => {
     expect(["gift_recipient", "platform_gift", "duplicate_user", "not_eligible", "invalid"]
       .map(normalizeTopfiReason)).toEqual(["gift_recipient", "platform_gift", "duplicate_user", "not_eligible", "invalid"]);
     expect(normalizeTopfiReason("new_contract_reason" )).toBe("unknown");
+  });
+
+  it("preserves the contract's discard reasons and reads them from the job", () => {
+    const reasons = ["start_timeout", "content_check", "generation_failed", "voice_failed", "widget_lost",
+      "budget_exhausted", "canceled", "shutdown"];
+    expect(reasons.map(normalizeTopfiReason)).toEqual(reasons);
+    expect(parseJob(job({ state: "discarded", discard_reason: "generation_failed", sent_to_widget: false }), sentId))
+      .toMatchObject({ state: "discarded", sentToWidget: false, discardReason: "generation_failed" });
+    expect(parseJob(job({ state: "discarded", sent_to_widget: false }), sentId)).toMatchObject({ discardReason: null });
   });
 
   it("keeps the contract event types and maps invalid message IDs stably", async () => {
@@ -1845,5 +1865,534 @@ describe("Topfi alarm delivery", () => {
     expect(JSON.parse(event?.render as string).topfi).toMatchObject({
       state: "local", status: 422, reason: "unsupported_type", fallback: true
     });
+  });
+});
+
+const discardJobId = "job_discarded1";
+const readyStatus = { path: "/api/v1/status", body: {
+  ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
+} };
+
+function jobResponse(eventId: string, overrides: Record<string, unknown> = {}, status = 202) {
+  return { path: "/api/v1/events", status, headers: { "content-type": "application/json" },
+    body: job({ id: discardJobId, event_id: eventId, sent_to_widget: false, ...overrides }) };
+}
+
+async function openOverlay(instance: TopfiTestChannel, channel: string) {
+  const { overlay: generation } = await instance.getLinkGenerations();
+  const token = await signLink((env as unknown as { LINK_KEY: string }).LINK_KEY, channel, "o", generation);
+  const response = await instance.fetch(new Request("https://alertwerk.test/ws?r=overlay", {
+    headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+  }));
+  expect(response.status).toBe(101);
+  const socket = (response as Response & { webSocket: WebSocket }).webSocket;
+  const messages: Array<Record<string, unknown>> = [];
+  socket.accept();
+  topfiTestSockets.add(socket);
+  socket.addEventListener("message", (message) => {
+    messages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+  });
+  const hello = async (): Promise<void> => {
+    const before = await instance.ownerHelloAtForTest("overlay") ?? 0;
+    socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+    await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(before));
+  };
+  await hello();
+  return { socket, hello, alerts: () => messages.filter((message) => message.t === "alert"),
+    relay: (eventId: string, overrides: Record<string, unknown> = {}) => socket.send(JSON.stringify({ t: "topfi_msg",
+      type: "discarded", event_id: eventId, job_id: discardJobId, reason: "start_timeout", sent_to_widget: false,
+      ...overrides })) };
+}
+
+type TestOverlay = Awaited<ReturnType<typeof openOverlay>>;
+
+/** Ingests one subscription event and stops right before its POST to Topfi. */
+async function prepareTopfiPost(instance: TopfiTestChannel, channel: string, eventId: string,
+  event: Record<string, unknown> = {}, eventType: "channel.subscribe" | "channel.subscription.message" = "channel.subscribe") {
+  await instance.setFetchFixturesForTest([readyStatus]);
+  await instance.ingest(eventType, "1", eventId, Date.now(),
+    { ...fixtureFor(eventType, { actorId: uniqueTwitchId() }), broadcaster_user_id: channel, ...event });
+  await instance.processTopfiForTest();
+  expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegating", phase: "posting" });
+}
+
+async function delegateToTopfi(instance: TopfiTestChannel, channel: string, eventId: string,
+  event?: Record<string, unknown>, eventType?: "channel.subscribe" | "channel.subscription.message") {
+  await prepareTopfiPost(instance, channel, eventId, event, eventType);
+  await instance.setFetchFixturesForTest([jobResponse(eventId)]);
+  await instance.processTopfiForTest();
+  expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated",
+    deadline_at: expect.any(Number) });
+}
+
+async function expectQueuedFallback(instance: TopfiTestChannel, eventId: string, reason: string) {
+  await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+    .toMatchObject({ status: "queued", phase: null, deadline_at: null, next_try_at: null }));
+  const event = await instance.eventByMessageIdForTest(eventId);
+  const topfi = JSON.parse(event?.plan as string).topfi;
+  expect(topfi).toMatchObject({ local: reason, last_reason: reason, job_id: discardJobId });
+  expect(topfi).not.toHaveProperty("may_play_until");
+  expect(JSON.parse(event?.render as string).topfi).toMatchObject({ state: "local", reason, fallback: true });
+  expect(await instance.getStageHolder()).toBeNull();
+}
+
+/** Plays the queued fallback to its end; the overlay must have received exactly this one alert. */
+async function playFallback(instance: TopfiTestChannel, overlay: TestOverlay, eventId: string) {
+  await instance.processTopfiForTest();
+  await instance.processQueuedAlertForTest();
+  const playing = await instance.eventByMessageIdForTest(eventId);
+  expect(playing).toMatchObject({ status: "playing", phase: "sent" });
+  await finishFallback(instance, overlay, eventId);
+  return playing!;
+}
+
+async function finishFallback(instance: TopfiTestChannel, overlay: TestOverlay, eventId: string) {
+  await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(1));
+  const alert = overlay.alerts()[0]!;
+  overlay.socket.send(JSON.stringify({ t: "started", id: alert.id, delivery_id: alert.delivery_id }));
+  overlay.socket.send(JSON.stringify({ t: "done", id: alert.id, delivery_id: alert.delivery_id, reason: "ok" }));
+  await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
+    .toMatchObject({ status: "done", deadline_at: null }));
+}
+
+async function expectNothingLeftToPlay(instance: TopfiTestChannel, overlay: TestOverlay, alerts: number) {
+  await overlay.hello();
+  await instance.processTopfiForTest();
+  await instance.processQueuedAlertForTest();
+  expect(overlay.alerts()).toHaveLength(alerts);
+}
+
+async function postCount(instance: TopfiTestChannel): Promise<number> {
+  return (await instance.fetchCallsForTest()).filter((call) => call.url.endsWith("/api/v1/events")).length;
+}
+
+describe("Topfi discards before anything was audible", () => {
+  it.each([[202, {}], [200, { duplicate: true }]] as const)(
+    "plays the fallback once when the HTTP %i job is already discarded", async (status, extra) => {
+      const { channel, instance } = await configuredTopfi();
+      const overlay = await openOverlay(instance, channel);
+      const eventId = `topfi-http-discard-${status}`;
+      await prepareTopfiPost(instance, channel, eventId);
+      await instance.setFetchFixturesForTest([jobResponse(eventId,
+        { state: "discarded", discard_reason: "generation_failed", ...extra }, status)]);
+      await instance.processTopfiForTest();
+
+      await expectQueuedFallback(instance, eventId, "generation_failed");
+      expect(await instance.topfiJob(eventId)).toMatchObject({ event: { job_id: discardJobId,
+        latest_end_at: expect.any(Number) } });
+      overlay.relay(eventId);
+      await overlay.hello();
+      await expectQueuedFallback(instance, eventId, "generation_failed");
+
+      await instance.processTopfiForTest();
+      await instance.processQueuedAlertForTest();
+      overlay.relay(eventId);
+      await overlay.hello();
+      await finishFallback(instance, overlay, eventId);
+      overlay.relay(eventId);
+      await expectNothingLeftToPlay(instance, overlay, 1);
+      expect(await postCount(instance)).toBe(1);
+
+      const event = await instance.eventByMessageIdForTest(eventId);
+      const detail = await instance.fetch(new Request(`https://channel.internal/events/${String(event?.seq)}`));
+      expect(await detail.json()).toMatchObject({ event: { status: "done" }, actions: [expect.objectContaining({
+        type: "topfi", state: "done", reason: "generation_failed", fallback: true, http_status: status })] });
+    });
+
+  it("wakes the scheduler and plays the fallback once when the widget reports the discard", async () => {
+    const { channel, instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-relay-discard";
+    await delegateToTopfi(instance, channel, eventId);
+    const calls = (await instance.fetchCallsForTest()).length;
+
+    overlay.relay(eventId);
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    expect(await instance.fetchCallsForTest()).toHaveLength(calls);
+    expect(overlay.alerts()).toHaveLength(0);
+    await vi.waitFor(async () => expect(await instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now()));
+
+    expect(await runDurableObjectAlarm(instance)).toBe(true);
+    await finishFallback(instance, overlay, eventId);
+    overlay.relay(eventId);
+    await expectNothingLeftToPlay(instance, overlay, 1);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  it.each([
+    ["accepted", { state: "accepted" }, 202],
+    ["discarded", { state: "discarded", discard_reason: "start_timeout", duplicate: true }, 200],
+    ["unclear", {}, 503]
+  ] as const)("plays the fallback once when the discard beats the %s POST response", async (_name, body, status) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = `topfi-relay-before-${status}`;
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.setFetchFixturesForTest([jobResponse(eventId, body, status)]);
+    await instance.deferTopfiPostResponseForTest();
+    const pendingPost = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiPostResponseWaitingForTest()).toBe(true));
+
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    await instance.resumeTopfiPostResponseForTest();
+    await pendingPost;
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+
+    await playFallback(instance, overlay, eventId);
+    await expectNothingLeftToPlay(instance, overlay, 1);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  it("plays the fallback when a discard buffered before the send matches the accepted job", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-buffered-discard";
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.setFetchFixturesForTest([jobResponse(eventId)]);
+    await instance.deferTopfiPostSendForTest();
+    const pendingPost = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiPostSendWaitingForTest()).toBe(true));
+    overlay.relay(eventId);
+    await overlay.hello();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegating", phase: "posting" });
+    await instance.resumeTopfiPostSendForTest();
+    await pendingPost;
+
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    await playFallback(instance, overlay, eventId);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  it("stops the retries of an unclear POST once the widget reports the discard", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-unclear-then-discard";
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503 }, jobResponse(eventId)]);
+    await instance.processTopfiForTest();
+    const retry = await instance.eventByMessageIdForTest(eventId);
+    expect(retry).toMatchObject({ status: "delegating", phase: "retry" });
+
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    await instance.processTopfiForTest(Number(retry?.next_try_at) + 1);
+    await playFallback(instance, overlay, eventId);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  it.each(["relay", "response"] as const)(
+    "plays the fallback when credentials change before the %s reports the discard", async (source) => {
+      const { channel, instance } = await configuredTopfi();
+      const overlay = await openOverlay(instance, channel);
+      const eventId = `topfi-origin-change-${source}`;
+      await prepareTopfiPost(instance, channel, eventId);
+      await instance.setFetchFixturesForTest([source === "relay" ? { path: "/api/v1/events", status: 503 }
+        : jobResponse(eventId, { state: "discarded", discard_reason: "start_timeout" })]);
+      await instance.deferTopfiPostResponseForTest();
+      const pendingPost = instance.processTopfiForTest();
+      await vi.waitFor(async () => expect(await instance.topfiPostResponseWaitingForTest()).toBe(true));
+      expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=next-widget-key",
+        api_url: "https://topfi.example", api_key: `api-${crypto.randomUUID()}` })).toMatchObject({ ok: true });
+      await instance.resumeTopfiPostResponseForTest();
+      await pendingPost;
+      if (source === "relay") {
+        expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "failed",
+          deadline_at: expect.any(Number) });
+        overlay.relay(eventId);
+      }
+
+      await expectQueuedFallback(instance, eventId, "start_timeout");
+      await playFallback(instance, overlay, eventId);
+      expect(await postCount(instance)).toBe(1);
+    });
+
+  it("keeps the single fallback across object restarts and overlay reconnects", async () => {
+    const { channel, instance: initial } = await configuredTopfi();
+    // A restart breaks existing stubs and drops everything the object only held in memory.
+    const restart = async (previous: TopfiTestChannel): Promise<TopfiTestChannel> => {
+      await abortAllDurableObjects();
+      topfiTestChannels.delete(previous);
+      return topfiChannel(channel);
+    };
+    const first = await openOverlay(initial, channel);
+    const eventId = "topfi-discard-restart";
+    await delegateToTopfi(initial, channel, eventId);
+
+    const beforeReport = await restart(initial);
+    const second = await openOverlay(beforeReport, channel);
+    second.relay(eventId);
+    await expectQueuedFallback(beforeReport, eventId, "start_timeout");
+
+    const afterReport = await restart(beforeReport);
+    const third = await openOverlay(afterReport, channel);
+    third.relay(eventId);
+    await third.hello();
+    await playFallback(afterReport, third, eventId);
+    third.relay(eventId);
+    await expectNothingLeftToPlay(afterReport, third, 1);
+    expect([...first.alerts(), ...second.alerts()]).toHaveLength(0);
+    expect(await postCount(afterReport)).toBe(0);
+  });
+
+  it.each([
+    ["a discard after the send", { sent_to_widget: true }],
+    ["done", { type: "done", reason: undefined, sent_to_widget: undefined }],
+    ["a discard without sent_to_widget", { sent_to_widget: undefined }],
+    ["a discard with a non-boolean sent_to_widget", { sent_to_widget: "false" }],
+    ["a discard of another job", { job_id: "job_otherjob1" }]
+  ] as Array<[string, Record<string, unknown>]>)("plays no fallback when the widget reports %s", async (_name, overrides) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-no-fallback-relay";
+    await delegateToTopfi(instance, channel, eventId);
+    overlay.relay(eventId, overrides);
+    const next = await openOverlay(instance, channel);
+    await expectNothingLeftToPlay(instance, next, 0);
+
+    const event = await instance.eventByMessageIdForTest(eventId);
+    expect(event).toMatchObject({ status: "delegated" });
+    expect(event?.deadline_at === null).toBe(overrides.type === "done");
+    expect(JSON.parse(event?.plan as string).topfi).not.toHaveProperty("local");
+    expect(overlay.alerts()).toHaveLength(0);
+  });
+
+  it.each([
+    ["discarded after the send", { state: "discarded", sent_to_widget: true }, "delegated"],
+    ["done", { state: "done", sent_to_widget: true }, "delegated"],
+    ["discarded with a non-boolean sent_to_widget", { state: "discarded", sent_to_widget: "false" }, "delegating"]
+  ])("plays no fallback when the HTTP job is %s", async (_name, body, status) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-no-fallback-http";
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.setFetchFixturesForTest([jobResponse(eventId, body)]);
+    await instance.processTopfiForTest();
+    await expectNothingLeftToPlay(instance, overlay, 0);
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status });
+  });
+
+  it("plays no fallback when the job deadline passes without a report, even if one follows", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-silent-deadline";
+    await delegateToTopfi(instance, channel, eventId);
+    const event = await instance.eventByMessageIdForTest(eventId);
+    await instance.advanceDueTransitionsForTest(event?.deadline_at as number);
+    overlay.relay(eventId);
+    await expectNothingLeftToPlay(instance, overlay, 0);
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated", deadline_at: null });
+  });
+
+  it.each([
+    ["an accepted job", "delegated", -1], ["an accepted job", "delegated", 0],
+    ["an unclear POST", "delegating", -1], ["an unclear POST", "delegating", 0]
+  ] as const)("accepts a discard of %s (%s) only before its deadline (%i ms)", async (_name, status, offset) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = `topfi-discard-deadline-${status}`;
+    if (status === "delegated") await delegateToTopfi(instance, channel, eventId);
+    else {
+      await prepareTopfiPost(instance, channel, eventId);
+      await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503 }]);
+      await instance.processTopfiForTest();
+    }
+    const held = await instance.eventByMessageIdForTest(eventId);
+    expect(held).toMatchObject({ status, deadline_at: expect.any(Number) });
+    const deadlineAt = held?.deadline_at as number;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(deadlineAt + offset);
+    try {
+      await overlay.hello();
+      overlay.relay(eventId);
+      await overlay.hello();
+      if (offset < 0) await expectQueuedFallback(instance, eventId, "start_timeout");
+      else {
+        expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status, deadline_at: deadlineAt });
+        await instance.advanceDueTransitionsForTest(deadlineAt);
+        expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({
+          status: status === "delegated" ? "delegated" : "failed", deadline_at: null });
+        await expectNothingLeftToPlay(instance, overlay, 0);
+      }
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each([[1, "queued"], [0, "delegated"]] as const)(
+    "measures a buffered discard by its receipt time (job deadline %i ms later)", async (offset, status) => {
+      const { channel, instance } = await configuredTopfi();
+      const overlay = await openOverlay(instance, channel);
+      const eventId = `topfi-buffered-deadline-${offset}`;
+      await prepareTopfiPost(instance, channel, eventId);
+      const receivedAt = Date.now() + 1_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(receivedAt);
+      try {
+        await instance.setFetchFixturesForTest([jobResponse(eventId,
+          { latest_end_at: new Date(receivedAt + offset).toISOString() })]);
+        await instance.deferTopfiPostSendForTest();
+        const pendingPost = instance.processTopfiForTest();
+        await vi.waitFor(async () => expect(await instance.topfiPostSendWaitingForTest()).toBe(true));
+        overlay.relay(eventId);
+        await overlay.hello();
+        clock.mockReturnValue(receivedAt + 500);
+        await instance.resumeTopfiPostSendForTest();
+        await pendingPost;
+        expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status });
+      } finally { clock.mockRestore(); }
+    });
+
+  it.each(["delegated", "failed"] as const)(
+    "protects the fallback alert while a %s event still holds the stage", async (status) => {
+      const { channel, instance } = await configuredTopfi();
+      const overlay = await openOverlay(instance, channel);
+      const request = (path: string, method: string, body?: unknown): Promise<Response> => instance.fetch(new Request(
+        `https://channel.internal${path}`, { method, headers: { "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+      const { alerts } = await (await request("/alerts", "GET")).json() as { alerts: Array<{ doc: unknown }> };
+      const alert = await (await request("/alerts", "POST", { name: "Topfi Ersatz", doc: alerts[0]!.doc,
+        expected_revision: 0 })).json() as { id: number; revision: number; record_id: string };
+      const rule = (await instance.rulesForTest("alertwerk.sub")).find((item) => item.name === "Topfi regression")!;
+      const useAlert = (id: number): Promise<void> => instance.setLegacyRuleActionsForTest(Number(rule.id), [],
+        [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: id, after_busy: "fallback" }] }]);
+      await useAlert(alert.id);
+      const eventId = `topfi-alert-in-use-${status}`;
+      await delegateToTopfi(instance, channel, eventId);
+      await useAlert(1);
+      if (status === "failed") await instance.setEventStatusForTest(eventId, "failed");
+      const event = await instance.eventByMessageIdForTest(eventId);
+      expect(event).toMatchObject({ status, deadline_at: expect.any(Number) });
+
+      const remove = () => request(`/alerts/${alert.id}`, "DELETE",
+        { expected_revision: alert.revision, expected_record_id: alert.record_id });
+      const refused = await remove();
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: "in_use",
+        used_by: [{ kind: "event", id: event?.seq, name: status }] });
+      overlay.relay(eventId, { type: "done", reason: undefined, sent_to_widget: undefined });
+      await vi.waitFor(async () => expect(await instance.getStageHolder()).toBeNull());
+      expect((await remove()).status).toBe(204);
+    });
+
+  it("expires the fallback of an event that is older than the queue limit", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-discard-too-old";
+    await delegateToTopfi(instance, channel, eventId);
+    const event = await instance.eventByMessageIdForTest(eventId);
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    await instance.processQueuedAlertForTest(Number(event?.received_at) + TOPFI_MAX_AGE_MS);
+
+    const expired = await instance.eventByMessageIdForTest(eventId);
+    expect(expired).toMatchObject({ status: "expired" });
+    expect(JSON.parse(expired?.render as string)).toMatchObject({ reason: "queue_ttl", topfi: { reason: "start_timeout" } });
+    await expectNothingLeftToPlay(instance, overlay, 0);
+  });
+
+  it("plays the fallback before later events and holds the stage against the next delegation", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-discard-order-first";
+    const laterId = "topfi-discard-order-later";
+    await delegateToTopfi(instance, channel, eventId);
+    await instance.ingest("channel.subscribe", "1", laterId, Date.now(),
+      { ...fixtureFor("channel.subscribe", { actorId: uniqueTwitchId() }), broadcaster_user_id: channel });
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(laterId)).toMatchObject({ status: "queued", attempts: 0 });
+    await instance.processQueuedAlertForTest();
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "playing", phase: "sent" });
+    expect(await instance.eventByMessageIdForTest(laterId)).toMatchObject({ status: "queued", attempts: 0 });
+    await finishFallback(instance, overlay, eventId);
+
+    await instance.setFetchFixturesForTest([readyStatus]);
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(laterId)).toMatchObject({ status: "delegating", phase: "posting" });
+  });
+
+  it("plays a content_check fallback like any other and keeps blocked terms out of the speech", async () => {
+    const { channel, instance } = await configuredTopfi("channel.subscription.message");
+    const overlay = await openOverlay(instance, channel);
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as {
+      alerts: Array<{ id: number; doc: { tts: Record<string, unknown> } }> };
+    const doc = alerts.alerts.find((alert) => alert.id === 1)!.doc;
+    await instance.setAlertDocRawForTest(1, JSON.stringify({ ...doc,
+      tts: { ...doc.tts, enabled: true, read_user_text: true } }));
+    await instance.setBlockTermsForTest(["sperrwort"]);
+    const eventId = "topfi-discard-content-check";
+    const message = { ...fixtureFor("channel.subscription.message").message as Record<string, unknown>,
+      text: "Das sperrwort steht hier" };
+    await delegateToTopfi(instance, channel, eventId, { message }, "channel.subscription.message");
+    overlay.relay(eventId, { reason: "content_check" });
+    await expectQueuedFallback(instance, eventId, "content_check");
+    await playFallback(instance, overlay, eventId);
+
+    const render = JSON.parse((await instance.eventByMessageIdForTest(eventId))?.render as string);
+    expect(render).toMatchObject({ ai_origin: "template", tts_text: expect.any(String),
+      topfi: { reason: "content_check", fallback: true } });
+    expect(render.tts_text).not.toContain("sperrwort");
+  });
+
+  it("renders the fallback of a discarded anonymous cheer neutrally", async () => {
+    const { channel, instance } = await configuredTopfi("channel.cheer");
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-discard-anonymous";
+    await instance.setFetchFixturesForTest([jobResponse(eventId,
+      { state: "discarded", discard_reason: "content_check" })]);
+    await instance.ingest("channel.cheer", "1", eventId, Date.now(), { ...fixtureFor("channel.cheer"),
+      broadcaster_user_id: channel, is_anonymous: true, user_id: null, user_login: null, user_name: null });
+    await instance.processTopfiForTest();
+    await expectQueuedFallback(instance, eventId, "content_check");
+    await playFallback(instance, overlay, eventId);
+    expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.render as string))
+      .toMatchObject({ ai_origin: "neutral", tts_text: null });
+  });
+
+  it("repeats neither side effects nor the subscription merge, and replays only the overlay", async () => {
+    const { channel, instance } = await configuredTopfi("channel.subscribe", "fallback",
+      [{ type: "counter", counter: "discard_fx", delta: 1 }]);
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-discard-effects";
+    const actorId = uniqueTwitchId();
+    await delegateToTopfi(instance, channel, eventId, { user_id: actorId });
+    await instance.runFxForTest();
+    const counter = async () => (await instance.listCounters()).find((item) => item.name === "discard_fx")?.value;
+    expect(await counter()).toBe(1);
+
+    overlay.relay(eventId);
+    await expectQueuedFallback(instance, eventId, "start_timeout");
+    await instance.ingest("channel.subscription.message", "1", "topfi-discard-merged", Date.now(),
+      { ...fixtureFor("channel.subscription.message", { actorId }), broadcaster_user_id: channel });
+    expect(await instance.eventByMessageIdForTest("topfi-discard-merged")).toMatchObject({ status: "ignored" });
+    await instance.runFxForTest();
+    const played = await playFallback(instance, overlay, eventId);
+    await instance.runFxForTest();
+    expect(await counter()).toBe(1);
+
+    const replay = await instance.fetch(new Request(`https://channel.internal/events/${String(played.seq)}/replay`,
+      { method: "POST" }));
+    expect(replay.status).toBe(202);
+    await instance.processTopfiForTest();
+    await instance.processQueuedAlertForTest();
+    await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(2));
+    await instance.runFxForTest();
+    expect(await counter()).toBe(1);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  it("plays the fallback for the dashboard's Topfi test", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    await instance.setFetchFixturesForTest([readyStatus]);
+    const { eventId } = await instance.queueTopfiTest(true);
+    await instance.processTopfiForTest();
+    await instance.setFetchFixturesForTest([jobResponse(eventId!)]);
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId!)).toMatchObject({ status: "delegated", is_test: 1 });
+    overlay.relay(eventId!);
+    await expectQueuedFallback(instance, eventId!, "start_timeout");
+    await playFallback(instance, overlay, eventId!);
   });
 });
