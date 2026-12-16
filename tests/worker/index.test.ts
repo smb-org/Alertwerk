@@ -1053,12 +1053,15 @@ describe("multichannel Worker routes", () => {
     expect(link.status).toBe(404);
   });
 
-  it("allows Topfi status secrets only for super-admins, not owners or managers", async () => {
+  it("lets owners and managers write Topfi secrets without returning their values", async () => {
+    // Behavior changed (issue #83): owner and manager may now write the credentials.
     const { channelId, login } = await addActiveChannel();
     const managerId = nextNumericId();
     await directory().touchUser(managerId, "topfi_manager");
     await directory().addMember(channelId, managerId, "topfi_manager", "manager", channelId);
-    const body = JSON.stringify({ origin: "https://topfi.example", apiKey: "secret", widgetKey: "widget" });
+    const values = { overlay_url: "https://topfi.example/widget#key=overlay-secret",
+      api_url: "https://topfi.example", api_key: "api-secret" };
+    const body = JSON.stringify(values);
     const headers = { origin: "https://alertwerk.test", "content-type": "application/json" };
 
     const owner = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/secrets`,
@@ -1066,8 +1069,33 @@ describe("multichannel Worker routes", () => {
     const manager = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/secrets`,
       await sessionCookie(managerId, "topfi_manager"), { method: "PUT", headers, body }), env);
 
-    expect(owner.status).toBe(403);
-    expect(manager.status).toBe(403);
+    expect(owner.status).toBe(200);
+    expect(manager.status).toBe(200);
+    for (const text of [await owner.text(), await manager.text()]) {
+      expect(text).not.toContain(values.overlay_url);
+      expect(text).not.toContain(values.api_key);
+    }
+  });
+
+  it("rejects Topfi credential writes from non-members and enforces the origin allowlist for owner and manager", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const managerId = nextNumericId();
+    await directory().touchUser(managerId, "topfi_manager");
+    await directory().addMember(channelId, managerId, "topfi_manager", "manager", channelId);
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "topfi_stranger");
+    const headers = { origin: "https://alertwerk.test", "content-type": "application/json" };
+    const good = JSON.stringify({ overlay_url: "https://topfi.example/widget#key=k",
+      api_url: "https://topfi.example", api_key: "api-secret" });
+    const foreign = JSON.stringify({ overlay_url: "https://evil.example/widget#key=k",
+      api_url: "https://topfi.example", api_key: "api-secret" });
+    const put = async (uid: string, name: string, body: string) => (await handleRequest(
+      sessionRequest(`/api/c/${channelId}/topfi/secrets`, await sessionCookie(uid, name),
+        { method: "PUT", headers, body }), env)).status;
+
+    expect([403, 404]).toContain(await put(strangerId, "topfi_stranger", good));
+    expect(await put(channelId, login, foreign)).toBe(400);
+    expect(await put(managerId, "topfi_manager", foreign)).toBe(400);
   });
 
   it("rejects non-admin sessions from channel administration with or without a wrong bearer", async () => {

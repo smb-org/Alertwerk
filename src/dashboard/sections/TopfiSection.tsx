@@ -42,7 +42,7 @@ function normalizeTopfi(value: Partial<TopfiSettings> | undefined): TopfiSetting
   };
 }
 
-export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: string; isSuperAdmin?: boolean }) {
+export function TopfiSection({ channelId }: { channelId: string }) {
   const draftStart = useRef<TopfiSettings | null>(null);
   const editedFields = useRef(new Set<string>());
   const topfiQuery = useQuery({
@@ -232,9 +232,9 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
         </select>
         <small>Das Bild erscheint im Szeneneditor als Vorschau des Topfi-Widgets.</small>
       </label>
-      {isSuperAdmin ? <section className="topfi-secret-editor" aria-labelledby="topfi-secret-title">
+      <section className="topfi-secret-editor" aria-labelledby="topfi-secret-title">
         <h3 id="topfi-secret-title">Zugangsdaten</h3>
-        <p className="muted">Nur Super-Admins können diese verschlüsselten Zugangsdaten setzen. Gespeicherte Werte sind nicht auslesbar.</p>
+        <p className="muted">Diese Zugangsdaten werden verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.</p>
         <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}
           value={secretDraft.overlay_url}
           onChange={(event) => setSecretDraft({ ...secretDraft, overlay_url: event.currentTarget.value })} /></label>
@@ -249,7 +249,7 @@ export function TopfiSection({ channelId, isSuperAdmin = false }: { channelId: s
           {secretSaving ? "Wird gespeichert …" : "Zugangsdaten speichern"}
         </button>
         <p className="topfi-secret-message" role="status" aria-live="polite">{secretMessage}</p>
-      </section> : <p className="muted topfi-stable-hint">Die Zugangsdaten können nur von Super-Admins verwaltet werden.</p>}
+      </section>
     </div>
   </>;
 }
