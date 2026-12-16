@@ -1,5 +1,5 @@
-import { env } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { MAX_CHANNEL_MEDIA_BYTES } from "../../src/media";
@@ -36,6 +36,13 @@ async function setup(): Promise<{ channelId: string; cookie: string }> {
     uid: channelId, login, epoch: 0, exp: now + 86_400
   }, now)).split(";")[0]!;
   return { channelId, cookie };
+}
+
+/** Waits until a running upload holds its quota. Its body is read earlier, so a sent chunk does not prove that. */
+async function quotaReserved(channelId: string): Promise<void> {
+  await vi.waitFor(async () => expect(await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance, state) =>
+    state.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM media_upload_reservation").one().count
+  )).toBe(1), { timeout: 10_000 });
 }
 
 function imageBytes(): Uint8Array {
@@ -290,16 +297,13 @@ describe("media upload API", () => {
     const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(99, 0);
     let releaseBody!: () => void;
-    let firstChunkSent!: () => void;
     const bodyGate = new Promise<void>((resolve) => { releaseBody = resolve; });
-    const firstChunk = new Promise<void>((resolve) => { firstChunkSent = resolve; });
     let pulled = false;
     const slowBody = new ReadableStream<Uint8Array>({
       async pull(controller) {
         if (!pulled) {
           pulled = true;
           controller.enqueue(imageBytes().slice(0, 8));
-          firstChunkSent();
           return;
         }
         await bodyGate;
@@ -314,10 +318,15 @@ describe("media upload API", () => {
       body: slowBody as unknown as BodyInit
     });
     const firstUpload = handleRequest(slowRequest, env);
-    await firstChunk;
-    const overlapping = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png", imageBytes().byteLength), env);
-    releaseBody();
-    const first = await firstUpload;
+    let overlapping: Response;
+    let first: Response;
+    try {
+      await quotaReserved(channelId);
+      overlapping = await handleRequest(uploadRequest(channelId, cookie, imageBytes(), "image/png", imageBytes().byteLength), env);
+    } finally {
+      releaseBody();
+      first = await firstUpload;
+    }
 
     expect(overlapping.status).toBe(413);
     expect(await overlapping.json()).toMatchObject({ error: "media_limit" });
@@ -329,16 +338,13 @@ describe("media upload API", () => {
     const channel = uploadChannel(channelId);
     await channel.setMediaUsageForTest(1, MAX_CHANNEL_MEDIA_BYTES - 10);
     let releaseBody!: () => void;
-    let firstChunkSent!: () => void;
     const bodyGate = new Promise<void>((resolve) => { releaseBody = resolve; });
-    const firstChunk = new Promise<void>((resolve) => { firstChunkSent = resolve; });
     let pulled = false;
     const slowBody = new ReadableStream<Uint8Array>({
       async pull(controller) {
         if (!pulled) {
           pulled = true;
           controller.enqueue(imageBytes().slice(0, 8));
-          firstChunkSent();
           return;
         }
         await bodyGate;
@@ -350,10 +356,15 @@ describe("media upload API", () => {
       method: "POST", headers: { cookie, origin: "https://alertwerk.test", "content-type": "image/png",
         "content-length": String(imageBytes().byteLength), "x-aw-name": "slow.png" }, body: slowBody as unknown as BodyInit
     }), env);
-    await firstChunk;
-    const overlapping = await handleRequest(uploadRequest(channelId, cookie), env);
-    releaseBody();
-    const first = await firstUpload;
+    let overlapping: Response;
+    let first: Response;
+    try {
+      await quotaReserved(channelId);
+      overlapping = await handleRequest(uploadRequest(channelId, cookie), env);
+    } finally {
+      releaseBody();
+      first = await firstUpload;
+    }
 
     expect(overlapping.status).toBe(413);
     expect(await overlapping.json()).toMatchObject({ error: "media_limit" });

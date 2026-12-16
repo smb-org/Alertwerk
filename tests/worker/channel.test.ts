@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RULE_EVENT_TYPES, type Rule, type RuleEventType } from "../../src/shared/types";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
-import { cleanupWorkerTestEnvironment, fireAlarmsNatively, type ChannelAlarmStub } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
   computeNextAlarm, EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, reconcileLocalEventSubChatSlot,
@@ -2002,7 +2002,7 @@ describe("ChannelObject schema and seed", () => {
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
     await instance.setFetchFixturesForTest([
-      { path: "/oauth2/validate", status: 401, delayMs: 100 },
+      { path: "/oauth2/validate", status: 401 },
       { path: "/oauth2/validate", body: { client_id: workerEnv.TWITCH_CLIENT_ID, user_id: channelId, login: "channel",
         scopes: [...OAUTH_REQUIRED_SCOPES], expires_in: 3600 } },
       { path: "/oauth2/token", error: "unexpected_token_refresh" }
@@ -2010,12 +2010,14 @@ describe("ChannelObject schema and seed", () => {
 
     const validations = async () => (await instance.fetchCallsForTest())
       .filter((call) => new URL(call.url).pathname === "/oauth2/validate").length;
+    const held = await holdFetchRequest(instance, "/oauth2/validate");
     const oldValidation = instance.getUserAccessToken();
-    await vi.waitFor(async () => expect(await validations()).toBe(1));
+    await held.reached();
     await instance.storeUserToken(channelId, {
       accessToken: "new-access-token", refreshToken: "new-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
     });
+    await held.release();
     await expect(oldValidation).resolves.toBe("new-access-token");
 
     await expect(instance.getUserAccessToken()).resolves.toBe("new-access-token");
@@ -3793,17 +3795,18 @@ describe("ChannelObject schema and seed", () => {
     await createFollowRule(instance, { name: "Row changed during lookup",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "ignore", count_as: null }] });
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
     await instance.ingest("channel.follow", "2", "row-changed-during-lookup", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "changed_viewer", user_name: "Changed Viewer",
       followed_at: new Date().toISOString()
     });
 
+    const held = await holdFetchRequest(instance, "/helix/users");
     const resolving = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     await instance.setEventStatusForTest("row-changed-during-lookup", "failed");
+    await held.release();
     await resolving;
 
     await expect(instance.eventByMessageIdForTest("row-changed-during-lookup"))
@@ -3981,20 +3984,26 @@ describe("ChannelObject schema and seed", () => {
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
     const rules = await rulesResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number }> };
     const rule = rules.rules.find((item) => item.id === ruleId)!;
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
     await instance.ingest("channel.follow", "2", "deleted-cooldown-rule", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "delete_viewer", user_name: "Delete Viewer",
       followed_at: new Date().toISOString()
     });
+    // The alarm also refreshes the live state; stream requests bypass the fetch fixtures.
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).startsWith("https://api.twitch.tv/helix/streams?")) throw new Error("unexpected_request");
+      return Response.json({ data: [] });
+    }));
+    const held = await holdFetchRequest(instance, "/helix/users");
     const alarm = runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${ruleId}`, {
       method: "DELETE", headers: { "content-type": "application/json" },
       body: JSON.stringify({ expected_record_id: rule.record_id, expected_revision: rule.revision })
     }));
     expect(deleted.status).toBe(204);
+    await held.release();
     await alarm;
 
     await expect(instance.eventByMessageIdForTest("deleted-cooldown-rule"))
@@ -4113,16 +4122,16 @@ describe("ChannelObject schema and seed", () => {
     const competingRuleId = await createFollowRule(instance, { name: "Remote competing rule",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 20_000 }],
       actions: [{ type: "ignore", count_as: null }] });
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
     await instance.ingest("channel.follow", "2", "competing-rule-changed", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "competing_viewer", user_name: "Competing Viewer",
       followed_at: new Date().toISOString()
     });
 
+    const held = await holdFetchRequest(instance, "/helix/users");
     const resolving = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.follow"));
     const rulesBody = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const competingRule = rulesBody.rules.find((item) => item.id === competingRuleId);
@@ -4136,6 +4145,7 @@ describe("ChannelObject schema and seed", () => {
         expected_revision: competingRule.revision, expected_record_id: competingRule.record_id })
     }));
     expect(update.status).toBe(200);
+    await held.release();
     await resolving;
 
     await expect(instance.eventByMessageIdForTest("competing-rule-changed"))
@@ -4163,16 +4173,16 @@ describe("ChannelObject schema and seed", () => {
     const rulesBody = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const rule = rulesBody.rules.find((item) => item.id === ruleId);
     if (!rule) throw new Error("counter_rule_not_found");
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
     await instance.ingest("channel.follow", "2", "counter-rule-revision-race", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "counter_viewer", user_name: "Counter Viewer",
       followed_at: new Date().toISOString()
     });
 
+    const held = await holdFetchRequest(instance, "/helix/users");
     const resolving = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     expect(await instance.deleteCounter(counterName)).toEqual({ ok: false, error: "counter_in_use",
       rules: ["Counter action during enrichment"] });
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
@@ -4184,6 +4194,7 @@ describe("ChannelObject schema and seed", () => {
     }));
     expect(update.status).toBe(200);
     const deletionAfterRuleUpdate = await instance.deleteCounter(counterName);
+    await held.release();
     await resolving;
 
     expect(deletionAfterRuleUpdate).toEqual({ ok: true });
@@ -4239,18 +4250,19 @@ describe("ChannelObject schema and seed", () => {
     const ruleId = await createFollowRule(instance, { name: "Changed pending plan",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "counter", counter: counterName, delta: 1 }] });
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
     await instance.ingest("channel.follow", "2", "changed-counter-plan", Date.now(), {
       broadcaster_user_id: channelId, user_id: userId, user_login: "changed_plan_viewer",
       user_name: "Changed Plan Viewer", followed_at: new Date().toISOString()
     });
 
+    const held = await holdFetchRequest(instance, "/helix/users");
     const resolving = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     await instance.setLegacyRuleActionsForTest(ruleId, [{ type: "ignore", count_as: null }]);
     await instance.rewritePendingEvaluationPlanForTest("changed-counter-plan", { test_marker: true });
+    await held.release();
     await resolving;
 
     expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
@@ -4759,14 +4771,15 @@ describe("ChannelObject schema and seed", () => {
         { field: "ctx.category_id", op: "eq", value: "category-cache-test" },
         { field: "ctx.account_age_days", op: "gte", value: 0 }
       ], actions: [{ type: "ignore", count_as: null }] });
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: actorId, created_at: new Date(Date.now() - 86_400_000).toISOString() }] } }]);
     await instance.ingest("channel.raid", "1", "category-cache-during-age", Date.now(),
       raid("category-cache-during-age", actorId, "age_viewer"));
+    const held = await holdFetchRequest(instance, "/helix/users");
     const evaluating = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users")).toBe(true));
+    await held.reached();
     await instance.expireCategoryCacheForTest();
+    await held.release();
     await evaluating;
 
     await expect(instance.eventByMessageIdForTest("category-cache-during-age"))
@@ -4803,13 +4816,14 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.eventByMessageIdForTest("same-game-cache-prime"))
       .resolves.toMatchObject({ status: "ignored", rule_id: ruleId });
 
-    await instance.setFetchFixturesForTest([{ path: "/helix/channels", delayMs: 100,
+    await instance.setFetchFixturesForTest([{ path: "/helix/channels",
       body: { data: [{ broadcaster_id: secondActorId, game_id: "same-game", game_name: "Same Game" }] } }]);
     await instance.ingest("channel.raid", "1", "same-game-cache-expiring", Date.now() + 1, raid(secondActorId));
+    const held = await holdFetchRequest(instance, "/helix/channels");
     const evaluating = instance.processPendingEvaluationsForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/channels")).toBe(true));
+    await held.reached();
     await instance.expireCategoryCacheForTest();
+    await held.release();
     await evaluating;
 
     await expect(instance.eventByMessageIdForTest("same-game-cache-expiring"))
@@ -7783,14 +7797,14 @@ describe("ChannelObject WebSocket roles", () => {
       if (!ownerAt) throw new Error("overlay_owner_not_ready");
       return ownerAt;
     });
-    await instance.setFetchFixturesForTest([{ path: "/helix/users", delayMs: 1_000, body: { data: [] } }]);
+    await instance.setFetchFixturesForTest([{ path: "/helix/users", body: { data: [] } }]);
+    const held = await holdFetchRequest(instance, "/helix/users");
     const processing = instance.processQueuedAlertForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      new URL(call.url).pathname === "/helix/users"))
-      .toBe(true));
+    await held.reached();
     const replacement = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     replacement.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(firstOwnerAt));
+    await held.release();
     await processing;
 
     const row = await instance.eventByMessageIdForTest("owner-change-result");
@@ -8580,12 +8594,24 @@ describe("Topfi scheduler integration", () => {
     await instance.deleteAlarmForTest();
     await instance.suppressAlarmsForTest(false);
 
-    await fireAlarmsNatively(stub);
+    // The history trigger stamps rows with the SQLite clock, which fake timers do not control.
+    const databaseNow = () => runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec<{ at: number }>(
+        "SELECT CAST((julianday('now') - (2440 * 1000 + 587.5)) * 864 * 1000 * 100 AS INTEGER) AS at").one().at);
     const relayAt = Date.now();
+    const databaseRelayAt = await databaseNow();
     overlay.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: delegated?.topfi_id,
       job_id: "job_relaytest1" }));
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(topfiMessageId))
       .toMatchObject({ status: "delegated", deadline_at: null }));
+    const wakeAt = await vi.waitFor(async () => {
+      const at = await instance.getAlarmForTest();
+      if (at === null) throw new Error("relay_alarm_not_scheduled");
+      return at;
+    });
+    expect(wakeAt).toBeGreaterThanOrEqual(relayAt);
+    expect(wakeAt).toBeLessThanOrEqual(Date.now());
+    await fireAlarmsNatively(stub);
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(localMessageId))
       .toMatchObject({ status: "playing", phase: "sent" }));
 
@@ -8595,8 +8621,8 @@ describe("Topfi scheduler integration", () => {
     }>;
     const reservedAt = history.find((entry) => entry.status === "playing" && entry.phase === "prep")?.at;
     expect(reservedAt).toBeDefined();
-    expect(reservedAt).toBeGreaterThanOrEqual(relayAt);
-    expect(reservedAt).toBeLessThanOrEqual(relayAt + 1_000);
+    expect(reservedAt).toBeGreaterThanOrEqual(databaseRelayAt);
+    expect(reservedAt).toBeLessThanOrEqual(await databaseNow());
     await vi.waitFor(() => expect(overlayMessages.some((message) => message.t === "alert" &&
       message.id === String(local?.seq))).toBe(true));
     overlay.close();
@@ -8689,18 +8715,19 @@ describe("Topfi scheduler integration", () => {
     const eventId = "relay-done-after-uncertain-failure";
     const occurredAt = Date.now();
     await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503,
-      headers: { "content-type": "text/html" }, body: "gateway failure", delayMs: 200 }]);
+      headers: { "content-type": "text/html" }, body: "gateway failure" }]);
     await instance.ingest("channel.cheer", "1", eventId, occurredAt, {
       ...fixtureFor("channel.cheer"), broadcaster_user_id: channelId
     });
     await instance.deleteAlarmForTest();
+    const held = await holdFetchRequest(instance, "/api/v1/events");
     const pendingPost = instance.processTopfiForTest();
-    await vi.waitFor(async () => expect((await instance.fetchCallsForTest()).some((call) =>
-      call.url.endsWith("/api/v1/events"))).toBe(true));
+    await held.reached();
     expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.plan as string).topfi)
       .toHaveProperty("may_play_until");
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi-next.example/widget#key=replacement-widget-key", api_url: "https://topfi-next.example",
       api_key: "replacement-api-key" })).toMatchObject({ ok: true });
+    await held.release();
     await pendingPost;
 
     const heldFailure = await instance.eventByMessageIdForTest(eventId);

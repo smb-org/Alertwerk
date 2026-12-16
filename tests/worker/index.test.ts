@@ -13,7 +13,7 @@ import type { AlertDocument } from "../../src/shared/types";
 import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
-import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface DirectoryFixtureRpc {
   touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
@@ -3121,13 +3121,16 @@ describe("lifting a channel suspension", () => {
     const { channelId } = await addActiveChannel();
     await channelOf(channelId).setEventSubState({ ids: [`follow-${channelId}`] });
     await channelOf(channelId).setFetchFixturesForTest([
-      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 }, delayMs: 600 },
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
       { path: "/helix/eventsub/subscriptions", body: { data: [] } }
     ]);
+    const held = await holdFetchRequest(channelOf(channelId), "/oauth2/token");
     const stale = callSuspend(channelId, { suspended: true });
-    await vi.waitFor(async () => expect(await isBlocked(channelId)).toBe(true));
+    await held.reached();
+    expect(await isBlocked(channelId)).toBe(true);
     expireLease();
     expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
+    await held.release();
     expect((await stale).status).toBe(503);
     await expectState(channelId, "active");
   });
