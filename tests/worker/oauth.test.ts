@@ -93,7 +93,7 @@ describe("Twitch OAuth routes", () => {
       authEnv({}, { channelsFor: async () => channels }));
 
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ channels, user_id: userId });
+    expect(await response.json()).toEqual({ channels, super_admin: false, user_id: userId });
   });
 
   it("starts identity login with a signed short-lived state cookie and an empty scope parameter", async () => {

@@ -35,6 +35,7 @@ Diese Teile sind überholt oder nicht gebaut:
 
 - **Issue #27 — Abo-Upgrades**: eventgespeister Abo-Zustand plus Helix-Snapshot, Chat-Hinweise für Prime-/Geschenk-Umstiege, optionale Bedingungen und Platzhalter auf `channel.subscribe`. Nur Regeln, die eines der vier neuen Felder verwenden, warten höchstens `SUB_NOTICE_HOLD_MS`; andere Subscribe-Alerts bleiben sofort.
 - **Issue #54 — Topfi im Alert-Overlay** (2026-12-06): Topfi-iframe und validiertes `postMessage`-Relais laufen in der Overlay-Seite über deren Besitzer-Socket; Stage-Seite, Stage-Socket und Stage-Link entfallen. Die verschlüsselten Zugangsdaten speichern `overlay_url`, `api_url` und `api_key`, mit Lesekompatibilität für bestehende Blöcke. Der Besitzer erhält bei gültigem `hello`, Besitzerwechsel und Topfi- oder Szenengeometrie-Änderungen die versionierte Nachricht `{t:"topfi_config", version, src, scene}`; die Seite aktualisiert Widget und Geometrie ohne vollständigen Reload. Ein Reload wegen einer nicht von der aktuellen CSP erlaubten Origin wartet, bis Alerts, Topfi-Aufträge und OBS-`return_scene`-Aktionen abgeschlossen sind, und wird verworfen, sobald eine neuere Konfiguration wieder zur CSP passt. Bereits geöffnete OBS-Browserquellen müssen nach diesem Deploy einmal manuell aktualisiert werden, damit sie das neue Protokoll laden.
+- **Issue #75 — Kanal im Dashboard anlegen** (2026-12-16): Super-Admins legen auf `/channels` per Twitch-Login einen Kanal an und kopieren den Einladungslink; `GET /api/channels` liefert dafür `super_admin`.
 
 Verwandte Dateien:
 - sensitron/Topfi `docs/api/openapi.yaml`, 1.0.0-entwurf.3 (OpenAPI 3.1) samt Design-Notiz: der verbindliche Vertrag der Topfi-Delegation (Topfi hostet die API und das Widget, Alertwerk ist die "Regie" und ruft). Hostnamen stehen hier nur als Platzhalter `<topfi-host>`. Bei Widerspruch gilt Topfis Vertrag; ein eigener Alertwerk-Entwurf besteht nicht mehr. Das Bedingungsvokabular (Abschnitt 4) stammt aus der Twitch-EventSub-Referenz.
@@ -1448,7 +1449,7 @@ Auth-Arten: SIG (Twitch-HMAC), LINK (signiertes Link-Token mit Kanal-ID/Rolle/Ge
 | POST /auth/logout, GET /auth/me | SES | Session-Cookie löschen bzw. Benutzer und Kanäle anzeigen. |
 | GET /channels | PUB | Kanalauswahl mit eigenen und eingeladenen Kanälen; ohne Session Login-Aufforderung. |
 | GET /settings/<id> | PUB | Einstellungsseite für einen Kanal; ohne Session Login-Aufforderung. |
-| GET /api/channels | SES | Eigene und eingeladene Kanäle aus dem Directory. |
+| GET /api/channels | SES | Eigene und eingeladene Kanäle aus dem Directory; `super_admin` (Boolean, aus `SUPER_ADMIN_IDS`) steuert nur die Anzeige des Formulars „Kanal hinzufügen“ auf `/channels`, die Berechtigung prüft allein `POST /admin/channels`. |
 | /api/c/<id>/catalog, config, alerts, rules, lists, media, voices, events, test, topfi, webhook-targets, counters, subscriptions, status | SES + Kanalrolle | Dieselben CRUD- und Validierungsrouten wie in den jeweiligen Abschnitten; jeder Aufruf autorisiert Session-Epoche, Kanalstatus und Rolle vor dem Channel-DO. Schreibzugriffe zusätzlich mit Origin == PUBLIC_BASE_URL und application/json. |
 | POST /api/c/<id>/members | Owner oder Super-Admin | Login per Helix auflösen und als Manager eintragen; Manager dürfen keine Mitglieder verwalten. |
 | DELETE /api/c/<id>/members/<user_id> | Owner oder Super-Admin | Manager entfernen. |
