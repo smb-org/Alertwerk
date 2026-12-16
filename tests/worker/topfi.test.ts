@@ -10,7 +10,7 @@ import {
   topfiStageHoldDeadline, normalizeTopfiReason
 } from "../../src/topfi";
 import { uniqueTwitchId } from "./test-ids";
-import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, fireAlarmsNatively, type ChannelAlarmStub } from "./test-lifecycle";
 
 const sentId = "message-for-test";
 
@@ -579,7 +579,7 @@ describe("Topfi alarm delivery", () => {
   });
 
   it("expires a Topfi event that reaches the queue TTL after the transition sweep", async () => {
-    const { channel, instance } = await configuredTopfi("channel.subscribe", "fallback", [], false);
+    const { channel, instance } = await configuredTopfi();
     const eventId = "topfi-queue-ttl-between-sweeps";
     const receivedAt = Date.now();
     const jobEndAt = receivedAt + 2 * 60 * 1_000 + 30 * 1_000;
@@ -590,9 +590,8 @@ describe("Topfi alarm delivery", () => {
     } }]);
     await instance.ingest("channel.subscribe", "1", eventId, receivedAt,
       { ...fixtureFor("channel.subscribe"), broadcaster_user_id: channel });
-    await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(eventId))
-      .toMatchObject({ status: "delegating", phase: "wait_job" }));
-    await instance.deleteAlarmForTest();
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegating", phase: "wait_job" });
     const reserved = await instance.eventByMessageIdForTest(eventId);
     const queueExpiresAt = Number(reserved?.received_at) + 2 * 60 * 1_000;
     const deadlineAt = reserved?.deadline_at as number;
@@ -652,8 +651,9 @@ describe("Topfi alarm delivery", () => {
     await instance.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: true, reason: null, busy: false, current_job: null, budget: { available: true }
     } }]);
-    expect(await instance.requestTopfiCheck()).toMatchObject({ ok: true });
     await instance.deferTopfiStatusResponseForTest();
+    await fireAlarmsNatively(instance);
+    expect(await instance.requestTopfiCheck()).toMatchObject({ ok: true });
 
     await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
 
@@ -670,8 +670,9 @@ describe("Topfi alarm delivery", () => {
       { path: "/api/v1/status", body: ready },
       { path: "/api/v1/status", body: ready }
     ]);
-    expect(await instance.requestTopfiCheck()).toMatchObject({ ok: true });
     await instance.deferTopfiStatusResponseForTest();
+    await fireAlarmsNatively(instance);
+    expect(await instance.requestTopfiCheck()).toMatchObject({ ok: true });
 
     await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
     expect((await instance.topfiStatus()).body).toMatchObject({ checking: true });

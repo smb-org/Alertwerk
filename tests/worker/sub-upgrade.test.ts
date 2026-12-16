@@ -4489,6 +4489,7 @@ describe("subscription upgrade ingest", () => {
   it("expires a later held subscribe after an earlier end and never leaves an immediate alarm", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+    const stub = env.CHANNEL.getByName("sub-upgrade-end-before-held-expiry");
     const instance = channel("sub-upgrade-end-before-held-expiry");
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
@@ -4517,6 +4518,16 @@ describe("subscription upgrade ingest", () => {
 
     await expect(instance.eventByMessageIdForTest("fixture-later-held-subscribe"))
       .resolves.toMatchObject({ status: "expired" });
+    // The queued earlier subscribe is past its queue TTL by now, so one alarm is due; it must not reschedule itself.
+    vi.setSystemTime(new Date(expiryAt));
+    // The alarm also refreshes the live state, which bypasses the fetch fixtures.
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      expect(new URL(input instanceof Request ? input.url : String(input)).pathname).toBe("/helix/streams");
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(fetcher).toHaveBeenCalledOnce();
     const alarmAt = await instance.getAlarmForTest();
     expect(alarmAt === null || alarmAt > expiryAt).toBe(true);
   });

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RULE_EVENT_TYPES, type Rule, type RuleEventType } from "../../src/shared/types";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
-import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+import { cleanupWorkerTestEnvironment, fireAlarmsNatively, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
   computeNextAlarm, EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, reconcileLocalEventSubChatSlot,
@@ -267,6 +267,22 @@ describe("worker test lifecycle cleanup", () => {
     expect(detachedTestWorkSettled).toBe(true);
     expect(vi.isFakeTimers()).toBe(false);
     await expect(instance.getAlarmForTest()).resolves.toBeNull();
+  });
+
+  it("keeps due alarms visible without firing them until a test opts in", async () => {
+    const stub = trackedChannelStub(syntheticChannelId());
+    const instance = stub as unknown as ChannelTestStub;
+    const dueAt = Date.now() - 1_000;
+    await instance.scheduleAlarmForTest(dueAt);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect(instance.getAlarmForTest()).resolves.toBe(dueAt);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(instance.getAlarmForTest()).resolves.toBeGreaterThan(Date.now());
+
+    await instance.scheduleAlarmForTest(dueAt);
+    await fireAlarmsNatively(stub);
+    await vi.waitFor(async () => expect(await instance.getAlarmForTest()).toBeGreaterThan(Date.now()));
   });
 
   it("suppresses alarms before draining fixture work", async () => {
@@ -6496,6 +6512,7 @@ describe("ChannelObject action execution", () => {
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-failed-ack"))
       .toMatchObject({ plan: expect.stringContaining('"state":"running"') }));
     expect(await instance.listCounters()).toEqual([]);
+    await fireAlarmsNatively(stub);
     owner.send(JSON.stringify({ t: "fx_result", id: action.id, ok: false, error: "scene_missing" }));
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("obs-failed-ack"))
       .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"scene_missing"') }));
@@ -6970,6 +6987,7 @@ describe("ChannelObject action execution", () => {
       { ...fixtureFor("channel.cheer", { broadcasterId: channelId }), user_name: "Reconnect Viewer" });
     await instance.processTopfiForTest();
     expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "queued" });
+    await fireAlarmsNatively(stub);
     const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const firstMessages: Array<Record<string, unknown>> = [];
     first.addEventListener("message", (message) => { firstMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -7268,6 +7286,7 @@ describe("ChannelObject action execution", () => {
 
     const action = messages.find((message) => message.t === "obs");
     expect(action).toBeDefined();
+    await fireAlarmsNatively(stub);
     owner.send(JSON.stringify({ t: "fx_result", id: action!.id, ok: true }));
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("pending-counter-delete"))
       .toMatchObject({ fx_pending: 0 }));
@@ -7464,6 +7483,7 @@ describe("ChannelObject WebSocket roles", () => {
         { type: "webhook", target_id: webhookTarget.targetId, template: "{event} {name}" },
         { type: "obs_scene", scene: "Starting" }] });
 
+    await fireAlarmsNatively(stub);
     await instance.ingest("channel.follow", "2", "replay-source", Date.now(), {
       broadcaster_user_id: channelId, user_id: "viewer-replay", user_login: "replay_viewer",
       user_name: "Replay Viewer", followed_at: new Date().toISOString()
@@ -7728,6 +7748,7 @@ describe("ChannelObject WebSocket roles", () => {
       .toMatchObject({ fx_pending: 0 }));
     await instance.setAlertDocRawForTest(alertId, "{");
 
+    await fireAlarmsNatively(stub);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("scene-build-failure"))
@@ -7799,6 +7820,7 @@ describe("ChannelObject WebSocket roles", () => {
     await instance.rotateLink("overlay");
     const currentToken = await instance.overlayMediaTokenForTest();
     expect(currentToken).not.toBe(oldToken);
+    await fireAlarmsNatively(stub);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -7850,6 +7872,7 @@ describe("ChannelObject WebSocket roles", () => {
     const waiter = await instance.eventByMessageIdForTest("replay-prefetch-waiter");
     expect(waiter).toMatchObject({ status: "queued" });
 
+    await fireAlarmsNatively(stub);
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -7929,6 +7952,7 @@ describe("ChannelObject WebSocket roles", () => {
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
     socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+    await fireAlarmsNatively(stub);
     await instance.ingest("channel.raid", "1", "playback-raid", Date.now(), {
       from_broadcaster_user_id: "raider", from_broadcaster_user_login: "raider",
       from_broadcaster_user_name: "Raider", to_broadcaster_user_id: channelId, viewers: 5
@@ -7973,6 +7997,7 @@ describe("ChannelObject WebSocket roles", () => {
     await vi.waitFor(async () => expect(firstMessages.some((message) => message.t === "alert"),
       JSON.stringify(await instance.eventByMessageIdForTest("reload-raid"))).toBe(true));
     const firstHelloAt = await instance.ownerHelloAtForTest("overlay");
+    await fireAlarmsNatively(stub);
     const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const secondMessages: Array<Record<string, unknown>> = [];
     second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -8013,6 +8038,7 @@ describe("ChannelObject WebSocket roles", () => {
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("disconnect-raid"))
       .toMatchObject({ status: "queued", attempts: 0, delivery_attempts: 1, phase: null }));
 
+    await fireAlarmsNatively(stub);
     const second = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const secondMessages: Array<Record<string, unknown>> = [];
     second.addEventListener("message", (message) => { secondMessages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
@@ -8554,6 +8580,7 @@ describe("Topfi scheduler integration", () => {
     await instance.deleteAlarmForTest();
     await instance.suppressAlarmsForTest(false);
 
+    await fireAlarmsNatively(stub);
     const relayAt = Date.now();
     overlay.send(JSON.stringify({ t: "topfi_msg", type: "done", event_id: delegated?.topfi_id,
       job_id: "job_relaytest1" }));
