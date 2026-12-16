@@ -6,6 +6,7 @@ import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
 import { toast } from "../shell/toast";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
+import { prepareLayerCopy } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 
@@ -139,7 +140,7 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
 
   function duplicate(): void {
     if (!selected || !doc || doc.layers.length >= 24) return;
-    const duplicate = structuredClone(selected);
+    const duplicate = prepareLayerCopy(selected);
     let index = doc.layers.length + 1;
     let id = `layer_${String(index)}`;
     while (doc.layers.some((layer) => layer.id === id)) { index += 1; id = `layer_${String(index)}`; }

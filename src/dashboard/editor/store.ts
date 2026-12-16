@@ -28,7 +28,8 @@ export interface EditorSnapshot {
   box: EditorBoxState;
   boxDirty: boolean;
   zoom: string;
-  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string };
+  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
+    media: { layerId: string; mediaId: number } | null };
   canUndo: boolean;
   canRedo: boolean;
   hiddenLayers: ReadonlySet<string>;
@@ -244,7 +245,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const clonedDoc = doc ? clone(doc) : null;
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
-        hiddenLayers: new Set(), lockedLayers: new Set(),
+        hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
         savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
       history = new BoundedHistory(historyEntry(state));
@@ -381,7 +382,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
     box, boxDirty: false, zoom: "100",
-    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid" },
+    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
     configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
   };

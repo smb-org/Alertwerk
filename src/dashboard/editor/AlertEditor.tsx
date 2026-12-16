@@ -49,6 +49,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const soundRef = useRef<HTMLAudioElement | null>(null);
   const cycleTimerRef = useRef<number | undefined>(undefined);
+  const soundStopRef = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
 
   function onEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -63,9 +64,9 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
     const root = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
     const videos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
     const docWindow = root?.ownerDocument.defaultView;
-    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state).visible_ms : 0;
+    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media).visible_ms : 0;
     const sound = doc?.sound_media_id === null ? undefined : media.find((item) => item.id === doc?.sound_media_id && item.kind === "audio");
-    const playCycle = (): void => {
+    const playCycle = (remainingMs: number): void => {
       if (!preview.sound || !sound?.url || !docWindow) return;
       const audio = root?.ownerDocument.createElement("audio");
       if (!audio) return;
@@ -73,10 +74,15 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       audio.volume = doc?.volume ?? 0.8;
       soundRef.current = audio;
       void audio.play().catch(() => undefined);
+      // With `exact` the fixed sound ends with the visible end, like on the overlay.
+      if (doc?.duration.exact === true && doc.duration.mode === "media" && sceneDuration > 0) {
+        if (soundStopRef.current !== undefined) docWindow.clearTimeout(soundStopRef.current);
+        soundStopRef.current = docWindow.setTimeout(() => { audio.pause(); }, Math.max(1, remainingMs));
+      }
     };
     if (preview.playing) {
       for (const video of videos) void video.play().catch(() => undefined);
-      playCycle();
+      playCycle(sceneDuration - store.getTimeSnapshot());
       if (preview.loop && docWindow && sceneDuration > 0) {
         const repeat = (): void => {
           const currentVideos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
@@ -86,7 +92,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
           }
           if (preview.sound && sound?.url) {
             soundRef.current?.pause();
-            playCycle();
+            playCycle(sceneDuration);
           }
           store.actions.setPreviewTime(0);
           cycleTimerRef.current = docWindow.setTimeout(repeat, sceneDuration);
@@ -99,6 +105,8 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       soundRef.current = null;
       if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
       cycleTimerRef.current = undefined;
+      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
+      soundStopRef.current = undefined;
     }
     return () => {
       for (const video of videos) video.pause();
@@ -106,8 +114,10 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       soundRef.current = null;
       if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
       cycleTimerRef.current = undefined;
+      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
+      soundStopRef.current = undefined;
     };
-  }, [doc, media, preview.loop, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
+  }, [doc, media, preview.loop, preview.media, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
 
   useEffect(() => {
     if (!configConflict) return;

@@ -42,4 +42,13 @@ describe("editor store history", () => {
     expect(store.getSnapshot().hiddenLayers.has("layer_1")).toBe(false);
     expect(store.getSnapshot().lockedLayers.has("layer_1")).toBe(false);
   });
+
+  it("starts without a preview media choice and keeps it out of dirty and history", () => {
+    const store = createEditorStore({ doc });
+    expect(store.getSnapshot().preview.media).toBeNull();
+    store.actions.setPreview({ media: { layerId: "layer_1", mediaId: 7 } });
+    expect(store.getSnapshot().preview.media).toEqual({ layerId: "layer_1", mediaId: 7 });
+    expect(store.getSnapshot().dirty).toBe(false);
+    expect(store.getSnapshot().canUndo).toBe(false);
+  });
 });

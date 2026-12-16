@@ -163,3 +163,40 @@ it("renders effects at the fixed frame and disposes them in scene previews", asy
   view.unmount();
   expect(canvas.querySelector("[data-fx-type]")).toBeNull();
 });
+
+it("shows the default list entry in the sidebar preview", async () => {
+  const alert = sceneAlert();
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  alert.doc.layers.push({ id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1,
+    enter: none, exit: none, states: ["normal"], media_id: 3, audio: true, loop: false, fit: "cover",
+    media_list: { ids: [3, 2] } });
+  alert.doc.duration = { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true };
+  const media = [
+    { id: 2, kind: "image", url: "/m/2", duration_ms: null },
+    { id: 3, kind: "video", url: "/m/3", duration_ms: 12_000 }
+  ];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path.endsWith("/alerts")) return Response.json({ alerts: [alert] });
+    if (path.endsWith("/media")) return Response.json({ media });
+    if (path.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+    if (path.endsWith("/rules")) return Response.json({ rules: [] });
+    return Response.json({});
+  }));
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 320 : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
+  } });
+
+  renderDashboard(<AlertPreview channelId="preview-channel" />);
+  const video = await waitFor(() => {
+    const element = document.querySelector<HTMLVideoElement>('[data-sidebar-preview-canvas] [data-layer-id="clip"] video');
+    expect(element).not.toBeNull();
+    return element!;
+  }, { timeout: 1000 });
+  expect(video.getAttribute("src")).toBe("/m/3");
+});

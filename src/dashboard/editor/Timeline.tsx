@@ -18,8 +18,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
   const milliseconds = store.getTimeSnapshot();
-  const scene = useMemo(() => doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state) : null,
-    [doc, media, preview.state, preview.type, savedSceneSize]);
+  const scene = useMemo(() => doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media) : null,
+    [doc, media, preview.media, preview.state, preview.type, savedSceneSize]);
   const visibleMs = scene?.visible_ms ?? 0;
   const scaleMs = Math.max(1, visibleMs);
   const soundDuration = doc?.sound_media_id === null ? 0 : media.find((item) => item.id === doc?.sound_media_id)?.duration_ms ?? 0;
