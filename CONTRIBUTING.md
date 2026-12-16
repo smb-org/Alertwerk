@@ -10,10 +10,11 @@ Voraussetzungen und Schritte stehen im [README](README.md#einrichtung): Node.js 
 
 ## Ablauf
 
-1. Ein Issue anlegen oder ein bestehendes wählen.
-2. Einen Branch vom aktuellen `main` abzweigen, Präfix nach Art der Änderung: `feat/`, `fix/`, `docs/` …
-3. Committen, pushen, einen PR öffnen. Die Beschreibung enthält `Closes #<n>`.
-4. Nie direkt auf `main` pushen.
+1. Ein Issue anlegen oder ein bestehendes wählen, das niemandem zugewiesen ist.
+2. Das Issue sich selbst zuweisen, bevor die Arbeit beginnt. So sehen alle, was schon in Arbeit ist. Wer keine Schreibrechte hat, schreibt stattdessen einen Kommentar. Wer aufhört, hebt die Zuweisung wieder auf.
+3. Einen Branch vom aktuellen `main` abzweigen, Präfix nach Art der Änderung: `feat/`, `fix/`, `docs/` …
+4. Committen, pushen, einen PR öffnen. Die Beschreibung enthält `Closes #<n>`.
+5. Nie direkt auf `main` pushen.
 
 Issues, PRs, Commits und Doku sind auf Deutsch, Bezeichner im Code auf Englisch.
 
