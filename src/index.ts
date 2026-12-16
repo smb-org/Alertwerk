@@ -168,7 +168,11 @@ export async function activateChannel(
       return { ok: false, error: "channel_suspended" };
     }
     return { ok: true };
-  } catch {
+  } catch (error) {
+    // Local diagnosis only. Log the message, never the error object, env or token data.
+    if (env.DEV_MODE === "1" || env.TEST_MODE === "1") {
+      console.error(`channel_activation_failed: ${error instanceof Error ? error.message : "unknown_error"}`);
+    }
     if (statusAttempted && previousStatus !== "active") {
       try { await store.setStatus(channelId, "invited"); } catch { /* Keep activation failure as the response. */ }
     }

@@ -585,6 +585,27 @@ describe("multichannel Worker routes", () => {
     expect(statuses).toEqual(["active"]);
   });
 
+  it("reports the cause of a failed activation only in local modes and never in the result", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const activateWith = (vars: Partial<WorkerEnvironment>) => activateChannel({
+      ...vars,
+      DIRECTORY: { getByName: () => ({ allChannels: async () => [], setStatus: async () => ({ ok: true }) }) },
+      CHANNEL: { getByName: () => ({ activate: async () => { throw new Error("boom"); } }) }
+    } as unknown as WorkerEnvironment, "6789");
+    const failure = { ok: false, error: "channel_activation_failed" };
+    try {
+      expect(await activateWith({})).toEqual(failure);
+      expect(await activateWith({ DEV_MODE: "0", TEST_MODE: "0" })).toEqual(failure);
+      expect(log).not.toHaveBeenCalled();
+
+      expect(await activateWith({ DEV_MODE: "1" })).toEqual(failure);
+      expect(await activateWith({ TEST_MODE: "1" })).toEqual(failure);
+      expect(log.mock.calls).toEqual([["channel_activation_failed: boom"], ["channel_activation_failed: boom"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("rejects forged links before calling getByName on every token route", async () => {
     const getByName = vi.fn(() => {
       throw new Error("a forged token must not touch a channel object");
@@ -1916,17 +1937,23 @@ describe("multichannel Worker routes", () => {
   });
 
   it("keeps the test session endpoint unavailable without TEST_MODE or on a remote base URL", async () => {
-    const testSession = () => new Request("https://alertwerk.test/__test/session", {
-      method: "POST", headers: { origin: "http://localhost:22175" }
-    });
-    const withoutFlag = await handleRequest(testSession(), {
-      SESSION_KEY: testEnv.SESSION_KEY, PUBLIC_BASE_URL: "http://localhost:22175"
-    } as unknown as WorkerEnvironment);
-    const remoteBase = await handleRequest(testSession(), {
-      SESSION_KEY: testEnv.SESSION_KEY, TEST_MODE: "1", PUBLIC_BASE_URL: "https://alertwerk.example"
-    } as unknown as WorkerEnvironment);
-    expect(withoutFlag.status).toBe(404);
-    expect(remoteBase.status).toBe(404);
+    const rejected = async (vars: Partial<WorkerEnvironment>): Promise<string> => {
+      const response = await handleRequest(new Request("https://alertwerk.test/__test/session", {
+        method: "POST", headers: { origin: "http://localhost:22175" }
+      }), { SESSION_KEY: testEnv.SESSION_KEY, ...vars } as unknown as WorkerEnvironment);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("set-cookie")).toBeNull();
+      return (await response.json() as { error: string }).error;
+    };
+    const local = "http://localhost:22175";
+    expect(await rejected({ PUBLIC_BASE_URL: local })).toBe("test_mode_disabled");
+    expect(await rejected({ PUBLIC_BASE_URL: local, DEV_MODE: "1" })).toBe("test_mode_disabled");
+    expect(await rejected({ PUBLIC_BASE_URL: local, TEST_MODE: "0" })).toBe("test_mode_disabled");
+    expect(await rejected({ PUBLIC_BASE_URL: local, TEST_MODE: "true" })).toBe("test_mode_disabled");
+    expect(await rejected({ TEST_MODE: "1" })).toBe("test_base_invalid");
+    expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "http://alertwerk.example" })).toBe("test_base_invalid");
+    expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "https://alertwerk.example" })).toBe("test_host_rejected");
+    expect(await rejected({ TEST_MODE: "1", PUBLIC_BASE_URL: "https://localhost.example" })).toBe("test_host_rejected");
   });
 
   it("returns record identities with alert and list collection revisions and list updates", async () => {
