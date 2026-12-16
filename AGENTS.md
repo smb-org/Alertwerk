@@ -8,12 +8,14 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 
 - `src/index.ts`: Worker, Routing, OAuth, EventSub-Eingang.
 - `src/channel.ts`: `ChannelObject`, Eventverarbeitung, Alarm-Tick, Overlay-Sockets (sehr groß).
-- `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
+- `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelSubscriptions` → `ChannelIngest` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
   - `base.ts`: `ChannelBase`, abstrakte Basisklasse: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget.
   - `topfi.ts`: `ChannelTopfi`: Topfi-Zugang, Versand, Relay, Ersatz-Alert, Overlay-Besitzer.
   - `stage.ts`: `ChannelStage`: Bühne, Sockets, Queue, Szene, Aktionen.
   - `eventsub.ts`: `ChannelEventSub`: EventSub-Abos, Abgleich, Lease, Sperre.
   - `evaluation.ts`: `ChannelEvaluation`: Auswertungskontext, Cooldown, Chat-Schutz, Follow-Welle, Caches.
+  - `subscriptions.ts`: `ChannelSubscriptions`: Sub-Bestand und Sub-Snapshot, Sub-Übergänge, Zusammenführen von Sub-Ereignis und Chat-Hinweis.
+  - `ingest.ts`: `ChannelIngest`: Eingang `ingest`, Ablage der Ereignisse, ausstehende Auswertungen.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
