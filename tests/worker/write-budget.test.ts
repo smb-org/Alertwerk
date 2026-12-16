@@ -11,6 +11,8 @@ interface BudgetChannel {
   activate(channelId: string): Promise<boolean>;
   drainManualOperationsForTest(): Promise<void>;
   setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
+  scheduleAlarmForTest(at: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   setConfigForTest(patch: Record<string, unknown>): Promise<void>;
   suppressPendingEvalAlarmForTest(suppressed: boolean): Promise<void>;
@@ -173,12 +175,15 @@ describe("event write budget", () => {
       expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
+    await instance.suppressAlarmsForTest(true);
     await instance.setFetchFixturesForTest([{ body: { data: [{ is_sent: true }] } }]);
     const writesBefore = await instance.totalSqlRowsWrittenForTest();
     const event = chat(channelId, "budget-viewer", "hello");
     expect(await instance.ingest("channel.chat.message", "1", "write-budget-chat-reply", Date.now(), event,
       { isTest: true, runFx: true, forceRuleId: fallback.id })).toBe("accepted");
     const stub = env.CHANNEL.getByName(channelId);
+    await instance.suppressAlarmsForTest(false);
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
     await runDurableObjectAlarm(stub);
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("write-budget-chat-reply"))
       .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"state":"done"') }));
@@ -249,6 +254,7 @@ describe("event write budget", () => {
     const channelId = String(70_000 + Math.floor(Math.random() * 20_000));
     const instance = channel(channelId);
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.setConfigForTest({ chat_global_cap_per_min: 1 });
     await instance.setUserAccessTokenForTest("fixture-user-token");

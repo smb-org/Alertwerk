@@ -1601,11 +1601,13 @@ describe("ChannelObject schema and seed", () => {
     expect(created.status).toBe(201);
     const chatState = await instance.chatRuleState();
     expect(await directory.commitChatSlotReservation(channelId, reservationId, chatState.revision)).toBe(true);
+    await instance.suppressAlarmsForTest(true);
     await instance.queueEventSubReconcileForTest();
     const retryBefore = await instance.eventSubRetryForTest();
     if (!retryBefore) throw new Error("expected_retry_before_alarm");
     await instance.setAfterChatSlotSyncForTest(true);
-    await instance.scheduleAlarmForTest(Date.now());
+    await instance.suppressAlarmsForTest(false);
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const retryAfter = await instance.eventSubRetryForTest();
@@ -5442,6 +5444,7 @@ describe("ChannelObject alarm", () => {
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.setFollowWaveFixtureForTest({ threshold: 1_000, windowS: 60, recentAt: [],
       wave: { active: false, ignored: 0, started_at: Date.now(), below_since: null } });
@@ -5464,11 +5467,13 @@ describe("ChannelObject alarm", () => {
       return Response.json({ data: [] });
     }));
     vi.useFakeTimers();
-    const firstAlarmAt = Date.now() + 1_000;
+    const firstAlarmAt = Date.now() + 60_000;
+    await instance.suppressAlarmsForTest(false);
     await instance.scheduleAlarmForTest(firstAlarmAt);
     vi.setSystemTime(new Date(firstAlarmAt + 1));
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await instance.suppressAlarmsForTest(true);
     const firstTickRequests = await instance.lastTickRequestCountForTest();
     expect(firstTickRequests).toBeGreaterThan(0);
     expect(firstTickRequests).toBeLessThanOrEqual(40);
@@ -5477,7 +5482,8 @@ describe("ChannelObject alarm", () => {
     expect(rowsAfterFirstAlarm.slice(0, 10).every((row) => row?.status === "ignored")).toBe(true);
     expect(rowsAfterFirstAlarm[10]).toMatchObject({ status: "pending_eval" });
 
-    const secondAlarmAt = Date.now() + 1_000;
+    const secondAlarmAt = Date.now() + 60_000;
+    await instance.suppressAlarmsForTest(false);
     await instance.scheduleAlarmForTest(secondAlarmAt);
     vi.setSystemTime(new Date(secondAlarmAt + 1));
     expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -5491,6 +5497,7 @@ describe("ChannelObject alarm", () => {
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
+    await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     const malformed = await instance.insertFixtureEvents({ count: 10, status: "pending_eval", receivedAt: Date.now() });
     const userId = syntheticTwitchId();
@@ -5509,16 +5516,19 @@ describe("ChannelObject alarm", () => {
       return Response.json({ data: [] });
     }));
     vi.useFakeTimers();
-    const firstAlarmAt = Date.now() + 1_000;
+    const firstAlarmAt = Date.now() + 60_000;
+    await instance.suppressAlarmsForTest(false);
     await instance.scheduleAlarmForTest(firstAlarmAt);
     vi.setSystemTime(new Date(firstAlarmAt + 1));
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await instance.suppressAlarmsForTest(true);
     expect(await instance.eventStatuses(malformed.seqs)).toEqual(malformed.seqs.map((seq) => `${seq}:failed`));
     await expect(instance.eventByMessageIdForTest("after-malformed-pending"))
       .resolves.toMatchObject({ status: "pending_eval" });
 
-    const secondAlarmAt = Date.now() + 1_000;
+    const secondAlarmAt = Date.now() + 60_000;
+    await instance.suppressAlarmsForTest(false);
     await instance.scheduleAlarmForTest(secondAlarmAt);
     vi.setSystemTime(new Date(secondAlarmAt + 1));
     expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -5532,11 +5542,13 @@ describe("ChannelObject alarm", () => {
     const stub = trackedChannelStub("6004");
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate("6004");
+    await instance.suppressAlarmsForTest(true);
     await instance.ingest("channel.raid", "1", "queued-without-overlay", Date.now(), {
       from_broadcaster_user_id: "raider", from_broadcaster_user_login: "raider",
       from_broadcaster_user_name: "Raider", to_broadcaster_user_id: "6004", viewers: 5
     });
-    await instance.scheduleAlarmForTest(Date.now() + 1_000);
+    await instance.suppressAlarmsForTest(false);
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const nextAlarm = await instance.getAlarmForTest();
@@ -6470,7 +6482,7 @@ describe("ChannelObject action execution", () => {
     await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest("throwing-fx-action"))
       .toMatchObject({ fx_pending: 0, render: expect.stringContaining('"error":"fx_exception"') }));
     expect(await instance.listCounters()).not.toContainEqual(expect.objectContaining({ name: "throw_once" }));
-    await instance.scheduleAlarmForTest(Date.now());
+    await instance.scheduleAlarmForTest(Date.now() + 60_000);
     await runDurableObjectAlarm(stub);
     const nextAlarm = await instance.getAlarmForTest();
     expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
