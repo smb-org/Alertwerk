@@ -6179,7 +6179,7 @@ export class ChannelObject extends DurableObject<Env> {
     const existing = await this.env.MEDIA.get(key);
     if (existing) return existing.size;
     const asset = await this.env.ASSETS.fetch(`https://alertwerk-assets.invalid/${key}`);
-    if (!asset.ok) throw new Error(`Missing starter asset: ${key}`);
+    if (!asset.ok) throw new Error(`Missing starter asset: ${key} (${asset.status})`);
     const bytes = await asset.arrayBuffer();
     await this.env.MEDIA.put(key, bytes, { httpMetadata: { contentType: mime } });
     return bytes.byteLength;

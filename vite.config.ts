@@ -14,6 +14,12 @@ export default defineConfig(({ command }) => ({
     }),
   ],
   publicDir: "assets",
-  server: { port: 22173, strictPort: true },
+  server: {
+    port: 22173,
+    strictPort: true,
+    // Under `vite dev` the ASSETS binding goes through Vite's host check. The worker reads starter assets
+    // from this synthetic host; `.invalid` never resolves (RFC 2606), so no real site can use it.
+    allowedHosts: ["alertwerk-assets.invalid"]
+  },
   build: { assetsDir: "_app", sourcemap: true },
 }));

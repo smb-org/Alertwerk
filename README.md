@@ -78,6 +78,26 @@ Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_s
 
 `pnpm dev` startet Wrangler auf Port 22173.
 
+### Lokal ohne Twitch ausprobieren
+
+Der Test-Login legt den Kanal `4567` an und meldet dich als dessen Besitzer an. Er antwortet nur bei `TEST_MODE=1` und einer `PUBLIC_BASE_URL` auf localhost, sonst mit 404. Setze `TEST_MODE` nie für ein Deployment.
+
+1. Kopiere `.dev.vars.example` nach `.dev.vars` und ergänze die Zeile `TEST_MODE=1`. Ersetze `LINK_KEY` und `SESSION_KEY` durch je eine Ausgabe von `openssl rand -base64 32` und `TOKEN_ENC_KEYS` durch `v1:` plus eine weitere. Leere alle übrigen Werte, die noch `replace-me` enthalten (nichts hinter dem `=`), sonst ruft der Worker trotz Testmodus Twitch, das AI Gateway und Google TTS mit den Platzhaltern auf.
+2. Starte `pnpm dev` und öffne `http://localhost:22173/channels` in Chrome oder einem anderen Chromium-Browser.
+3. Führe in der Browser-Konsole (F12) diese Zeile aus. Der Browser übernimmt das Session-Cookie aus der Antwort und öffnet das Dashboard:
+
+   ```js
+   fetch("/__test/session", { method: "POST" }).then(async (r) => { const s = await r.json(); if (r.ok) location.assign(s.settings); else console.error(r.status, s); })
+   ```
+
+4. Löse im Dashboard mit „Test senden“ einen Test-Alert aus, oder in derselben Konsole:
+
+   ```js
+   fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "channel.raid", fixture: { viewers: 5 } }) }).then((r) => r.json()).then(console.log)
+   ```
+
+Um den Alert zu sehen, öffne vorher den Overlay-Link aus dem Bereich „Verbindung und Status“. Die Anmeldung hält eine Stunde; antwortet die API danach mit `401`, Schritt 3 wiederholen. Schlägt der Login mit `channel_activation_failed` fehl, steht die Ursache im Terminal von `pnpm dev`.
+
 ## Prüfen
 
 - `pnpm test`
