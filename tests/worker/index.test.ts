@@ -1,9 +1,11 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie, signLink, signSession, verifyLink } from "../../src/crypto";
 import { activateChannel, handleRequest, type HelixLoginResolver, type WorkerEnvironment } from "../../src/index";
+import { ChannelObject, EVENTSUB_RECONCILE_LEASE_TTL_MS } from "../../src/channel";
+import { DirectoryObject } from "../../src/directory";
 import { getUserByLogin as lookupTwitchUser } from "../../src/twitch";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { EVENT_TYPES } from "../../src/shared/types";
@@ -24,7 +26,8 @@ interface DirectoryFixtureRpc {
   addChannel(input: {
     broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number
   }): Promise<{ ok: boolean; error?: string }>;
-  setStatus(channelId: string, status: "active" | "suspended" | "invited"): Promise<{ ok: boolean; error?: string }>;
+  setStatus(channelId: string, status: "active" | "suspended" | "invited", resuming?: boolean):
+    Promise<{ ok: boolean; error?: string }>;
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
     addedAt?: number): Promise<boolean>;
   bumpEpoch(userId: string, expectedEpoch?: number): Promise<number>;
@@ -46,7 +49,9 @@ interface ChannelFixtureRpc {
   fetch(request: Request): Promise<Response>;
   deleteAlarmForTest(): Promise<void>;
   activate(channelId: string): Promise<boolean>;
-  setSuspended(suspended: boolean): Promise<void>;
+  setSuspended(suspended: boolean, channelId?: string): Promise<unknown>;
+  onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
+    subscriptionId: string): Promise<string>;
   eventSubTypes(): Promise<string[]>;
   chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
   getEventSubState(): Promise<{ ids: string[]; enabledTypesById?: Record<string, string> }>;
@@ -2775,5 +2780,445 @@ describe("multichannel Worker routes", () => {
     const overLimit = await makeRule("alertwerk.test", "One too many");
     expect(overLimit.status).toBe(409);
     expect(await overLimit.json()).toMatchObject({ error: "rule_limit" });
+  });
+});
+
+describe("lifting a channel suspension", () => {
+  type Status = "active" | "suspended" | "invited";
+  type StatusWrite = (status: Status, commit: () => { ok: boolean; error?: string }) => unknown;
+  const channelOf = (channelId: string) => trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
+  const statusOf = async (channelId: string) =>
+    (await directory().allChannels()).find((row) => row.channelId === channelId)?.status;
+  const callSuspend = (channelId: string, body: unknown, headers: Record<string, string> = {}) =>
+    handleRequest(request(`/admin/channels/${channelId}/suspend`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${testEnv.ADMIN_TOKEN}`, origin: "https://alertwerk.test",
+        "content-type": "application/json", ...headers },
+      body: JSON.stringify(body)
+    }), testEnv);
+  const condition = (channelId: string) => ({ broadcaster_user_id: channelId, moderator_user_id: channelId });
+  const follow = (channelId: string, messageId: string, subscriptionId = `follow-${channelId}`) =>
+    channelOf(channelId).ingest("channel.follow", "2", messageId, Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId }),
+      { eventSub: { subscriptionId, condition: condition(channelId) } });
+  // An unknown subscription is rejected without a write, but only after the suspension check.
+  const isBlocked = async (channelId: string) => await follow(channelId, "probe", "unknown-sub") === "suspended";
+  const expectState = async (channelId: string, status: Status) => {
+    expect({ status: await statusOf(channelId), blocked: await isBlocked(channelId) })
+      .toEqual({ status, blocked: status === "suspended" });
+  };
+  const suspend = async (channelId: string) => {
+    expect((await callSuspend(channelId, { suspended: true })).status).toBe(200);
+    await expectState(channelId, "suspended");
+  };
+  const addInvitedChannel = async () => {
+    const channelId = nextNumericId();
+    const login = `invited_${fixtureSequence}`;
+    await directory().touchUser(channelId, login);
+    await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+    trackedWorkerChannel(channelId);
+    return channelId;
+  };
+  const provideTwitch = (channelId: string, subscriptions: { status?: number; body: unknown }) =>
+    channelOf(channelId).setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
+      { path: "/helix/eventsub/subscriptions", ...subscriptions }
+    ]);
+  const originalSetStatus = DirectoryObject.prototype.setStatus;
+  const interceptStatus = (handler: StatusWrite) =>
+    vi.spyOn(DirectoryObject.prototype, "setStatus").mockImplementation(function (this: DirectoryObject,
+      ...args: Parameters<typeof originalSetStatus>) {
+      return handler(args[1], () => originalSetStatus.apply(this, args)) as ReturnType<typeof originalSetStatus>;
+    });
+  // Polls because a promise must not be resolved from another Durable Object's request context.
+  const gate = () => {
+    const state = { entered: false, open: false };
+    const until = async (key: keyof typeof state) => {
+      while (!state[key]) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    return { pause: async () => { state.entered = true; await until("open"); },
+      entered: () => until("entered"), release: () => { state.open = true; } };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it("accepts events, links and sessions again after a suspension is lifted", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const channel = channelOf(channelId);
+    await channel.setEventSubState({ ids: [`follow-${channelId}`] });
+    await provideTwitch(channelId, { body: { data: [] } });
+    await suspend(channelId);
+    expect(await follow(channelId, "while-suspended")).toBe("suspended");
+    expect(await channel.getAlarmForTest()).toBeNull();
+    expect((await handleRequest(request(`/o/${token}`), env)).status).toBe(404);
+    expect((await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status).toBe(404);
+
+    const resumed = await callSuspend(channelId, { suspended: false });
+
+    expect(resumed.status).toBe(200);
+    expect(await resumed.json()).toEqual({ channel_id: channelId, status: "active" });
+    await expectState(channelId, "active");
+    expect(await channel.eventSubRetryForTest()).toMatchObject({ reason: "resume" });
+    expect(await channel.getAlarmForTest()).not.toBeNull();
+    expect(["accepted", "silent"]).toContain(await follow(channelId, "after-resume"));
+    expect(await channel.eventByMessageIdForTest("after-resume")).not.toBeNull();
+    expect((await handleRequest(request(`/o/${token}`), env)).status).toBe(200);
+    expect((await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status).toBe(200);
+  });
+
+  it("leaves a channel untouched when it is not suspended or already resumed", async () => {
+    const { channelId } = await addActiveChannel();
+    const invitedId = await addInvitedChannel();
+    for (const [id, status] of [[channelId, "active"], [invitedId, "invited"]] as const) {
+      const response = await callSuspend(id, { suspended: false });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ channel_id: id, status });
+      await expectState(id, status);
+      expect(await channelOf(id).eventSubRetryForTest()).toBeNull();
+    }
+
+    await suspend(channelId);
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
+    const retry = await channelOf(channelId).eventSubRetryForTest();
+    const again = await callSuspend(channelId, { suspended: false });
+    expect(await again.json()).toEqual({ channel_id: channelId, status: "active" });
+    expect(await channelOf(channelId).eventSubRetryForTest()).toEqual(retry);
+  });
+
+  it("returns a never activated channel to invited and lets its owner activate it later", async () => {
+    const channelId = await addInvitedChannel();
+    await suspend(channelId);
+
+    const resumed = await callSuspend(channelId, { suspended: false });
+
+    expect(resumed.status).toBe(200);
+    expect(await resumed.json()).toEqual({ channel_id: channelId, status: "invited" });
+    await expectState(channelId, "invited");
+    expect(await activateChannel(testEnv, channelId)).toEqual({ ok: true });
+    await expectState(channelId, "active");
+  });
+
+  it("finishes the interrupted suspension of a never activated channel in the alarm", async () => {
+    const channelId = await addInvitedChannel();
+    interceptStatus(() => { throw new Error("unreachable"); });
+    expect((await callSuspend(channelId, { suspended: true })).status).toBe(503);
+    expect(await isBlocked(channelId)).toBe(true);
+    vi.restoreAllMocks();
+    expect(await runDurableObjectAlarm(trackedWorkerChannel(channelId))).toBe(true);
+    await expectState(channelId, "suspended");
+  });
+
+  it("returns a channel with a revoked authorization to invited", async () => {
+    const { channelId } = await addActiveChannel();
+    await channelOf(channelId).setEventSubState({ ids: [`follow-${channelId}`] });
+    expect(await channelOf(channelId).onRevocation("channel.follow", "2", condition(channelId),
+      "authorization_revoked", `follow-${channelId}`)).toBe("handled");
+    await suspend(channelId);
+    const resumed = await callSuspend(channelId, { suspended: false });
+    expect(await resumed.json()).toEqual({ channel_id: channelId, status: "invited" });
+    await expectState(channelId, "invited");
+  });
+
+  it("returns to invited when the authorization is revoked during the Directory write", async () => {
+    const { channelId } = await addActiveChannel();
+    await channelOf(channelId).setEventSubState({ ids: [`follow-${channelId}`] });
+    await provideTwitch(channelId, { body: { data: [] } });
+    await suspend(channelId);
+    const write = gate();
+    interceptStatus(async (status, commit) => {
+      if (status === "active") await write.pause();
+      return commit();
+    });
+    const resuming = callSuspend(channelId, { suspended: false });
+    await write.entered();
+    expect(await channelOf(channelId).onRevocation("channel.follow", "2", condition(channelId),
+      "authorization_revoked", `follow-${channelId}`)).toBe("handled");
+    write.release();
+
+    expect(await (await resuming).json()).toEqual({ channel_id: channelId, status: "invited" });
+    await expectState(channelId, "invited");
+  });
+
+  it("never opens the channel while a resume fails at the active channel limit", async () => {
+    const { channelId } = await addActiveChannel();
+    await channelOf(channelId).setEventSubState({ ids: [`follow-${channelId}`] });
+    await provideTwitch(channelId, { body: { data: [] } });
+    await suspend(channelId);
+    await addActiveChannel();
+    await addActiveChannel();
+    const lastId = await addInvitedChannel();
+    const write = gate();
+    interceptStatus(async (status, commit) => {
+      if (status === "active") await write.pause();
+      return commit();
+    });
+    // The last slot is taken while the resume waits for the Directory.
+    const resuming = callSuspend(channelId, { suspended: false });
+    await write.entered();
+    const during = await follow(channelId, "during-failed-resume");
+    vi.restoreAllMocks();
+    expect(await directory().setStatus(lastId, "active")).toEqual({ ok: true });
+    write.release();
+    const response = await resuming;
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "active_channel_limit" });
+    expect(during).toBe("suspended");
+    expect(await channelOf(channelId).eventByMessageIdForTest("during-failed-resume")).toBeNull();
+    expect(await channelOf(channelId).eventSubRetryForTest()).toBeNull();
+    await expectState(channelId, "suspended");
+  });
+
+  it("stays suspended when the Directory fails before or after its write", async () => {
+    const { channelId } = await addActiveChannel();
+    await suspend(channelId);
+    for (const committed of [false, true]) {
+      interceptStatus((status, commit) => {
+        if (status === "suspended") return commit();
+        if (committed) commit();
+        throw new Error("unreachable");
+      });
+      const response = await callSuspend(channelId, { suspended: false });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "directory_unavailable" });
+      vi.restoreAllMocks();
+      await expectState(channelId, "suspended");
+    }
+  });
+
+  it("suspends the Directory again in the alarm when a failed resume cannot restore it", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const apiStatus = async () =>
+      (await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status;
+    await suspend(channelId);
+    const unreachable = (commitActive: boolean) => interceptStatus((status, commit) => {
+      if (commitActive && status === "active") commit();
+      throw new Error("unreachable");
+    });
+    unreachable(true);
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(503);
+    expect(await statusOf(channelId)).toBe("active");
+    expect(await isBlocked(channelId)).toBe(true);
+
+    // The Directory is still down in the first alarm, so it has to try again.
+    const stub = trackedWorkerChannel(channelId);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await channelOf(channelId).getAlarmForTest()).not.toBeNull();
+    expect(await statusOf(channelId)).toBe("active");
+    vi.restoreAllMocks();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expectState(channelId, "suspended");
+    expect(await apiStatus()).toBe(404);
+    expect(await channelOf(channelId).getAlarmForTest()).toBeNull();
+
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
+    await expectState(channelId, "active");
+    expect(await apiStatus()).toBe(200);
+  });
+
+  it("suspends the Directory again in the alarm when the object dies during a resume", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    await suspend(channelId);
+    const write = gate();
+    interceptStatus(async (status, commit) => {
+      const result = commit();
+      if (status === "active") await write.pause();
+      return result;
+    });
+    const resuming = callSuspend(channelId, { suspended: false });
+    await write.entered();
+    // While the resume still holds the lease, the alarm must not interfere.
+    expect(await runDurableObjectAlarm(trackedWorkerChannel(channelId))).toBe(true);
+    expect(await statusOf(channelId)).toBe("active");
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_: unknown, state: DurableObjectState) => {
+      state.abort("test_object_died");
+    }).catch(() => undefined);
+    // Stubs of the dead instance stay broken; later calls track fresh ones for the cleanup.
+    workerChannelStubs.clear();
+    write.release();
+    expect((await resuming).status).toBe(503);
+    vi.restoreAllMocks();
+
+    expect(await isBlocked(channelId)).toBe(true);
+    expect(await runDurableObjectAlarm(env.CHANNEL.getByName(channelId))).toBe(true);
+    await expectState(channelId, "suspended");
+    expect((await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status).toBe(404);
+  });
+
+  const expireLease = () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS + 1);
+  };
+
+  it.each(["read", "write"])("does not let a resume that lost its lease during the Directory %s undo a newer suspension",
+    async (held) => {
+      const { channelId } = await addActiveChannel();
+      await suspend(channelId);
+      const step = gate();
+      const readAll = DirectoryObject.prototype.allChannels;
+      let reads = 0;
+      vi.spyOn(DirectoryObject.prototype, "allChannels").mockImplementation(function (this: DirectoryObject) {
+        const rows = readAll.call(this);
+        reads += 1;
+        // The first read is the existence check of the Worker, the second one belongs to the channel object.
+        return (held === "read" && reads === 2 ? step.pause().then(() => rows) : rows) as ReturnType<typeof readAll>;
+      });
+      interceptStatus(async (status, commit) => {
+        if (held === "write" && status === "active") await step.pause();
+        return commit();
+      });
+      const stale = callSuspend(channelId, { suspended: false });
+      await step.entered();
+      expireLease();
+      expect((await callSuspend(channelId, { suspended: true })).status).toBe(200);
+      step.release();
+      expect((await stale).status).toBe(503);
+      vi.restoreAllMocks();
+      // Only a write that was already on its way can land late; the alarm corrects it.
+      if (held === "write") expect(await runDurableObjectAlarm(trackedWorkerChannel(channelId))).toBe(true);
+      await expectState(channelId, "suspended");
+    });
+
+  it("does not let a suspension that lost its lease undo a newer resume", async () => {
+    const { channelId } = await addActiveChannel();
+    await channelOf(channelId).setEventSubState({ ids: [`follow-${channelId}`] });
+    await channelOf(channelId).setFetchFixturesForTest([
+      { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 }, delayMs: 600 },
+      { path: "/helix/eventsub/subscriptions", body: { data: [] } }
+    ]);
+    const stale = callSuspend(channelId, { suspended: true });
+    await vi.waitFor(async () => expect(await isBlocked(channelId)).toBe(true));
+    expireLease();
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
+    expect((await stale).status).toBe(503);
+    await expectState(channelId, "active");
+  });
+
+  it("starts a fresh EventSub retry series after a resume", async () => {
+    const { channelId } = await addActiveChannel();
+    const channel = channelOf(channelId);
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('eventsub_reconcile_retry', ?)",
+        JSON.stringify({ attempt: 4, nextAt: Date.now() + 3_600_000, reason: "partial_create", generation: 1 }));
+    });
+    expect(await channel.eventSubRetryForTest()).toMatchObject({ attempt: 4 });
+    await suspend(channelId);
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
+    const retry = await channel.eventSubRetryForTest();
+    expect(retry).toMatchObject({ attempt: 0, reason: "resume" });
+    expect(Number(retry?.nextAt)).toBeLessThanOrEqual(Date.now() + 5_000);
+  });
+
+  it("reports an unavailable Directory instead of failing the existence check", async () => {
+    const { channelId } = await addActiveChannel();
+    vi.spyOn(DirectoryObject.prototype, "allChannels").mockImplementation(() => { throw new Error("unreachable"); });
+    const responses = [];
+    for (const suspended of [true, false]) responses.push(await callSuspend(channelId, { suspended }));
+    vi.restoreAllMocks();
+    for (const response of responses) {
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "directory_unavailable" });
+    }
+    await expectState(channelId, "active");
+  });
+
+  it("repairs a resume that stopped between the Directory and the channel", async () => {
+    const { channelId } = await addActiveChannel();
+    for (const suspended of [false, true]) {
+      await suspend(channelId);
+      expect(await directory().setStatus(channelId, "active", true)).toEqual({ ok: true });
+      expect(await isBlocked(channelId)).toBe(true);
+      expect((await callSuspend(channelId, { suspended })).status).toBe(200);
+      await expectState(channelId, suspended ? "suspended" : "active");
+    }
+  });
+
+  it("blocks an open channel behind a suspended Directory row when its resume fails", async () => {
+    const { channelId } = await addActiveChannel();
+    expect(await directory().setStatus(channelId, "suspended")).toEqual({ ok: true });
+    for (let index = 0; index < 3; index += 1) await addActiveChannel();
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(409);
+    await expectState(channelId, "suspended");
+  });
+
+  it.each([
+    { first: "suspend", heldWrite: 1 }, { first: "suspend", heldWrite: 2 }, { first: "resume", heldWrite: 1 }
+  ])("keeps both sides consistent when a $first with a held Directory write $heldWrite is overlapped",
+    async ({ first, heldWrite }) => {
+      const { channelId } = await addActiveChannel();
+      const suspending = first === "suspend";
+      if (!suspending) await suspend(channelId);
+      const write = gate();
+      let writes = 0;
+      interceptStatus(async (status, commit) => {
+        if (status === (suspending ? "suspended" : "active")) {
+          writes += 1;
+          if (writes === heldWrite) await write.pause();
+        }
+        return commit();
+      });
+      const one = callSuspend(channelId, { suspended: suspending });
+      await Promise.race([write.entered(), one]);
+      const two = callSuspend(channelId, { suspended: !suspending });
+      await settle();
+      write.release();
+      expect((await Promise.all([one, two])).map((response) => response.status)).toEqual([200, 200]);
+      await expectState(channelId, suspending ? "active" : "suspended");
+    });
+
+  it("keeps the chat slot while a failed resume leaves a live chat subscription", async () => {
+    const { channelId } = await addActiveChannel();
+    const channel = channelOf(channelId);
+    expect(await directory().claimChatSlot(channelId)).toBe(true);
+    await channel.setEventSubState({ ids: ["chat-sub"] });
+    await provideTwitch(channelId, { status: 503, body: {} });
+    expect((await callSuspend(channelId, { suspended: true })).status).toBe(503);
+    expect(await isBlocked(channelId)).toBe(true);
+
+    interceptStatus((status, commit) => {
+      if (status === "suspended") return commit();
+      throw new Error("unreachable");
+    });
+    expect((await callSuspend(channelId, { suspended: false })).status).toBe(503);
+
+    expect(await isBlocked(channelId)).toBe(true);
+    expect(await channel.getEventSubState()).toMatchObject({ ids: ["chat-sub"] });
+    expect(await directory().chatSlotCommitted(channelId)).toBe(true);
+    expect((await channel.fetchCallsForTest()).filter((call) => call.method === "POST" &&
+      call.url.includes("/eventsub/subscriptions"))).toEqual([]);
+  });
+
+  it("reports an unreachable channel object without a Directory change", async () => {
+    const { channelId } = await addActiveChannel();
+    await suspend(channelId);
+    vi.spyOn(ChannelObject.prototype, "setSuspended").mockRejectedValue(new Error("unreachable"));
+    const response = await callSuspend(channelId, { suspended: false });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "channel_unavailable" });
+    vi.restoreAllMocks();
+    await expectState(channelId, "suspended");
+  });
+
+  it("guards the release like the suspension and validates its body", async () => {
+    const { channelId } = await addActiveChannel();
+    await suspend(channelId);
+    const unknown = await callSuspend(nextNumericId(), { suspended: false });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: "channel_not_found" });
+    expect((await callSuspend(channelId, { suspended: false }, { authorization: "Bearer wrong" })).status).toBe(401);
+    expect((await callSuspend(channelId, { suspended: false }, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await callSuspend(channelId, { suspended: false }, { "content-type": "text/plain" })).status).toBe(403);
+    expect((await callSuspend(channelId, { suspended: false, padding: "x".repeat(1_100) })).status).toBe(413);
+    for (const suspended of ["false", 0, null, {}]) {
+      const response = await callSuspend(channelId, { suspended });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "invalid_suspended_state" });
+    }
+    await expectState(channelId, "suspended");
   });
 });

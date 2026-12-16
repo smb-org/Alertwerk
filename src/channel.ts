@@ -23,6 +23,7 @@ import {
   boundDecisionTrace, evaluate, matchesCondition, remoteFieldsForEvaluation, ruleNeedsRemote, validateRule, type Decision,
   matchesLocal, type DecisionTrace, type EvalEnv
 } from "./rules";
+import type { DirectoryChannelStatus } from "./directory";
 import { fixtureFor } from "./fixtures";
 import { concreteSubType } from "./shared/subscription";
 import { capChatReply, renderSafeChatReply } from "./actions/chat_reply";
@@ -806,13 +807,15 @@ export function removeEventSubIds(state: SubscriptionState, removed: ReadonlySet
   };
 }
 
+export type SuspensionResult = { ok: true; status: DirectoryChannelStatus } | { ok: false; error: string };
+
 export async function runSuspensionUnderEventSubLease(acquire: () => Promise<{ release: () => void | Promise<void> } | null>,
-  isSuspended: () => boolean, suspend: () => Promise<void>): Promise<void> {
+  isSuspended: () => boolean, suspend: () => Promise<void>, confirm?: () => Promise<void>): Promise<void> {
   const lease = await acquire();
   if (!lease) throw new Error("eventsub_reconcile_busy");
   try {
-    if (isSuspended()) return;
-    await suspend();
+    if (isSuspended()) await confirm?.();
+    else await suspend();
   } finally {
     await lease.release();
   }
@@ -2961,46 +2964,121 @@ export class ChannelObject extends DurableObject<Env> {
     return generations[role];
   }
 
-  async setSuspended(suspended: boolean): Promise<void> {
+  /** `channelId` is required for channels that were never activated: they have no stored `channel_id` yet. */
+  async setSuspended(suspended: boolean, channelId: string | null = null): Promise<SuspensionResult> {
     if (typeof suspended !== "boolean") throw new TypeError("invalid_suspended_state");
-    if (suspended) {
-      await this.completeSuspensionCleanup(true);
-      return;
+    if (channelId !== null) {
+      const current = this.readKv("channel_id");
+      if (!isTwitchId(channelId)) throw new TypeError("invalid_channel_id");
+      if (current !== null && current !== channelId) throw new Error("channel_id_mismatch");
+      if (current === null) this.writeKv("suspension_channel_id", channelId);
     }
+    if (!suspended) return this.resume();
+    await this.completeSuspensionCleanup(true);
+    return { ok: true, status: "suspended" };
+  }
+
+  /**
+   * Writes the Directory first and opens the channel last, so a failed or interrupted resume never opens it.
+   * Until then the suspension counts as pending: whatever stops this call, the alarm suspends both sides again.
+   */
+  private async resume(): Promise<SuspensionResult> {
     const lease = await this.acquireEventSubReconcileLease();
     if (!lease) throw new Error("eventsub_reconcile_busy");
+    const ownsLease = this.eventSubLeaseGuard();
+    const target = () => this.isActivated() ? "active" as const : "invited" as const;
+    const channelId = this.directoryChannelId();
+    let before: DirectoryChannelStatus | undefined;
+    let status: DirectoryChannelStatus = target();
+    let error: string | null = null;
     try {
-      const resumedAt = Date.now();
-      const resumesSignalCoverage = this.isSuspended();
+      try {
+        before = (await this.env.DIRECTORY.getByName("directory").allChannels())
+          .find((channel) => channel.channelId === channelId)?.status;
+        if (!ownsLease()) throw new Error("eventsub_reconcile_busy");
+        if (before !== "suspended" && !this.isSuspended()) return { ok: true, status: before ?? status };
+        this.writeKv("suspension_cleanup_pending", "true");
+        await this.nextWake();
+        do {
+          status = target();
+          const result: { ok: boolean; error?: string } = channelId
+            ? await this.writeDirectoryStatus(channelId, status, ownsLease) : { ok: true };
+          if (!result.ok && result.error !== "channel_not_found") error = result.error ?? "directory_unavailable";
+          // The authorization may have been revoked, or an activation finished, during the write.
+        } while (error === null && status !== target());
+      } catch { error = "directory_unavailable"; }
+      if (!ownsLease()) throw new Error("eventsub_reconcile_busy");
+      if (error !== null) {
+        // An unfinished suspension may still own its chat subscription; the alarm deletes it before the slot is freed.
+        if (before === "suspended" || this.readAdminConfig().suspended) {
+          try {
+            await this.suspendInDirectory(ownsLease);
+            if (this.readAdminConfig().suspended) this.writeKv("suspension_cleanup_pending", "null");
+          } catch { /* Stays pending for the alarm. */ }
+        }
+        return { ok: false, error };
+      }
+      // No await between the checks above and this block.
       const admin = this.readAdminConfig();
       admin.suspended = false;
-      this.applySubscriptionCoverageChange(resumedAt, () => {
+      this.applySubscriptionCoverageChange(Date.now(), () => {
         this.writeKv("admin", JSON.stringify(admin));
         this.writeKv("suspension_cleanup_pending", "null");
-      }, { forceStale: resumesSignalCoverage });
+      }, { forceStale: true });
+      this.writeKv("eventsub_reconcile_retry", "null");
       this.scheduleEventSubReconcile("resume");
       await this.nextWake();
+      return { ok: true, status };
     } finally { await lease.release(); }
+  }
+
+  private directoryChannelId(): string | null {
+    return this.readKv("channel_id") ?? this.readKv("suspension_channel_id");
+  }
+
+  /** Call right after acquiring: the lease can expire and pass to a newer call during any await. */
+  private eventSubLeaseGuard(): () => boolean {
+    const leaseId = this.eventSubReconcileOwner?.leaseId;
+    return () => leaseId !== undefined && this.eventSubReconcileOwner?.leaseId === leaseId;
+  }
+
+  private async writeDirectoryStatus(channelId: string, status: DirectoryChannelStatus, ownsLease: () => boolean):
+    Promise<{ ok: boolean; error?: string }> {
+    if (!ownsLease()) throw new Error("eventsub_reconcile_busy");
+    try {
+      return await this.env.DIRECTORY.getByName("directory").setStatus(channelId, status, status !== "suspended");
+    } finally {
+      // A write that outlived its lease may have replaced a newer status; the alarm then suspends both sides.
+      if (!ownsLease() && (status === "suspended" || this.isSuspended())) {
+        this.writeKv("suspension_cleanup_pending", "true");
+        await this.nextWake();
+      }
+    }
+  }
+
+  private async suspendInDirectory(ownsLease: () => boolean): Promise<void> {
+    const channelId = this.directoryChannelId();
+    const result: { ok: boolean; error?: string } = channelId
+      ? await this.writeDirectoryStatus(channelId, "suspended", ownsLease) : { ok: true };
+    if (!ownsLease()) throw new Error("eventsub_reconcile_busy");
+    if (!result.ok && result.error !== "channel_not_found") {
+      throw new Error(result.error ?? "directory_suspension_failed");
+    }
   }
 
   private async completeSuspensionCleanup(waitForLease: boolean, fetcher: typeof fetch = this.fetcher): Promise<void> {
     await runSuspensionUnderEventSubLease(() => this.acquireEventSubReconcileLease(waitForLease),
       () => this.readAdminConfig().suspended, async () => {
+        const ownsLease = this.eventSubLeaseGuard();
         await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS);
         this.writeKv("suspension_cleanup_pending", "true");
         this.writeKv("eventsub_reconcile_generation",
           String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
         try {
           await this.removeOwnedChatEventSubSubscriptions(fetcher);
-          const channelId = this.readKv("channel_id");
-          if (channelId) {
-            const result = await this.env.DIRECTORY.getByName("directory").setStatus(channelId, "suspended");
-            if (!result.ok && result.error !== "channel_not_found") {
-              throw new Error(result.error ?? "directory_suspension_failed");
-            }
-          }
+          await this.suspendInDirectory(ownsLease);
         } catch (error) {
-          this.writeKv("eventsub_reconcile_generation",
+          if (ownsLease()) this.writeKv("eventsub_reconcile_generation",
             String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
           throw error;
         }
@@ -3011,6 +3089,12 @@ export class ChannelObject extends DurableObject<Env> {
         for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
         if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
         else await this.ctx.storage.deleteAlarm();
+      }, async () => {
+        // Already suspended here: only the Directory may differ. Releasing the lease sets or clears the alarm.
+        const ownsLease = this.eventSubLeaseGuard();
+        this.writeKv("suspension_cleanup_pending", "true");
+        await this.suspendInDirectory(ownsLease);
+        this.writeKv("suspension_cleanup_pending", "null");
       });
   }
 

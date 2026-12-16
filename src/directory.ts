@@ -237,17 +237,18 @@ export class DirectoryObject extends DurableObject<Env> {
     });
   }
 
-  setStatus(channelId: string, status: DirectoryChannelStatus, afterChannelUnsuspended = false):
+  setStatus(channelId: string, status: DirectoryChannelStatus, resuming = false):
     { ok: boolean; error?: string } {
     if (!isChannelId(channelId) || !isChannelStatus(status)) return { ok: false, error: "invalid_channel_status" };
-    // Resuming a suspended row is only valid after ChannelObject.setSuspended(false) succeeds.
+    // Only ChannelObject passes `resuming`: under its EventSub lease and while it still blocks everything itself.
+    // It opens as the last step, so an interrupted resume leaves an active row in front of a blocked channel.
     return this.ctx.storage.transactionSync(() => {
       const channel = this.ctx.storage.sql.exec<{ status: DirectoryChannelStatus }>(
         "SELECT status FROM channel WHERE broadcaster_id = ?", channelId
       ).toArray()[0];
       if (!channel) return { ok: false, error: "channel_not_found" };
       if (status === "active" && channel.status !== "active") {
-        if (channel.status === "suspended" && !afterChannelUnsuspended) {
+        if (channel.status === "suspended" && !resuming) {
           return { ok: false, error: "channel_suspended" };
         }
         const count = this.ctx.storage.sql.exec<{ count: number }>(

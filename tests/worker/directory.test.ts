@@ -16,7 +16,7 @@ interface DirectoryRpc {
   addChannel(input: {
     broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number
   }): Promise<{ ok: boolean; error?: string }>;
-  setStatus(channelId: string, status: "invited" | "active" | "suspended", afterChannelUnsuspended?: boolean):
+  setStatus(channelId: string, status: "invited" | "active" | "suspended", resuming?: boolean):
     Promise<{ ok: boolean; error?: string }>;
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
     addedAt?: number): Promise<boolean>;
@@ -31,6 +31,7 @@ interface DirectoryRpc {
   commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
   cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
   consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
+  allChannels(): Promise<Array<{ channelId: string; status: string }>>;
   schemaVersionForTest(): Promise<number>;
 }
 
@@ -139,6 +140,13 @@ describe("DirectoryObject", () => {
     expect(await store.releaseChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
     expect(await store.releaseChatSlot(ids[2]!)).toBe(true);
+
+    expect(await store.setStatus(ids[0]!, "suspended")).toEqual({ ok: true });
+    expect(await store.setStatus(ids[3]!, "active")).toEqual({ ok: true });
+    expect(await store.setStatus(ids[0]!, "active", true)).toEqual({ ok: false, error: "active_channel_limit" });
+    expect((await store.allChannels()).find((row) => row.channelId === ids[0])?.status).toBe("suspended");
+    expect(await store.setStatus(ids[0]!, "invited", true)).toEqual({ ok: true });
+    expect((await store.allChannels()).find((row) => row.channelId === ids[0])?.status).toBe("invited");
   });
 
   it("ignores stale chat-slot releases after a newer rule revision", async () => {
