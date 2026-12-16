@@ -4,6 +4,8 @@ Alertwerk ist ein Cloudflare Worker (TypeScript) mit einem SQLite-Durable-Object
 
 ## Landkarte
 
+Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.md#architektur-im-überblick).
+
 - `src/index.ts`: Worker, Routing, OAuth, EventSub-Eingang.
 - `src/channel.ts`: `ChannelObject`, Eventverarbeitung, Alarm-Tick, Overlay-Sockets (sehr groß).
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.

@@ -2,6 +2,27 @@
 
 Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro Kanal und einem R2-Bucket für Medien.
 
+## Architektur im Überblick
+
+Der Weg eines Twitch-Events bis ins Overlay:
+
+1. **Eingang** (`src/index.ts`, `src/twitch.ts`): Twitch ruft `POST /eventsub` auf. Der Worker prüft Signatur, Alter und Abo-Bedingung. Aus der Abo-Bedingung bestimmt er den Kanal, vergleicht ihn mit der Kanal-ID im Event und ruft `ingest()` im `ChannelObject` dieses Kanals auf.
+2. **Entscheidung** (`src/channel.ts`, `src/events.ts`, `src/rules.ts`): `ingest()` verwirft Events unbekannter Abos und Wiederholungen, wertet die Regeln aus und speichert Event und Ergebnis in einer Transaktion. Fehlen dafür Twitch-Daten, wartet das Event als `pending_eval` auf Schritt 3. Chat-Nachrichten ohne passende Regel werden nicht gespeichert. Netzwerkaufrufe gibt es in diesem Schritt nicht.
+3. **Verarbeitung** (`src/channel.ts`): `alarm()` holt fehlende Twitch-Daten nach, schließt offene Auswertungen ab und führt Aktionen aus (`src/actions/`). Ein lokaler Alert startet, wenn die Bühne frei und ein Overlay verbunden ist. Ein Auftrag an Topfi (`src/topfi.ts`) braucht nur die freie Bühne; lehnt Topfi ihn ab, kann ein lokaler Alert einspringen.
+4. **Szene** (`src/shared/compose.ts`, `src/greet.ts`, `src/voice.ts`): Für einen lokalen Alert entsteht aus Vorlage, Avatar, optionalem Claude-Text und TTS eine fertige Szene. Das Objekt schickt sie per WebSocket an das Overlay.
+5. **Wiedergabe** (`src/stage.ts`): Das Overlay unter `/o/<token>` spielt die Szene ab und meldet `started` und `done`. Danach ist die Bühne frei für das nächste Event.
+
+Das Dashboard (`src/dashboard/`) spricht mit `/api/c/<channel_id>/…`. Der Worker prüft Sitzung und Rolle über das `DirectoryObject` und reicht den Aufruf an das `ChannelObject` weiter.
+
+| Ort | Zustand |
+|---|---|
+| `ChannelObject`, SQLite, eines je Kanal | Regeln, Alerts, Listen, Zähler, Medien-Metadaten, Einstellungen, verschlüsselte Zugangsdaten, Warteschlange und Event-Log |
+| `DirectoryObject`, SQLite, eines für alle | Kanäle, Mitglieder, Rollen, Gültigkeit von Sitzungen |
+| R2-Bucket `MEDIA` | hochgeladene Medien, Standard-Medien, TTS-Cache |
+| Arbeitsspeicher des `ChannelObject` | Drosselung und Caches; gehen beim Neustart verloren |
+
+Welches Modul wofür zuständig ist, steht in der [Landkarte in AGENTS.md](AGENTS.md#landkarte). Begründungen, Datenmodell und Protokolle stehen in der [Spec](docs/designs/alertwerk-spec.md), die verbindlichen Architekturregeln dort in Abschnitt 2.3.
+
 ## Einrichtung
 
 Wie man mitarbeitet (Ablauf, Prüfungen, Merge und Deploy), steht in [CONTRIBUTING.md](CONTRIBUTING.md).
