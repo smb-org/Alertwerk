@@ -69,6 +69,7 @@ interface UpgradeChannel {
   scheduleAlarmForTest(at: number): Promise<void>;
   drainManualOperationsForTest(): Promise<void>;
   setAlarmSuppressionForTest(suppress: boolean): Promise<void>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   barrierEdgesForTest(): Promise<Array<{ dependentSeq: number; predecessorSeq: number }>>;
   arrivalSequencesForTest(): Promise<{ seen: number[]; events: number[]; reconciliations: number[];
@@ -1484,6 +1485,7 @@ describe("subscription upgrade derivation", () => {
 
   it("preserves the prior tier when a Helix snapshot completes during a held upgrade subscribe", async () => {
     const instance = channel("sub-snapshot-held-upgrade-baseline");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     const ruleId = await addUpgradeRule(instance);
@@ -2721,6 +2723,7 @@ describe("subscription upgrade ingest", () => {
 
   it("does not let a chat notice received after the hold deadline replace the timeout", async () => {
     const instance = channel("sub-upgrade-late-notice");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
       updated_at: Date.now() }]);
@@ -3761,6 +3764,7 @@ describe("subscription upgrade ingest", () => {
 
   it("holds a subscribe for duration evidence when its rule becomes applicable at release", async () => {
     const instance = channel("sub-upgrade-release-discovers-duration-rule");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const remoteResponse = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -3912,6 +3916,7 @@ describe("subscription upgrade ingest", () => {
 
   it("uses matching cached notice evidence when a held subscribe releases", async () => {
     const instance = channel("sub-upgrade-held-subscribe-uses-cached-notice");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -4012,6 +4017,7 @@ describe("subscription upgrade ingest", () => {
 
   it("assigns cached notice evidence to only the first matching subscribe deferred behind a root hold", async () => {
     const instance = channel("sub-upgrade-held-notice-cached-single-owner");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -4055,6 +4061,7 @@ describe("subscription upgrade ingest", () => {
 
   it("rederives each held subscribe from the state written by its predecessor", async () => {
     const instance = channel("sub-upgrade-held-subscribe-baseline-chain");
+    await instance.suppressAlarmsForTest(true);
     const priorAt = Date.now() - 10_000;
     const subscribeAt = Date.now();
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
@@ -4195,6 +4202,7 @@ describe("subscription upgrade ingest", () => {
 
   it("preserves matched prepaid duration when unresolved conversion classification times out", async () => {
     const instance = channel("sub-upgrade-partial-conversion-duration-timeout");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const ruleId = await addDurationRule(instance, 3);
 
@@ -4276,6 +4284,7 @@ describe("subscription upgrade ingest", () => {
 
   it("keeps lower-priority duration rules pending through conversion timeout", async () => {
     const instance = channel("sub-upgrade-lower-duration-timeout");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const remoteResponse = await instance.fetch(new Request("https://channel.internal/rules", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -4396,6 +4405,7 @@ describe("subscription upgrade ingest", () => {
 
   it("defers an in-flight older resub reconciliation behind a newer held subscribe", async () => {
     const instance = channel("sub-upgrade-message-reconcile-new-barrier-race");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     const ruleId = await addUpgradeRule(instance);
@@ -4435,6 +4445,7 @@ describe("subscription upgrade ingest", () => {
 
   it("defers an in-flight older end reconciliation behind a newer held subscribe", async () => {
     const instance = channel("sub-upgrade-end-reconcile-new-barrier-race");
+    await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     const ruleId = await addUpgradeRule(instance);
