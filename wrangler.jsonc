@@ -38,5 +38,21 @@
       "/channels",
       "/settings/*"
     ]
+  },
+  // Eigene Instanz im eigenen Cloudflare-Konto: `pnpm run deploy:test`. Bindings werden nicht vererbt
+  // und müssen hier wiederholt werden; scripts/test-deploy.mjs prüft die Gleichheit mit der Produktion.
+  "env": {
+    "test": {
+      "name": "alertwerk-test",
+      "workers_dev": true,
+      "routes": [],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CHANNEL", "class_name": "ChannelObject" },
+          { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+        ]
+      },
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "alertwerk-test-media" }]
+    }
   }
 }

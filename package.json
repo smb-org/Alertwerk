@@ -12,6 +12,7 @@
     "dev": "vite",
     "build": "vite build",
     "deploy": "node scripts/deploy.mjs",
+    "deploy:test": "node scripts/deploy-test.mjs",
     "test": "pnpm run build && node scripts/run-tests.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests tests/e2e playwright.config.ts vite.config.ts vitest.dashboard.config.ts",
