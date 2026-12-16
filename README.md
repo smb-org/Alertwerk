@@ -2,6 +2,27 @@
 
 Alertwerk ist ein Cloudflare Worker mit einer SQLite Durable Object Instanz pro Kanal und einem R2-Bucket für Medien.
 
+## Architektur im Überblick
+
+Der Weg eines Twitch-Events bis ins Overlay:
+
+1. **Eingang** (`src/index.ts`, `src/twitch.ts`): Twitch ruft `POST /eventsub` auf. Der Worker prüft Signatur, Alter und Abo, liest die Kanal-ID aus dem Event und ruft `ingest()` im `ChannelObject` dieses Kanals auf.
+2. **Entscheidung** (`src/channel.ts`, `src/events.ts`, `src/rules.ts`): `ingest()` verwirft Wiederholungen, wertet die Regeln aus und speichert das Event samt geplanten Aktionen in einer Transaktion. Danach stellt es den Alarm des Objekts. Dieser Schritt ruft kein Netzwerk auf.
+3. **Verarbeitung** (`src/channel.ts`): `alarm()` holt fehlende Twitch-Daten nach, führt Aktionen aus (`src/actions/`), delegiert an Topfi (`src/topfi.ts`) und baut Alerts. Ein Alert startet erst, wenn die Bühne frei und ein Overlay verbunden ist.
+4. **Szene** (`src/shared/compose.ts`, `src/greet.ts`, `src/voice.ts`): Aus Alert-Vorlage, Avatar, optionalem Claude-Text und TTS entsteht eine fertige Szene. Das Objekt schickt sie per WebSocket an das Overlay.
+5. **Wiedergabe** (`src/stage.ts`): Das Overlay unter `/o/<token>` spielt die Szene ab und meldet `started` und `done`. Danach ist die Bühne frei für das nächste Event.
+
+Das Dashboard (`src/dashboard/`) spricht mit `/api/c/<channel_id>/…`. Der Worker prüft Sitzung und Rolle über das `DirectoryObject` und reicht den Aufruf an das `ChannelObject` weiter.
+
+| Ort | Zustand |
+|---|---|
+| `ChannelObject`, SQLite, eines je Kanal | Regeln, Alerts, Listen, Zähler, Medien-Metadaten, Einstellungen, verschlüsselte Zugangsdaten, Warteschlange und Event-Log |
+| `DirectoryObject`, SQLite, eines für alle | Kanäle, Mitglieder, Rollen, Gültigkeit von Sitzungen |
+| R2-Bucket `MEDIA` | hochgeladene Medien, Standard-Medien, TTS-Cache |
+| Arbeitsspeicher des `ChannelObject` | Drosselung und Caches; gehen beim Neustart verloren |
+
+Welches Modul wofür zuständig ist, steht in der [Landkarte in AGENTS.md](AGENTS.md#landkarte). Begründungen, Datenmodell und Protokolle stehen in der [Spec](docs/designs/alertwerk-spec.md), die verbindlichen Architekturregeln dort in Abschnitt 2.3.
+
 ## Einrichtung
 
 Wie man mitarbeitet (Ablauf, Prüfungen, Merge und Deploy), steht in [CONTRIBUTING.md](CONTRIBUTING.md).
