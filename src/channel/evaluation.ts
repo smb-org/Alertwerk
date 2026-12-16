@@ -30,7 +30,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
   private chatSilentSessionId: number | null = null;
   private chatSilentCount = 0;
 
-  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
+  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_alert_missing" | "force_media_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
 
   protected cacheAccountAgeUsers(userIds: string[], users: unknown[], now: number): void {
     const records = asRecords(users);

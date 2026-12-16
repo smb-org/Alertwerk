@@ -143,6 +143,8 @@ export interface IngestOptions {
   isTest?: boolean;
   forceChoice?: number;
   forceRuleId?: number;
+  forceAlertId?: number;
+  forceMediaId?: number;
   runFx?: boolean;
   fields?: Record<string, unknown>;
 }

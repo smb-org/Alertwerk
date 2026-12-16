@@ -972,3 +972,96 @@ describe("prefetching the next entry", () => {
     expect(await wakeDelay(test)).toBe(0);
   });
 });
+
+describe("alert test without rules", () => {
+  /** Sends an alert test as `/test` does and returns the stored event. */
+  async function alertTest(test: Fixture, id: string, options: Record<string, unknown>, type = "channel.cheer",
+    patch: Record<string, unknown> = {}): Promise<string> {
+    return test.instance.ingest(type, "1", id, Date.now(), {
+      ...fixtureFor(type as "channel.cheer", { broadcasterId: test.channelId, actorId: "viewer-fixture" }), ...patch
+    }, { isTest: true, ...options });
+  }
+
+  it("plays the alert without a matching rule", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    await test.useActions([{ type: "ignore", count_as: null }]);
+    expect(await alertTest(test, "plain", { forceAlertId: alertId })).toBe("accepted");
+    expect(await test.row("plain")).toMatchObject({ status: "queued", rule_id: null, is_test: 1 });
+    expect(JSON.parse(String((await test.row("plain")).trace))).toMatchObject({ reason: "alert_test", rules: [] });
+    const alert = await test.deliver();
+    expect(clip(alert)?.media?.url).toBeTruthy();
+    await test.finish("plain", alert);
+  });
+
+  it("triggers no rule action although a rule matches", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    const other = await test.createAlert(mediaDocument([]));
+    await test.useActions([{ type: "alert", alert_id: other }, { type: "ignore", count_as: null }]);
+    await alertTest(test, "single", { forceAlertId: alertId, runFx: true });
+    const stored = await test.plan("single");
+    expect(stored.actions).toEqual([{ type: "alert", alert_id: alertId, i: 0, source: "always", state: "pending" }]);
+    expect(stored).toMatchObject({ rule_id: null, choice_index: null });
+    expect(await test.row("single")).toMatchObject({ rule_id: null, fx_pending: 0 });
+  });
+
+  it("plays the forced entry and leaves the columns unchanged", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test, ["a", "b", "c"]);
+    await test.instance.setAlertMediaStateForTest(alertId, ids[0]!, ids[1]!);
+    const before = await test.instance.alertMediaStateForTest(alertId);
+    await alertTest(test, "forced", { forceAlertId: alertId, forceMediaId: ids[2] });
+    expect(await test.plan("forced")).toMatchObject({ media_choice: {
+      alert_id: alertId, layer_id: "clip", media_id: ids[2], forced: true } });
+    const alert = await test.deliver();
+    expect(clip(alert)?.media?.url).toContain("media%2Fc");
+    expect((await test.render("forced")).media_choice).toEqual({ media_id: ids[2], name: "c", kind: "video" });
+    expect(await test.instance.alertMediaStateForTest(alertId)).toEqual(before);
+  });
+
+  it("sets media_last_id for a random test", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test);
+    await alertTest(test, "random", { forceAlertId: alertId });
+    const alert = await test.deliver();
+    const id = (await test.chosen("random"))!;
+    expect(ids).toContain(id);
+    expect(clip(alert)?.media?.url).toContain(id === ids[0] ? "media%2Fa" : "media%2Fb");
+    expect(await test.instance.alertMediaStateForTest(alertId)).toMatchObject({ media_last_id: id });
+  });
+
+  it("is not held back by the gift recipient filter", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    expect(await alertTest(test, "gift", { forceAlertId: alertId }, "channel.subscribe",
+      { is_gift: true })).toBe("accepted");
+    expect(await test.row("gift")).toMatchObject({ status: "queued", rule_id: null });
+    await test.deliver();
+  });
+
+  it("wakes the scheduler like any other event", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    await test.instance.suppressAlarmsForTest(false);
+    await alertTest(test, "wake", { forceAlertId: alertId });
+    expect(await test.instance.getAlarmForTest()).not.toBeNull();
+  });
+
+  it("rejects wrong combinations and unknown targets", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test);
+    const outside = await test.media("video", "outside");
+    const ruleId = (await test.sql<{ id: number }>("SELECT id FROM rule LIMIT 1"))[0]!.id;
+    expect(await alertTest(test, "m1", { forceMediaId: ids[0] })).toBe("invalid_input");
+    expect(await alertTest(test, "m2", { forceAlertId: alertId, forceRuleId: ruleId })).toBe("invalid_input");
+    expect(await alertTest(test, "m3", { forceAlertId: alertId, forceChoice: 0 })).toBe("invalid_input");
+    expect(await alertTest(test, "m4", { isTest: false, forceAlertId: alertId })).toBe("invalid_input");
+    expect(await alertTest(test, "m5", { forceAlertId: 999_999 })).toBe("force_alert_missing");
+    expect(await alertTest(test, "m6", { forceAlertId: alertId, forceMediaId: outside })).toBe("force_media_mismatch");
+    expect(await alertTest(test, "m7", { forceAlertId: alertId, forceMediaId: 999_999 })).toBe("force_media_mismatch");
+    await test.sql("UPDATE media SET pending_deletion = 1 WHERE id = ?", ids[0]!);
+    expect(await alertTest(test, "m8", { forceAlertId: alertId, forceMediaId: ids[0] })).toBe("force_media_mismatch");
+    for (const id of ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]) expect(await test.instance.eventByMessageIdForTest(id)).toBeNull();
+  });
+});

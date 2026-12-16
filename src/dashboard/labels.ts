@@ -36,7 +36,7 @@ export const reasonLabels: Record<string, string> = {
   cooldown: "Cooldown aktiv", pending_eval: "Prüfung ausstehend", remote_eval_expired: "Prüfung abgelaufen",
   policy: "Durch Richtlinie blockiert", unavailable: "Nicht verfügbar", unconfigured: "Nicht konfiguriert",
   malformed_event: "Ereignisdaten ungültig", gift_recipient: "Geschenk-Empfänger", platform_gift: "Twitch-Geschenk", anonymous_gift: "Anonymes Geschenk",
-  merged_user: "Mitgliedschaftsereignisse zusammengeführt", replay: "Wiedergabe",
+  alert_test: "Alert-Test", merged_user: "Mitgliedschaftsereignisse zusammengeführt", replay: "Wiedergabe",
   not_authorized: "Twitch muss neu autorisiert werden.", replay_scene_unavailable: "Keine gespeicherte Szene vorhanden",
   replay_blocked: "Durch Sperrliste oder Sperrbegriffe blockiert", replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
   replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.", replay_event_not_found: "Ereignis nicht mehr verfügbar"

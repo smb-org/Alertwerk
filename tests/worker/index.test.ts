@@ -2367,6 +2367,31 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(mismatch.status).toBe(400);
     expect(await mismatch.json()).toMatchObject({ fields: [{ field: "force_rule_id", code: "event_type" }] });
+    const seededAlertList = await (await handleRequest(sessionRequest(`${firstPath}/alerts`, managerCookie), env)).json() as
+      { alerts?: Array<{ id: number }> } | Array<{ id: number }>;
+    const seededAlertId = (Array.isArray(seededAlertList) ? seededAlertList : seededAlertList.alerts!)[0]!.id;
+    const alertTest = async (body: Record<string, unknown>) => handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", ...body }), env);
+    const accepted = await alertTest({ force_alert_id: seededAlertId });
+    expect(accepted.status).toBe(202);
+    const acceptedBody = await accepted.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(acceptedBody.message_id)).toMatchObject({
+      status: "queued", rule_id: null, is_test: 1 });
+    for (const body of [{ force_media_id: 1 }, { force_alert_id: seededAlertId, force_rule_id: forcedRule.id },
+      { force_alert_id: seededAlertId, force_choice: 0 }, { force_alert_id: 0 }, { force_alert_id: "1" },
+      { force_alert_id: seededAlertId, force_media_id: 0 }]) {
+      const rejected = await alertTest(body);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: "invalid_test_event" });
+    }
+    const unknownAlert = await alertTest({ force_alert_id: 999_999 });
+    expect(unknownAlert.status).toBe(400);
+    expect(await unknownAlert.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_alert_id", code: "not_found" }] });
+    const unknownMedia = await alertTest({ force_alert_id: seededAlertId, force_media_id: 999_999 });
+    expect(unknownMedia.status).toBe(400);
+    expect(await unknownMedia.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_media_id", code: "not_in_list" }] });
     const wrongOrigin = await handleRequest(sessionRequest(`${firstPath}/test`, managerCookie, {
       method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" },
       body: JSON.stringify({ type: "channel.follow" })
