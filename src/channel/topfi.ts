@@ -1099,7 +1099,8 @@ export abstract class ChannelTopfi extends ChannelBase {
          WHERE seq = ? AND status = ?`,
         status, phase, nextDeadline, attachment?.ownerGen ?? null, JSON.stringify(plan), JSON.stringify(render),
         current.seq, current.status);
-      if (result.rowsWritten !== 1) return null;
+      /* rowsWritten also counts index entries, so only zero means the row did not change. */
+      if (result.rowsWritten === 0) return null;
       return { row: this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", current.seq).toArray()[0]!,
         ownerGen: attachment?.ownerGen ?? null };
     });

@@ -1385,6 +1385,49 @@ describe("Topfi alarm delivery", () => {
     } });
   });
 
+  it.each(["channel.subscribe", "channel.cheer"] as const)(
+    "sends the local fallback of a %s to an overlay that connected before the event", async (eventType) => {
+      const { channel, instance } = await configuredTopfi(eventType);
+      const overlay = await openOverlay(instance, channel);
+      const eventId = `fallback-connected-overlay-${eventType}`;
+      await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
+        headers: { "content-type": "text/html" }, text: "unavailable" }]);
+      await instance.ingest(eventType, "1", eventId, Date.now(),
+        { ...fixtureFor(eventType), broadcaster_user_id: channel });
+      await instance.processTopfiForTest();
+
+      await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(1));
+      expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "playing", phase: "sent" });
+      expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.render as string))
+        .toMatchObject({ topfi: { state: "fallback", reason: "status_unclear", fallback: true } });
+      await finishFallback(instance, overlay, eventId);
+      expect(await instance.getStageHolder()).toBeNull();
+      expect((await instance.fetchCallsForTest()).filter((call) => call.method === "POST")).toHaveLength(0);
+    });
+
+  it("keeps a queued event waiting while the stage is held and then sends its fallback to the connected overlay", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const holderId = "fallback-stage-holder";
+    const waitingId = "fallback-stage-waiting";
+    await delegateToTopfi(instance, channel, holderId);
+    await instance.ingest("channel.subscribe", "1", waitingId, Date.now(), { ...fixtureFor("channel.subscribe",
+      { actorId: uniqueTwitchId() }), broadcaster_user_id: channel });
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/status", status: 503,
+      headers: { "content-type": "text/html" }, text: "unavailable" }]);
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(waitingId)).toMatchObject({ status: "queued", phase: null });
+    expect(overlay.alerts()).toHaveLength(0);
+
+    overlay.relay(holderId);
+    await expectQueuedFallback(instance, holderId, "start_timeout");
+    await playFallback(instance, overlay, holderId);
+    await instance.processTopfiForTest();
+
+    await vi.waitFor(() => expect(overlay.alerts()).toHaveLength(2));
+    expect(await instance.eventByMessageIdForTest(waitingId)).toMatchObject({ status: "playing", phase: "sent" });
+  });
+
   it("restores the original stage deadline when a status poll releases a busy job for retopfi", async () => {
     const { channel, instance } = await configuredTopfi("channel.subscribe", "retopfi");
     const eventId = "busy-poll-release-event";
