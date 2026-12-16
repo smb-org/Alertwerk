@@ -90,6 +90,36 @@ Eine `obs_scene`-Aktion verwendet zum Beispiel `{ "scene": "Starting", "return_s
 
 Lege die benötigten Cloudflare-Secrets mit `pnpm exec wrangler secret put <NAME>` an und deploye anschließend mit `pnpm run deploy`. Der Befehl nutzt `wrangler.jsonc`, baut damit Worker und Dashboard mit Vite und deployt danach beide zusammen. Für R2 muss der Bucket `alertwerk-media` im Konto angelegt sein. Die Custom Domain `alertwerk.esembe.app` steht in `wrangler.jsonc`; Cloudflare muss sie dem Konto zuordnen. Kontoabhängige Secrets und Bindings werden mit Wrangler eingerichtet.
 
+### Eigene Testinstanz
+
+`pnpm run deploy:test` deployt in dein eigenes Cloudflare-Konto: Worker `alertwerk-test` auf `workers.dev`, eigener Bucket, eigene Durable Objects. Die Werte stehen unter `env.test` in `wrangler.jsonc`; du änderst keine versionierte Datei. Der Befehl baut immer neu und bricht vor dem Deploy ab, wenn die gebaute Konfiguration auf Name, Route oder Bucket der Produktion zeigt. Nimm dafür nie `pnpm run deploy` oder `wrangler deploy` direkt, und gib bei allen `wrangler secret`-Befehlen `--env test` an.
+
+Das Konto braucht ein [R2-Abo](https://developers.cloudflare.com/r2/get-started/) (im Dashboard abschließen, Freikontingent enthalten). Für die SQLite-Durable-Objects [genügt der Free-Plan](https://developers.cloudflare.com/workers/platform/pricing/).
+
+1. Anmelden und Bucket anlegen. Bei Zugriff auf mehrere Konten vorher `CLOUDFLARE_ACCOUNT_ID` auf das eigene setzen.
+
+   ```sh
+   pnpm exec wrangler login
+   pnpm exec wrangler r2 bucket create alertwerk-test-media
+   ```
+
+2. `pnpm run deploy:test`. Beim ersten Mal fragt Wrangler eventuell nach einer `workers.dev`-Subdomain. Die ausgegebene Adresse `https://alertwerk-test.<subdomain>.workers.dev` ist deine `PUBLIC_BASE_URL` (ohne Pfad). Bis zu den Secrets antworten Login und Admin-API mit `503`.
+3. Eine eigene Twitch-App auf [dev.twitch.tv](https://dev.twitch.tv/console/apps) anlegen, nicht die der Produktion mitbenutzen. Redirect-URI: `<PUBLIC_BASE_URL>/auth/callback`.
+4. Pflicht-Secrets setzen; sie gelten sofort, ohne neuen Deploy. `ADMIN_TOKEN` (mindestens 32 Zeichen) brauchst du in Schritt 5 wieder.
+
+   ```sh
+   for name in PUBLIC_BASE_URL TWITCH_CLIENT_ID TWITCH_CLIENT_SECRET ADMIN_TOKEN; do
+     pnpm exec wrangler secret put "$name" --env test
+   done
+   for name in EVENTSUB_SECRET LINK_KEY SESSION_KEY; do
+     openssl rand -hex 32 | pnpm exec wrangler secret put "$name" --env test
+   done
+   echo "v1:$(openssl rand -base64 32)" | pnpm exec wrangler secret put TOKEN_ENC_KEYS --env test
+   ```
+
+   Optional: `SUPER_ADMIN_IDS` (Super-Admin im Dashboard, nötig für Topfi-Zugangsdaten), `TOPFI_ALLOWED_ORIGINS` (Topfi), `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN` und `ANTHROPIC_API_KEY` (Claude-Texte, nur zusammen), `GOOGLE_TTS_API_KEY` oder `GOOGLE_SA_KEY_B64` (Stimme). `DEV_MODE` und `TEST_MODE` nie setzen.
+5. Ersten Kanal anlegen und autorisieren: Schritte 2 und 3 unter [Ersten Kanal einrichten](#ersten-kanal-einrichten), mit deiner `PUBLIC_BASE_URL`.
+
 ## Secrets und Variablen
 
 Die vollständige Variablenliste und lokale Platzhalter stehen in `.dev.vars.example`: Twitch-App, EventSub-Signatur mit 10-100 druckbaren ASCII-Zeichen, Super-Admin-IDs, Admin-/Link-/Session-Schlüssel, Token-Verschlüsselung, Topfi-Origin-Allowlist, öffentliche Basis-URL, AI Gateway und Google TTS. Die Topfi-Schlüssel sind kanalbezogen und werden verschlüsselt gespeichert.
