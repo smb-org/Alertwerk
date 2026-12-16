@@ -404,6 +404,13 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       lastId, nextId, alertId);
   }
 
+  /** The given values are drawn in order, then the choice is random again. */
+  async setMediaRandomForTest(values: number[]): Promise<void> {
+    this.requireTestMode();
+    const queued = [...values];
+    this.mediaRandom = () => queued.shift() ?? Math.random();
+  }
+
   async prepareSchema8ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {

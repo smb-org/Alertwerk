@@ -1,5 +1,6 @@
 import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
 import { resolveScene } from "../shared/compose";
+import { applyMediaChoice, exactDeadlineMs, exactVisualMs, type MediaChoice } from "../shared/media-list";
 import { parsePersistedEvent } from "../events";
 import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
@@ -15,16 +16,23 @@ import {
   safeAvatarUrl
 } from "./helpers";
 import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
+import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
 import { ChannelTopfi } from "./topfi";
 
 export abstract class ChannelStage extends ChannelTopfi {
   protected lastChatReplyAt = 0;
   protected throwNextFxActionForTest = false;
   protected throwCounterActionAfterValueForTest = false;
+  protected mediaRandom: () => number = () => Math.random();
 
   protected abstract readWebhookTarget(id: string): Promise<WebhookTargetInput | null>;
   protected abstract counterNameIsReserved(name: string): boolean;
   protected abstract automaticCounterLabel(name: string): string;
+
+  private mediaChoiceContext(): MediaChoiceContext {
+    return { sql: this.ctx.storage.sql, transactionSync: (run) => this.ctx.storage.transactionSync(run),
+      random: () => this.mediaRandom() };
+  }
 
   protected queuedWork(): AlarmWork["queued"] {
     const oldestReceivedAt = this.ctx.storage.sql.exec<{ at: number | null }>(
@@ -570,7 +578,11 @@ export abstract class ChannelStage extends ChannelTopfi {
           ? storedRender.deadline_ms : numberInRange(scene.visible_ms, 1, 60_000) ? scene.visible_ms : 5_000;
         built = { scene: refreshSceneMediaCredentials(scene, this.readKv("overlay_media_token")) as ResolvedScene,
           deadlineMs, ttsIssue: null };
-      } else built = await this.buildAlertScene(row, deadlineAt, fetcher);
+      } else {
+        // From here on only the plan read by the choice counts, row.plan may be outdated.
+        const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
+        built = await this.buildAlertScene(row, chosen.plan, chosen.choice, deadlineAt, fetcher);
+      }
     } catch {
       const reason = replay ? "replay_scene_unavailable" : "scene_build_failed";
       const latestRender = parseJson(this.ctx.storage.sql.exec<{ render: string | null }>(
@@ -627,18 +639,17 @@ export abstract class ChannelStage extends ChannelTopfi {
     await this.sendNextAlertPrefetch(owner);
   }
 
-  private async buildAlertScene(row: EventSqlRow, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
+  private async buildAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
+    choice: MediaChoice | null, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
     scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin: "claude" | "template" | "neutral";
     ttsText: string | null; ttsVoice: string | null; cacheHit: boolean | null
   }> {
-    const planValue = parseJson(row.plan);
-    const actions = isRecord(planValue) && Array.isArray(planValue.actions) ? planValue.actions.filter(isRecord) : [];
-    const alertAction = actions.find((action) => action.type === "alert" || action.type === "topfi");
-    const alertId = alertAction?.type === "topfi" ? alertAction.fallback_alert_id : alertAction?.alert_id;
-    if (!Number.isSafeInteger(alertId) || (alertId as number) < 1) throw new Error("alert_not_selected");
+    const alertId = alertIdFromPlan(planValue);
+    if (alertId === null) throw new Error("alert_not_selected");
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
     if (!alertRow) throw new Error("alert_not_found");
-    const doc = JSON.parse(alertRow.doc) as AlertDocument;
+    const storedDoc = JSON.parse(alertRow.doc) as AlertDocument;
+    const doc = applyMediaChoice(storedDoc, choice);
     const event = parseJson(row.payload);
     if (!isRecord(event)) throw new Error("event_payload_invalid");
     const mediaIds = new Set<number>();
@@ -679,14 +690,13 @@ export abstract class ChannelStage extends ChannelTopfi {
     const canvas = this.sceneSize();
     const placeholders = { ...parsedEvent.event.placeholders };
     if (row.event_type === "channel.raid") placeholders.category = raidCategory;
-    const planTextOverride = isRecord(planValue) && typeof planValue.text_override === "string"
-      ? planValue.text_override : null;
+    const planTextOverride = typeof planValue?.text_override === "string" ? planValue.text_override : null;
     const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
     const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
     const ttsTemplate = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
     const spokenFallback = planTextOverride ?? ttsTemplate ??
       (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
-    const readUserText = isRecord(planValue) && typeof planValue.tts_user_text === "boolean"
+    const readUserText = typeof planValue?.tts_user_text === "boolean"
       ? planValue.tts_user_text : doc.tts.read_user_text;
     const actionEnv = this.actionEnvironment();
     let aiText: string | null = null;
@@ -733,6 +743,7 @@ export abstract class ChannelStage extends ChannelTopfi {
         } else ttsIssue = "unconfigured";
       }
     }
+    const visualMs = exactVisualMs(storedDoc, choice, neutral ? "neutral" : "normal", mediaDurations);
     const scene = resolveScene(doc, "normal", {
       type: row.event_type,
       phrase: parsedEvent.event.phrase,
@@ -742,6 +753,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       isAnonymous
     }, {
       canvas,
+      ...(visualMs !== undefined ? { visualMs } : {}),
       mediaUrls,
       mediaDurations,
       availableMediaIds: available,
@@ -753,7 +765,9 @@ export abstract class ChannelStage extends ChannelTopfi {
       aiText
     });
     const mediaMs = Math.max(scene.visual_ms, ...mediaDurations.values(), 0);
-    return { scene, deadlineMs: Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000), ttsIssue,
+    const deadlineMs = visualMs !== undefined ? exactDeadlineMs(scene.visible_ms)
+      : Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000);
+    return { scene, deadlineMs, ttsIssue,
       aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit };
   }
 
