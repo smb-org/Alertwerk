@@ -77,6 +77,7 @@ export function displayError(error: unknown): string {
     return "Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion.";
   }
   if (firstField?.code === "range") return "Ein Zahlenwert liegt außerhalb des erlaubten Bereichs.";
+  if (firstField?.code === "twitch_id") return "Die Twitch-Nutzer-ID darf nur aus Ziffern bestehen.";
   if (firstField?.code === "text") return "Bitte prüfe den Namen oder Text.";
   return "Die Änderung konnte nicht gespeichert werden.";
 }

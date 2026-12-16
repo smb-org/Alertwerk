@@ -38,7 +38,16 @@ interface ConfigResponse {
 
 interface BlockTermsDraft {
   terms: string[];
+  giftUserId: string;
+  suppressAnonymous: boolean;
   revision: number;
+}
+
+interface ConfigSaveBody {
+  expected_revision: number;
+  block_terms: string[];
+  platform_gift_user_id?: string | null;
+  suppress_anonymous_gifts?: boolean;
 }
 
 interface ListMutationResult {
@@ -74,25 +83,38 @@ export function ListsSection({ channelId }: { channelId: string }) {
     queryKey: keys.config(channelId),
     queryFn: ({ signal }) => request<ConfigResponse>(channelApi(channelId, "/config"), { signal })
   });
+  const configReady = configQuery.data?.revision !== undefined;
   const serverTerms = configQuery.data?.block_terms ?? emptyTerms;
   const serverTermsRevision = configQuery.data?.revision ?? 1;
-  const serverTermsDraft = useMemo<BlockTermsDraft>(() => ({ terms: serverTerms, revision: serverTermsRevision }),
-    [serverTerms, serverTermsRevision]);
-  const configWrite = useWrite<{ expected_revision: number; block_terms: string[] }, ConfigResponse>({
+  const serverGiftUserId = typeof configQuery.data?.config?.platform_gift_user_id === "string"
+    ? configQuery.data.config.platform_gift_user_id : "";
+  const serverSuppressAnonymous = configQuery.data?.config?.suppress_anonymous_gifts === true;
+  const serverTermsDraft = useMemo<BlockTermsDraft>(() => ({ terms: serverTerms, giftUserId: serverGiftUserId,
+    suppressAnonymous: serverSuppressAnonymous, revision: serverTermsRevision }),
+  [serverTerms, serverGiftUserId, serverSuppressAnonymous, serverTermsRevision]);
+  const configWrite = useWrite<ConfigSaveBody, ConfigResponse>({
     channelId,
     resource: "config",
     fn: (variables) => request<ConfigResponse>(channelApi(channelId, "/config"), { method: "PUT", body: variables })
   });
   const blockTermsDraft = useDraft("lists", serverTermsDraft, {
-    validate: () => !configWrite.isPending,
+    validate: (draft) => configReady && !configWrite.isPending && giftUserIdValid(draft.giftUserId),
     save: async (draft) => {
-      const saved = await configWrite.run({
-        expected_revision: draft.revision,
-        block_terms: draft.terms
-      });
+      const body: ConfigSaveBody = { expected_revision: draft.revision, block_terms: draft.terms };
+      const giftUserId = draft.giftUserId.trim();
+      if (giftUserId !== serverGiftUserId) body.platform_gift_user_id = giftUserId === "" ? null : giftUserId;
+      if (draft.suppressAnonymous !== serverSuppressAnonymous) body.suppress_anonymous_gifts = draft.suppressAnonymous;
+      const saved = await configWrite.run(body);
       if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
       toast("Änderungen gespeichert.");
-      return { terms: saved.block_terms ?? draft.terms, revision: saved.revision ?? draft.revision + 1 };
+      const savedConfig = saved.config;
+      return {
+        terms: saved.block_terms ?? draft.terms,
+        giftUserId: savedConfig ? typeof savedConfig.platform_gift_user_id === "string" ? savedConfig.platform_gift_user_id : ""
+          : giftUserId,
+        suppressAnonymous: savedConfig ? savedConfig.suppress_anonymous_gifts === true : draft.suppressAnonymous,
+        revision: saved.revision ?? draft.revision + 1
+      };
     }
   });
 
@@ -334,10 +356,10 @@ export function ListsSection({ channelId }: { channelId: string }) {
               </span>)}
             </div>
             <div className="term-entry-row">
-              <input data-block-term-input placeholder="Begriff eingeben" onKeyDown={(event) => {
+              <input data-block-term-input disabled={!configReady} placeholder="Begriff eingeben" onKeyDown={(event) => {
                 if (event.key === "Enter") { event.preventDefault(); addBlockTerm(); }
               }} />
-              <button type="button" className="btn-small" data-block-term-add onClick={addBlockTerm}>Hinzufügen</button>
+              <button type="button" className="btn-small" data-block-term-add disabled={!configReady} onClick={addBlockTerm}>Hinzufügen</button>
             </div>
             <textarea className="sr-only" data-block-terms aria-hidden="true" tabIndex={-1}
               value={blockTermsDraft.draft.terms.join("\n")} onChange={(event) => {
@@ -351,7 +373,34 @@ export function ListsSection({ channelId }: { channelId: string }) {
         </div>
       </section>
     </div>
+    <section className="card gift-card" data-gift-filters>
+      <div className="card-head"><h2>Geschenke</h2></div>
+      <p className="panel-intro">Filter für Geschenk-Abos (Gift-Subs). Ein gefilterter Geschenk-Alert erscheint nicht;
+        die beschenkten Zuschauer werden weiterhin gezählt.</p>
+      <label className="gift-user-id">Nutzer-ID des Twitch-Absenders
+        <input data-gift-user-id disabled={!configReady || configWrite.isPending} inputMode="numeric" autoComplete="off" placeholder="leer = Filter aus"
+          aria-invalid={!giftUserIdValid(blockTermsDraft.draft.giftUserId)}
+          aria-describedby="gift-user-id-help" value={blockTermsDraft.draft.giftUserId}
+          onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, giftUserId: event.currentTarget.value })} />
+      </label>
+      <p id="gift-user-id-help" className="section-state" data-kind={giftUserIdValid(blockTermsDraft.draft.giftUserId) ? "ok" : "error"}>
+        {giftUserIdValid(blockTermsDraft.draft.giftUserId)
+          ? "Geschenke dieses Kontos werden nicht als Alert gezeigt, damit Twitch-Geschenke nicht doppelt erscheinen. Die Nutzer-ID besteht nur aus Ziffern, nicht aus dem Namen."
+          : "Die Nutzer-ID darf nur aus Ziffern bestehen (höchstens 25)."}
+      </p>
+      <label className="property-check"><input type="checkbox" data-suppress-anonymous
+        disabled={!configReady || configWrite.isPending} checked={blockTermsDraft.draft.suppressAnonymous}
+        onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, suppressAnonymous: event.currentTarget.checked })} />
+        <span>Anonyme Geschenke nicht anzeigen</span></label>
+      <p className="section-state">Twitch markiert Aufstockungen durch Twitch selbst ebenfalls als anonym. Mit diesem Schalter
+        entfällt deshalb jedes anonyme Geschenk, auch das eines Zuschauers.</p>
+    </section>
   </>;
+}
+
+function giftUserIdValid(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed === "" || /^[0-9]{1,25}$/u.test(trimmed);
 }
 
 function channelApi(channelId: string, path: string): string {

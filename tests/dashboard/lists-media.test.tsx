@@ -100,6 +100,129 @@ describe("Listen section", () => {
     expect(screen.queryByText("mine")).not.toBeInTheDocument();
   });
 
+  describe("Geschenk-Filter", () => {
+    function stubConfig(config: Record<string, unknown>, onPut: (body: Record<string, unknown>) => Response) {
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const url = new URL(String(input), "https://alertwerk.test");
+        if (url.pathname === apiPath("/lists")) return Response.json({ lists: [] });
+        if (url.pathname === apiPath("/config") && init.method === "PUT") {
+          return onPut(JSON.parse(String(init.body)) as Record<string, unknown>);
+        }
+        if (url.pathname === apiPath("/config")) return Response.json({ config, block_terms: [], revision: 5 });
+        return Response.json({});
+      }));
+    }
+
+    it("loads both settings from the config", async () => {
+      stubConfig({ platform_gift_user_id: "4711", suppress_anonymous_gifts: true }, () => Response.json({}));
+      renderDashboard(<ListsSection channelId="fixture" />);
+      await waitFor(() => expect(screen.getByLabelText(/Nutzer-ID des Twitch-Absenders/u)).toHaveValue("4711"));
+      expect(screen.getByRole("checkbox", { name: "Anonyme Geschenke nicht anzeigen" })).toBeChecked();
+    });
+
+    it("saves only the changed gift settings with the config revision", async () => {
+      let body: Record<string, unknown> | undefined;
+      stubConfig({ platform_gift_user_id: "12", suppress_anonymous_gifts: false }, (sent) => {
+        body = sent;
+        return Response.json({ config: { platform_gift_user_id: "4711", suppress_anonymous_gifts: true },
+          block_terms: [], revision: 6 });
+      });
+      renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      await waitFor(() => expect(input).toHaveValue("12"));
+      fireEvent.change(input, { target: { value: "4711" } });
+      fireEvent.click(screen.getByRole("checkbox", { name: "Anonyme Geschenke nicht anzeigen" }));
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+      await waitFor(() => expect(body).toBeDefined());
+      expect(body).toEqual({ expected_revision: 5, block_terms: [], platform_gift_user_id: "4711",
+        suppress_anonymous_gifts: true });
+      expect(await screen.findByText("Änderungen gespeichert.")).toBeInTheDocument();
+      expect(input).toHaveValue("4711");
+    });
+
+    it("keeps the fields locked until the config with its revision has loaded", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let body: Record<string, unknown> | undefined;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const url = new URL(String(input), "https://alertwerk.test");
+        if (url.pathname === apiPath("/lists")) return Response.json({ lists: [] });
+        if (url.pathname === apiPath("/config") && init.method === "PUT") {
+          body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return Response.json({ config: { platform_gift_user_id: "4711", suppress_anonymous_gifts: false },
+            block_terms: [], revision: 8 });
+        }
+        if (url.pathname === apiPath("/config")) {
+          await gate;
+          return Response.json({ config: { platform_gift_user_id: null, suppress_anonymous_gifts: false },
+            block_terms: [], revision: 7 });
+        }
+        return Response.json({});
+      }));
+      renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      expect(input).toBeDisabled();
+      expect(screen.getByRole("checkbox", { name: "Anonyme Geschenke nicht anzeigen" })).toBeDisabled();
+      expect(screen.getByPlaceholderText("Begriff eingeben")).toBeDisabled();
+      release();
+      await waitFor(() => expect(input).toBeEnabled());
+      fireEvent.change(input, { target: { value: "4711" } });
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+      await waitFor(() => expect(body).toBeDefined());
+      expect(body).toEqual({ expected_revision: 7, block_terms: [], platform_gift_user_id: "4711" });
+    });
+
+    it("keeps the fields locked when the config fails to load", async () => {
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "https://alertwerk.test");
+        if (url.pathname === apiPath("/config")) return Response.json({ error: "internal" }, { status: 500 });
+        if (url.pathname === apiPath("/lists")) return Response.json({ lists: [] });
+        return Response.json({});
+      }));
+      renderDashboard(<ListsSection channelId="fixture" />);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(input).toBeDisabled();
+    });
+
+    it("sends null when the sender ID is cleared", async () => {
+      let body: Record<string, unknown> | undefined;
+      stubConfig({ platform_gift_user_id: "4711", suppress_anonymous_gifts: false }, (sent) => {
+        body = sent;
+        return Response.json({ config: { platform_gift_user_id: null, suppress_anonymous_gifts: false },
+          block_terms: [], revision: 6 });
+      });
+      renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      await waitFor(() => expect(input).toHaveValue("4711"));
+      fireEvent.change(input, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+      await waitFor(() => expect(body).toBeDefined());
+      expect(body).toEqual({ expected_revision: 5, block_terms: [], platform_gift_user_id: null });
+    });
+
+    it("blocks saving a non-numeric sender ID", async () => {
+      stubConfig({}, () => Response.json({}));
+      renderDashboard(<><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      fireEvent.change(input, { target: { value: "abc" } });
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("Die Nutzer-ID darf nur aus Ziffern bestehen (höchstens 25).")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+    });
+
+    it("shows the API error and keeps the entered values", async () => {
+      stubConfig({}, () => Response.json({ error: "validation_failed",
+        fields: [{ field: "platform_gift_user_id", code: "twitch_id" }] }, { status: 400 }));
+      renderDashboard(<><Toasts /><ListsSection channelId="fixture" /><SaveBar activeSection="lists" /></>);
+      const input = await screen.findByLabelText(/Nutzer-ID des Twitch-Absenders/u);
+      fireEvent.change(input, { target: { value: "4711" } });
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+      expect(await screen.findByText("Die Twitch-Nutzer-ID darf nur aus Ziffern bestehen.")).toBeInTheDocument();
+      expect(input).toHaveValue("4711");
+    });
+  });
+
   it("keeps block-term edits when a list conflict is reloaded", async () => {
     const listReads: string[] = [];
     vi.stubGlobal("prompt", () => "Renamed list");
