@@ -188,9 +188,52 @@ describe("Medien upload without an answer", () => {
   });
 });
 
+describe("Medien upload without an answer and an unreliable list", () => {
+  function failingUpload(): void {
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onerror: (() => void) | null = null;
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { this.onerror?.(); }
+    });
+  }
+  const status = () => document.querySelector("[data-media-status]")!;
+
+  it("blames the quota only when the list could be reloaded after the failure", async () => {
+    failingUpload();
+    let loads = 0;
+    stubApi(() => {
+      loads += 1;
+      return loads === 1 ? Response.json({ media: [], usage: usage({ count: 100 }) }) : Response.json({ error: "down" }, { status: 503 });
+    });
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    fireEvent.change(document.querySelector("[data-media-upload]")!,
+      { target: { files: [new File(["drei"], "gross.png", { type: "image/png" })] } });
+    await waitFor(() => expect(loads).toBeGreaterThan(1));
+    await waitFor(() => expect(status().textContent).toMatch(/^Upload fehlgeschlagen/u));
+    expect(status().textContent).not.toMatch(/passt nicht mehr/u);
+  });
+
+  it("does not count a file twice that has arrived although the answer was lost", async () => {
+    failingUpload();
+    let arrived = false;
+    stubApi(() => Response.json({ media: [], usage: usage({ bytes: arrived ? 491 * MB : 480 * MB }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    arrived = true;
+    const file = Object.defineProperty(new File(["drei"], "gross.png", { type: "image/png" }), "size", { value: 10 * MB });
+    fireEvent.change(document.querySelector("[data-media-upload]")!, { target: { files: [file] } });
+    await waitFor(() => expect(status().textContent).toMatch(/^Upload fehlgeschlagen/u));
+    expect(status().textContent).not.toMatch(/passt nicht mehr/u);
+  });
+});
+
 describe("Medien upload refused before sending", () => {
   it.each([
     ["too large", "image/png", 51 * MB, "Datei ist größer als 50 MB."],
+    ["empty", "image/png", 0, "Datei ist leer."],
     ["an unknown type", "text/plain", 4, "Dateityp wird nicht unterstützt."]
   ])("names the reason for a file that is %s", async (_name, type, size, expected) => {
     stubApi(() => Response.json({ media: [], usage: usage({ count: 100 }) }));

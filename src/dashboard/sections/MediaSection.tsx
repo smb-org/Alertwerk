@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -100,14 +100,16 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
     setQueuedCount(uploadQueue.current.length);
     setProgress(0);
     setFeedback({ text: `Lade ${file.name} hoch …`, kind: "ok", hidden: false });
+    // The usage before the upload: a file that arrived although its answer was lost must not count twice.
+    const before = loadedUsage(queryClient, channelId);
     void runUpload({ file, onProgress: setProgress }).then((result) => {
       if (!result) return;
       if (result.ok) {
         reservedFeedback("Medium hochgeladen.", false);
       } else {
-        // The write has reloaded the list, so this is the usage after the failed upload.
-        const usage = queryClient.getQueryData<MediaResponse>(keys.media(channelId))?.usage;
-        reservedFeedback(uploadErrorMessage(result.error, file, usage), true);
+        // Only a usage that the reload after the failed upload has confirmed may explain a missing answer.
+        const confirmed = loadedUsage(queryClient, channelId) !== undefined;
+        reservedFeedback(uploadErrorMessage(result.error, file, confirmed ? before : undefined), true);
       }
     }).finally(() => {
       uploadRunning.current = false;
@@ -402,6 +404,11 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
+function loadedUsage(queryClient: QueryClient, channelId: string): Usage | undefined {
+  const key = keys.media(channelId);
+  return queryClient.getQueryState(key)?.status === "success" ? queryClient.getQueryData<MediaResponse>(key)?.usage : undefined;
+}
+
 function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined): string {
   let code = typeof error === "string" ? error : error instanceof Error ? error.message : "upload_failed";
   // The server refuses before it has read a large file; the browser then only sees a broken connection.
@@ -409,6 +416,7 @@ function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined
     code = "media_limit";
   }
   const messages: Record<string, string> = {
+    empty: "Datei ist leer.",
     too_large: "Datei ist größer als 50 MB.",
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
