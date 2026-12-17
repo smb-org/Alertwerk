@@ -924,24 +924,112 @@ test.describe("side column and full-width sections", () => {
     }
   });
 
-  // Bei 560 px ist die Spalte höher als der Platz und muss in sich scrollen.
-  for (const height of [800, 560]) test(`the column never ends below the save bar at 1280 x ${String(height)}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height });
-    await openSection(page, "topfi");
-    const aside = page.locator("[data-settings-aside]");
-    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
-    const place = aside.locator("[data-topfi-place]");
-    // Mitten in der Seite: Dort klebt die Spalte, und ihr Ende muss ohne Seitenscroll erreichbar sein.
-    await page.evaluate(() => { window.scrollTo(0, 200); });
-    await aside.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    const savebar = (await page.locator(".savebar").boundingBox())!;
-    const column = (await aside.boundingBox())!;
-    expect(column.y + column.height, "Spalte endet über der Leiste").toBeLessThanOrEqual(savebar.y);
-    const last = await aside.locator("button:visible, a:visible").last().boundingBox();
-    expect(last!.y + last!.height).toBeLessThanOrEqual(column.y + column.height + 0.5);
-    expect(last!.y + last!.height).toBeLessThanOrEqual(savebar.y);
-    await expect(place).toBeVisible();
-    // Auch das Ende der Spalte ist erreichbar, wenn sie höher ist als der Platz.
-    expect(await aside.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(1);
+  const columnSections = ["rules", "topfi", "voice", "connection"];
+
+  /** Lage der ersten Karten in Inhalt und Spalte, des letzten Bedienelements der Spalte und der Speichern-Leiste. */
+  const columnLayout = (page: Page) => page.evaluate(() => {
+    const visible = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+      .filter((element) => element.getClientRects().length > 0);
+    const aside = document.querySelector<HTMLElement>("[data-settings-aside]")!;
+    return {
+      content: visible(document.querySelector("[data-panel]:not([hidden])")!, ".card")[0]?.getBoundingClientRect().top ?? null,
+      column: visible(aside, ".aside-card")[0]!.getBoundingClientRect().top,
+      lastBottom: visible(aside, "button,a[href]").at(-1)!.getBoundingClientRect().bottom,
+      savebar: document.querySelector(".savebar")!.getBoundingClientRect().top,
+      overflowY: getComputedStyle(aside).overflowY, inner: aside.scrollHeight - aside.clientHeight
+    };
+  });
+  const scrollPage = (page: Page, to: number) => page.evaluate((top) => { window.scrollTo(0, top); }, to);
+  const pageEnd = 100_000;
+  const setStyle = (page: Page, selector: string, property: string, value: string) => page.locator(selector)
+    .evaluate((element, [name, next]) => { (element as HTMLElement).style.setProperty(name!, next!); }, [property, value]);
+
+  for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
+    for (const id of columnSections) test(`content and column scroll together: ${id} at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openSection(page, id);
+      await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
+      const start = await columnLayout(page);
+      expect(start.overflowY).toBe("visible");
+      expect(start.inner, "kein eigener Scrollbereich").toBe(0);
+      expect(Math.abs(start.column - start.content!), "Oberkanten bündig").toBeLessThanOrEqual(1);
+
+      const card = `:nth-match([data-panel=${id}] .card, 1)`;
+      // Genug Höhe zum Scrollen, unabhängig vom Inhalt des gemeinsamen Testkanals.
+      await setStyle(page, card, "min-height", "3000px");
+      const before = await columnLayout(page);
+      await scrollPage(page, 200);
+      const after = await columnLayout(page);
+      expect(before.content! - after.content!).toBeCloseTo(200, 0);
+      expect(before.column - after.column, "die Spalte klebt nicht").toBeCloseTo(200, 0);
+
+      await setStyle(page, card, "min-height", "0");
+      await scrollPage(page, pageEnd);
+      const end = await columnLayout(page);
+      expect(end.lastBottom, "letzter Knopf über der Leiste").toBeLessThan(end.savebar);
+    });
+  }
+
+  test("first cards stay level when the page header wraps or grows", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const id of columnSections) {
+      await openSection(page, id);
+      const before = await columnLayout(page);
+      const intro = page.locator(`[data-panel=${id}] .panel-intro`);
+      const text = await intro.textContent();
+      await intro.evaluate((element) => { element.textContent = `${element.textContent ?? ""} `.repeat(8); });
+      await setStyle(page, `[data-panel=${id}] .panel-title`, "font-size", "48px");
+      const after = await columnLayout(page);
+      expect(after.content! - before.content!, `${id}: Kopf ist gewachsen`).toBeGreaterThan(20);
+      expect(Math.abs(after.column - after.content!), id).toBeLessThanOrEqual(1);
+      await intro.evaluate((element, original) => { element.textContent = original; }, text);
+    }
+  });
+
+  test("the column layout stays clickable after visiting alerts", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Nach dem Besuch bleibt die leere Hülle des Alert-Editors neben den Bereichen stehen.
+    await openSection(page, "alerts");
+    await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+    for (const [id, control] of [["rules", "[data-new-rule]"], ["topfi", "[data-topfi-preview-image]"],
+      ["voice", "[data-default-voice]"], ["connection", "[data-refresh-connection]"]] as const) {
+      await openSection(page, id);
+      await page.locator(control).click({ trial: true, timeout: 5_000 });
+      const { content, column } = await columnLayout(page);
+      expect(Math.abs(column - content!), id).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("the page reaches the end of a column taller than the content", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await openSection(page, "rules");
+    await expect(page.locator("[data-rule-test-send]")).toBeVisible();
+    await setStyle(page, "[data-panel=rules] .rule-layout", "display", "none");
+    expect((await columnLayout(page)).lastBottom, "ohne Scrollen verdeckt").toBeGreaterThan((await columnLayout(page)).savebar);
+    await scrollPage(page, pageEnd);
+    const end = await columnLayout(page);
+    expect(end.lastBottom).toBeLessThan(end.savebar);
+  });
+
+  test("keyboard focus shows the controls of a tall column in full", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await openSection(page, "rules");
+    await expect(page.locator("[data-rule-test-send]")).toBeEnabled();
+    // So niedrig, dass der letzte Knopf ohne Scrollen noch im Fenster, aber hinter der Leiste liegt.
+    await page.setViewportSize({ width: 1280, height: Math.ceil((await columnLayout(page)).lastBottom) + 10 });
+    expect((await columnLayout(page)).lastBottom).toBeGreaterThan((await columnLayout(page)).savebar);
+    const controls = page.locator("[data-settings-aside]").locator("button:visible:enabled, a:visible, select:visible:enabled, input:visible:enabled");
+    const count = await controls.count();
+    expect(count).toBeGreaterThan(1);
+    await controls.first().evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
+    for (const key of ["Tab", "Shift+Tab"]) for (let step = 1; step < count; step += 1) {
+      await page.keyboard.press(key);
+      await expect.poll(() => page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        const { top, bottom } = element.getBoundingClientRect();
+        return element.closest("[data-settings-aside]") !== null && top >= 0 &&
+          bottom <= document.querySelector(".savebar")!.getBoundingClientRect().top;
+      }), `${key} ${String(step)}`).toBe(true);
+    }
   });
 });

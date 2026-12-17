@@ -35,7 +35,10 @@ h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight
 .section-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:24px;align-items:start}
 .section-layout:has(>.section-aside[hidden]){grid-template-columns:minmax(0,1fr)}
 .sections{min-width:0}
-.panel{display:flex;flex-direction:column;gap:20px;min-width:0}
+.panel,.panel-body{display:flex;flex-direction:column;gap:20px;min-width:0}
+#panel-rules{row-gap:16px}
+.panel-head{min-width:0}
+.panel-head>.event-tabs{margin-top:20px}
 .panel-intro,.intro{margin:0;color:var(--color-muted);font-size:13px}
 .panel-title{margin:0}
 /* 57ch sind in dieser Schrift höchstens 78 Zeichen je Zeile. */
@@ -586,7 +589,8 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .workspace-main{padding:12px 10px calc(var(--savebar-height) + 27px)}
   .global-brand span{display:none}
   .global-status .status-chip:not([data-overlay-warning]){display:none}
-  .panel{gap:16px}
+  .panel,.panel-body{gap:16px}
+  .panel-head>.event-tabs{margin-top:16px}
   .grid,.rule-fields{grid-template-columns:1fr}
   .rule-fields .name-field,.rule-fields .cooldown-pair{grid-column:1}
   .rule-fields .cooldown-pair{grid-template-columns:1fr 1fr}
@@ -831,10 +835,16 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .global-header{grid-column:1/-1;grid-row:1;position:relative;z-index:4;background:var(--color-bg)}
   .side-nav{grid-column:1;grid-row:2;height:calc(100dvh - 64px);top:64px;padding:20px 12px}
   .workspace-main{grid-column:2;grid-row:2}
-  /* Gescrollt wird hier das Dokument. Mit overflow:auto würde die Spalte an .workspace-main kleben und mitlaufen. */
-  .workspace-main:has(.section-aside:not([hidden])){overflow:visible}
-  /* 64 px Kopfzeile + 24 px Rand, unten 24 px Luft zur Speichern-Leiste. */
-  .section-aside{position:sticky;top:88px;max-height:calc(100dvh - 112px - var(--savebar-height));overflow-y:auto;scrollbar-width:thin}
+  /* Die Überschrift geht über die volle Breite, darunter stehen Inhalt und Spalte in derselben Rasterzeile. */
+  .section-layout:has(>.section-aside:not([hidden])){grid-template-rows:auto auto;row-gap:20px}
+  .section-layout[data-active-panel=rules]:has(>.section-aside){row-gap:16px}
+  .section-layout:has(>.section-aside:not([hidden]))>.sections,
+  .section-layout:has(>.section-aside:not([hidden]))>.sections>.panel{display:grid;grid-area:1/1/-1/-1;grid-template:subgrid/subgrid;gap:inherit;align-items:start}
+  .section-layout>.sections .panel-head{grid-area:1/1/auto/-1}
+  .section-layout>.sections .panel-body{grid-area:2/1}
+  .section-layout>.section-aside{grid-area:2/2}
+  /* Der Tastaturfokus scrollt ein Element sonst hinter die Speichern-Leiste. */
+  .section-aside :is(a,button,input,select,textarea){scroll-margin-block:24px calc(var(--savebar-height) + 24px)}
   body[data-editor-open=true] .app-shell{height:calc(100dvh - var(--savebar-height) + 1px);min-height:0}
 }
 @media(max-width:1279px){

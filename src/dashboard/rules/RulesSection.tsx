@@ -848,11 +848,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   function onSplitPointerUp(): void { dragBoundary.current = null; }
 
   const form = <>
-    <div>
+    <div className="panel-head">
       <h1 className="panel-title" data-panel-heading="rules">Regeln</h1>
       <p className="panel-intro">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
-    </div>
-    <div className="rule-layout">
       <div className="event-tabs" ref={eventTabs} role="tablist" aria-label="Ereignistypen" data-rule-tabs>
         {visibleEventTypes.map((type) => <button
           key={type}
@@ -875,6 +873,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
           {countsQuery.data?.counts ? String(countsQuery.data.counts[type] ?? 0) : "—"}
         </span></button>)}
       </div>
+    </div>
+    <div className="rule-layout panel-body">
       <select id="event-type" defaultValue={eventType} hidden aria-hidden="true">
         {visibleEventTypes.map((type) => <option key={type} value={type}>{eventLabels[type]}</option>)}
       </select>
