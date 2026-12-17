@@ -56,8 +56,8 @@ describe("attachDragResize", () => {
     element.dataset.layerId = "a";
     const grip = document.createElement("span");
     grip.dataset.resize = handle;
-    element.append(grip);
-    node.append(element);
+    element.appendChild(grip);
+    node.appendChild(element);
     let result: Geometry | null = null;
     const layer: DragLayer = { id: "a", type, x: 20, y: 20, w: 32, h: 18 };
     const detach = attachDragResize(node, {
