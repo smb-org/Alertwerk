@@ -42,6 +42,8 @@ export interface TopfiEnvelopeInput {
   type: string;
   occurredAt: number;
   payload: unknown;
+  /** Test events carry a non-numeric user_id; Topfi accepts digits only, so the envelope gets a derived one. */
+  isTest?: boolean;
 }
 
 export interface TopfiEnvelope {
@@ -104,14 +106,33 @@ function stripTopfiInternalFields(payload: Record<string, unknown>): Record<stri
   return Object.fromEntries(Object.entries(payload).filter(([key]) => !key.startsWith("alertwerk_")));
 }
 
+const TOPFI_USER_ID_PATTERN = /^[0-9]{1,32}$/u;
+
+/**
+ * Topfi accepts only digit IDs for event.user_id. A rule test stores a non-numeric "test-..." ID, which keeps
+ * Helix lookups for real people away. Only the envelope gets a digit ID, derived from the random test ID:
+ * the same event always yields the same ID, two tests yield different ones (Topfi blocks a user for 60 s).
+ */
+export function topfiEnvelopeUserId(userId: string, isTest: boolean): string {
+  if (!isTest || userId.length === 0 || TOPFI_USER_ID_PATTERN.test(userId)) return userId;
+  let folded = 0n;
+  for (const byte of new TextEncoder().encode(userId)) folded = folded * 256n + BigInt(byte);
+  // 24 digits without a leading zero.
+  return String(10n ** 23n + folded % (9n * 10n ** 23n));
+}
+
 export function buildEnvelope(input: TopfiEnvelopeInput): BuiltTopfiEnvelope | null {
   if (!MESSAGE_ID_PATTERN.test(input.id) || !TOPFI_TYPES.includes(input.type as typeof TOPFI_TYPES[number]) ||
       !Number.isSafeInteger(input.occurredAt) || !isRecord(input.payload)) return null;
+  const event = stripTopfiInternalFields(input.payload);
+  if (input.isTest === true && typeof event.user_id === "string") {
+    event.user_id = topfiEnvelopeUserId(event.user_id, true);
+  }
   const envelope: TopfiEnvelope = {
     id: input.id,
     type: input.type,
     occurred_at: new Date(input.occurredAt).toISOString(),
-    event: stripTopfiInternalFields(input.payload)
+    event
   };
   const body = JSON.stringify(envelope);
   return { envelope, body, bytes: new TextEncoder().encode(body).byteLength };

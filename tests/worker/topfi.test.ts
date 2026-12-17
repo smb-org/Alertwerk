@@ -10,7 +10,7 @@ import { renderOverlayHtml } from "../../src/stage";
 import {
   MAX_ENVELOPE_BYTES, TOPFI_MAX_AGE_MS, TOPFI_MAX_JOB_MS, TOPFI_STAGE_DEADLINE_OFFSET_MS, TOPFI_TYPES, buildEnvelope, classifyPost,
   nextBackoff, parseJob, parseStatus, topfiEventId,
-  topfiStageHoldDeadline, normalizeTopfiReason
+  topfiStageHoldDeadline, normalizeTopfiReason, topfiEnvelopeUserId
 } from "../../src/topfi";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -196,6 +196,29 @@ describe("Topfi protocol helpers", () => {
       event: { broadcaster_user_id: "channel", message: "Grüße" } });
     expect(result?.bytes).toBe(new TextEncoder().encode(result?.body).byteLength);
     expect(result?.bytes).toBeLessThan(MAX_ENVELOPE_BYTES);
+  });
+
+  it("derives a stable digit user ID for test events and leaves everything else alone", () => {
+    const testId = "test-Qm9yZWRPZlRoZV9fX0ZpeHR1cmVfUmFuZG9tX0lE";
+    const derived = topfiEnvelopeUserId(testId, true);
+    expect(derived).toMatch(/^[1-9][0-9]{0,24}$/u);
+    expect(topfiEnvelopeUserId(testId, true)).toBe(derived);
+    expect(topfiEnvelopeUserId("test-Qm9yZWRPZlRoZV9fX0ZpeHR1cmVfUmFuZG9tX0l-", true)).not.toBe(derived);
+    expect(topfiEnvelopeUserId("42", true)).toBe("42");
+    expect(topfiEnvelopeUserId("", true)).toBe("");
+    expect(topfiEnvelopeUserId(testId, false)).toBe(testId);
+  });
+
+  it("replaces only a non-numeric user_id of a test event in the envelope", () => {
+    const build = (isTest: boolean | undefined, userId: unknown) => buildEnvelope({ id: sentId,
+      type: "channel.subscribe", occurredAt: 1_700_000_000_000, isTest,
+      payload: { user_id: userId, user_login: "viewer" } })!.envelope.event as Record<string, unknown>;
+    expect(build(true, "test-abc").user_id).toMatch(/^[0-9]{1,32}$/u);
+    expect(build(true, "test-abc")).toEqual(build(true, "test-abc"));
+    expect(build(true, null).user_id).toBeNull();
+    expect(build(true, "42").user_id).toBe("42");
+    expect(build(false, "test-abc").user_id).toBe("test-abc");
+    expect(build(undefined, "test-abc").user_id).toBe("test-abc");
   });
 
   it("accepts only a well-formed job for the sent event", () => {
