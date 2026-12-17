@@ -14,8 +14,8 @@ import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
-import { mapTopfiWidgetStatus, type TopfiStatusResponse } from "./topfi-status";
-import type { SceneTarget } from "./SceneView";
+import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
+import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
@@ -58,13 +58,13 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, selectedTarget, onOpenScene = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts" }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
-  selectedTarget?: SceneTarget;
+  sceneRequest?: SceneRequest;
   activeSection?: "inactive" | "alerts" | "scene";
   onOpenScene?: (target?: SceneTarget) => void;
   onOpenAlerts?: () => void;
@@ -152,10 +152,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryKey: keys.topfi(channelId),
     queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })
   });
-  const topfiStatusQuery = useQuery<TopfiStatusResponse>({
-    queryKey: keys.topfiStatus(channelId),
-    queryFn: ({ signal }) => request<TopfiStatusResponse>(`${api}/topfi/status`, { signal }), retry: false
-  });
+  const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
 
   const configSize = readSceneSize(configQuery.data?.config);
   const hasConfigSize = configSize !== null;
@@ -170,8 +167,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenePlacementError = Boolean(alertsQuery.error || configQuery.error || topfiQuery.error ||
     (alertsQuery.data && !hasLoadedAlerts) || (configQuery.data && !hasLoadedConfig) || (topfiQuery.data && !hasLoadedTopfi));
   const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
+  // Topfi braucht nur die eigene Platzierung und die gespeicherte Szenengröße. Alert-Rahmen ersetzen die Größe hier nicht.
+  const topfiPlacementReady = hasLoadedTopfi && hasConfigSize && !configQuery.error && !topfiQuery.error;
   const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
-    ? "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
+    ? alertsQuery.error && topfiPlacementReady
+      ? "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."
+      : "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
   const savedWidth = configSize?.w ?? 1920;
   const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
@@ -798,7 +799,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function commitTopfiPlacement(start: { x: number; y: number; sw: number },
     frame: { x: number; y: number; sw: number }): Promise<void> {
-    if (!scenePlacementReady || topfiPlacementBusyRef.current) return;
+    if (!topfiPlacementReady || topfiPlacementBusyRef.current) return;
     const next = clampTopfiPlacement(frame);
     if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
     topfiPlacementBusyRef.current = true;
@@ -810,11 +811,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const saved = await request<TopfiResponse>(`${api}/topfi`, {
         method: "PUT", body: { scene_place: scenePlace, expected_scene_place: start }
       });
+      // Eine ältere, noch laufende Abfrage darf die gespeicherte Platzierung nicht überschreiben.
+      // exact, weil der Schlüssel auch Anfang von keys.topfiStatus ist.
+      await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
       queryClient.setQueryData(keys.topfi(channelId), saved);
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
         try {
+          await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
           const latest = await queryClient.fetchQuery<TopfiResponse>({ queryKey: keys.topfi(channelId),
             queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal }), staleTime: 0 });
           queryClient.setQueryData(keys.topfi(channelId), latest);
@@ -861,11 +866,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   return <div id="composition-editor" ref={rootRef}>
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
-      selectedTarget={selectedTarget}
+      sceneRequest={sceneRequest}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
-      scenePlacementReady={scenePlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
+      scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
       topfiPlacementPending={topfiPlacementBusy}
       onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { void remove(alert); }}

@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { settingsPath, type E2ESession } from "./session";
 
 interface SceneApiAlert {
@@ -141,6 +141,12 @@ async function startSession(page: Page): Promise<E2ESession> {
   await page.goto(settingsPath(session));
   await captureSceneState(page);
   return session;
+}
+
+/** Die Option „Bild aus Medien“ ist gesperrt, bis die Medienliste Bilder enthält. */
+async function chooseSceneImage(toolbar: Locator): Promise<void> {
+  await expect(toolbar.locator('[data-scene-bg] option[value="image"]')).toBeEnabled();
+  await toolbar.locator("[data-scene-bg]").selectOption("image");
 }
 
 async function waitForSceneLayout(page: Page): Promise<void> {
@@ -852,7 +858,7 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
 
   const stage = page.locator("[data-scene-stage]");
   const stageBeforeImage = await stage.boundingBox();
-  await toolbar.locator("[data-scene-bg]").selectOption("image");
+  await chooseSceneImage(toolbar);
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
   const [stageWithImage, imageRow] = await Promise.all([
     stage.boundingBox(), toolbar.evaluate((element) => {
@@ -883,7 +889,7 @@ test("wraps the custom scene toolbar without overlapping controls at 1280 pixels
   await toolbar.locator("[data-box-preset]").selectOption("custom");
   await expect(toolbar.locator("[data-box-width]")).toBeVisible();
   await expect(toolbar.locator("[data-box-height]")).toBeVisible();
-  await toolbar.locator("[data-scene-bg]").selectOption("image");
+  await chooseSceneImage(toolbar);
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
 
   const layout = await toolbar.evaluate((element) => {
@@ -947,7 +953,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
     intersections: [], toolbarIntersectsTabs: false
   });
 
-  await toolbar.locator("[data-scene-bg]").selectOption("image");
+  await chooseSceneImage(toolbar);
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
   const imageLayout = await measureSceneToolbar(page);
   expect(imageLayout.intersections, "the image selector stays separated from other toolbar controls").toEqual([]);

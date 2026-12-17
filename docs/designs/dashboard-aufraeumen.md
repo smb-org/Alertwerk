@@ -76,7 +76,7 @@ Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hi
 - Die Felder Widget-X, Widget-Fuß und Widget-Größe fallen weg. Platziert wird nur in der Szene. Der Server nimmt `embed` weiter an, das Dashboard schickt daraus nur noch `subtitles`.
 - Weil die Szene dann der einzige Ort ist, lässt sich Topfi dort auch platzieren, wenn die Alert-Liste noch lädt oder nicht geladen werden konnte. Nötig sind nur Topfi-Daten und Szenengröße. Der Konfliktschutz bleibt.
 - Die Zugangsdaten sind eine eigene Karte unter der Topfi-Karte mit dem Hinweis „Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.“ Erfolg und Fehler kommen als Toast. Bei einem Fehler bleiben die Eingaben stehen.
-- „Verbindung prüfen“ zieht in die Spalte um und steht nicht zusätzlich auf der Seite. Der Verbindungszustand bleibt neben dem Schalter der Delegation sichtbar.
+- „Verbindung prüfen“ zieht in die Spalte um und steht nicht zusätzlich auf der Seite. Der Verbindungszustand bleibt neben dem Schalter der Delegation sichtbar. Die Zeile unter dem Knopf heißt „Letzter Verbindungsstatus“ mit Uhrzeit, nicht „Ergebnis der Prüfung“: Auch jede Delegation fragt den Status ab und aktualisiert ihn, welcher Wert aus der eigenen Prüfung stammt, ist nicht erkennbar.
 
 ### Spalte je Bereich
 
@@ -90,8 +90,9 @@ Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hi
 | Alerts, Szene, Event-Log | unverändert ohne Spalte |
 
 - **Regeln:** Ohne Auswahl zeigt die Vorschau die erste Regel des Ereignisses, sonst die Sonst-Regel. Hat eine Regel mehrere Varianten, zählt die in „Variante erzwingen“ gewählte, sonst die erste mit einem Anteil über 0 %, die etwas zeigt. Bei mehreren Varianten steht dabei, welche zu sehen ist und mit welchem Anteil. Delegiert die Variante an Topfi, erscheint die Topfi-Vorschau; spielt sie nichts, steht dort „Diese Regel zeigt keinen Alert.“ Ungespeicherte Änderungen zählen mit. **(F)**
-- **Topfi:** „Letzte Delegation“ zeigt Zeitpunkt, Ereignis und Ergebnis des jüngsten echten Ereignisses, das an Topfi übergeben wurde, mit Link ins Event-Log. Ergebnisse sind „läuft“, „gespielt“, „Ersatz-Alert“ und „fehlgeschlagen“. Der Status allein genügt nicht, denn nach einem Ersatz-Alert endet das Ereignis als erledigt. Deshalb liefert der Server das Ergebnis als zusätzliches Feld einer vorhandenen Status-Antwort. Testereignisse und Ersatz-Alerts ohne Aufruf an Topfi zählen nicht. Gibt das Log nichts mehr her, steht dort „Keine Delegation im Event-Log.“ **(F)**
+- **Topfi:** „Letzte Delegation“ zeigt Zeitpunkt, Ereignis und Ergebnis des jüngsten echten Ereignisses, das an Topfi übergeben wurde, mit Link ins Event-Log. Ergebnisse sind „läuft“, „gespielt“, „Ende nicht bestätigt“, „Ersatz-Alert“ und „fehlgeschlagen“. „Ende nicht bestätigt“ gilt, wenn Topfi das Ende nie meldet und „gespielt“ damit nicht belegt ist. Der Status allein genügt nicht, denn nach einem Ersatz-Alert endet das Ereignis als erledigt. Deshalb liefert der Server das Ergebnis als zusätzliches Feld einer vorhandenen Status-Antwort. Testereignisse und Ersatz-Alerts ohne Aufruf an Topfi zählen nicht. Gibt das Log nichts mehr her, steht dort „Keine Delegation im Event-Log.“ **(F)**
 - **Verbindung:** Die EventSub-Zahl steht nur noch in der Twitch-Karte. Die Overlay-URL wird in der Hilfe nicht wiederholt, sie verweist auf das Feld daneben. Die OBS-Maße stammen aus derselben Quelle wie in Teil 2.
+- Die Umsetzung teilt Teil 4 in zwei PRs: erst Topfi-Seite und Spalte (mit der Topfi-Vorschau als eigener Komponente), dann die Regel-Vorschau, die diese Komponente nur benutzt. Die Topfi-Seite wartet so nicht auf die Regeln.
 - Die Breite der Spalte bleibt bei 300 bis 360 px. Unter 1280 px steht sie wie heute unter dem Inhalt.
 - `DESIGN.md` und `PRODUCT.md` werden angepasst, wo sie die alte Spalte beschreiben.
 

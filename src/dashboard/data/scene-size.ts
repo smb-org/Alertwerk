@@ -13,11 +13,15 @@ export function readSceneSize(config: SceneConfig | undefined): SceneSize | null
   return Number.isSafeInteger(w) && Number.isSafeInteger(h) && w > 0 && h > 0 ? { w, h } : null;
 }
 
-/** The saved scene size from the channel config, never a draft. */
-export function useSavedSceneSize(channelId: string): SceneSize | null {
+/** The saved scene size from the channel config, never a draft. `loading` tells a missing size from a pending one. */
+export function useSceneSizeState(channelId: string): { size: SceneSize | null; loading: boolean } {
   const query = useQuery<{ config?: SceneConfig }>({
     queryKey: keys.config(channelId),
     queryFn: ({ signal }) => request(`/api/c/${encodeURIComponent(channelId)}/config`, { signal })
   });
-  return readSceneSize(query.data?.config);
+  return { size: readSceneSize(query.data?.config), loading: query.isPending };
+}
+
+export function useSavedSceneSize(channelId: string): SceneSize | null {
+  return useSceneSizeState(channelId).size;
 }

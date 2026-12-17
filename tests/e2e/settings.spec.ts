@@ -198,6 +198,37 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   expect(unavailableTopfi).toEqual({ status: 409, body: { error: "topfi_not_configured" } });
 });
 
+test("keeps the event details heading clear of header, tabs and save bar after the jump from Topfi", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 450 });
+  const seq = await page.evaluate(async () => {
+    const sent = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.follow" }) });
+    if (!sent.ok) throw new Error(`test event: ${sent.status}`);
+    const listed = await fetch("/api/c/4567/events?limit=1");
+    const { events } = await listed.json() as { events: Array<{ seq: number }> };
+    return events[0]!.seq;
+  });
+  await page.route("**/api/c/4567/topfi/status", async (route) => {
+    await route.fulfill({ status: 200, json: { configured: true, enabled: false, checking: false, ready: false, reason: null, busy: false,
+      budget: { available: false }, last: null, warning: null,
+      last_delegation: { seq, at: Date.now(), type: "channel.follow", outcome: "delegated" } } });
+  });
+  await page.getByRole("tab", { name: "Topfi" }).click();
+  await page.locator("[data-settings-aside] summary").click();
+  const link = page.getByRole("link", { name: "Im Event-Log ansehen" });
+  await expect(link).toBeVisible();
+  await link.evaluate((element) => { element.scrollIntoView({ block: "end" }); });
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await link.click();
+  const heading = page.locator("[data-event-log-detail-heading]");
+  await expect(heading).toBeFocused();
+  const box = await heading.boundingBox();
+  const tabs = await page.locator(".side-nav").boundingBox();
+  const saveBar = await page.locator(".savebar").boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(tabs!.y + tabs!.height);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(saveBar!.y);
+});
+
 test("settings sections and composition editor do not cause horizontal page overflow", async ({ page }) => {
   const viewports = [
     { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 800 },

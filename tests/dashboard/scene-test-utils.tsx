@@ -7,7 +7,7 @@ import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { SceneTarget } from "../../src/dashboard/editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../../src/dashboard/editor/SceneView";
 import type { AlertDocument } from "../../src/shared/types";
 
 const pendingResponseReleases = new Set<() => void>();
@@ -59,6 +59,11 @@ export interface SceneTestHarness {
   finishAlertsLoad: () => void;
   finishConfigLoad: () => void;
   finishTopfiLoad: () => void;
+  deferNextTopfiGet: () => void;
+  finishTopfiGet: () => void;
+  deferNextTopfiStatus: () => void;
+  finishTopfiStatus: () => void;
+  topfiStatusAborted: boolean;
   finishAlertPlacementWrite: () => void;
   finishEditorAlertSave: () => void;
   finishAlertsRefetch: () => void;
@@ -70,6 +75,7 @@ export interface SceneTestHarness {
   detailReadAborted: boolean;
   remoteUpdateConfig: (value: Record<string, unknown>) => void;
   recoverAlerts: () => void;
+  failNextAlerts: () => void;
   remoteUpdateTopfi: (value: Record<string, unknown>) => void;
   latestConfig: Record<string, unknown>;
   latestTopfi: Record<string, unknown>;
@@ -81,7 +87,8 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
   onOpenTopfiSettings?: () => void;
 }) {
   const [activeSection, setActiveSection] = useState<"alerts" | "scene">(selectedTarget ? "scene" : "alerts");
-  const [target, setTarget] = useState(selectedTarget);
+  const [request, setRequest] = useState<SceneRequest | undefined>(
+    selectedTarget === undefined ? undefined : { id: 1, target: selectedTarget });
   return <>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
@@ -90,8 +97,11 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
         onClick={() => setActiveSection("scene")}>Szene</button>
     </nav>
     <AlertsSection channelId="scene-channel" active={active} editorActive={active && activeSection === "alerts"}
-      activeSection={active ? activeSection : "inactive"} selectedTarget={target}
-      onOpenScene={(selected) => { setTarget(selected); setActiveSection("scene"); }}
+      activeSection={active ? activeSection : "inactive"} sceneRequest={request}
+      onOpenScene={(target) => {
+        if (target !== undefined) setRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
+        setActiveSection("scene");
+      }}
       onOpenAlerts={() => setActiveSection("alerts")} onOpenTopfiSettings={onOpenTopfiSettings} />
     <SaveBar activeSection={activeSection} />
   </>;
@@ -152,6 +162,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   let configFailureCount = options.failFirstConfig ? 1 : 0;
   let topfiFailureCount = options.failFirstTopfi ? 1 : 0;
   let topfiStatusFailureCount = 0;
+  const releaseTopfiGet: Array<() => void> = [];
+  const releaseTopfiStatus: Array<() => void> = [];
+  let deferNextTopfiGet = false;
+  let deferNextTopfiStatus = false;
+  let topfiStatusAborted = false;
   const holdResponse = (resolvers: Array<() => void>, response: () => Response, signal?: AbortSignal | null,
     onAbort?: () => void): Promise<Response> => {
     const pending = new Promise<Response>((resolve) => {
@@ -267,6 +282,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       return Response.json(latestTopfi);
     }
     if (url.pathname.endsWith("/topfi/status")) {
+      if (deferNextTopfiStatus && method === "GET") {
+        deferNextTopfiStatus = false;
+        return holdResponse(releaseTopfiStatus, () => Response.json({ ready: true, reason: null, busy: false,
+          budget: { available: true } }), init.signal, () => { topfiStatusAborted = true; });
+      }
       if (options.topfiStatusError === "topfi_not_configured") {
         return Response.json({ error: "topfi_not_configured" }, { status: 503 });
       }
@@ -285,6 +305,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       if (topfiFailureCount > 0) {
         topfiFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
+      }
+      if (deferNextTopfiGet && method === "GET") {
+        deferNextTopfiGet = false;
+        const staleTopfi = structuredClone(latestTopfi);
+        return holdResponse(releaseTopfiGet, () => Response.json(staleTopfi), init.signal);
       }
       if (options.deferTopfi && method === "GET") {
         return holdResponse(releaseTopfi, () => Response.json(latestTopfi), init.signal);
@@ -333,6 +358,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     finishAlertsLoad() { releaseAll(releaseAlerts); },
     finishConfigLoad() { releaseAll(releaseConfig); },
     finishTopfiLoad() { releaseAll(releaseTopfi); },
+    deferNextTopfiGet() { deferNextTopfiGet = true; },
+    finishTopfiGet() { releaseAll(releaseTopfiGet); },
+    deferNextTopfiStatus() { deferNextTopfiStatus = true; },
+    finishTopfiStatus() { releaseAll(releaseTopfiStatus); },
+    get topfiStatusAborted() { return topfiStatusAborted; },
     finishAlertPlacementWrite() { releaseAll(releaseAlertPlacementWrite); },
     finishEditorAlertSave() { releaseAll(releaseEditorAlertSave); },
     deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },
@@ -342,6 +372,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     deferAlertDetailRead(id: number) { deferredAlertDetailId = id; },
     finishAlertDetailRead() { releaseAll(releaseAlertDetailRead); },
     get detailReadAborted() { return detailReadAborted; },
+    failNextAlerts() { alertsFailureCount = 1; },
     recoverAlerts() { alertsFailureCount = 0; client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts }); },
     remoteUpdateTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
     remoteUpdateConfig(value: Record<string, unknown>) {

@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test, type Page, type Route, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
 import { renderOverlayHtml, topfiFrameSource } from "../../src/stage";
 
@@ -938,25 +938,33 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     await expect(rulesTab).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(topfiTab).toHaveCSS("background-color", "rgb(41, 44, 49)");
     await expect(page.locator("[data-current-section]")).toHaveText("Topfi");
-    await expect(page.locator(".topfi-secret-editor")).toBeVisible();
+    const secrets = page.locator("[data-topfi-secrets]");
+    await expect(secrets).toBeVisible();
     await expect(page.locator("[data-topfi-overlay-url]")).toHaveValue("");
     await expect(page.locator("[data-topfi-api-url]")).toHaveValue("");
     await expect(page.locator("[data-topfi-api-key]")).toHaveValue("");
-    await expect(page.locator(".topfi-secret-editor")).toContainText("Gespeicherte Werte sind nicht auslesbar.");
+    await expect(secrets).toContainText("Gespeicherte Werte sind nicht auslesbar.");
     if (viewport.width >= 1440) {
-      const heading = await page.locator("[data-panel=topfi] .card-head h2").boundingBox();
-      const status = await page.locator("[data-topfi-status]").boundingBox();
-      const check = await page.locator("[data-topfi-check]").boundingBox();
-      const slot = await page.locator("[data-topfi-status-slot]").boundingBox();
-      expect(status?.width).toBeLessThan(196);
-      expect(slot?.width).toBe(196);
-      expect(Math.abs((heading?.y ?? 0) + (heading?.height ?? 0) / 2 - (status?.y ?? 0) - (status?.height ?? 0) / 2))
-        .toBeLessThan(3);
-      expect(Math.abs((status?.y ?? 0) + (status?.height ?? 0) / 2 - (check?.y ?? 0) - (check?.height ?? 0) / 2))
-        .toBeLessThan(2);
+      const boxOf = async (locator: Locator) => (await locator.boundingBox())!;
+      const settings = await boxOf(page.locator(".topfi-settings"));
+      const heading = await boxOf(page.locator(".topfi-settings .card-head h2"));
+      const status = await boxOf(page.locator("[data-topfi-status]"));
+      const card = await boxOf(secrets);
+      const check = await boxOf(page.locator("[data-settings-aside] [data-topfi-check]"));
+      expect(Math.abs(heading.y + heading.height / 2 - status.y - status.height / 2)).toBeLessThan(3);
+      expect(status.x + status.width).toBeLessThanOrEqual(settings.x + settings.width);
+      expect(card.y).toBeGreaterThanOrEqual(settings.y + settings.height);
+      expect(check.x).toBeGreaterThanOrEqual(settings.x + settings.width);
       await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; });
-    } else await page.locator(".topfi-secret-editor").scrollIntoViewIfNeeded();
+    } else await secrets.scrollIntoViewIfNeeded();
     const settingsPath = resolve(output, `topfi-settings-secrets-${viewport.width}x${viewport.height}.png`);
     if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: settingsPath });
+    if (viewport.width < 1440) {
+      // Das Bild oben zeigt die Karte „Topfi“ mit Schalter und Hinweis, die das untere nicht erfasst.
+      await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+        document.querySelector(".workspace-main")?.scrollTo(0, 0); });
+      const topPath = resolve(output, `topfi-settings-top-${viewport.width}x${viewport.height}.png`);
+      if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: topPath });
+    }
   }
 });

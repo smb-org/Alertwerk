@@ -1,153 +1,20 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
-import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
 import { keys } from "../../src/dashboard/data/keys";
-import { renderDashboard } from "./test-utils";
+import { releasePendingSettingsResponses, setup } from "./settings-test-utils";
+import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
+import { stubMatchMedia } from "./test-utils";
 
-type Call = { path: string; method: string; body?: Record<string, unknown> };
 let clipboardDescriptor: PropertyDescriptor | undefined;
-const pendingTopfiReleases = new Set<() => void>();
 
-function holdTopfiResponse(releases: Array<() => void>, response: () => Response,
-  signal?: AbortSignal | null): Promise<Response> {
-  const pending = new Promise<Response>((resolve) => {
-    const release = (): void => {
-      pendingTopfiReleases.delete(release);
-      resolve(response());
-    };
-    releases.push(release);
-    pendingTopfiReleases.add(release);
-  });
-  return waitForAbortableGate(pending, signal);
-}
-
-async function setup(options: {
-  path?: string;
-  status?: Record<string, unknown>;
-  topfiStatus?: Record<string, unknown>;
-  subscriptions?: Record<string, unknown>;
-  links?: Record<string, unknown>;
-  topfi?: Record<string, unknown>;
-  deferTopfi?: boolean;
-  deferTopfiPut?: boolean;
-  topfiStatusFailure?: boolean;
-  topfiNotConfigured?: boolean;
-  topfiCheckFailure?: "rate_limited" | "network";
-  members?: Array<{ userId: string; login: string; role: string }>;
-  me?: Record<string, unknown>;
-  role?: string;
-} = {}) {
-  const calls: Call[] = [];
-  let latestTopfi = options.topfi ?? {
-    enabled: false, preview_media_id: null, embed: { x: 100, foot: 200, size: 300, subtitles: true },
-    scene_place: { scene: { w: 1920, h: 1080 }, x: 64.84, y: 28.52, sw: 26.56 }
-  };
-  let latestTopfiStatus = options.topfiStatus ?? {
-    configured: true, enabled: false, ready: true, checking: false,
-    last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
-  };
-  let topfiStatusFailure = options.topfiStatusFailure === true;
-  const releaseTopfiLoad: Array<() => void> = [];
-  const releaseTopfiPut: Array<() => void> = [];
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const url = new URL(String(input), "https://alertwerk.test");
-    const method = init.method ?? "GET";
-    const call: Call = { path: url.pathname, method,
-      ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) };
-    calls.push(call);
-    if (url.pathname === "/api/channels") return Response.json({ channels: [
-      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active",
-        role: options.role ?? "owner" }
-    ] });
-    if (url.pathname === "/auth/me") return Response.json(options.me ?? { channels: [
-      { channel_id: "1234", login: "fixture_channel", oauth: { status: "authorized", scopes: ["channel:read:subscriptions"] } }
-    ] });
-    if (url.pathname.endsWith("/voices")) return method === "PUT"
-      ? Response.json({ voice: call.body?.voice }) : Response.json({ voice: "de-DE-Neural2-B" });
-    if (url.pathname.endsWith("/topfi/status")) {
-      if (topfiStatusFailure) throw new Error("offline");
-      if (options.topfiNotConfigured) return Response.json({ error: "topfi_not_configured" }, { status: 503 });
-      return Response.json(latestTopfiStatus);
-    }
-    if (url.pathname.endsWith("/topfi/secrets")) return Response.json({ ok: true });
-    if (url.pathname.endsWith("/topfi/check")) {
-      if (options.topfiCheckFailure === "network") throw new Error("offline");
-      if (options.topfiCheckFailure === "rate_limited") return Response.json({ error: "rate_limited" }, { status: 429 });
-      latestTopfiStatus = { ...latestTopfiStatus, checking: true };
-      return Response.json({ accepted: true, requested_at: Date.now() });
-    }
-    if (url.pathname.endsWith("/topfi")) {
-      if (method === "PUT") {
-        const saveTopfi = () => {
-          const embed = { ...(latestTopfi.embed as Record<string, unknown>), ...(call.body?.embed as Record<string, unknown> ?? {}) };
-          const requestedPlace = call.body?.scene_place as { x: number; y: number; sw: number } | undefined;
-          const expectedPlace = call.body?.expected_scene_place as { x: number; y: number; sw: number } | undefined;
-          const currentPlace = latestTopfi.scene_place as { x: number; y: number; sw: number };
-          const applyRequestedPlace = requestedPlace && (!expectedPlace ||
-            (expectedPlace.x === currentPlace.x && expectedPlace.y === currentPlace.y && expectedPlace.sw === currentPlace.sw));
-          if (applyRequestedPlace && requestedPlace) {
-            embed.x = Math.round(requestedPlace.x / 100 * 1920);
-            embed.size = Math.round(requestedPlace.sw / 100 * 1920);
-            embed.foot = Math.round(requestedPlace.y / 100 * 1080) + Number(embed.size);
-          }
-          const scene_place = applyRequestedPlace && requestedPlace ? requestedPlace : { x: Number(embed.x) / 1920 * 100,
-            y: (Number(embed.foot) - Number(embed.size)) / 1080 * 100, sw: Number(embed.size) / 1920 * 100 };
-          latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place };
-          return Response.json(latestTopfi);
-        };
-        if (options.deferTopfiPut) return holdTopfiResponse(releaseTopfiPut, saveTopfi, init.signal);
-        return saveTopfi();
-      }
-      if (options.deferTopfi) return holdTopfiResponse(releaseTopfiLoad, () => Response.json(latestTopfi), init.signal);
-      return Response.json(latestTopfi);
-    }
-    if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] });
-    if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
-    if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
-    if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
-    if (url.pathname.endsWith("/config")) return Response.json({ config: {}, block_terms: [], revision: 1 });
-    if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
-    if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
-    if (url.pathname.endsWith("/rules")) return Response.json({ rules: [] });
-    if (url.pathname.endsWith("/media")) return Response.json({ media: [
-      { id: 8, kind: "image", name: "Wolken", mime: "image/png", bytes: 42, duration_ms: null, url: "/media/clouds" }
-    ] });
-    if (url.pathname.endsWith("/lists")) return Response.json({ lists: [] });
-    return Response.json({ accepted: true });
-  });
-  vi.stubGlobal("fetch", fetcher);
-  window.history.replaceState(null, "", options.path ?? "/settings/1234");
-  const view = renderDashboard(<SettingsPage channelId="1234" />);
-  await waitFor(() => expect(document.querySelector('[data-section="rules"]')).toBeInTheDocument());
-  if (!options.deferTopfi) await waitFor(() => {
-    expect(view.client.getQueryData(keys.alerts("1234"))).toBeDefined();
-    expect(view.client.getQueryData(keys.config("1234"))).toBeDefined();
-    expect(view.client.getQueryData(keys.topfi("1234"))).toBeDefined();
-  });
-  return { ...view, calls, fetcher, get latestTopfi() { return latestTopfi; },
-    refreshTopfi(value: Record<string, unknown>) {
-      latestTopfi = structuredClone(value);
-      view.client.setQueryData(keys.topfi("1234"), latestTopfi);
-    },
-    remoteMoveTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
-    finishTopfiLoad() { for (const release of releaseTopfiLoad.splice(0)) release(); },
-    finishTopfiPut() { for (const release of releaseTopfiPut.splice(0)) release(); },
-    failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
-    completeTopfiCheck(at: number) {
-      latestTopfiStatus = { ...latestTopfiStatus, checking: false,
-        last: { at, ready: true, reason: null, busy: false, budget: { available: true } } };
-    }
-  };
-}
+beforeEach(() => stubMatchMedia());
 
 afterEach(() => {
   cleanup();
-  releasePendingAbortableGates();
-  for (const release of pendingTopfiReleases) release();
-  pendingTopfiReleases.clear();
+  releasePendingSettingsResponses();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   else Reflect.deleteProperty(navigator, "clipboard");
   clipboardDescriptor = undefined;
@@ -177,10 +44,9 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("keeps Topfi controls usable when its settings response has no embed", async () => {
     await setup({ topfi: {} });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    expect(screen.getByLabelText("Widget-X")).toHaveValue(0);
-    expect(screen.getByLabelText("Widget-Fuß")).toHaveValue(0);
-    expect(screen.getByLabelText("Widget-Größe")).toHaveValue(0);
     expect(screen.getByLabelText("Untertitel")).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).not.toBeChecked();
+    expect(document.querySelector("select[data-topfi-preview-image]")).toHaveValue("");
   });
 
   it("shows an unchecked Topfi connection as not checked yet in settings", async () => {
@@ -259,7 +125,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("keeps a failed Topfi status in the error state when cached data is still checking", async () => {
     expect(topfiStatusState({ configured: true, enabled: false, ready: true, checking: true,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } },
-    false, new Error("offline"), false)).toBe("error");
+    false, true, false)).toBe("error");
   });
 
   it("shows an unconfigured status response distinctly from a failed status fetch", async () => {
@@ -290,7 +156,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
     fireEvent.click(await screen.findByRole("button", { name: "Verbindung prüfen" }));
     expect(await screen.findByText(/Zu viele Prüfungen/u)).toBeInTheDocument();
-    expect(document.querySelector("[data-topfi-status-slot]")).toHaveAttribute("role", "status");
+    expect(document.querySelector("[data-topfi-check-result]")).toHaveAttribute("role", "status");
   });
 
   it("reports when the Topfi connection check has not refreshed before timeout", async () => {
@@ -396,27 +262,6 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 60 });
   });
 
-  it("applies a Topfi coordinate edit instead of the earlier local scene placement", async () => {
-    const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.click(await screen.findByLabelText("Untertitel"));
-
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
-
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.change(await screen.findByLabelText("Widget-X"), { target: { value: "1110" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
-
-    const body = app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[1]?.body;
-    expect(body?.embed).toEqual({ x: 1110, subtitles: false });
-    expect(body?.scene_place).toBeUndefined();
-    expect(app.latestTopfi.scene_place).toMatchObject({ x: 1110 / 1920 * 100 });
-  });
-
   it("sends only edited Topfi fields and leaves a concurrently moved scene in place", async () => {
     const app = await setup();
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -467,22 +312,22 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup({ deferTopfiPut: true });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
     const subtitles = await screen.findByLabelText("Untertitel");
-    const widgetX = screen.getByLabelText("Widget-X");
+    const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
+    await waitFor(() => expect(enabled).toBeEnabled());
     fireEvent.click(subtitles);
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT"))
       .toHaveLength(1));
 
-    expect(widgetX).toBeDisabled();
+    expect(enabled).toBeDisabled();
     expect(subtitles).toBeDisabled();
-    expect(document.querySelector("[data-topfi-preview-image]")).toBeDisabled();
-    app.remoteMoveTopfi({ ...app.latestTopfi,
-      embed: { ...(app.latestTopfi.embed as Record<string, unknown>), x: 1110 } });
+    expect(document.querySelector("select[data-topfi-preview-image]")).toBeDisabled();
+    app.remoteMoveTopfi({ ...app.latestTopfi, preview_media_id: 8 });
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
     expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1);
     app.finishTopfiPut();
-    await waitFor(() => expect(widgetX).toBeEnabled());
-    expect(widgetX).toHaveValue(1110);
+    await waitFor(() => expect(enabled).toBeEnabled());
+    expect(document.querySelector("select[data-topfi-preview-image]")).toHaveValue("8");
     expect(subtitles).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
     expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1);
@@ -500,22 +345,6 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     expect(app.calls.find((call) => call.path.endsWith("/topfi") && call.method === "PUT")?.body)
       .toEqual({ embed: { subtitles: false } });
-  });
-
-  it.each([
-    ["Widget-X", "x", "225"],
-    ["Widget-Fuß", "foot", "425"],
-    ["Widget-Größe", "size", "625"]
-  ])("saves the edited %s coordinate without a stale scene placement", async (label, field, value) => {
-    const { calls } = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.change(await screen.findByLabelText(label), { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toBe(true));
-    const body = calls.find((call) => call.path.endsWith("/topfi") && call.method === "PUT")?.body;
-    expect(body?.scene_place).toBeUndefined();
-    expect(body?.embed).toMatchObject({ [field!]: Number(value) });
   });
 
   it("changes the active tab and saves the chosen standard voice through the settings API", async () => {
@@ -611,6 +440,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2, ready: true }, queue_size: 3,
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
@@ -650,5 +480,338 @@ describe("Stimme, Topfi und Verbindung", () => {
       if (execCommandDescriptor) Object.defineProperty(document, "execCommand", execCommandDescriptor);
       else Reflect.deleteProperty(document, "execCommand");
     }
+  });
+});
+
+describe("Stimme: Vorhören in der Spalte", () => {
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+  const preview = () => find("[data-voice-preview]") as HTMLButtonElement;
+  const sentence = () => find("[data-voice-text]") as HTMLInputElement;
+  const audio = () => find("[data-voice-audio]") as HTMLAudioElement;
+  const openVoice = () => fireEvent.click(screen.getByRole("tab", { name: "Stimme" }));
+  const chooseVoice = (voice: string) => fireEvent.change(screen.getByLabelText("Standardstimme"), { target: { value: voice } });
+  const previewCalls = (app: { calls: Array<{ path: string }> }) => app.calls.filter((call) => call.path.endsWith("/voices/preview"));
+  const toastHidden = () => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
+  let play: ReturnType<typeof vi.spyOn>;
+  let pause: ReturnType<typeof vi.spyOn>;
+  let finishPlay: (error?: Error) => void;
+
+  beforeEach(() => {
+    play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => undefined);
+    pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    finishPlay = () => undefined;
+  });
+
+  /** `play()` bleibt offen, bis der Test es beendet, wie bei einer Quelle, die noch lädt. */
+  const holdPlay = () => play.mockImplementation(() => new Promise<void>((resolve, reject) => {
+    finishPlay = (error) => { if (error) reject(error); else resolve(); };
+  }));
+
+  it("keeps the test sentence and the play button only in the column", async () => {
+    await setup();
+    openVoice();
+    expect(find("[data-panel=voice] [data-voice-text]")).toBeNull();
+    expect(find("[data-panel=voice] [data-voice-preview]")).toBeNull();
+    expect(find("[data-aside-slot=voice] [data-voice-text]")).toBe(sentence());
+    expect(preview()).toHaveTextContent("Vorhören");
+  });
+
+  it("plays the unsaved voice from the column", async () => {
+    const app = await setup();
+    openVoice();
+    const select = await screen.findByLabelText("Standardstimme");
+    await waitFor(() => expect(select).toHaveValue("de-DE-Neural2-B"));
+    expect(find("[data-voice-unsaved]")).toBeNull();
+    chooseVoice("de-DE-Neural2-A");
+    expect(find("[data-voice-unsaved]")).toHaveTextContent("Ungespeicherte Stimme");
+    fireEvent.change(sentence(), { target: { value: "Ein anderer Satz." } });
+    fireEvent.click(preview());
+
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(previewCalls(app)).toHaveLength(1);
+    expect(previewCalls(app)[0]).toMatchObject({ method: "POST", body: { text: "Ein anderer Satz.", voice: "de-DE-Neural2-A" } });
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(audio().getAttribute("src")).toBe("/audio/sample.mp3");
+  });
+
+  it("does not mark the draft dirty when the sentence changes", async () => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    fireEvent.change(sentence(), { target: { value: "Noch ein Satz." } });
+    expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false);
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  });
+
+  it("disables the play button for an empty sentence", async () => {
+    await setup();
+    openVoice();
+    fireEvent.change(sentence(), { target: { value: "  " } });
+    expect(preview()).toBeDisabled();
+    fireEvent.change(sentence(), { target: { value: "Hallo" } });
+    expect(preview()).toBeEnabled();
+  });
+
+  it("keeps the sentence and stops the sample on discard", async () => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.change(sentence(), { target: { value: "Mein Satz." } });
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+
+    expect(screen.getByLabelText("Standardstimme")).toHaveValue("de-DE-Neural2-B");
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(sentence()).toHaveValue("Mein Satz.");
+  });
+
+  it("leaves a running sample alone when saving", async () => {
+    const app = await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    pause.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(app.calls.some((call) => call.path.endsWith("/voices") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled());
+
+    expect(pause).not.toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Anhalten");
+  });
+
+  it.each([
+    ["a changed voice", () => chooseVoice("de-DE-Neural2-C")],
+    ["a discard", () => fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }))],
+    ["leaving the section", () => fireEvent.click(screen.getByRole("tab", { name: "Regeln" }))]
+  ])("drops a late sample after %s", async (_name, act) => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+
+    act();
+    openVoice();
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    app.finishVoicePreview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(play).not.toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    toastHidden();
+  });
+
+  it.each([
+    ["finishes", () => finishPlay()],
+    ["is aborted", () => finishPlay(new DOMException("The play() request was interrupted", "AbortError"))]
+  ])("stops a sample that was invalidated while play was pending and play() %s", async (_name, end) => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    holdPlay();
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+
+    chooseVoice("de-DE-Neural2-B");
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+
+    await act(async () => { end(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByRole("alert")).toBeNull();
+    toastHidden();
+  });
+
+  it("does not let an old sample reset a new one", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(previewCalls(app)).toHaveLength(1));
+    chooseVoice("de-DE-Neural2-C");
+    fireEvent.click(preview());
+    await waitFor(() => expect(previewCalls(app)).toHaveLength(2));
+    expect(preview()).toHaveAttribute("aria-busy", "true");
+
+    app.finishVoicePreview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(preview()).toHaveAttribute("aria-busy", "true");
+    expect(play).not.toHaveBeenCalled();
+
+    app.finishVoicePreview();
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a second click while a sample loads", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    expect(preview()).toHaveAttribute("aria-disabled", "true");
+    expect(preview()).not.toBeDisabled();
+    fireEvent.click(preview());
+    expect(previewCalls(app)).toHaveLength(1);
+  });
+
+  it("keeps focus on the play button", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    expect(preview()).toHaveFocus();
+    app.finishVoicePreview();
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(preview()).toHaveFocus();
+    fireEvent(audio(), new Event("ended"));
+    await waitFor(() => expect(preview()).toHaveTextContent("Vorhören"));
+    expect(preview()).toHaveFocus();
+  });
+
+  it("keeps focus on the play button after an error", async () => {
+    await setup({ voicePreviewFailure: "voice_policy_rejected" });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Der Testsatz wurde von der Text-Richtlinie abgelehnt.");
+    expect(preview()).toHaveFocus();
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+  });
+
+  it("lets a running sample be stopped after the sentence was cleared", async () => {
+    await setup();
+    openVoice();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    fireEvent.change(sentence(), { target: { value: "" } });
+    expect(preview()).not.toBeDisabled();
+    pause.mockClear();
+    fireEvent.click(preview());
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toBeDisabled();
+  });
+
+  it("keeps a loading sample from stopping on a cleared sentence without losing focus", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    fireEvent.change(sentence(), { target: { value: "" } });
+    expect(preview()).toHaveFocus();
+    fireEvent.click(preview());
+    expect(previewCalls(app)).toHaveLength(1);
+  });
+
+  it("stops the sample when leaving the section", async () => {
+    await setup();
+    openVoice();
+    fireEvent.change(sentence(), { target: { value: "Bleibt stehen." } });
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Regeln" }));
+    expect(pause).toHaveBeenCalled();
+    openVoice();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(sentence()).toHaveValue("Bleibt stehen.");
+  });
+});
+
+describe("Verbindung: OBS-Hilfe und Status", () => {
+  const openConnection = () => fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+  const help = () => document.querySelector<HTMLElement>("[data-obs-help]")!;
+  const config = (box: Record<string, unknown>) => ({ config: { alert_box: box }, block_terms: [], revision: 1 });
+
+  it.each([
+    ["a 16:9 scene", { preset: "16:9", w: 1920, h: 1080 }, "Breite 1920 und Höhe 1080 eintragen."],
+    ["a portrait scene", { preset: "9:16", w: 1080, h: 1920 }, "Breite 1080 und Höhe 1920 eintragen."],
+    ["a custom size", { preset: "custom", w: 1000, h: 500 }, "Breite 1000 und Höhe 500 eintragen."]
+  ])("shows the OBS size for %s", async (_name, box, text) => {
+    await setup({ config: config(box) });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent(text));
+    expect(help()).toHaveTextContent("In OBS unter Quellen eine Browserquelle hinzufügen.");
+  });
+
+  it("points to the scene when the size is not known", async () => {
+    await setup({ config: { config: {}, block_terms: [], revision: 1 } });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die Größe steht in der Szene."));
+  });
+
+  it("points to the URL field instead of repeating it", async () => {
+    const url = "https://alertwerk.test/o?signed=o";
+    await setup({ links: { links: { overlay: url, goal: "https://alertwerk.test/goal?signed=g" } } });
+    openConnection();
+    await screen.findByLabelText("Overlay-Browserquellen-URL");
+    expect(screen.getAllByDisplayValue(url)).toHaveLength(1);
+    expect(document.body.textContent).not.toContain(url);
+    expect(help().querySelector("input")).toBeNull();
+
+    const link = await within(help()).findByRole("button", { name: "Overlay-Browserquelle" });
+    expect(help()).toHaveTextContent("Die URL aus dem Feld „Overlay-Browserquelle“ auf dieser Seite einfügen.");
+    fireEvent.click(link);
+    expect(document.querySelector("[data-copy-connection-overlay-url]")).toHaveFocus();
+  });
+
+  it("explains the missing URL of invited channels", async () => {
+    await setup();
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die URL erscheint hier nach der Freischaltung."));
+    expect(within(help()).queryByRole("button")).toBeNull();
+  });
+
+  it("does not promise the URL when loading it failed", async () => {
+    await setup({ linksFailure: true });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die URL konnte nicht geladen werden."));
+    expect(help()).not.toHaveTextContent("nach der Freischaltung");
+  });
+
+  it("keeps the link to the URL field when only a later reload failed", async () => {
+    const options = { links: { links: { overlay: "https://example.test/o/1" } }, linksFailure: false };
+    const view = await setup(options);
+    openConnection();
+    await waitFor(() => expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible());
+    options.linksFailure = true;
+    await view.client.refetchQueries({ queryKey: keys.links("1234"), exact: true });
+    await waitFor(() => expect(view.client.getQueryState(keys.links("1234"))?.status).toBe("error"), { timeout: 5000 });
+    expect(help()).not.toHaveTextContent("konnte nicht geladen werden");
+    expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible();
+  });
+
+  it("shows the EventSub count only in the Twitch card", async () => {
+    await setup({ subscriptions: { subscriptions: { ids: ["a", "b", "c"] } } });
+    openConnection();
+    const details = await screen.findByText("EventSub-Abos");
+    expect(details.parentElement).toHaveTextContent(/3 \/ \d+/u);
+    const column = document.querySelector<HTMLElement>("[data-settings-aside]")!;
+    expect(column).not.toHaveTextContent("EventSub");
+    expect(document.querySelector("[data-aside-eventsub]")).toBeNull();
+    expect(screen.getAllByText(/^3 \/ \d+$/u)).toHaveLength(1);
+  });
+
+  it("keeps the preview out of the connection column", async () => {
+    await setup();
+    openConnection();
+    const headings = [...document.querySelectorAll("[data-settings-aside] h2")].filter((heading) => !heading.closest("[hidden]"))
+      .map((heading) => heading.textContent);
+    expect(headings).toEqual(["OBS einrichten", "Testen", "Status"]);
   });
 });

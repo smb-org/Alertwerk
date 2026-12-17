@@ -1,4 +1,4 @@
-import { Fragment, startTransition, useEffect, useRef, useState } from "react";
+import { Fragment, startTransition, useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES, type EventType } from "../../shared/types";
@@ -20,16 +20,30 @@ const statusOptions = [
   ["cooldown", statusLabels.cooldown], ["delegating", statusLabels.delegating], ["delegated", statusLabels.delegated]
 ] as const;
 
-export function EventLogSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+/** Ein Klick, der das Event-Log mit einem Ereignis öffnet. Jede Kennung gilt einmal. */
+export interface EventRequest { id: number; seq: number }
+
+export function EventLogSection({ channelId, active = false, request: eventRequest }: {
+  channelId: string; active?: boolean; request?: EventRequest;
+}) {
   const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
   const previousActive = useRef(active);
+  const usedRequestId = useRef<number | undefined>(undefined);
+  const listRef = useRef<HTMLDivElement>(null);
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const rowButtons = useRef(new Map<number, HTMLButtonElement>());
+  /** Ein angefordertes Ereignis kann außerhalb des Filters liegen, dann nimmt die Liste den Fokus. */
+  const focusRow = useCallback((seq: number): void => {
+    window.requestAnimationFrame(() => (rowButtons.current.get(seq) ?? listRef.current)?.focus({ preventScroll: true }));
+  }, []);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [applied, setApplied] = useState<FilterSnapshot>(() => buildFilters({ period: "today" }));
   const [queryEnabled, setQueryEnabled] = useState(active);
+  /** Kennung der angeforderten Anzeige, deren Überschrift noch ins Bild gehört. */
+  const [revealId, setRevealId] = useState<number | undefined>(undefined);
+  const revealedId = useRef<number | undefined>(undefined);
 
   const listKey = keys.events(channelId, applied.params);
   const eventList = useInfiniteQuery({
@@ -72,14 +86,17 @@ export function EventLogSection({ channelId, active = false }: { channelId: stri
       startTransition(() => setQueryEnabled(false));
       return;
     }
+    const requested = eventRequest && eventRequest.id !== usedRequestId.current ? eventRequest : null;
+    if (requested) usedRequestId.current = requested.id;
+    if (activated || requested) setSelectedSeq(requested?.seq ?? null);
+    if (requested) setRevealId(requested.id);
     if (!activated) return;
-    setSelectedSeq(null);
     const next = refreshRelativeRange(applied);
     startTransition(() => {
       if (!sameParams(next.params, applied.params)) setApplied(next);
       setQueryEnabled(true);
     });
-  }, [active, applied]);
+  }, [active, applied, eventRequest]);
 
   useEffect(() => {
     if (eventList.isFetching) toast("Ereignisse werden geladen …");
@@ -91,20 +108,26 @@ export function EventLogSection({ channelId, active = false }: { channelId: stri
   }, [eventList.error]);
 
   useEffect(() => {
-    if (selectedSeq !== null && active) detailHeadingRef.current?.focus({ preventScroll: true });
-  }, [selectedSeq, active]);
+    if (selectedSeq === null || !active) return;
+    detailHeadingRef.current?.focus({ preventScroll: true });
+    // Nur beim angeforderten Sprung: Die Seite des Herkunftsbereichs kann weit unten stehen, dann läge die
+    // Überschrift hinter Kopf und Reiterleiste. Normales Auswählen verschiebt nichts.
+    if (revealId !== revealedId.current) {
+      revealedId.current = revealId;
+      window.scrollTo({ top: 0 });
+    }
+  }, [selectedSeq, active, revealId]);
 
   useEffect(() => {
     if (!active || selectedSeq === null) return;
     const closeOnEscape = (keyboardEvent: KeyboardEvent) => {
       if (keyboardEvent.key !== "Escape") return;
-      const previous = selectedSeq;
       setSelectedSeq(null);
-      window.requestAnimationFrame(() => rowButtons.current.get(previous)?.focus({ preventScroll: true }));
+      focusRow(selectedSeq);
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [active, selectedSeq]);
+  }, [active, focusRow, selectedSeq]);
 
   function applyFilters(): void {
     const next = buildFilters(formRef.current ? readForm(formRef.current) : { period: "today" });
@@ -117,9 +140,7 @@ export function EventLogSection({ channelId, active = false }: { channelId: stri
   function closeDetail(returnFocus: boolean): void {
     const previous = selectedSeq;
     setSelectedSeq(null);
-    if (returnFocus && previous !== null) {
-      window.requestAnimationFrame(() => rowButtons.current.get(previous)?.focus({ preventScroll: true }));
-    }
+    if (returnFocus && previous !== null) focusRow(previous);
   }
 
   async function replaySelected(): Promise<void> {
@@ -212,7 +233,7 @@ export function EventLogSection({ channelId, active = false }: { channelId: stri
       <section className="card event-log-column">
         <div className="card-head"><h2 id="event-log-list-heading">Neueste Ereignisse</h2>
           <span className="chip" data-log-count>{entries.length} {entries.length === 1 ? "Ereignis" : "Ereignisse"}</span></div>
-        <div className="event-log-scroll" data-event-log-list role="region" aria-labelledby="event-log-list-heading" tabIndex={0}>
+        <div ref={listRef} className="event-log-scroll" data-event-log-list role="region" aria-labelledby="event-log-list-heading" tabIndex={0}>
           {entries.length === 0 ? <p className="muted">Keine passenden Ereignisse.</p> : <table className="event-log-table">
             <thead><tr>{["Zeit", "Typ", "Nutzer · Inhalt", "Regel", "Status"].map((label) =>
               <th key={label} scope="col">{label}</th>)}</tr></thead>

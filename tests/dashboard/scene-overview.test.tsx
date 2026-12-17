@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import * as editorPreview from "../../src/dashboard/editor/preview";
@@ -789,6 +789,31 @@ describe("Szenenansicht", () => {
     const topfi = await screen.findByLabelText("Topfi in der Szene");
     expect(topfi).toHaveClass("is-selected");
     expect(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("opens the scene for Topfi twice in a row", async () => {
+    renderSceneSection();
+    await waitFor(() => expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "false"));
+    for (let round = 0; round < 2; round++) {
+      fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
+      const topfi = document.querySelector("[data-scene-topfi]");
+      expect(topfi).toHaveClass("is-selected");
+      expect(topfi).toHaveFocus();
+      fireEvent.click(document.querySelector('.scene-list-row[data-target-id="41"]')!);
+      expect(topfi).not.toHaveClass("is-selected");
+      fireEvent.click(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" }));
+      expect(document.querySelector("[data-scene-topfi]")).toBeNull();
+    }
+  });
+
+  it("focuses the scene heading while the Topfi box is locked", async () => {
+    const app = renderSceneSection(undefined, { deferConfig: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
+    expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-scene-topfi]")).toHaveClass("is-selected");
+    expect(screen.getByRole("heading", { name: "Szene" })).toHaveFocus();
+    app.finishConfigLoad();
   });
 
   it("warns about clamped crop changes before saving and lets the user cancel or confirm", async () => {
@@ -1603,5 +1628,216 @@ describe("Szenenansicht", () => {
 
     expect(await screen.findByText("Rahmen lässt sich nicht weiter verkleinern")).toBeInTheDocument();
     expect(app.calls.filter((call) => call.url.includes("/alerts/") && call.method === "PUT")).toHaveLength(0);
+  });
+});
+
+describe("Topfi-Platzierung ohne Alert-Liste", () => {
+  const topfiPuts = (app: ReturnType<typeof renderSceneSection>) =>
+    app.calls.filter((call) => call.url.endsWith("/topfi") && call.method === "PUT");
+  const topfiGets = (app: ReturnType<typeof renderSceneSection>) =>
+    app.calls.filter((call) => call.url.endsWith("/topfi") && call.method === "GET");
+  const pointer = (type: string, target: EventTarget, x: number) => {
+    const event = new window.Event(type, { bubbles: true }) as unknown as Event;
+    Object.defineProperties(event, { pointerId: { value: 3 }, clientX: { value: x }, clientY: { value: 100 }, altKey: { value: true } });
+    target.dispatchEvent(event);
+  };
+  const prepareStage = (): HTMLElement => {
+    const stage = document.querySelector<HTMLElement>("[data-scene-stage]")!;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => ({
+      x: 0, y: 0, left: 0, top: 0, right: 1000, bottom: 500, width: 1000, height: 500, toJSON: () => ({})
+    }) });
+    return stage;
+  };
+
+  it("places Topfi while the alert list is loading", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const topfiX = await screen.findByLabelText("Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
+    expect(document.querySelector(".scene-placement-status")).toHaveAttribute("data-scene-placement-ready", "false");
+
+    const row = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(row);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    expect(topfiPuts(app)[0]?.body).toMatchObject({ scene_place: { x: 65.34 },
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
+    await waitFor(() => expect(topfiX).toHaveValue(65.34));
+
+    const stage = prepareStage();
+    const topfi = screen.getByLabelText("Topfi in der Szene");
+    act(() => { pointer("pointerdown", topfi, 100); pointer("pointermove", stage, 150); });
+    act(() => { pointer("pointerup", stage, 150); });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(2));
+    expect(topfiPuts(app)[1]?.body).toMatchObject({ scene_place: { x: expect.closeTo(70.34, 5) },
+      expected_scene_place: { x: 65.34, y: 28.52, sw: 26.56 } });
+    expect(app.calls.some((call) => call.url.includes("/alerts/") && call.method === "PUT")).toBe(false);
+  });
+
+  it("places Topfi after the alert list failed", async () => {
+    const app = renderSceneSection(undefined, { failFirstAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const status = document.querySelector<HTMLElement>(".scene-placement-status")!;
+    await waitFor(() => expect(status).toHaveTextContent(
+      "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."));
+    expect(within(status).getByRole("button", { name: "Erneut laden" })).toBeInTheDocument();
+
+    const topfiX = await screen.findByLabelText("Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
+    fireEvent.focus(topfiX);
+    fireEvent.change(topfiX, { target: { value: "50" } });
+    fireEvent.keyDown(topfiX, { key: "Enter" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    expect(topfiPuts(app)[0]?.body).toEqual({ scene_place: { x: 50 },
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
+  });
+
+  it("keeps alert frames locked while the list is missing", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(screen.getByLabelText("Topfi X %")).toBeEnabled());
+    expect(document.querySelector(".scene-placement-status")).toHaveTextContent("Lädt …");
+    expect(screen.queryByLabelText("Raid X %")).toBeNull();
+
+    await act(async () => { app.finishAlertsLoad(); });
+    expect(await screen.findByLabelText("Raid X %")).toBeEnabled();
+    expect(app.calls.some((call) => call.url.includes("/alerts/") && call.method === "PUT")).toBe(false);
+  });
+
+  it("keeps alert frames locked after a later reload of the list failed, while Topfi stays movable", async () => {
+    const app = renderSceneSection();
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const alertPuts = () => app.calls.filter((call) => call.url.includes("/alerts/") && call.method === "PUT");
+    // Der Alert ist schon gewählt, sonst bliebe jede Geste auch ohne Sperre wirkungslos.
+    const alertRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="41"]')!;
+    fireEvent.click(alertRow);
+    expect(alertRow).toHaveAttribute("aria-current", "true");
+
+    app.failNextAlerts();
+    act(() => { void app.client.refetchQueries({ queryKey: ["c", "scene-channel", "alerts"] }); });
+    await waitFor(() => expect(document.querySelector(".scene-placement-status")).toHaveTextContent(
+      "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."));
+    expect(screen.getByLabelText("Raid X %")).toBeDisabled();
+
+    fireEvent.keyDown(alertRow, { key: "ArrowRight" });
+    const stage = prepareStage();
+    const frame = document.querySelector<HTMLElement>('.scene-frame[data-scene-id="41"]')!;
+    act(() => { pointer("pointerdown", frame, 100); pointer("pointermove", stage, 150); });
+    act(() => { pointer("pointerup", stage, 150); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(alertPuts()).toHaveLength(0);
+
+    const topfiRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(topfiRow);
+    fireEvent.keyDown(topfiRow, { key: "ArrowRight" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    expect(alertPuts()).toHaveLength(0);
+  });
+
+  it("keeps Topfi locked without scene size or Topfi data", async () => {
+    const framed = sceneAlert();
+    const withoutSize = renderSceneSection({ ...framed, doc: { ...framed.doc, frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } } });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    act(() => withoutSize.remoteUpdateConfig({ config: {}, block_terms: [], revision: 2 }));
+    await waitFor(() => expect(screen.getByLabelText("Topfi X %")).toBeDisabled());
+    expect(screen.getByLabelText("Raid X %")).toBeEnabled();
+    const row = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(row);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(topfiPuts(withoutSize)).toHaveLength(0);
+    cleanup();
+
+    const withoutTopfi = renderSceneSection(undefined, { deferTopfi: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(withoutTopfi.calls.some((call) => call.url.endsWith("/config"))).toBe(true));
+    expect(screen.getByLabelText("Topfi X %")).toBeDisabled();
+    const lockedRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(lockedRow);
+    fireEvent.keyDown(lockedRow, { key: "ArrowRight" });
+    expect(topfiPuts(withoutTopfi)).toHaveLength(0);
+  });
+
+  it("keeps a running Topfi gesture when alerts arrive", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(screen.getByLabelText("Topfi X %")).toBeEnabled());
+    const stage = prepareStage();
+    const topfi = screen.getByLabelText("Topfi in der Szene");
+    act(() => { pointer("pointerdown", topfi, 100); pointer("pointermove", stage, 150); });
+    await act(async () => { app.finishAlertsLoad(); });
+    await screen.findByLabelText("Raid X %");
+    expect(topfi.style.left).toBe("69.84%");
+    act(() => { pointer("pointerup", stage, 150); });
+
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    expect(topfiPuts(app)[0]?.body).toMatchObject({ scene_place: { x: expect.closeTo(69.84, 5) },
+      expected_scene_place: { x: 64.84, y: 28.52, sw: 26.56 } });
+  });
+
+  it("reports a Topfi placement conflict without alerts", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const topfiX = await screen.findByLabelText("Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
+    fireEvent.focus(topfiX);
+    fireEvent.change(topfiX, { target: { value: "50" } });
+    app.remoteUpdateTopfi({ ...app.latestTopfi, scene_place: { scene: { w: 1920, h: 1080 }, x: 60, y: 40, sw: 20 } });
+    fireEvent.keyDown(topfiX, { key: "Enter" });
+
+    await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent(
+      "Diese Platzierung wurde inzwischen geändert – neu geladen."));
+    await waitFor(() => expect(topfiX).toHaveValue(60));
+    expect(topfiPuts(app)).toHaveLength(1);
+  });
+
+  it("keeps two placements in a row when an old GET arrives late", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const topfiX = await screen.findByLabelText("Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
+    const before = topfiGets(app).length;
+    app.deferNextTopfiGet();
+    act(() => { void app.client.refetchQueries({ queryKey: keys.topfi("scene-channel"), exact: true }); });
+    await waitFor(() => expect(topfiGets(app)).toHaveLength(before + 1));
+
+    const row = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(row);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    await waitFor(() => expect(topfiX).toHaveValue(65.34));
+    await act(async () => { app.finishTopfiGet(); });
+    expect(app.client.getQueryData<{ scene_place: { x: number } }>(keys.topfi("scene-channel"))?.scene_place.x).toBe(65.34);
+
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(2));
+    expect(topfiPuts(app)[1]?.body).toMatchObject({ scene_place: { x: 65.84 },
+      expected_scene_place: { x: 65.34, y: 28.52, sw: 26.56 } });
+    await waitFor(() => expect(topfiX).toHaveValue(65.84));
+    expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
+  });
+
+  it("does not cancel a running Topfi status request", async () => {
+    const app = renderSceneSection(undefined, { deferAlerts: true });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const topfiX = await screen.findByLabelText("Topfi X %");
+    await waitFor(() => expect(topfiX).toBeEnabled());
+    const statusKey = keys.topfiStatus("scene-channel");
+    await waitFor(() => expect(app.client.getQueryState(statusKey)?.fetchStatus).toBe("idle"));
+    app.deferNextTopfiStatus();
+    act(() => { void app.client.refetchQueries({ queryKey: statusKey, exact: true }); });
+    await waitFor(() => expect(app.client.getQueryState(statusKey)?.fetchStatus).toBe("fetching"));
+
+    fireEvent.focus(topfiX);
+    fireEvent.change(topfiX, { target: { value: "50" } });
+    fireEvent.keyDown(topfiX, { key: "Enter" });
+    await waitFor(() => expect(topfiX).toHaveValue(50));
+    expect(app.topfiStatusAborted).toBe(false);
+    expect(app.client.getQueryState(statusKey)?.fetchStatus).toBe("fetching");
+    await act(async () => { app.finishTopfiStatus(); });
+    await waitFor(() => expect(app.client.getQueryState(statusKey)?.fetchStatus).toBe("idle"));
+    expect(app.topfiStatusAborted).toBe(false);
   });
 });

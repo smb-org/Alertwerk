@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { E2ESession } from "./session";
 
 test.beforeEach(async ({ page }) => {
@@ -723,5 +723,225 @@ test.describe("tab strips on narrow windows", () => {
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await expect(tab).toBeFocused();
     await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+});
+
+test("Topfi hint under the switch reserves room only where its text wraps", async ({ page }) => {
+  await page.locator('[role=tab][data-section="topfi"]').click();
+  const measure = () => page.evaluate(() => ({
+    box: document.querySelector(".topfi-stable-hint")!.getBoundingClientRect().height,
+    text: document.querySelector("[data-topfi-hint]")!.getBoundingClientRect().height
+  }));
+  for (const [width, lines] of [[1024, 1], [800, 1], [360, 2]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    const { box, text } = await measure();
+    // Eine Zeile misst rund 17 px. Mehr Platz als der Text braucht nur der längere Hinweis, und der nur bei Umbruch.
+    expect(box, `${width} px`).toBeLessThan(lines * 17.5 + 1);
+    expect(box).toBeGreaterThanOrEqual(text);
+  }
+});
+
+for (const width of [320, 360, 430]) {
+  test(`Topfi page does not scroll sideways on a phone at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await page.locator('[role=tab][data-section="topfi"]').click();
+    const panel = page.locator("[data-panel=topfi]");
+    await expect(panel).toBeVisible();
+    // .workspace-main can scroll on its own, so the document alone would not show the overflow.
+    const overflow = () => page.evaluate(() => ["html", ".workspace-main"].map((selector) => {
+      const element = document.querySelector(selector)!;
+      return element.scrollWidth - element.clientWidth;
+    }));
+    const secrets = panel.getByRole("heading", { name: "Zugangsdaten" });
+    const summary = page.locator("[data-settings-aside] summary");
+
+    expect(await overflow(), "top").toEqual([0, 0]);
+    await secrets.scrollIntoViewIfNeeded();
+    expect(await overflow(), "secrets").toEqual([0, 0]);
+
+    await summary.click();
+    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
+    expect(await overflow(), "open column").toEqual([0, 0]);
+    const cards = await page.locator("[data-aside-slot=topfi] .aside-card").evaluateAll((elements) =>
+      elements.map((element) => element.getBoundingClientRect()).map(({ left, right, top }) => ({ left, right, top })));
+    expect(cards).toHaveLength(3);
+    for (const [index, card] of cards.entries()) {
+      expect(card.left).toBeGreaterThanOrEqual(0);
+      expect(card.right).toBeLessThanOrEqual(width);
+      if (index) expect(card.top).toBeGreaterThan(cards[index - 1]!.top);
+    }
+  });
+}
+
+for (const width of [900, 1024, 1280, 1440]) {
+  test(`list names stay inside their buttons at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByRole("tab", { name: "Listen" }).click();
+    const row = page.locator("[data-list-items] .list-row", { hasText: "Sperrliste" });
+    await expect(row).toBeVisible();
+    const fit = await row.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return [...element.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return {
+          name: child.textContent,
+          // Text breiter als sein Knopf ragt über den Rand hinaus.
+          overflow: child.scrollWidth - child.clientWidth,
+          outside: Math.max(bounds.left - box.left, box.right - bounds.right, 0)
+        };
+      });
+    });
+    for (const child of fit) {
+      expect(child.overflow, `${child.name ?? ""} ragt aus seinem Feld`).toBeLessThanOrEqual(0);
+      expect(child.outside, `${child.name ?? ""} ragt aus der Zeile`).toBeLessThanOrEqual(0.5);
+    }
+  });
+}
+
+test.describe("side column and full-width sections", () => {
+  const overflow = (page: Page) => page.evaluate(() => ["html", ".workspace-main"].map((selector) => {
+    const element = document.querySelector(selector)!;
+    return element.scrollWidth - element.clientWidth;
+  }));
+
+  async function openSection(page: Page, id: string): Promise<void> {
+    await page.locator(`[role=tab][data-section="${id}"]`).click();
+    await expect(page.locator(`[data-panel=${id}]`)).toBeVisible();
+  }
+
+  for (const [id, hasColumn] of [
+    ["topfi", true], ["voice", true], ["connection", true], ["lists", false], ["counters", false], ["media", false]
+  ] as const) {
+    test(`changed sections fit a 360 px wide window: ${id}`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await openSection(page, id);
+      const aside = page.locator("[data-settings-aside]");
+      if (!hasColumn) {
+        await expect(aside).toBeHidden();
+        expect(await overflow(page), "closed").toEqual([0, 0]);
+        return;
+      }
+      await expect(aside).toBeVisible();
+      const details = aside.locator("details");
+      if (await details.getAttribute("open") === null) await aside.locator("summary").click();
+      await expect(details).toHaveAttribute("open", "");
+      // Layout und Bilder brauchen einen Moment, vor allem die Vorschau der Szene.
+      await expect.poll(() => overflow(page), { message: "open column" }).toEqual([0, 0]);
+      const cards = await aside.locator(".aside-card:visible").evaluateAll((elements) => elements.map((element) => {
+        const { left, right, top } = element.getBoundingClientRect();
+        return { left, right, top };
+      }));
+      expect(cards.length).toBeGreaterThan(0);
+      for (const [index, card] of cards.entries()) {
+        expect(card.left).toBeGreaterThanOrEqual(0);
+        expect(card.right).toBeLessThanOrEqual(360);
+        if (index) expect(card.top, "Karten stehen untereinander").toBeGreaterThan(cards[index - 1]!.top);
+      }
+    });
+  }
+
+  test("typing the test sentence keeps the column open on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    // Topfi startet zugeklappt. Der Nutzer klappt auf, dann ändert sich die Höhe wie bei einer Bildschirmtastatur.
+    await openSection(page, "topfi");
+    const topfiDetails = page.locator("[data-settings-aside] details");
+    await expect(topfiDetails).not.toHaveAttribute("open", "");
+    await page.locator("[data-settings-aside] summary").click();
+    await expect(topfiDetails).toHaveAttribute("open", "");
+    await page.setViewportSize({ width: 360, height: 360 });
+    await page.setViewportSize({ width: 360, height: 740 });
+    await expect(topfiDetails).toHaveAttribute("open", "");
+
+    await openSection(page, "voice");
+    const sentence = page.locator("[data-voice-text]");
+    await expect(sentence).toBeVisible();
+    await sentence.fill("Ein kurzer Satz");
+    await page.setViewportSize({ width: 360, height: 360 });
+    await sentence.press("End");
+    await sentence.pressSequentially(" zum Hören");
+    await expect(sentence).toBeVisible();
+    await expect(sentence).toBeFocused();
+    await expect(sentence).toHaveValue("Ein kurzer Satz zum Hören");
+    await expect(page.locator("[data-settings-aside] details")).toHaveAttribute("open", "");
+  });
+
+  test("places Topfi from the Topfi page", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openSection(page, "topfi");
+    const box = page.locator("[data-topfi-scene-box]");
+    await expect(box).toBeVisible();
+    const placeX = async () => Number.parseFloat(await box.evaluate((element) => (element as HTMLElement).style.left));
+    const before = await placeX();
+    const target = before > 45 ? 20 : 70;
+    // Der Testkanal ist für alle Tests derselbe, die Lage wird deshalb am Ende zurückgesetzt.
+    const original = await page.evaluate(async () => {
+      const response = await fetch("/api/c/4567/topfi");
+      const { x, y, sw } = ((await response.json()) as { scene_place: { x: number; y: number; sw: number } }).scene_place;
+      return { x, y, sw };
+    });
+
+    try {
+      await page.locator("[data-settings-aside] [data-topfi-place]").click();
+      await expect(page.locator("[data-panel=scene]")).toBeVisible();
+      const field = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+      await field.fill(String(target));
+      await field.press("Tab");
+      // Der Server speichert die Lage auf Pixel gerundet, daher nur ungefähr gleich.
+      await expect.poll(() => page.evaluate(async (wanted) => {
+        const response = await fetch("/api/c/4567/topfi");
+        const saved = ((await response.json()) as { scene_place?: { x: number } }).scene_place?.x;
+        return saved !== undefined && Math.abs(saved - wanted) < 0.1;
+      }, target)).toBe(true);
+
+      await openSection(page, "topfi");
+      await expect(box).toBeVisible();
+      await expect.poll(async () => Math.abs(await placeX() - target) < 0.1).toBe(true);
+    } finally {
+      const restored = await page.evaluate(async (place) => {
+        const response = await fetch("/api/c/4567/topfi", { method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scene_place: place }) });
+        return response.status;
+      }, original);
+      expect(restored).toBe(200);
+    }
+  });
+
+  test("lists and counters use the full width", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const id of ["lists", "counters"]) {
+      await openSection(page, id);
+      await expect(page.locator("[data-settings-aside]")).toBeHidden();
+      const panel = await page.locator(`[data-panel=${id}]`).boundingBox();
+      const main = await page.locator(".workspace-main").boundingBox();
+      // Die Karten füllen die Breite, es bleibt keine leere Spalte rechts davon.
+      const cardsRight = await page.locator(`[data-panel=${id}] .card`).evaluateAll((cards) =>
+        Math.max(...cards.map((card) => card.getBoundingClientRect().right)));
+      expect(cardsRight).toBeGreaterThanOrEqual(panel!.x + panel!.width - 1);
+      expect(panel!.x + panel!.width).toBeGreaterThan(main!.x + main!.width - 60);
+      const wide = await page.locator(`[data-panel=${id}] input:visible`).evaluateAll((inputs) =>
+        inputs.map((input) => ({ width: input.getBoundingClientRect().width, type: (input as HTMLInputElement).type })));
+      for (const input of wide) expect(input.width, `${id} ${input.type}`).toBeLessThanOrEqual(520.5);
+    }
+  });
+
+  // Bei 560 px ist die Spalte höher als der Platz und muss in sich scrollen.
+  for (const height of [800, 560]) test(`the column never ends below the save bar at 1280 x ${String(height)}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height });
+    await openSection(page, "topfi");
+    const aside = page.locator("[data-settings-aside]");
+    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
+    const place = aside.locator("[data-topfi-place]");
+    // Mitten in der Seite: Dort klebt die Spalte, und ihr Ende muss ohne Seitenscroll erreichbar sein.
+    await page.evaluate(() => { window.scrollTo(0, 200); });
+    await aside.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    const savebar = (await page.locator(".savebar").boundingBox())!;
+    const column = (await aside.boundingBox())!;
+    expect(column.y + column.height, "Spalte endet über der Leiste").toBeLessThanOrEqual(savebar.y);
+    const last = await aside.locator("button:visible, a:visible").last().boundingBox();
+    expect(last!.y + last!.height).toBeLessThanOrEqual(column.y + column.height + 0.5);
+    expect(last!.y + last!.height).toBeLessThanOrEqual(savebar.y);
+    await expect(place).toBeVisible();
+    // Auch das Ende der Spalte ist erreichbar, wenn sie höher ist als der Platz.
+    expect(await aside.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(1);
   });
 });

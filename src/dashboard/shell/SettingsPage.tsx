@@ -19,10 +19,10 @@ import { toast } from "./toast";
 import { Toasts } from "./Toasts";
 import { ListsSection } from "../sections/ListsSection";
 import { MediaSection } from "../sections/MediaSection";
-import { EventLogSection } from "../event-log/EventLogSection";
+import { EventLogSection, type EventRequest } from "../event-log/EventLogSection";
 import { CountersSection } from "../sections/CountersSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
-import type { SceneTarget } from "../editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../editor/SceneView";
 
 const sections = [
   ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["counters", "Zähler"], ["media", "Medien"],
@@ -51,8 +51,11 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 export function SettingsPage({ channelId }: { channelId: string }) {
   const [activeSection, setActiveSection] = useState("rules");
   const [mediaDetour, setMediaDetour] = useState(false);
-  const [selectedSceneTarget, setSelectedSceneTarget] = useState<SceneTarget | undefined>();
+  const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
+  const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
+  const [topfiMount, setTopfiMount] = useState<HTMLDivElement | null>(null);
+  const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
   const sectionTabs = useTabStrip(activeSection);
   const updateRulePreviewCaption = useCallback((caption: string | null) => setRulePreviewCaption(caption), []);
@@ -108,9 +111,18 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     return true;
   }
 
+  function openScene(target?: SceneTarget): void {
+    if (selectSection("scene") && target !== undefined) setSceneRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
+  }
+
+  function openEvent(seq: number): void {
+    if (selectSection("event-log")) setEventRequest((current) => ({ id: (current?.id ?? 0) + 1, seq }));
+  }
+
   const panelContent = {
-    voice: <VoiceSection channelId={channelId} />,
-    topfi: <TopfiSection channelId={channelId} />,
+    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
+    topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"} asideMount={topfiMount}
+      onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
     connection: <ConnectionSection channelId={channelId} />,
     lists: <ListsSection channelId={channelId} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
@@ -171,16 +183,13 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 active={activeSection === "alerts" || activeSection === "scene"}
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
-                selectedTarget={selectedSceneTarget}
-                onOpenScene={(target) => {
-                  if (target !== undefined) setSelectedSceneTarget(target);
-                  selectSection("scene");
-                }} canOpenAlerts={() => canLeaveActiveSection("alerts")}
+                sceneRequest={sceneRequest}
+                onOpenScene={openScene} canOpenAlerts={() => canLeaveActiveSection("alerts")}
                 onOpenAlerts={() => setActiveSection("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenMedia={() => { setMediaDetour(true); setActiveSection("media"); }}
                 resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
-                  key={name} channelId={channelId} active={activeSection === name}
+                  key={name} channelId={channelId} active={activeSection === name} request={eventRequest}
                 /> : <section
                   key={name}
                   className="panel"
@@ -192,7 +201,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
             </div>
             <Aside channelId={channelId} activeSection={activeSection} rulePreviewCaption={rulePreviewCaption}
-              onRuleTestMount={setRuleTestMount} />
+              onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} onVoiceMount={setVoiceMount} />
           </div>
         </main>
       </div>
