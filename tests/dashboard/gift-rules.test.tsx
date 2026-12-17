@@ -559,7 +559,7 @@ describe("inherited rules on the gift tab", () => {
     expect(warnings(1)).toEqual([]);
   });
 
-  const SHARED = "Sollen beide im Wechsel laufen, nimm sie in eine gemeinsame Regel.";
+  const SHARED = "Soll mal das eine, mal das andere laufen, nimm beide in eine gemeinsame Regel.";
   async function openTab(event: string, ids: number[]): Promise<void> {
     fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${event}"]`) as HTMLButtonElement);
     await vi.waitFor(() => expect(rowIds()).toEqual(ids));
@@ -579,6 +579,59 @@ describe("inherited rules on the gift tab", () => {
     mountSub([makeRule({ id: 21, position: 0, name: "Alle" }), makeRule({ id: 22, position: 1, name: "Noch eine" })]);
     await openTab("alertwerk.sub", [21, 22]);
     expect(warnings(22)).toEqual(["Wird nie erreicht, weil „Alle“ darüber für alle gilt. " + SHARED]);
+  });
+
+  describe("hint on the sub tab with gift rules", () => {
+    const NEVER = "Wird nie erreicht, weil „Alle“ darüber für alle gilt.";
+    const ONLY_GIFTS = "Greift nur noch bei verschenkten Subs, weil „Alle“ darüber für alle Subs gilt.";
+    const top = (patch: Parameters<typeof makeRule>[0] = {}) => makeRule({ id: 21, position: 0, name: "Alle", ...patch });
+    async function openSub(rules: Rule[], ids: number[]): Promise<void> {
+      mountSub(rules);
+      await openTab("alertwerk.sub", ids);
+      await vi.waitFor(() => expect(warnings(ids[ids.length - 1]!).length).toBeGreaterThanOrEqual(0));
+    }
+
+    it("says the rule still works for gifts when nothing without conditions hides it there", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, include_gifts: true })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([ONLY_GIFTS]));
+    });
+
+    it("says never reached when an active gift rule without conditions hides it for gifts, without the shared hint", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, include_gifts: true }), gift({ id: 1, name: "Geschenk" })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([NEVER]));
+    });
+
+    it("is reachable again for gifts when that gift rule is off or only a Sonst", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, include_gifts: true }), gift({ id: 1, enabled: false }),
+        gift({ id: 2, is_fallback: true })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([ONLY_GIFTS]));
+    });
+
+    it("gives no shared hint when only the upper rule has the flag", async () => {
+      await openSub([top({ include_gifts: true }), makeRule({ id: 22, position: 1 })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([NEVER]));
+    });
+
+    it("adds the shared hint when both rules have the flag", async () => {
+      await openSub([top({ include_gifts: true }), makeRule({ id: 22, position: 1, include_gifts: true })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([NEVER + " " + SHARED]));
+    });
+
+    it("keeps a personal rule with the flag reachable for gifts", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, include_gifts: true, conditions: [personalCondition] })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([ONLY_GIFTS]));
+    });
+
+    it("says never reached for a flagged rule with a sub-only condition, without the shared hint", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, include_gifts: true,
+        conditions: [{ field: "ctx.duration_months", op: "gte", value: 3 }] })], [21, 22]);
+      await vi.waitFor(() => expect(warnings(22)).toEqual([NEVER]));
+    });
+
+    it("gives no hint at a disabled hidden rule", async () => {
+      await openSub([top(), makeRule({ id: 22, position: 1, enabled: false })], [21, 22]);
+      expect(warnings(22)).toEqual([]);
+    });
   });
 
   it("stays quiet under a disabled rule, at a Sonst and at a legacy Sonst", async () => {
@@ -603,13 +656,13 @@ describe("inherited rules on the gift tab", () => {
     const button = () => document.querySelector("[data-add-choice]")?.textContent;
     await openTab("channel.follow", [51]);
     fireEvent.click(row(51).querySelector(".rule-info") as HTMLButtonElement);
-    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert"));
+    await vi.waitFor(() => expect(button()).toBe("+ Zufällig auch anderer Alert"));
     await openTab("channel.cheer", [52]);
     fireEvent.click(row(52).querySelector(".rule-info") as HTMLButtonElement);
-    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert oder Topfi"));
+    await vi.waitFor(() => expect(button()).toBe("+ Zufällig auch anderer Alert oder Topfi"));
     await openTab("alertwerk.sub", [53]);
     fireEvent.click(row(53).querySelector(".rule-info") as HTMLButtonElement);
-    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert oder Topfi"));
+    await vi.waitFor(() => expect(button()).toBe("+ Zufällig auch anderer Alert oder Topfi"));
   });
 
   it("shows the sub-only hint on the inherited row", async () => {
@@ -697,7 +750,7 @@ describe("inherited rules on the gift tab", () => {
     const text = ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
     expect(text).toContain("Persönlich");
     expect(text).toContain("auch Geschenke");
-    expect(text).toContain("Wird nie erreicht");
+    expect(text).toContain("Greift nur noch bei verschenkten Subs");
     expect((row(21).querySelector(".rule-info") as HTMLElement).hasAttribute("aria-describedby")).toBe(false);
   });
 

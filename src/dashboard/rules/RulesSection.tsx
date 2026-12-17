@@ -17,7 +17,7 @@ import { useDraft } from "../shell/drafts";
 import { useTabStrip } from "../shell/tab-strip";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
-import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
+import { giftTestFields, hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -755,6 +755,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
   /** The list as a gift checks it on the gift tab (own and inherited rules); the plain list elsewhere. For display only. */
   const listedRules = useMemo(() => onGiftTab ? mergeGiftRules(rules, subRules) : rules, [onGiftTab, rules, subRules]);
+  /** The gift rules of the channel, for the hint on the sub tab. Empty until the list of all rules is loaded. */
+  const giftRules = useMemo(() => (allRulesQuery.data?.rules ?? []).filter((rule) => rule.event_type === "channel.subscription.gift")
+    .sort((a, b) => a.position - b.position), [allRulesQuery.data]);
   const tabMarksRules = eventType === "alertwerk.sub" || onGiftTab;
   function neverReached(rule: Rule, ordered: readonly Rule[]): string | null {
     const above = unreachableBecause(rule, ordered);
@@ -771,9 +774,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       return hiding ? "Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt." : null;
     }
     if (rule.is_fallback || rule.is_legacy_fallback === true) return null;
-    const hidden = neverReached(rule, ordered);
-    return hidden && rule.conditions.all.length === 0
-      ? hidden + " Sollen beide im Wechsel laufen, nimm sie in eine gemeinsame Regel." : hidden;
+    return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null);
   }
   function openSubRule(listed: Rule): void {
     const rule = subRules.find((item) => item.id === listed.id) ?? listed;
@@ -1147,7 +1148,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </div>
             <div className="satz-links">
               <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 8}
-                onClick={addChoice}>{supportsTopfi ? "+ Im Wechsel mit anderem Alert oder Topfi" : "+ Im Wechsel mit anderem Alert"}</button>
+                onClick={addChoice}>{supportsTopfi ? "+ Zufällig auch anderer Alert oder Topfi" : "+ Zufällig auch anderer Alert"}</button>
               {draft.choices.length >= 3 && <button type="button" className="satz-link" data-even-weights data-balance-weights
                 onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
             </div>
