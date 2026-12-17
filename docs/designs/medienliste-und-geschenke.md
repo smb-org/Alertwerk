@@ -1,6 +1,6 @@
 # Medienliste je Alert und Sub-Regeln für verschenkte Subs
 
-Spec zu Issue #117. Sie ergänzt [alertwerk-spec.md](alertwerk-spec.md), vor allem die Abschnitte 2.3 (Architekturregeln) und 7.1 (Alert-Dokument).
+Diese Spec ergänzt [alertwerk-spec.md](alertwerk-spec.md), vor allem die Abschnitte 2.3 (Architekturregeln) und 7.1 (Alert-Dokument).
 
 Drei Teile, drei PRs: **Teil 1** (Liste mit Videos, Bildern und GIFs), danach **Teil 2** (verschenkte Subs), zuletzt **Teil 3** (Sounds in der Liste), sobald entschieden ist, was dabei zu sehen ist. Die Schemaversionen folgen der Veröffentlichung: Teil 1 belegt Version 14, Teil 2 setzt auf dem veröffentlichten Teil 1 auf und belegt Version 15.
 
@@ -125,7 +125,7 @@ Das Overlay meldet `started` erst bei diesem gemeinsamen Beginn, beim Wiederverb
 
 ### Vorladen
 
-`sendNextAlertPrefetch` bestimmt den nächsten Alert wie bisher:
+`prefetchIfDue` (`src/channel/stage.ts`) bestimmt den nächsten Alert wie bisher:
 
 - Hat dessen Ereignis schon eine Wahl, wird dieser Eintrag geladen.
 - Sonst wird `media_next_id` festgelegt (ungleich `media_last_id`) und geladen. Ist dort schon ein gültiger Eintrag, bleibt er.
@@ -166,12 +166,12 @@ Medien                          3 gewählt
 [ Suchen …                               ]
 ( Alle ) ( Videos ) ( Bilder )
 ┌────────────────────────────────────────┐
-│ [x] ▦ jubel.webm      Video · 12 s  [▷]│
-│ [x] ▦ feuerwerk.mp4   Video · 41 s  [▷]│
+│ [x] jubel.webm      Video · 12 s    [▷]│
+│ [x] feuerwerk.mp4   Video · 41 s    [▷]│
 │       wird nach 30 s abgeschnitten     │
-│ [ ] ▦ konfetti.gif    GIF           [▷]│
+│ [ ] konfetti.gif    GIF             [▷]│
 └────────────────────────────────────────┘
-Bei jedem Alert läuft zufällig einer davon.
+Bei jedem Alert läuft zufällig eines der gewählten Medien.
 Bilder und GIFs zeigen   [ 6 ] Sekunden
 Neue Dateien in der Mediathek hochladen →
 ```
