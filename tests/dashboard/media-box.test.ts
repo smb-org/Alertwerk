@@ -66,7 +66,9 @@ describe("keepsAspect", () => {
 });
 
 describe("attachDragResize", () => {
-  function run(type: DragLayer["type"], handle: string, shiftKey: boolean, dx = 10, dy = 3): Geometry {
+  interface Move { dx: number; dy: number; shift?: boolean; alt?: boolean }
+  function drag(type: DragLayer["type"], handle: string, moves: Move[], others: DragLayer[] = [],
+    own: Geometry = { x: 20, y: 20, w: 32, h: 18 }): Geometry {
     const node = document.createElement("div");
     node.getBoundingClientRect = () => ({ width: 100, height: 100, left: 0, top: 0, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
     const element = document.createElement("div");
@@ -76,9 +78,9 @@ describe("attachDragResize", () => {
     element.appendChild(grip);
     node.appendChild(element);
     let result: Geometry | null = null;
-    const layer: DragLayer = { id: "a", type, x: 20, y: 20, w: 32, h: 18 };
+    const layer: DragLayer = { id: "a", type, ...own };
     const detach = attachDragResize(node, {
-      getLayers: () => [layer], getCanvasSize: () => ({ w: 1920, h: 1080 }),
+      getLayers: () => [layer, ...others], getCanvasSize: () => ({ w: 1920, h: 1080 }),
       onSelect: () => undefined, onChange: (_id, geometry) => { result = geometry; }, onCommit: () => undefined
     });
     const fire = (name: string, init: PointerEventInit, target: Element): void => {
@@ -87,10 +89,30 @@ describe("attachDragResize", () => {
       target.dispatchEvent(event);
     };
     fire("pointerdown", { clientX: 0, clientY: 0 }, grip);
-    fire("pointermove", { clientX: dx, clientY: dy, shiftKey, altKey: true }, node);
+    for (const move of moves) fire("pointermove", { clientX: move.dx, clientY: move.dy, shiftKey: move.shift ?? false, altKey: move.alt ?? true }, node);
     detach();
     return result!;
   }
+  const run = (type: DragLayer["type"], handle: string, shiftKey: boolean, dx = 10, dy = 3): Geometry =>
+    drag(type, handle, [{ dx, dy, shift: shiftKey }]);
+
+  it("keeps the ratio and the bottom right corner when a snap really happens on nw", () => {
+    const neighbor: DragLayer = { id: "n", type: "text", x: 0, y: 70, w: 10, h: 10 };
+    // The proposed left edge ends at 9.6 and snaps to the neighbour's edge at 10.
+    const result = drag("video", "nw", [{ dx: -10.4, dy: -5, alt: false }], [neighbor]);
+    expect(result.w / result.h).toBeCloseTo(32 / 18, 2);
+    expect(result.x + result.w).toBeCloseTo(52, 2);
+    expect(result.y + result.h).toBeCloseTo(38, 2);
+    expect(result.x).toBeCloseTo(10, 1);
+  });
+
+  it("follows Shift per move: free first, ratio kept after releasing it, and back", () => {
+    const kept = drag("video", "se", [{ dx: 10, dy: 3, shift: true }, { dx: 10, dy: 3, shift: false }]);
+    expect(kept.w / kept.h).toBeCloseTo(32 / 18, 3);
+    const free = drag("video", "se", [{ dx: 10, dy: 3, shift: false }, { dx: 10, dy: 3, shift: true }]);
+    expect(free.w).toBeCloseTo(42, 3);
+    expect(free.h).toBeCloseTo(21, 3);
+  });
 
   for (const type of ["video", "image"] as const) {
     it(`keeps the ratio on a ${type} corner and frees it with Shift`, () => {

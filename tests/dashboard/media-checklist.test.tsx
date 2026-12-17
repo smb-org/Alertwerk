@@ -311,3 +311,12 @@ describe("Startbox neuer Video- und Bildebenen", () => {
     expect(added.map((layer) => [layer.type, layer.w, layer.h])).toEqual([["video", 40, 40], ["image", 40, 40], ["text", 40, 20]]);
   });
 });
+
+describe("Startbox mit Rahmen", () => {
+  it("sizes the box by the alert frame when there is one", () => {
+    const { store } = setup([image("a", 2)], { selected: "a", extra: (doc) => { doc.frame = { w: 800, h: 200, x: 0, y: 0, sw: 100 }; } });
+    act(() => { fireEvent.click(document.querySelector('[data-add-layer="video"]')!); });
+    const added = store.getSnapshot().doc!.layers[1]!;
+    expect([added.w, added.h]).toEqual([40, 90]);
+  });
+});
