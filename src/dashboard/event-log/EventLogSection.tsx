@@ -298,6 +298,8 @@ function EventDetail({ data }: { data: JsonRecord }) {
     .includes(String(entry.state ?? entry.status)));
   const eventType = isEventType(event.type) ? event.type : undefined;
   const fields = eventType ? catalog[eventType] : [];
+  // A gift can pass through sub rules with the gift flag, whose sub-only fields the gift catalog does not know.
+  const fallbackFields = eventType === "channel.subscription.gift" ? catalog["alertwerk.sub"] : [];
   const subUpgrade = eventType === "channel.subscribe" ? subscriptionUpgradeSummary(event) : null;
 
   return <>
@@ -321,7 +323,8 @@ function EventDetail({ data }: { data: JsonRecord }) {
           <Pairs pairs={[["Ergebnis", outcomeLabels[String(rule.outcome)] ?? "Nicht geprüft"],
             ["Cooldown", cooldownSummary(rule.cooldown)], ["Variante / Gewicht", choiceSummary(rule.choice)]]} />
           {conditions.map((condition, conditionIndex) => {
-            const field = fields.find((item) => item.field === condition.field)?.label ?? "Bedingung";
+            const field = (fields.find((item) => item.field === condition.field) ??
+              fallbackFields.find((item) => item.field === condition.field))?.label ?? "Bedingung";
             const result = condition.result === "true" ? "Erfüllt" : condition.result === "false" ? "Nicht erfüllt" :
               condition.result === "pending" ? "Ausstehend" : condition.result === "failed" ? "Fehlgeschlagen" : "Nicht geprüft";
             const actual = condition.actual === undefined ? "–" : typeof condition.actual === "string"

@@ -192,3 +192,71 @@ test("always and variant side-effect rows stay inside their cards at desktop and
     }
   }
 });
+
+test("the gift tab lists rules in the order a gift checks them", async ({ page }) => {
+  const seeded = await page.evaluate(async () => {
+    const alerts = await fetch("/api/c/4567/alerts").then((response) => response.json()) as { alerts: Array<{ id: number }> };
+    const alertId = alerts.alerts[0]?.id;
+    if (alertId === undefined) throw new Error("The test channel has no alert.");
+    const create = async (body: Record<string, unknown>): Promise<number> => {
+      const response = await fetch("/api/c/4567/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true, priority: 0, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
+          expected_revision: 0, ...body })
+      });
+      const rule = await response.json() as { id?: number; error?: string };
+      if (response.status !== 201 || rule.id === undefined) throw new Error(rule.error ?? `Could not create rule: ${response.status}`);
+      return rule.id;
+    };
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const missing = await create({ event_type: "channel.subscription.gift", name: `Order gift miss ${suffix}`,
+      conditions: { v: 1, all: [{ field: "twitch.total", op: "gte", value: 100 }] } });
+    const inherited = await create({ event_type: "alertwerk.sub", name: `Order sub hit ${suffix}`, include_gifts: true,
+      conditions: { v: 1, all: [] } });
+    return { missing, inherited, suffix };
+  });
+  await page.reload();
+  await page.locator('[data-rule-tabs] [data-event="channel.subscription.gift"]').click();
+  const rows = page.locator("#rules [data-rule-id]");
+  await expect(rows.locator(`xpath=self::*[@data-rule-id="${String(seeded.inherited)}"]`)).toBeVisible();
+  const visible = await rows.evaluateAll((items) => items.map((item) => Number(item.getAttribute("data-rule-id"))));
+  expect(visible.indexOf(seeded.missing), "the own rule comes first").toBeLessThan(visible.indexOf(seeded.inherited));
+  await expect(page.locator(`#rules [data-rule-id="${String(seeded.inherited)}"]`)).toHaveAttribute("data-inherited", "true");
+
+  // Without force_rule_id evaluate checks every rule; with it all others would be skipped.
+  const sent = await page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/test", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "channel.subscription.gift", run_fx: false,
+        fields: { broadcaster_user_id: "4567", broadcaster_user_login: "alertwerk_demo", broadcaster_user_name: "Alertwerk Kanal",
+          user_id: "301", user_login: "mara_morgen", user_name: "Mara", tier: "1000", total: 2, cumulative_total: 5,
+          is_anonymous: false } })
+    });
+    return { status: response.status, body: await response.json() as { error?: string; message_id?: string } };
+  });
+  expect(sent.status, sent.body.error).toBe(202);
+  await expect.poll(async () => page.evaluate(async (messageId) => {
+    const list = await fetch("/api/c/4567/events?type=channel.subscription.gift&test=test&limit=100")
+      .then((response) => response.json()) as { events: Array<{ seq: number; message_id: string }> };
+    const event = list.events.find((entry) => entry.message_id === messageId);
+    if (!event) return null;
+    const detail = await fetch(`/api/c/4567/events/${String(event.seq)}`).then((response) => response.json()) as {
+      trace?: { rules?: Array<{ id: number; position: number; outcome: string }> };
+    };
+    return detail.trace?.rules?.map((rule) => ({ id: rule.id, position: rule.position, outcome: rule.outcome })) ?? null;
+  }, sent.body.message_id), { timeout: 15_000 }).not.toBeNull();
+  const checked = await page.evaluate(async (messageId) => {
+    const list = await fetch("/api/c/4567/events?type=channel.subscription.gift&test=test&limit=100")
+      .then((response) => response.json()) as { events: Array<{ seq: number; message_id: string }> };
+    const event = list.events.find((entry) => entry.message_id === messageId)!;
+    const detail = await fetch(`/api/c/4567/events/${String(event.seq)}`).then((response) => response.json()) as {
+      trace: { rules: Array<{ id: number; position: number }> }; event: { rule_id: number | null };
+    };
+    return { rules: detail.trace.rules.map((rule) => ({ id: rule.id, position: rule.position })), ruleId: detail.event.rule_id };
+  }, sent.body.message_id);
+  expect(checked.ruleId, "the inherited sub rule wins").toBe(seeded.inherited);
+  // Each checked rule keeps its place in the visible list: the step number is the row number.
+  for (const step of checked.rules) expect(visible.indexOf(step.id), `step of rule ${String(step.id)}`).toBe(step.position);
+  expect(checked.rules.map((step) => step.id)).toEqual(visible.slice(0, checked.rules.length));
+});

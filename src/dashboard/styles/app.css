@@ -424,6 +424,7 @@ body {
 .satz-gifts{display:grid;gap:6px;margin-top:10px;min-width:0}
 .satz-check{display:flex;align-items:flex-start;gap:8px;min-height:30px;color:var(--ui-fg);font-size:14px;cursor:pointer}
 .satz-check input{flex:none;width:16px;height:16px;min-height:0;margin:3px 0 0;padding:0}
+.satz-gift-hints{display:grid;gap:6px;min-width:0}
 .satz-gift-note{margin:0;padding-left:24px;color:var(--ui-muted);font-size:12px;overflow-wrap:anywhere}
 .satz-gift-warning{color:var(--ui-fg)}
 .test-as{min-width:0;margin:0;padding:0;border:0}

@@ -14,7 +14,9 @@ import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
-import { giftTestFields, subOnlyConditionLabels, subOnlyWarning } from "./gift-rules-ui";
+import { mergeGiftRules } from "../../shared/gift-rules";
+import { InheritedRuleRow } from "./InheritedRuleRow";
+import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -113,6 +115,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     queryFn: ({ signal }) => request<RuleList>(api + "/rules", { signal }),
     enabled: active,
     staleTime: 30_000
+  });
+  const onGiftTab = eventType === "channel.subscription.gift";
+  const subRulesQuery = useQuery<RuleList>({
+    queryKey: keys.rules(channelId, "alertwerk.sub"),
+    queryFn: ({ signal }) => request<RuleList>(api + "/rules?event_type=alertwerk.sub", { signal }),
+    enabled: active && onGiftTab,
+    staleTime: 0
   });
   const listsQuery = useQuery<{ lists: RuleListItem[] }>({
     queryKey: keys.lists(channelId),
@@ -681,7 +690,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         : "Regel passt auf das Testereignis."
         : "Mindestens eine Bedingung trifft nicht zu.");
     } catch (error) {
-      if (checkGeneration === ruleCheckGeneration.current && generation === selectionGeneration.current && currentEventType === eventType) {
+      if (checkGeneration === ruleCheckGeneration.current && generation === selectionGeneration.current && currentEventType === eventType &&
+          askedAsGift === giftTestRef.current) {
         setStatus(ruleError(error));
       }
     }
@@ -721,6 +731,43 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setDraft({ ...draft, [field]: value } as Rule);
   }
 
+  const subRules = subRulesQuery.data?.rules ?? noRules;
+  const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
+  /** The list as a gift checks it on the gift tab (own and inherited rules); the plain list elsewhere. For display only. */
+  const listedRules = useMemo(() => onGiftTab ? mergeGiftRules(rules, subRules) : rules, [onGiftTab, rules, subRules]);
+  const tabMarksRules = eventType === "alertwerk.sub" || onGiftTab;
+  function neverReached(rule: Rule, ordered: readonly Rule[]): string | null {
+    const above = unreachableBecause(rule, ordered);
+    return above ? "Wird nie erreicht, weil „" + above.name + "“ darüber für alle gilt." : null;
+  }
+  function inheritedWarnings(rule: Rule, ordered: readonly Rule[]): string[] {
+    return [neverReached(rule, ordered), subOnlyWarning(subOnlyConditionLabels(rule))]
+      .filter((warning): warning is string => warning !== null);
+  }
+  function rowWarning(rule: Rule, ordered: readonly Rule[]): string | null {
+    if (!rule.enabled) return null;
+    if (eventType === "alertwerk.sub") return isPersonalRule(rule) ? neverReached(rule, ordered) : null;
+    if (onGiftTab && rule.is_fallback) {
+      const hiding = ordered.find((item) => item.event_type === "alertwerk.sub" && item.is_fallback && item.enabled);
+      return hiding ? "Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt." : null;
+    }
+    return null;
+  }
+  function openSubRule(rule: Rule): void {
+    if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
+    if (dirty) discard();
+    selectionGeneration.current += 1;
+    setEventType("alertwerk.sub");
+    setSelectedRuleState(rule);
+    setCreating(false);
+    setCreatingCounterAt(null);
+    setCustomCooldown(null);
+    setCustomSceneModes(new Set());
+    setCustomCounterDeltaActions(new Set());
+    setTemplateOpen(false);
+    setForceChoice("");
+    setDraft(normalizeRuleForSentenceEditor(rule));
+  }
   const giftWarning = draft.include_gifts ? subOnlyWarning(subOnlyConditionLabels(draft)) : null;
   const showList = rulesQuery.data !== undefined;
   const editorTitle = selectedSaved ? "Regel „" + selectedSaved.name + "“" : "Neue Regel";
@@ -847,18 +894,35 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </div>)}
           </>}
           {rulesQuery.isError && <p className="muted rules-message">{ruleError(rulesQuery.error)}</p>}
-          {showList && rules.map((rule) => <RuleRow
-            key={eventType + ":" + rule.id}
-            rule={rule}
-            selected={selectedSaved?.id === rule.id}
-            rules={rules}
-            busy={write.isPending}
-            alerts={alerts}
-            onSelect={() => selectRule(rule)}
-            onToggle={() => { void toggleRule(rule); }}
-            onDelete={() => { void deleteRule(rule); }}
-            onMove={(offset) => { void moveRule(rule, offset); }}
-          />)}
+          {showList && onGiftTab && subRulesQuery.isError &&
+            <p className="muted rules-message" data-inherited-status>Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden.
+              Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen.</p>}
+          {showList && onGiftTab && subRulesQuery.isPending &&
+            <p className="muted rules-message" data-inherited-status>Sub-Regeln für verschenkte Subs werden geladen …</p>}
+          {showList && listedRules.map((rule) => {
+            const own = ownRulesById.get(rule.id);
+            if (!own || own.event_type !== eventType) {
+              return <InheritedRuleRow key={"inherited:" + rule.id} rule={rule}
+                sentence={ruleSentence(rule, alerts)} personal={isPersonalRule(rule)}
+                warnings={rule.enabled ? inheritedWarnings(rule, listedRules) : []}
+                onOpen={() => openSubRule(rule)} />;
+            }
+            return <RuleRow
+              key={eventType + ":" + rule.id}
+              rule={own}
+              selected={selectedSaved?.id === rule.id}
+              rules={rules}
+              busy={write.isPending}
+              alerts={alerts}
+              personal={tabMarksRules && !own.is_fallback && isPersonalRule(own)}
+              includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}
+              warning={rowWarning(own, listedRules)}
+              onSelect={() => selectRule(own)}
+              onToggle={() => { void toggleRule(own); }}
+              onDelete={() => { void deleteRule(own); }}
+              onMove={(offset) => { void moveRule(own, offset); }}
+            />;
+          })}
           {showList && rules.length === 0 && !rulesQuery.isError &&
             <p className="muted rules-message rules-empty-message">Noch keine Regeln für diesen Ereignistyp.</p>}
         </div>
@@ -1246,21 +1310,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   return <>{form}{active && asideMount ? createPortal(ruleAside, asideMount) : null}</>;
 }
 
-function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDelete, onMove }: {
-  rule: Rule;
-  selected: boolean;
-  rules: Rule[];
-  busy: boolean;
-  alerts: AlertChoice[];
-  onSelect: () => void;
-  onToggle: () => void;
-  onDelete: () => void;
-  onMove: (offset: -1 | 1) => void;
-}) {
-  const isLegacyFallback = rule.is_legacy_fallback === true;
-  const isPinned = rule.is_fallback || isLegacyFallback;
-  const movable = rules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
-  const index = movable.findIndex((item) => item.id === rule.id);
+/** The one-line description of a rule in the list. */
+function ruleSentence(rule: Rule, alerts: AlertChoice[]): string {
   const actions = [
     ...(rule.always_actions ?? []).map((action) => actionSummary(action, alerts)),
     ...(rule.choices ?? []).map((choice) => String(choice.weight_pct) + " % " +
@@ -1273,6 +1324,30 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
       : condition.value !== null && typeof condition.value === "object" ? "Auswahl" : String(condition.value);
     return (descriptor?.label ?? "Bedingung") + " " + (operatorLabels[condition.op] ?? "ist") + " " + value;
   });
+  if (rule.is_fallback) return "In allen anderen Fällen: " + (actions.join(" · ") || "Keine Aktionen") + ".";
+  if (rule.is_legacy_fallback === true) return "Aus der Umstellung: alle Verlängerungen. " + (actions.join(" · ") || "Keine Aktionen") + ".";
+  return "Wenn " + (conditions.length ? conditions.join(" und ") : "ohne zusätzliche Bedingungen") + ": " +
+    (actions.join(" · ") || "Keine Aktionen") + ".";
+}
+
+function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts, warning, onSelect, onToggle, onDelete, onMove }: {
+  rule: Rule;
+  selected: boolean;
+  rules: Rule[];
+  busy: boolean;
+  alerts: AlertChoice[];
+  personal: boolean;
+  includesGifts: boolean;
+  warning: string | null;
+  onSelect: () => void;
+  onToggle: () => void;
+  onDelete: () => void;
+  onMove: (offset: -1 | 1) => void;
+}) {
+  const isLegacyFallback = rule.is_legacy_fallback === true;
+  const isPinned = rule.is_fallback || isLegacyFallback;
+  const movable = rules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
+  const index = movable.findIndex((item) => item.id === rule.id);
   const topfi = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "topfi");
 
@@ -1288,13 +1363,13 @@ function RuleRow({ rule, selected, rules, busy, alerts, onSelect, onToggle, onDe
       aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + (rule.enabled ? " deaktivieren" : " aktivieren")} disabled={busy}
       onClick={onToggle} />}
     <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}>
-      <strong>{rule.is_fallback ? "Sonst" : isLegacyFallback ? "Alle Verlängerungen" : rule.name}</strong>
-      <span className="rule-sentence">{rule.is_fallback
-        ? "In allen anderen Fällen: " + (actions.join(" · ") || "Keine Aktionen") + "."
-        : isLegacyFallback
-          ? "Aus der Umstellung: alle Verlängerungen. " + (actions.join(" · ") || "Keine Aktionen") + "."
-        : "Wenn " + (conditions.length ? conditions.join(" und ") : "ohne zusätzliche Bedingungen") + ": " +
-          (actions.join(" · ") || "Keine Aktionen") + "."}</span>
+      <span className="rule-title">
+        <strong>{rule.is_fallback ? "Sonst" : isLegacyFallback ? "Alle Verlängerungen" : rule.name}</strong>
+        {personal && <span className="chip" data-chip="personal">Persönlich</span>}
+        {includesGifts && <span className="chip" data-chip="gifts">auch Geschenke</span>}
+      </span>
+      <span className="rule-sentence">{ruleSentence(rule, alerts)}</span>
+      {warning && <span className="rule-hint" data-rule-warning>{warning}</span>}
     </button>
     <div className="rule-tags">
       {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>

@@ -107,6 +107,18 @@ a{color:var(--ui-accent);text-decoration:none}
 .rule-row{min-height:56px;display:grid;grid-template-columns:32px 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--ui-line)}
 .rule-row.is-selected{background:var(--ui-surface-2);box-shadow:inset 3px 0 var(--ui-accent)}
 .rule-info{min-width:0}
+.rule-hint{display:block;margin-top:3px;color:var(--ui-fg);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rule-title .chip{flex:none}
+.inherited-row .rule-gutter{grid-column:1/3}
+.inherited-row .rule-info{grid-column:3;display:grid;text-align:left;color:var(--ui-muted)}
+.inherited-row .rule-tags{grid-column:4}
+@media(max-width:600px){
+  .inherited-row .rule-gutter{display:none}
+  .inherited-row .rule-info,.inherited-row .rule-tags{grid-column:1/-1}
+  .inherited-row .rule-tags{justify-content:flex-end}
+}
 .rule-info strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-sentence{margin-top:3px;color:var(--ui-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-tags{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}
