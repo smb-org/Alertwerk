@@ -321,9 +321,13 @@ export function resizeGeometry(
   if (keepAspect && (left || right) && (top || bottom)) {
     const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
       ? aspectRatio : original.w / original.h;
-    const widthChange = Math.abs(next.w - original.w);
-    const heightChange = Math.abs(next.h - original.h) * ratio;
-    if (widthChange >= heightChange) next.h = next.w / ratio;
+    const widthChange = next.w - original.w;
+    const heightChange = (next.h - original.h) * ratio;
+    if (widthChange * heightChange < 0) {
+      // Opposite axes: the sum keeps the size continuous where the dominant axis would flip.
+      next.w = Math.max(0.1, original.w + widthChange + heightChange);
+      next.h = next.w / ratio;
+    } else if (Math.abs(widthChange) >= Math.abs(heightChange)) next.h = next.w / ratio;
     else next.w = next.h * ratio;
     if (left) next.x = original.x + original.w - next.w;
     if (top) next.y = original.y + original.h - next.h;

@@ -38,6 +38,51 @@ describe("composition editor logic", () => {
     });
   });
 
+  describe("corner resize with opposite axes", () => {
+    const box = { x: 10, y: 10, w: 40, h: 40 };
+    const corner = (handle: string, dx: number, dy: number, ratio?: number) => resizeGeometry(box, handle, dx, dy, true, ratio);
+
+    it("stays continuous where the dominant axis flips", () => {
+      for (const [dy, size] of [[-19.9, 40.1], [-20.1, 39.9]] as const) {
+        const result = corner("se", 20, dy);
+        expect(result.w).toBeCloseTo(size, 3);
+        expect(result.h).toBeCloseTo(size, 3);
+      }
+    });
+
+    it("keeps the old result for same-direction and single-axis drags", () => {
+      expect(corner("se", 20, 0)).toMatchObject({ w: 60, h: 60 });
+      expect(corner("se", -20, -5)).toMatchObject({ w: 20, h: 20 });
+      expect(resizeGeometry({ x: 10, y: 20, w: 30, h: 20 }, "se", 6, -4, true)).toMatchObject({ w: 30, h: 20 });
+    });
+
+    it("keeps the bottom right corner fixed on nw", () => {
+      const result = corner("nw", -20, 19.9);
+      expect(result.w).toBeCloseTo(40.1, 3);
+      expect(result.h).toBeCloseTo(40.1, 3);
+      expect(result.x + result.w).toBeCloseTo(50, 3);
+      expect(result.y + result.h).toBeCloseTo(50, 3);
+    });
+
+    it("keeps a given aspect ratio", () => {
+      const result = corner("se", 20, -10, 1080 / 1920);
+      expect(result.w / result.h).toBeCloseTo(1080 / 1920, 3);
+    });
+
+    it("stays within 0.1 to 150 and keeps the ratio on extreme drags", () => {
+      for (const [dx, dy] of [[500, -500], [-500, 500], [1000, -10], [-10, 1000], [500, -499]]) {
+        for (const handle of ["se", "nw", "ne", "sw"]) {
+          const result = corner(handle, handle.includes("e") ? dx : -dx, handle.includes("s") ? dy : -dy);
+          expect(result.w).toBeGreaterThanOrEqual(0.1 - 1e-9);
+          expect(result.h).toBeGreaterThanOrEqual(0.1 - 1e-9);
+          expect(result.w).toBeLessThanOrEqual(150 + 1e-9);
+          expect(result.h).toBeLessThanOrEqual(150 + 1e-9);
+          expect(result.w / result.h).toBeCloseTo(1, 3);
+        }
+      }
+    });
+  });
+
   it("supports a canvas-aware aspect ratio for square avatar resizing", () => {
     const original = { x: 4.375, y: 0, w: 11.25, h: 20 };
     const resized = resizeGeometry(original, "e", 3, 0, true, 1080 / 1920);

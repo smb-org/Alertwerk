@@ -25,7 +25,7 @@ interface ActiveDrag {
   original: Geometry;
 }
 
-/** Video und Bild: Ecken halten das Verhältnis (Umschalt gibt frei), Kanten sind frei (Umschalt hält). Sonst hält Umschalt. */
+/** Video and image: corners keep the ratio (Shift frees it), edges are free (Shift keeps it). Other types: Shift keeps it. */
 export function keepsAspect(type: CompositionLayer["type"], handle: string, shift: boolean): boolean {
   if (type !== "video" && type !== "image") return shift;
   const corner = handle.length === 2;

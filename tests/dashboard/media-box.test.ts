@@ -27,6 +27,23 @@ describe("defaultMediaBox", () => {
   });
 });
 
+describe("defaultMediaBox on extreme surfaces", () => {
+  it("stays within 1 percent of 16:9 and inside the surface", () => {
+    for (const canvas of [{ w: 50, h: 3215 }, { w: 63, h: 4054 }, { w: 50, h: 4096 }, { w: 200, h: 800 }, { w: 4096, h: 200 }]) {
+      const box = defaultMediaBox(canvas);
+      expect(Math.abs(pixelRatio(box, canvas) / (16 / 9) - 1)).toBeLessThan(0.01);
+      expect(10 + box.w).toBeLessThanOrEqual(100);
+      expect(10 + box.h).toBeLessThanOrEqual(100);
+      expect(box.h).toBeGreaterThanOrEqual(0.1);
+    }
+  });
+
+  it("keeps the known sizes", () => {
+    expect(defaultMediaBox({ w: 1920, h: 1080 })).toEqual({ w: 40, h: 40 });
+    expect(defaultMediaBox({ w: 800, h: 200 })).toEqual({ w: 40, h: 90 });
+  });
+});
+
 describe("keepsAspect", () => {
   it("holds corners for video and image unless Shift is pressed", () => {
     for (const type of ["video", "image"] as const) {
