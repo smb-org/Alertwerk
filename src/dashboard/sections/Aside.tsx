@@ -10,8 +10,12 @@ import { AlertPreview } from "./AlertPreview";
 
 const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-/** Ab dieser Breite steht die Spalte neben dem Inhalt. Dieselbe Grenze steht in `legacy.css`. */
-const WIDE = "(min-width: 1280px)";
+/**
+ * Bis zu dieser Breite ist die Spalte eingeklappt. Dieselbe Abfrage steht in `legacy.css`. Die breite
+ * Lage ist ihre Verneinung, damit auch gebrochene Breiten (Browserzoom) zwischen 1279 und 1280 px
+ * eindeutig sind.
+ */
+const NARROW = "(max-width: 1279px)";
 const CONTROLS = "a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)";
 
 type MountRef = (element: HTMLDivElement | null) => void;
@@ -91,7 +95,7 @@ function useColumnState(section: AsideSection | null) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const summaryRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  const [wide, setWide] = useState(() => !window.matchMedia(NARROW).matches);
   const [chosen, setChosen] = useState<Partial<Record<AsideSection, boolean>>>({});
   const open = wide || section !== null && (chosen[section] ?? columns[section].open);
   const shownOpen = useRef(false);
@@ -99,13 +103,13 @@ function useColumnState(section: AsideSection | null) {
   const focusBefore = useRef<"summary" | "content" | null>(null);
 
   useEffect(() => {
-    const query = window.matchMedia(WIDE);
+    const query = window.matchMedia(NARROW);
     const change = () => {
       const focused = document.activeElement;
       focusBefore.current = contentRef.current?.contains(focused) ? "content"
         : summaryFocused.current || summaryRef.current?.contains(focused) ? "summary" : null;
       summaryFocused.current = false;
-      setWide(query.matches);
+      setWide(!query.matches);
     };
     query.addEventListener("change", change);
     return () => query.removeEventListener("change", change);
@@ -132,7 +136,7 @@ function useColumnState(section: AsideSection | null) {
   // Chromium nimmt der Aufklappzeile den Fokus teils schon, bevor `change` kommt. So ein Verlust zählt
   // nicht als Weggehen: Die Grenze ist dann überschritten, `wide` aber noch alt.
   function onSummaryBlur(event: FocusEvent): void {
-    if (event.relatedTarget !== null || window.matchMedia(WIDE).matches === wide) summaryFocused.current = false;
+    if (event.relatedTarget !== null || !window.matchMedia(NARROW).matches === wide) summaryFocused.current = false;
   }
 
   function onToggle(event: SyntheticEvent<HTMLDetailsElement>): void {

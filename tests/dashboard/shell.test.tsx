@@ -351,6 +351,13 @@ describe("settings column", () => {
     expect(details().open).toBe(true);
   });
 
+  it("keeps the column open between 1279 and 1280 px", () => {
+    stubApi();
+    resizeTo(1279.5);
+    renderDashboard(aside("rules"));
+    expect(details().open).toBe(true);
+  });
+
   it("restores the chosen state after crossing 1280 px", () => {
     stubApi();
     resizeTo(1279);

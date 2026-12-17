@@ -34,11 +34,13 @@ export function renderDashboard(element: ReactElement, client = testClient()) {
  */
 export function stubMatchMedia(): void {
   vi.stubGlobal("matchMedia", (media: string) => {
-    const limit = Number(/^\(min-width: (\d+)px\)$/u.exec(media)?.[1]);
-    const query = Object.defineProperty(new EventTarget(), "matches", { get: () => window.innerWidth >= limit });
-    let reported = window.innerWidth >= limit;
+    const parsed = /^\((min|max)-width: ([\d.]+)px\)$/u.exec(media);
+    const limit = Number(parsed?.[2]);
+    const test = () => parsed?.[1] === "max" ? window.innerWidth <= limit : window.innerWidth >= limit;
+    const query = Object.defineProperty(new EventTarget(), "matches", { get: test });
+    let reported = test();
     window.addEventListener("resize", () => {
-      if (reported === window.innerWidth >= limit) return;
+      if (reported === test()) return;
       reported = !reported;
       query.dispatchEvent(new Event("change"));
     });
