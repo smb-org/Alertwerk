@@ -64,7 +64,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
       const item = media.find((entry) => entry.kind === type);
       const box = defaultMediaBox(doc.frame ? { w: doc.frame.w, h: doc.frame.h } : savedSceneSize);
       Object.assign(common, box);
-      layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: !hasAudibleVideo(doc), loop: false, fit: "cover" }
+      layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: !hasAudibleVideo(doc), loop: false, fit: "contain" }
         : { ...common, type, media_id: item?.id ?? 0, fit: "contain" };
     }
     store.actions.mutate((next) => { next.layers.push(layer); });

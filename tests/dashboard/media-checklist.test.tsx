@@ -320,3 +320,20 @@ describe("Startbox mit Rahmen", () => {
     expect([added.w, added.h]).toEqual([40, 90]);
   });
 });
+
+describe("Größe im Rahmen", () => {
+  it("starts new videos with contain, new images with contain and new avatars with cover", () => {
+    const { store } = setup([image("a", 2)], { selected: "a" });
+    for (const type of ["video", "image", "avatar"]) act(() => { fireEvent.click(document.querySelector(`[data-add-layer="${type}"]`)!); });
+    const added = store.getSnapshot().doc!.layers.slice(1) as Array<CompositionLayer & { fit: string }>;
+    expect(added.map((layer) => [layer.type, layer.fit])).toEqual([["video", "contain"], ["image", "contain"], ["avatar", "cover"]]);
+  });
+
+  it("labels the field and lists the whole-picture option first", () => {
+    setup([video("a", 3)], { selected: "a" });
+    const select = document.querySelector('[data-property="fit"]') as unknown as HTMLSelectElement;
+    expect(select.closest("label")?.textContent).toContain("Größe im Rahmen");
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["contain", "Ganz zeigen"], ["cover", "Rahmen füllen"]]);
+  });
+});
