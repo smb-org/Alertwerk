@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import { renderSceneSection } from "./scene-test-utils";
@@ -32,6 +32,27 @@ describe("Szenenhintergrund", () => {
     await waitFor(() => expect(image).toBeEnabled());
     expect((app.latestConfig.config as { scene_bg?: unknown }).scene_bg).toEqual({ kind: "image", media_id: 9 });
     expect(screen.queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();
+  });
+
+  it("offers the media image only while images exist or one is chosen", async () => {
+    renderSceneSection(undefined, { media: [{ id: 5, kind: "video", name: "Clip", mime: "video/webm", bytes: 4, duration_ms: 1000, url: "/media/clip" }] });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    const imageOption = () => document.querySelector<HTMLOptionElement>('[data-panel="scene"] [data-scene-bg] option[value="image"]')!;
+    await waitFor(() => expect(imageOption()).toBeInTheDocument());
+    expect(imageOption().disabled).toBe(true);
+    cleanup();
+
+    renderSceneSection(undefined, { media: [
+      { id: 8, kind: "image", name: "Wolken", mime: "image/png", bytes: 42, duration_ms: null, url: "/media/clouds" }
+    ] });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(imageOption().disabled).toBe(false));
+    cleanup();
+
+    renderSceneSection(undefined, { media: [], sceneBg: { kind: "image", media_id: 8 } });
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(imageOption()).toBeInTheDocument());
+    expect(imageOption().disabled).toBe(false);
   });
 
   it("keeps editor background controls synchronized with the Szene view", async () => {
