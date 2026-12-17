@@ -745,6 +745,29 @@ describe("prefetching the next entry", () => {
     expect(await wakeDelay(test)).toBeGreaterThan(1_000);
   });
 
+  it("reserves nothing for a forced test whose entry has left the list and loads the other layers", async () => {
+    const test = await setupPrefetch();
+    const ids = [await test.media("video", "a"), await test.media("video", "b"), await test.media("video", "c")];
+    const image = await test.media("image", "backdrop");
+    const sound = await test.sound(2_000);
+    const alertId = await test.createAlert(mediaDocument([
+      { ...videoLayer(image), id: "backdrop", type: "image", audio: undefined, loop: undefined } as unknown as VideoLayer,
+      videoLayer(ids[0]!, ids)], { sound_media_id: sound }));
+    await test.useAlert(alertId);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.instance.setAlertMediaStateForTest(alertId, ids[0]!, null);
+    await test.enqueue("forced");
+    await test.sql("UPDATE event SET plan = json_set(plan, '$.media_choice', json(?)) WHERE message_id = 'forced'",
+      JSON.stringify({ alert_id: alertId, layer_id: "clip", media_id: ids[2], forced: true }));
+    await test.sql("UPDATE media SET pending_deletion = 1 WHERE id = ?", ids[2]!);
+    await expectSingleAttempt(test, 1);
+    expect(await test.instance.alertMediaStateForTest(alertId)).toMatchObject({ media_last_id: ids[0], media_next_id: null });
+    const kinds = prefetches(test.overlay)[0]!.map((item) => item.kind);
+    expect(kinds).toEqual(expect.arrayContaining(["image", "audio"]));
+    expect(prefetches(test.overlay)[0]!.some((item) => item.full === true)).toBe(false);
+  });
+
   it("loads again when the alert at the head was edited", async () => {
     const test = await setupPrefetch();
     const { alertId } = await listAlert(test);
