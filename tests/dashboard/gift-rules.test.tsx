@@ -1,0 +1,326 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { cleanup, fireEvent } from "@testing-library/react";
+import { RulesSection } from "../../src/dashboard/rules/RulesSection";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { Aside } from "../../src/dashboard/sections/Aside";
+import { isPersonalRule, subOnlyConditionLabels, unreachableBecause } from "../../src/dashboard/rules/gift-rules-ui";
+import type { Rule, RuleCondition } from "../../src/shared/types";
+import { renderDashboard } from "./test-utils";
+
+function makeRule(patch: Omit<Partial<Rule>, "conditions"> & { conditions?: RuleCondition[] } = {}): Rule {
+  const { conditions, ...rest } = patch;
+  return {
+    id: 1, record_id: "record-1", event_type: "alertwerk.sub", position: 0, enabled: true, name: "Regel",
+    conditions: { v: 1, all: conditions ?? [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    priority: 0, is_fallback: false, include_gifts: false, always_actions: [],
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }],
+    needs_remote: false, tts_user_text: null, updated_at: 1, revision: 1, ...rest
+  };
+}
+
+describe("gift rule helpers", () => {
+  it("names the sub-only conditions with their catalog labels", () => {
+    const rule = makeRule({ conditions: [
+      { field: "ctx.duration_months", op: "gte", value: 3 },
+      { field: "twitch.tier", op: "eq", value: "1000" },
+      { field: "ctx.sub_months", op: "gte", value: 2 },
+      { field: "ctx.sub_months", op: "lte", value: 9 },
+      { field: "twitch.is_gift", op: "eq", value: false }
+    ] });
+    expect(subOnlyConditionLabels(rule)).toEqual(["Monate im Voraus", "Monate dabei", "Ist ein Geschenk-Sub"]);
+    expect(subOnlyConditionLabels(makeRule({ conditions: [{ field: "twitch.tier", op: "eq", value: "1000" }] }))).toEqual([]);
+  });
+
+  it.each([
+    ["eq", "twitch.user_id", "9"], ["in", "twitch.user_login", ["a", "b"]],
+    ["in_list", "twitch.user_name", { list_id: 1 }], ["eq", "twitch.user_login", "a"]
+  ] as const)("recognises a personal rule with %s on %s", (op, field, value) => {
+    expect(isPersonalRule(makeRule({ conditions: [{ field, op, value } as RuleCondition] }))).toBe(true);
+  });
+
+  it.each([
+    ["neq", "twitch.user_id", "9"], ["nin", "twitch.user_login", ["a"]],
+    ["not_in_list", "twitch.user_name", { list_id: 1 }], ["eq", "twitch.tier", "1000"]
+  ] as const)("does not take %s on %s for a personal rule", (op, field, value) => {
+    expect(isPersonalRule(makeRule({ conditions: [{ field, op, value } as RuleCondition] }))).toBe(false);
+    expect(isPersonalRule(makeRule())).toBe(false);
+  });
+
+  it("finds the first active rule above without conditions", () => {
+    const personal = makeRule({ id: 1, conditions: [{ field: "twitch.user_id", op: "eq", value: "9" }] });
+    const off = makeRule({ id: 2, enabled: false });
+    const general = makeRule({ id: 3 });
+    const later = makeRule({ id: 4, conditions: [{ field: "twitch.user_id", op: "eq", value: "8" }] });
+    const fallback = makeRule({ id: 5, is_fallback: true });
+    const ordered = [personal, off, general, later, fallback];
+    expect(unreachableBecause(personal, ordered)).toBeNull();
+    expect(unreachableBecause(general, ordered)).toBeNull();
+    expect(unreachableBecause(later, ordered)?.id).toBe(3);
+    expect(unreachableBecause(fallback, ordered)?.id).toBe(3);
+    expect(unreachableBecause(later, [personal, off, later])).toBeNull();
+    expect(unreachableBecause(later, [makeRule({ id: 6, is_fallback: true }), later])).toBeNull();
+    expect(unreachableBecause(makeRule({ id: 99 }), ordered)).toBeNull();
+  });
+});
+
+interface Recorded { path: string; method: string; body?: Record<string, unknown> }
+
+function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: Record<string, unknown>) => Response | undefined = () => undefined) {
+  const requests: Recorded[] = [];
+  let rules = initial;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), "https://alertwerk.test");
+    const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ path: url.pathname, method: init.method ?? "GET", ...(body ? { body } : {}) });
+    const custom = extra(url, init, body);
+    if (custom) return custom;
+    if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+    if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
+    const put = /\/rules\/(\d+)$/.exec(url.pathname);
+    if (put && init.method === "PUT") {
+      rules = rules.map((rule) => rule.id === Number(put[1]) ? { ...rule, ...body, revision: rule.revision + 1 } as Rule : rule);
+      return Response.json(rules.find((rule) => rule.id === Number(put[1])));
+    }
+    if (url.pathname.endsWith("/rules")) {
+      const type = url.searchParams.get("event_type");
+      return Response.json({ rules: type ? rules.filter((rule) => rule.event_type === type) : rules });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  function Fixture() {
+    const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
+    return <>
+      <div className="section-layout" data-active-panel="rules">
+        <div className="sections">
+          <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
+            <RulesSection channelId="1234" active asideMount={asideMount} />
+          </section>
+        </div>
+        <Aside channelId="1234" activeSection="rules" onRuleTestMount={setAsideMount} />
+      </div>
+      <SaveBar activeSection="rules" />
+      <Toasts />
+    </>;
+  }
+  renderDashboard(<Fixture />);
+  return requests;
+}
+
+async function openSubRule(id: number): Promise<void> {
+  fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+  await vi.waitFor(() => expect(document.querySelector(`#rules [data-rule-id='${id}']`)).not.toBeNull());
+  fireEvent.click(document.querySelector(`#rules [data-rule-id='${id}'] .rule-info`) as HTMLButtonElement);
+}
+
+const giftBox = () => document.querySelector("[data-include-gifts]") as HTMLInputElement | null;
+const asChoice = (value: "sub" | "gift") =>
+  document.querySelector(`[data-test-as="${value}"]`) as HTMLInputElement | null;
+
+describe("gift flag in the rule editor", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it("saves and reloads the flag", async () => {
+    const requests = mountSub([makeRule({ id: 7 })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    expect(giftBox()!.checked).toBe(false);
+    expect(document.body.textContent).toContain("Gilt auch für verschenkte Subs");
+    fireEvent.click(giftBox()!);
+    fireEvent.click(document.querySelector("[data-page-save]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true));
+    expect(requests.find((item) => item.method === "PUT")!.body).toMatchObject({ include_gifts: true });
+    await vi.waitFor(() => expect(document.querySelector("[data-toast]")?.textContent).toContain("Regel gespeichert"));
+    expect(giftBox()!.checked).toBe(true);
+    fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="channel.raid"]') as HTMLButtonElement);
+    fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.querySelector("#rules [data-rule-id='7']")).not.toBeNull());
+    fireEvent.click(document.querySelector("#rules [data-rule-id='7'] .rule-info") as HTMLButtonElement);
+    expect(giftBox()!.checked).toBe(true);
+  });
+
+  it("keeps the flag when the rule is switched off", async () => {
+    const requests = mountSub([makeRule({ id: 7, include_gifts: true })], (url, init) => {
+      if (url.pathname.endsWith("/rules/7") && init.method === "PUT") {
+        return Response.json(makeRule({ id: 7, include_gifts: true, enabled: false, revision: 2 }));
+      }
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()!.checked).toBe(true));
+    fireEvent.click(document.querySelector("#rules [data-rule-id='7'] .rule-toggle") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true));
+    expect(requests.find((item) => item.method === "PUT")!.body).toMatchObject({ enabled: false, include_gifts: true });
+  });
+
+  it("explains the placeholders and drops the note without the flag", async () => {
+    mountSub([makeRule({ id: 7 })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    expect(document.querySelector("[data-gift-note]")).toBeNull();
+    fireEvent.click(giftBox()!);
+    expect(document.querySelector("[data-gift-note]")?.textContent)
+      .toBe("{event} passt sich dem Ereignis an, {months} ist bei verschenkten Subs leer.");
+    fireEvent.click(giftBox()!);
+    expect(document.querySelector("[data-gift-note]")).toBeNull();
+  });
+
+  it("warns about sub-only conditions but still allows saving", async () => {
+    mountSub([makeRule({ id: 7, include_gifts: true, conditions: [
+      { field: "ctx.duration_months", op: "gte", value: 3 }] })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    expect(document.querySelector("[data-gift-warning]")?.textContent)
+      .toBe("Diese Regel trifft bei verschenkten Subs nie zu, weil „Monate im Voraus“ nur bei Subs vorkommt.");
+    fireEvent.click(giftBox()!);
+    expect(document.querySelector("[data-gift-warning]")).toBeNull();
+    fireEvent.click(giftBox()!);
+    expect(document.querySelector("[data-gift-warning]")).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>("[data-editor-save]")!.disabled).toBe(true);
+    fireEvent.change(document.getElementById("name") as HTMLInputElement, { target: { value: "Neu" } });
+    expect(document.querySelector<HTMLButtonElement>("[data-editor-save]")!.disabled).toBe(false);
+  });
+
+  it("names several sub-only conditions together", async () => {
+    mountSub([makeRule({ id: 7, include_gifts: true, conditions: [
+      { field: "ctx.duration_months", op: "gte", value: 3 }, { field: "ctx.sub_months", op: "gte", value: 2 }] })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(document.querySelector("[data-gift-warning]")).not.toBeNull());
+    expect(document.querySelector("[data-gift-warning]")?.textContent)
+      .toBe("Diese Regel trifft bei verschenkten Subs nie zu, weil „Monate im Voraus“ und „Monate dabei“ nur bei Subs vorkommen.");
+  });
+
+  it("offers the flag on Sonst but not on the migrated renewal rule or other tabs", async () => {
+    mountSub([
+      makeRule({ id: 7, is_legacy_fallback: true, conditions: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] }),
+      makeRule({ id: 8, is_fallback: true, name: "Sonst", position: 1 }),
+      makeRule({ id: 9, event_type: "channel.subscription.gift", name: "Geschenk" })
+    ]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-editor-event]")).not.toBeNull());
+    expect(giftBox()).toBeNull();
+    fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-info") as HTMLButtonElement);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    for (const type of ["channel.raid", "channel.subscription.gift", "channel.cheer"]) {
+      fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${type}"]`) as HTMLButtonElement);
+      await vi.waitFor(() => expect(document.querySelector(`[data-rule-list-event="${type}"]`)).not.toBeNull());
+      expect(giftBox()).toBeNull();
+    }
+  });
+});
+
+describe("testing a sub rule as a gift", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  const giftRule = () => makeRule({ id: 7, include_gifts: true, conditions: [
+    { field: "twitch.tier", op: "eq", value: "2000" }, { field: "ctx.sub_months", op: "gte", value: 4 },
+    { field: "ctx.duration_months", op: "gte", value: 2 }] });
+
+  it("shows the choice only for a saved flag", async () => {
+    mountSub([makeRule({ id: 7 }), makeRule({ id: 8, include_gifts: true, name: "Mit Haken" })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    expect(asChoice("gift")).toBeNull();
+    fireEvent.click(giftBox()!);
+    expect(asChoice("gift")).toBeNull();
+    fireEvent.click(document.querySelector("[data-page-discard]") as HTMLButtonElement);
+    fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-info") as HTMLButtonElement);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    expect(asChoice("sub")!.checked).toBe(true);
+    expect(document.body.textContent).toContain("Als Sub");
+    expect(document.body.textContent).toContain("Als Geschenk");
+  });
+
+  it("sends the gift type, the rule and only fields a gift has", async () => {
+    const requests = mountSub([giftRule()], (url, init) => {
+      if (url.pathname.endsWith("/test") && init.method === "POST") return Response.json({ ok: true });
+      if (url.pathname.endsWith("/rules/7/preview")) {
+        return Response.json({ matched: false, conditions: [], text: "x" });
+      }
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-test-send]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.path.endsWith("/preview"))).toBe(true));
+    const preview = requests.find((item) => item.path.endsWith("/preview"))!.body!;
+    expect(preview.as).toBe("gift");
+    expect(Object.keys(preview.fields as object)).toEqual(["tier"]);
+    fireEvent.click(document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.path.endsWith("/test"))).toBe(true));
+    const test = requests.find((item) => item.path.endsWith("/test"))!.body!;
+    expect(test).toMatchObject({ type: "channel.subscription.gift", force_rule_id: 7, fields: { tier: "2000" } });
+    expect(Object.keys(test.fields as object)).toEqual(["tier"]);
+  });
+
+  it("sends the sub type and no as key for Als Sub", async () => {
+    const requests = mountSub([giftRule()], (url, init) => {
+      if (url.pathname.endsWith("/test") && init.method === "POST") return Response.json({ ok: true });
+      if (url.pathname.endsWith("/rules/7/preview")) return Response.json({ matched: true, conditions: [], text: "x" });
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-test-send]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.path.endsWith("/preview"))).toBe(true));
+    expect(requests.find((item) => item.path.endsWith("/preview"))!.body).not.toHaveProperty("as");
+    fireEvent.click(document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.some((item) => item.path.endsWith("/test"))).toBe(true));
+    expect(requests.find((item) => item.path.endsWith("/test"))!.body!.type).not.toBe("channel.subscription.gift");
+  });
+
+  it("falls back to Als Sub when the rule changes or the flag is removed", async () => {
+    mountSub([giftRule(), makeRule({ id: 8, include_gifts: true, name: "Zweite" })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    expect(asChoice("gift")!.checked).toBe(true);
+    fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-info") as HTMLButtonElement);
+    expect(asChoice("sub")!.checked).toBe(true);
+    fireEvent.click(asChoice("gift")!);
+    fireEvent.click(document.querySelector("#rules [data-rule-id='7'] .rule-info") as HTMLButtonElement);
+    expect(asChoice("sub")!.checked).toBe(true);
+    fireEvent.click(asChoice("gift")!);
+    fireEvent.click(giftBox()!);
+    fireEvent.click(document.querySelector("[data-page-save]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(asChoice("gift")).toBeNull());
+    fireEvent.click(giftBox()!);
+    fireEvent.click(document.querySelector("[data-page-save]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    expect(asChoice("sub")!.checked).toBe(true);
+  });
+
+  it("does not offer a gift test while only the draft has the flag", async () => {
+    const requests = mountSub([makeRule({ id: 7, include_gifts: true })], (url) => {
+      if (url.pathname.endsWith("/preview")) return Response.json({ matched: true, conditions: [], text: "x" });
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    fireEvent.click(giftBox()!);
+    expect(document.querySelector<HTMLButtonElement>("[data-rule-check]")!.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>("[data-rule-test-send]")!.disabled).toBe(true);
+    expect(requests.some((item) => item.path.endsWith("/preview"))).toBe(false);
+  });
+
+  it("explains a rejected gift preview", async () => {
+    mountSub([giftRule()], (url) => {
+      if (url.pathname.endsWith("/preview")) {
+        return Response.json({ error: "validation_failed", fields: [{ field: "as", code: "include_gifts" }] }, { status: 400 });
+      }
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-check]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent)
+      .toBe("Der Haken für verschenkte Subs ist nicht gespeichert. Speichere die Regel und prüfe erneut."));
+  });
+});

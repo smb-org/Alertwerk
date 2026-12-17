@@ -14,6 +14,7 @@ import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
+import { giftTestFields, subOnlyConditionLabels, subOnlyWarning } from "./gift-rules-ui";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -50,6 +51,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const [preview, setPreview] = useState<{ conditions: Array<{ field: string; matched: boolean }>; text: string; matched: boolean } | null>(null);
   const [forceChoice, setForceChoice] = useState("");
   const [runActions, setRunActions] = useState(false);
+  const [testAs, setTestAs] = useState<"sub" | "gift">("sub");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [creatingCounterAt, setCreatingCounterAt] = useState<number | null>(null);
@@ -251,6 +253,14 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const choicesSaved = selectedSaved !== null && JSON.stringify(draft.choices) ===
     JSON.stringify(normalizeRuleForSentenceEditor(selectedSaved).choices);
   const testReady = !dirty && confirmed && Boolean(selectedSaved && selectedSaved.id > 0) && choicesSaved;
+  const savedIncludesGifts = selectedSaved?.event_type === "alertwerk.sub" && selectedSaved.include_gifts === true;
+  const giftTest = testAs === "gift" && savedIncludesGifts;
+  const testAsKey = String(selectedSaved?.id ?? "") + ":" + String(savedIncludesGifts);
+  const [seenTestAsKey, setSeenTestAsKey] = useState(testAsKey);
+  if (seenTestAsKey !== testAsKey) {
+    setSeenTestAsKey(testAsKey);
+    setTestAs("sub");
+  }
   const forceChoices = selectedSaved?.choices ?? draft.choices;
   const forcedChoiceIndex = Number(forceChoice);
   const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
@@ -657,7 +667,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
         conditions: Array<{ field: string; matched: boolean }>; text?: string }>(
         api + "/rules/" + ruleId + "/preview", {
-          method: "POST", body: { ...choice, fields: ruleTestFields(selectedSaved, fields) }
+          method: "POST", body: { ...choice, ...(giftTest ? { as: "gift" } : {}),
+            fields: giftTest ? giftTestFields(ruleTestFields(selectedSaved, fields)) : ruleTestFields(selectedSaved, fields) }
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId) return;
@@ -681,8 +692,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
     if (runActions && !window.confirm("Die Aktionen können echte Nebenwirkungen auslösen. Test senden?")) return;
-    const fields = ruleTestFields(selectedSaved, catalog[eventType]);
-    const incomingType = eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
+    const sentGift = giftTest;
+    const allFields = ruleTestFields(selectedSaved, catalog[eventType]);
+    const fields = sentGift ? giftTestFields(allFields) : allFields;
+    const incomingType = sentGift ? "channel.subscription.gift"
+      : eventType === "alertwerk.sub" ? concreteSubType({ payload: fields }) : eventType;
     const body: Record<string, unknown> = {
       type: incomingType, fields, run_fx: runActions, force_rule_id: selectedSaved.id
     };
@@ -704,6 +718,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setDraft({ ...draft, [field]: value } as Rule);
   }
 
+  const giftWarning = draft.include_gifts ? subOnlyWarning(subOnlyConditionLabels(draft)) : null;
   const showList = rulesQuery.data !== undefined;
   const editorTitle = selectedSaved ? "Regel „" + selectedSaved.name + "“" : "Neue Regel";
   const choiceSum = draft.choices.reduce((sum, choice) => sum + Number(choice.weight_pct || 0), 0);
@@ -885,6 +900,15 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 disabled={draft.conditions.all.length >= (eventType === "alertwerk.sub" ? 13 : 12)}
                 onClick={() => addCondition()}>+ Bedingung</button>
             </>}
+            {eventType === "alertwerk.sub" && draft.is_legacy_fallback !== true && <div className="satz-gifts" data-gift-rule>
+              <label className="satz-check"><input type="checkbox" data-include-gifts checked={draft.include_gifts}
+                onChange={(event) => updateField("include_gifts", event.currentTarget.checked)} />
+                <span>Gilt auch für verschenkte Subs</span></label>
+              {draft.include_gifts && <>
+                <p className="satz-gift-note" data-gift-note>{"{event} passt sich dem Ereignis an, {months} ist bei verschenkten Subs leer."}</p>
+                {giftWarning && <p className="satz-gift-note satz-gift-warning" data-gift-warning>{giftWarning}</p>}
+              </>}
+            </div>}
           </section>
           <section className="satz-section" id="was" tabIndex={-1} aria-labelledby="was-heading">
             <h2 id="was-heading">Was passiert?<small>{draft.choices.length > 1 ? "zufällig nach Anteil" : "jedes Mal dasselbe"}
@@ -1192,6 +1216,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         {"Variante " + String(index + 1) + " (" + String(choice.weight_pct) + " %)"}
       </option>)}
     </select></label>
+    {savedIncludesGifts && <fieldset className="test-as" data-test-as-group>
+      <legend>Testen als</legend>
+      <label className="property-check"><input type="radio" name="rule-test-as" data-test-as="sub" checked={!giftTest}
+        onChange={() => { setTestAs("sub"); clearPreview(); }} />Als Sub</label>
+      <label className="property-check"><input type="radio" name="rule-test-as" data-test-as="gift" checked={giftTest}
+        onChange={() => { setTestAs("gift"); clearPreview(); }} />Als Geschenk</label>
+    </fieldset>}
     <label className="property-check"><input type="checkbox" data-run-actions checked={runActions}
       onChange={(event) => setRunActions(event.currentTarget.checked)} />Aktionen wirklich ausführen</label>
     <div className="rule-check-hint" data-rule-check-hint role="status" aria-live="polite">
@@ -2052,6 +2083,17 @@ function isRule(value: unknown): value is Rule {
 
 function ruleError(error: unknown): string {
   if (!(error instanceof Error)) return "Die Regel konnte nicht gespeichert werden.";
+  if (error instanceof ApiError) {
+    const first = error.data?.fields?.[0];
+    if (first?.field === "as" && first.code === "include_gifts") {
+      return "Der Haken für verschenkte Subs ist nicht gespeichert. Speichere die Regel und prüfe erneut.";
+    }
+    if (first?.field === "as" && first.code === "enum") return "Diese Testart gibt es nicht. Wähle „Als Sub“ oder „Als Geschenk“.";
+    if (first?.field === "include_gifts") {
+      return first.code === "boolean" ? "Der Haken für verschenkte Subs ist ungültig."
+        : "Der Haken für verschenkte Subs gilt nur für Sub-Regeln, nicht für die übernommene Verlängerungsregel.";
+    }
+  }
   const messages: Record<string, string> = {
     not_authorized: "Für diese Aktion fehlt die Twitch-Autorisierung.",
     forbidden: "Du darfst diese Regel nicht ändern.",

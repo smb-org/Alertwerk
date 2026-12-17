@@ -421,6 +421,13 @@ body {
 .satz-advanced-fields>label{display:grid;gap:6px;color:var(--ui-muted);font-size:13px}
 .satz-advanced-fields>.satz-own-text{grid-column:1/-1}
 .satz-own-text .satz-text-editor{max-width:520px}
+.satz-gifts{display:grid;gap:6px;margin-top:10px;min-width:0}
+.satz-check{display:flex;align-items:flex-start;gap:8px;min-height:30px;color:var(--ui-fg);font-size:14px;cursor:pointer}
+.satz-check input{flex:none;width:16px;height:16px;min-height:0;margin:3px 0 0;padding:0}
+.satz-gift-note{margin:0;padding-left:24px;color:var(--ui-muted);font-size:12px;overflow-wrap:anywhere}
+.satz-gift-warning{color:var(--ui-fg)}
+.test-as{min-width:0;margin:0;padding:0;border:0}
+.test-as legend{padding:0;color:var(--ui-muted);font-size:12px}
 .satz-save-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:2px;padding-top:14px;border-top:1px solid var(--ui-line)}
 .satz-save-status{min-height:18px;color:var(--ui-muted);font-size:13px}
 .satz-save-status:not(:empty)::before{display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--ui-accent);content:"";vertical-align:1px}
