@@ -9,7 +9,7 @@ function rule(overrides: Partial<Rule> = {}): Rule {
   return {
     id: 1, event_type: "channel.follow", position: 0, enabled: true, name: "Follow",
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-    priority: 0, is_fallback: false, always_actions: [{ type: "ignore", count_as: null }], choices: [],
+    priority: 0, is_fallback: false, include_gifts: false, always_actions: [{ type: "ignore", count_as: null }], choices: [],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1, ...overrides
   };
 }
@@ -95,6 +95,25 @@ describe("typed conditions", () => {
     }
     const subscription = parsed("channel.subscribe");
     expect(matchesCondition(condition("twitch.is_gift", "eq", false), subscription, snap, env([]))).toBe(true);
+  });
+
+  it("accepts include_gifts only as a boolean and true only on sub rules that are not the carried-over resub rule", () => {
+    const base = { name: "Sub", event_type: "alertwerk.sub", enabled: true, priority: 0, cooldown_s: 0,
+      cooldown_scope: "rule", text_override: null, conditions: { v: 1, all: [] },
+      always_actions: [{ type: "ignore", count_as: null }], choices: [] };
+    expect(validateRule({ ...base })).toEqual([]);
+    expect(validateRule({ ...base, include_gifts: true })).toEqual([]);
+    expect(validateRule({ ...base, include_gifts: false, is_legacy_fallback: true })).toEqual([]);
+    expect(validateRule({ ...base, include_gifts: true, is_fallback: true })).toEqual([]);
+    expect(validateRule({ ...base, include_gifts: "true" })).toEqual([{ field: "include_gifts", code: "boolean" }]);
+    expect(validateRule({ ...base, include_gifts: 1 })).toEqual([{ field: "include_gifts", code: "boolean" }]);
+    expect(validateRule({ ...base, include_gifts: true, is_legacy_fallback: true }))
+      .toEqual([{ field: "include_gifts", code: "include_gifts" }]);
+    const raid = { ...base, event_type: "channel.raid" };
+    expect(validateRule({ ...raid, include_gifts: false })).toEqual([]);
+    expect(validateRule({ ...raid, include_gifts: true })).toEqual([{ field: "include_gifts", code: "include_gifts" }]);
+    expect(validateRule({ ...base, event_type: "channel.subscription.gift", include_gifts: true }))
+      .toEqual([{ field: "include_gifts", code: "include_gifts" }]);
   });
 
   it("rejects values and operators outside the event catalog with field paths", () => {

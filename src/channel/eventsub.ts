@@ -80,9 +80,9 @@ export abstract class ChannelEventSub extends ChannelStage {
 
   eventSubTypes(): string[] {
     const useful = new Set<string>(["stream.online", "stream.offline"]);
-    for (const row of this.ctx.storage.sql.exec<{ event_type: string; is_fallback: number; always_actions: string; choices: string }>(
-      "SELECT event_type, is_fallback, always_actions, choices FROM rule WHERE enabled = 1"
-    ).toArray()) {
+    // SELECT *: migration 12 runs this before the include_gifts column exists; a missing value counts as off.
+    for (const row of this.ctx.storage.sql.exec<{ event_type: string; is_fallback: number; always_actions: string;
+      choices: string; include_gifts?: number }>("SELECT * FROM rule WHERE enabled = 1").toArray()) {
       const alwaysActions = parseJson(row.always_actions);
       const choices = parseJson(row.choices);
       const choiceActions = selectableChoiceActions(choices);
@@ -95,6 +95,7 @@ export abstract class ChannelEventSub extends ChannelStage {
         if (row.event_type === "alertwerk.sub") {
           useful.add("channel.subscribe");
           useful.add("channel.subscription.message");
+          if (row.include_gifts === 1) useful.add("channel.subscription.gift");
         }
         if (row.event_type === "alertwerk.follow_wave") useful.add("channel.follow");
       }

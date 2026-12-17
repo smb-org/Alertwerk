@@ -432,11 +432,17 @@ export function validateRule(value: unknown, eventType?: RuleEventType): Validat
   if (!type) add("event_type", "event_type");
   rejectUnknownKeys(value, ["event_type", "name", "enabled", "priority", "conditions", "text_override", "cooldown_s",
     "cooldown_scope", "always_actions", "choices", "tts_user_text", "expected_revision", "expected_record_id",
-    "is_fallback"], "", add);
+    "is_fallback", "is_legacy_fallback", "include_gifts"], "", add);
   if (typeof value.name !== "string" || value.name.trim().length < 1 || value.name.length > 80) add("name", "text");
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") add("enabled", "boolean");
   if (value.tts_user_text !== undefined && value.tts_user_text !== null && typeof value.tts_user_text !== "boolean") {
     add("tts_user_text", "boolean");
+  }
+  if (value.include_gifts !== undefined) {
+    if (typeof value.include_gifts !== "boolean") add("include_gifts", "boolean");
+    else if (value.include_gifts && (type !== "alertwerk.sub" || value.is_legacy_fallback === true)) {
+      add("include_gifts", "include_gifts");
+    }
   }
   if (value.priority !== 0 && value.priority !== 1) add("priority", "enum");
   if (!Number.isSafeInteger(value.cooldown_s) || (value.cooldown_s as number) < 0 || (value.cooldown_s as number) > 86_400) {
