@@ -524,7 +524,7 @@ export abstract class ChannelTopfi extends ChannelBase {
           const settings = parseJson(this.readKv("topfi"));
           const eventPayload = parseJson(currentQueued.payload);
           const envelope = buildEnvelope({ id: topfiId, type: currentQueued.event_type, occurredAt: currentQueued.occurred_at,
-            payload: eventPayload });
+            payload: eventPayload, isTest: currentQueued.is_test === 1 });
           const options = parseJson(currentQueued.opts);
           const isReplay = Number.isSafeInteger(currentTopfiPlan.replay_of);
           const simulated = currentQueued.is_test === 1 && (!isRecord(options) || options.runFx !== true);
@@ -686,7 +686,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     }
     const payload = parseJson(row.payload);
     const id = row.topfi_id ?? await topfiEventId(row.message_id);
-    const envelope = buildEnvelope({ id, type: row.event_type, occurredAt: row.occurred_at, payload });
+    const envelope = buildEnvelope({ id, type: row.event_type, occurredAt: row.occurred_at, payload, isTest: row.is_test === 1 });
     if (!envelope || envelope.bytes > MAX_ENVELOPE_BYTES) {
       await this.startLocalFallback(row, "too_large", now, now + 8_000, fetcher);
       return;
