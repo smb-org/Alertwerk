@@ -100,7 +100,9 @@ body {
 .topfi-settings>label+label{margin-top:12px}
 .topfi-preview-image-setting{display:grid;gap:6px;max-width:520px}
 .topfi-preview-image-setting small{color:var(--color-muted);font-size:12px}
-.topfi-stable-hint{display:block;min-block-size:36px}
+.topfi-stable-hint{display:grid}
+.topfi-stable-hint>span,.topfi-stable-hint::after{grid-area:1/1}
+.topfi-stable-hint::after{content:attr(data-reserve);visibility:hidden}
 .topfi-secret-fields{display:grid;justify-items:start;gap:10px}
 .topfi-secret-fields p{margin:0;font-size:13px}
 .topfi-secret-fields label{display:grid;gap:6px;width:100%;max-width:520px}

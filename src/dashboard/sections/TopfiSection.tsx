@@ -42,6 +42,14 @@ const outcomes: Record<string, { label: string; state: string }> = {
   failed: { label: "fehlgeschlagen", state: "error" }
 };
 
+/** Der längste der drei Hinweise unter dem Schalter. Er steht als unsichtbare Reserve im Rahmen, damit nichts springt. */
+const HINT_READY = "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich.";
+
+function delegationHint(status: TopfiStatusResponse | undefined, failed: boolean): string {
+  if (failed) return "Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.";
+  return status?.configured ? HINT_READY : "Zugangsdaten werden für die Delegation benötigt.";
+}
+
 function toDraft(value: TopfiResponse | undefined): TopfiDraft {
   const previewMediaId = value?.preview_media_id;
   return {
@@ -181,9 +189,9 @@ export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, on
           checked={settings.enabled}
           onChange={(event) => setDraft("enabled", { ...settings, enabled: event.currentTarget.checked })} />
         <span>Delegation aktiv</span>
-        <small className="topfi-stable-hint">{status?.configured
-          ? "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich."
-          : "Zugangsdaten werden für die Delegation benötigt."}</small>
+        <small className="topfi-stable-hint" data-reserve={HINT_READY}>
+          <span data-topfi-hint>{delegationHint(status, statusQuery.failed)}</span>
+        </small>
       </label>
       <label className="property-check topfi-switch">
         <input type="checkbox" data-topfi-subtitles disabled={topfiWrite.isPending} checked={settings.subtitles}
@@ -197,7 +205,7 @@ export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, on
           <option value="">Kein Bild ausgewählt</option>
           {previewImages.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-        <small>Das Bild erscheint im Szeneneditor als Vorschau des Topfi-Widgets.</small>
+        <small>Das Bild erscheint als Vorschau des Topfi-Widgets im Szeneneditor und in der Seitenspalte.</small>
       </label>
     </div>
     <section className="card" aria-labelledby="topfi-secrets-title" data-topfi-secrets>

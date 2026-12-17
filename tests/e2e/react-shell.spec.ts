@@ -726,6 +726,21 @@ test.describe("tab strips on narrow windows", () => {
   });
 });
 
+test("Topfi hint under the switch reserves room only where its text wraps", async ({ page }) => {
+  await page.locator('[role=tab][data-section="topfi"]').click();
+  const measure = () => page.evaluate(() => ({
+    box: document.querySelector(".topfi-stable-hint")!.getBoundingClientRect().height,
+    text: document.querySelector("[data-topfi-hint]")!.getBoundingClientRect().height
+  }));
+  for (const [width, lines] of [[1024, 1], [800, 1], [360, 2]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    const { box, text } = await measure();
+    // Eine Zeile misst rund 17 px. Mehr Platz als der Text braucht nur der längere Hinweis, und der nur bei Umbruch.
+    expect(box, `${width} px`).toBeLessThan(lines * 17.5 + 1);
+    expect(box).toBeGreaterThanOrEqual(text);
+  }
+});
+
 for (const width of [320, 360, 430]) {
   test(`Topfi page does not scroll sideways on a phone at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 740 });

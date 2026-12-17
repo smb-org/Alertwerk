@@ -19,6 +19,7 @@ const card = () => find("[data-topfi-delegation]")!;
 const checkButton = () => find("[data-topfi-check]") as HTMLButtonElement;
 const checkResult = () => find("[data-topfi-check-result]")!;
 const chip = () => find("[data-topfi-status]")!;
+const hint = () => find("[data-topfi-hint]")!;
 const openTopfi = () => fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
 const statusCalls = (app: App) => app.calls.filter((call) => call.path.endsWith("/topfi/status")).length;
 const puts = (app: App) => app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT");
@@ -92,6 +93,37 @@ describe("Topfi-Seite", () => {
     expect(app.client.getQueryState(keys.topfiStatus("1234"))).toMatchObject({ status: "pending", fetchStatus: "fetching" });
     expect(chip()).toHaveTextContent("Status nicht abrufbar");
     expect(card()).toHaveTextContent("Nicht verfügbar.");
+  });
+
+  it("names an unknown status under the switch instead of claiming missing credentials", async () => {
+    await setup({ topfiStatusFailure: true });
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent("Status nicht abrufbar"));
+    expect(hint()).toHaveTextContent("Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.");
+    expect(hint()).not.toHaveTextContent("benötigt");
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
+  });
+
+  it("keeps the hints of known states and reserves the room of the longest one", async () => {
+    await setup({ topfiNotConfigured: true });
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent("Nicht eingerichtet"));
+    expect(hint()).toHaveTextContent("Zugangsdaten werden für die Delegation benötigt.");
+    cleanup();
+
+    await setup();
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent("Bereit"));
+    expect(hint()).toHaveTextContent("Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich.");
+    // Der Platz kommt vom längsten Text, nicht von einer festen Höhe: Er steht als Reserve im Rahmen.
+    expect(hint().parentElement).toHaveAttribute("data-reserve", hint().textContent);
+  });
+
+  it("names the column preview in the hint under the preview image", async () => {
+    await setup();
+    openTopfi();
+    expect(find(".topfi-preview-image-setting small")).toHaveTextContent("Seitenspalte");
+    expect(find(".topfi-preview-image-setting small")).toHaveTextContent("Szeneneditor");
   });
 });
 
