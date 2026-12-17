@@ -255,6 +255,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const testReady = !dirty && confirmed && Boolean(selectedSaved && selectedSaved.id > 0) && choicesSaved;
   const savedIncludesGifts = selectedSaved?.event_type === "alertwerk.sub" && selectedSaved.include_gifts === true;
   const giftTest = testAs === "gift" && savedIncludesGifts;
+  const giftTestRef = useRef(giftTest);
+  useLayoutEffect(() => { giftTestRef.current = giftTest; }, [giftTest]);
   const testAsKey = String(selectedSaved?.id ?? "") + ":" + String(savedIncludesGifts);
   const [seenTestAsKey, setSeenTestAsKey] = useState(testAsKey);
   if (seenTestAsKey !== testAsKey) {
@@ -661,6 +663,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const currentEventType = eventType;
     const generation = selectionGeneration.current;
     const checkGeneration = ++ruleCheckGeneration.current;
+    const askedAsGift = giftTest;
     const choice = forceChoiceIsValid ? { force_choice: forcedChoiceIndex } : {};
     clearPreview();
     try {
@@ -671,7 +674,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             fields: giftTest ? giftTestFields(ruleTestFields(selectedSaved, fields)) : ruleTestFields(selectedSaved, fields) }
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
-          selectedSaved?.id !== ruleId) return;
+          selectedSaved?.id !== ruleId || askedAsGift !== giftTestRef.current) return;
       setPreview({ conditions: result.conditions ?? [], text: result.text ?? "Keine passende Variante", matched: result.matched });
       setStatus(result.matched ? result.delegated_to_topfi
         ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
@@ -902,12 +905,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </>}
             {eventType === "alertwerk.sub" && draft.is_legacy_fallback !== true && <div className="satz-gifts" data-gift-rule>
               <label className="satz-check"><input type="checkbox" data-include-gifts checked={draft.include_gifts}
+                aria-describedby={draft.include_gifts ? "gift-note" + (giftWarning ? " gift-warning" : "") : undefined}
                 onChange={(event) => updateField("include_gifts", event.currentTarget.checked)} />
                 <span>Gilt auch für verschenkte Subs</span></label>
-              {draft.include_gifts && <>
-                <p className="satz-gift-note" data-gift-note>{"{event} passt sich dem Ereignis an, {months} ist bei verschenkten Subs leer."}</p>
-                {giftWarning && <p className="satz-gift-note satz-gift-warning" data-gift-warning>{giftWarning}</p>}
-              </>}
+              <div className="satz-gift-hints" aria-live="polite">{draft.include_gifts && <>
+                <p id="gift-note" className="satz-gift-note" data-gift-note>{"{event} passt sich dem Ereignis an, {months} ist bei verschenkten Subs leer."}</p>
+                {giftWarning && <p id="gift-warning" className="satz-gift-note satz-gift-warning" data-gift-warning>{giftWarning}</p>}
+              </>}</div>
             </div>}
           </section>
           <section className="satz-section" id="was" tabIndex={-1} aria-labelledby="was-heading">

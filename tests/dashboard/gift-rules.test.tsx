@@ -67,14 +67,14 @@ describe("gift rule helpers", () => {
 
 interface Recorded { path: string; method: string; body?: Record<string, unknown> }
 
-function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: Record<string, unknown>) => Response | undefined = () => undefined) {
+function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: Record<string, unknown>) => Response | undefined | Promise<Response | undefined> = () => undefined) {
   const requests: Recorded[] = [];
   let rules = initial;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     requests.push({ path: url.pathname, method: init.method ?? "GET", ...(body ? { body } : {}) });
-    const custom = extra(url, init, body);
+    const custom = await extra(url, init, body);
     if (custom) return custom;
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
     if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
@@ -322,5 +322,65 @@ describe("testing a sub rule as a gift", () => {
     fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
     await vi.waitFor(() => expect(document.getElementById("status")?.textContent)
       .toBe("Der Haken für verschenkte Subs ist nicht gespeichert. Speichere die Regel und prüfe erneut."));
+  });
+
+  it("links the hint and the warning to the checkbox", async () => {
+    mountSub([makeRule({ id: 7, include_gifts: true, conditions: [{ field: "ctx.duration_months", op: "gte", value: 3 }] })]);
+    await openSubRule(7);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    expect(giftBox()!.getAttribute("aria-describedby")).toBe("gift-note gift-warning");
+    expect(document.getElementById("gift-warning")?.closest("[aria-live=polite]")).not.toBeNull();
+    fireEvent.click(giftBox()!);
+    expect(giftBox()!.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  function lateSubPreview() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const requests = mountSub([giftRule()], async (url) => {
+      if (!url.pathname.endsWith("/preview")) return undefined;
+      calls += 1;
+      if (calls === 1) await gate;
+      return Response.json({ matched: calls !== 1, conditions: [], text: calls === 1 ? "LATE-SUB" : "FRESH" });
+    });
+    return { release, requests };
+  }
+
+  it("drops a late preview after choosing Als Geschenk", async () => {
+    const { release } = lateSubPreview();
+    await openSubRule(7);
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-check]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    fireEvent.click(asChoice("gift")!);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(document.querySelector("[data-rule-check]")).toBeEnabled();
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Regel passt auf das Testereignis."));
+  });
+
+  it("drops a late gift preview when the choice falls back to Als Sub", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mountSub([giftRule()], async (url) => {
+      if (url.pathname.endsWith("/preview")) {
+        await gate;
+        return Response.json({ matched: true, conditions: [], text: "LATE-GIFT" });
+      }
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    fireEvent.click(giftBox()!);
+    fireEvent.click(document.querySelector("[data-page-save]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(asChoice("gift")).toBeNull());
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(document.querySelector("[data-rule-check]")).toBeEnabled();
   });
 });
