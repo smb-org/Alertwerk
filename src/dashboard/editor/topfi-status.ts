@@ -8,6 +8,8 @@ export type TopfiWidgetStatus = "checking" | "unchecked" | "ready" | "busy" | "d
 
 export interface TopfiStatusResponse {
   configured?: boolean;
+  /** Auch wahr, wenn die gespeicherten Daten nicht mehr nutzbar sind. Fehlt bei einem älteren Worker. */
+  credentials_stored?: boolean;
   enabled?: boolean;
   checking?: boolean;
   ready?: boolean;

@@ -15,7 +15,10 @@ import {
 import { QUEUE_TTL_MS } from "./constants";
 import { selectSocketOwner } from "./overlay-owner";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
-import { hasStoredTopfiSecret, removeTopfiCredentials, topfiDelegationEnabled } from "./topfi-credentials";
+import {
+  hasStoredTopfiSecret, removeTopfiCredentials, topfiDelegationEnabled, topfiSwitchGeneration, topfiWithdrawn,
+  type TopfiCredentialContext
+} from "./topfi-credentials";
 import { ChannelBase } from "./base";
 
 interface EncryptedTopfiSecret extends AesGcmEnvelope {
@@ -51,6 +54,8 @@ interface TopfiStatusBody {
   busy?: boolean;
   budget?: { available: boolean };
   configured?: boolean;
+  /** Also true for credentials that cannot be decrypted or used any more. */
+  credentials_stored: boolean;
   enabled?: boolean;
   checking?: boolean;
   last?: { at: number; ready: boolean; reason: TopfiStatusReason | null; busy: boolean;
@@ -116,11 +121,13 @@ export abstract class ChannelTopfi extends ChannelBase {
   }
 
   async removeTopfiSecret(): Promise<void> {
-    const removed = removeTopfiCredentials({ readKv: (key) => this.readKv(key),
-      writeKv: (key, value) => { this.writeKv(key, value); },
-      transaction: (run) => { this.ctx.storage.transactionSync(run); } });
-    if (removed) this.notifyTopfiOverlayConfigChanged();
+    if (removeTopfiCredentials(this.topfiCredentialContext())) this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
+  }
+
+  protected topfiCredentialContext(): TopfiCredentialContext {
+    return { readKv: (key) => this.readKv(key), writeKv: (key, value) => { this.writeKv(key, value); },
+      transaction: (run) => { this.ctx.storage.transactionSync(run); } };
   }
 
   private topfiOverlayConfigVersion(): number {
@@ -135,20 +142,28 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   /**
    * Only the owner gets the widget, but every open overlay may have embedded it when its page was loaded. Topfi serves
-   * a single widget, so once there is none to show, all of them have to drop it.
+   * a single widget, so once there is none to show, all of them have to drop it. The widget that speaks the current job
+   * may be in any of them: the stage state comes first, so each keeps its widget until the job is over, at the latest
+   * until the deadline of the stage.
    */
   protected notifyTopfiOverlayConfigChanged(): void {
     if (!this.topfiDelegationEnabled() || !hasStoredTopfiSecret(this.readKv("topfi_secret"))) {
       const message = { t: "topfi_config", version: this.topfiOverlayConfigVersion(), src: null,
         scene: this.sceneSize() };
-      for (const socket of this.getWebSockets("overlay")) {
-        if (socket.readyState === WebSocket.OPEN && readAttachment(socket).helloAt > 0) send(socket, message);
+      for (const socket of this.openOverlays()) {
+        this.sendTopfiState(socket);
+        send(socket, message);
       }
       return;
     }
     const previousOwner = this.observedOverlayOwner;
     const owner = this.getOwner("overlay");
     if (owner && owner === previousOwner) this.trackBackgroundWork(this.sendTopfiConfig(owner));
+  }
+
+  private openOverlays(): WebSocket[] {
+    return this.getWebSockets("overlay").filter((socket) =>
+      socket.readyState === WebSocket.OPEN && readAttachment(socket).helloAt > 0);
   }
 
   protected topfiDelegationEnabled(): boolean {
@@ -204,9 +219,10 @@ export abstract class ChannelTopfi extends ChannelBase {
       ? { at: storedWarning.at as number, reason: storedWarning.reason } : null;
     const enabled = isRecord(config) && config.enabled === true && secret !== null;
     const lastDelegation = findLastDelegation(this.ctx.storage.sql);
-    if (!secret) return { status: 503, body: { configured: false, enabled, checking, error: "topfi_not_configured", last, warning,
+    const credentialsStored = hasStoredTopfiSecret(this.readKv("topfi_secret"));
+    if (!secret) return { status: 503, body: { configured: false, credentials_stored: credentialsStored, enabled, checking, error: "topfi_not_configured", last, warning,
       last_delegation: lastDelegation } };
-    return { status: 200, body: { configured: true, enabled, checking, ready: last?.ready ?? false,
+    return { status: 200, body: { configured: true, credentials_stored: credentialsStored, enabled, checking, ready: last?.ready ?? false,
       reason: last?.reason ?? null, busy: last?.busy ?? false,
       budget: last?.budget ?? { available: false }, last, warning, last_delegation: lastDelegation } };
   }
@@ -296,8 +312,9 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (!isTopfiStageFree(reportedOccupant, occupyingJobId, current.deadline_at, now)) return;
     if (!configuration || configuration.version !== topfiPlan.credential_version ||
         configuration.secret.apiUrl !== topfiPlan.origin) {
-      if (this.topfiDelegationEnabled()) this.finishTopfiFailure(current, "origin_changed");
-      else await this.startLocalFallback(current, "disabled", now, now + 8_000, fetcher);
+      if (topfiWithdrawn(this.topfiCredentialContext(), topfiPlan.credential_version)) {
+        await this.startLocalFallback(current, "disabled", now, now + 8_000, fetcher);
+      } else this.finishTopfiFailure(current, "origin_changed");
       return;
     }
     if (topfiPlan.after_busy !== "retopfi") {
@@ -420,8 +437,6 @@ export abstract class ChannelTopfi extends ChannelBase {
   private async handleTopfiDispatchGuardFailure(row: EventSqlRow, guardReason: TopfiDispatchGuardReason,
     now: number, fetcher: ActionFetcher, reservedPostAt?: number): Promise<void> {
     if (guardReason === "event_changed") return;
-    /* Removing the credentials also switches the delegation off, and then the event gets its fallback alert. */
-    const reason = guardReason === "origin_changed" && !this.topfiDelegationEnabled() ? "disabled" : guardReason;
     let current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     if (!current || current.status !== "delegating") return;
     if (reservedPostAt !== undefined && current.phase === "posting") {
@@ -432,6 +447,9 @@ export abstract class ChannelTopfi extends ChannelBase {
     const planValue = parseJson(current.plan);
     const plan = isRecord(planValue) ? planValue : {};
     const topfi = isRecord(plan.topfi) ? plan.topfi : {};
+    /* Replaced credentials end the event, removed ones leave it to its fallback alert. */
+    const reason = guardReason === "origin_changed" &&
+      topfiWithdrawn(this.topfiCredentialContext(), topfi.credential_version) ? "disabled" : guardReason;
     const priorSendMayPlay = this.topfiHasUncertainDelivery(topfi) && current.deadline_at !== null &&
       current.deadline_at > Date.now();
     const waitingOnTopfi = current.phase === "wait_job" && current.deadline_at !== null &&
@@ -513,6 +531,7 @@ export abstract class ChannelTopfi extends ChannelBase {
         this.clearTopfiCheckRequest(requestedAt);
         return;
       }
+      const switchGeneration = topfiSwitchGeneration(this.topfiCredentialContext());
       let result: { status: TopfiStatus; latencyMs: number; receivedAt: number } | null;
       try {
         result = await this.fetchTopfiStatus(configuration.secret,
@@ -522,7 +541,9 @@ export abstract class ChannelTopfi extends ChannelBase {
         throw error;
       }
       const revalidation = await this.revalidateTopfiRequest(configuration);
-      if (!revalidation.configurationCurrent) return;
+      /* The request stays open, so the next tick asks again. */
+      if (!revalidation.configurationCurrent ||
+          topfiSwitchGeneration(this.topfiCredentialContext()) !== switchGeneration) return;
       if (result) this.storeTopfiStatus(result.status, result.latencyMs, result.receivedAt, configuration.version);
       else this.storeTopfiStatusFailure(Date.now(), configuration.version);
       this.clearTopfiCheckRequest(requestedAt);
@@ -635,6 +656,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     const before = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     if (!before || before.status !== "delegating" || before.phase !== phase || before.attempts !== row.attempts ||
         before.next_try_at === null || before.next_try_at > now) return;
+    const switchGeneration = topfiSwitchGeneration(this.topfiCredentialContext());
     let result: { status: TopfiStatus; latencyMs: number; receivedAt: number } | null;
     try {
       result = await this.fetchTopfiStatus(configuration.secret,
@@ -655,8 +677,9 @@ export abstract class ChannelTopfi extends ChannelBase {
       await this.handleTopfiDispatchGuardFailure(current, "origin_changed", now, fetcher);
       return;
     }
+    const statusCurrent = topfiSwitchGeneration(this.topfiCredentialContext()) === switchGeneration;
     if (!result) {
-      this.storeTopfiStatusFailure(Date.now(), configuration.version);
+      if (statusCurrent) this.storeTopfiStatusFailure(Date.now(), configuration.version);
       if (phase === "status") {
         await this.startLocalFallback(current, "status_unclear", now, now + 8_000, fetcher);
       } else {
@@ -664,7 +687,7 @@ export abstract class ChannelTopfi extends ChannelBase {
       }
       return;
     }
-    this.storeTopfiStatus(result.status, result.latencyMs, result.receivedAt, configuration.version);
+    if (statusCurrent) this.storeTopfiStatus(result.status, result.latencyMs, result.receivedAt, configuration.version);
     const planValue = parseJson(current.plan);
     const plan = isRecord(planValue) ? planValue : {};
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
@@ -782,8 +805,9 @@ export abstract class ChannelTopfi extends ChannelBase {
         response.headers.get("retry-after"), id)
       : { kind: "unclear" as const };
     const receivedAt = responseReceivedAt ?? Date.now();
-    /* With the delegation off the answer still decides: a job that Topfi accepted may speak to its end. */
-    if (!revalidation.configurationCurrent && this.topfiDelegationEnabled()) {
+    /* After a withdrawal the answer still decides: a job that Topfi accepted may speak to its end. */
+    if (!revalidation.configurationCurrent &&
+        !topfiWithdrawn(this.topfiCredentialContext(), configuration.version)) {
       if (result.kind === "unclear") {
         this.finishTopfiFailure(afterPost, "origin_changed");
       } else if (result.kind === "job" || result.kind === "after_job") {
@@ -1170,9 +1194,10 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (owner) send(owner, { t: "stage_expect", event_id: eventId, job_id: jobId, deadline_at: deadlineAt });
   }
 
+  /** Goes to every open overlay: any of them may still hold a withdrawn widget until the stage is free. */
   protected sendTopfiClear(): void {
-    const owner = this.getOwner("overlay");
-    if (owner) send(owner, { t: "stage_clear" });
+    this.getOwner("overlay");
+    for (const socket of this.openOverlays()) send(socket, { t: "stage_clear" });
   }
 
   protected sendTopfiState(socket: WebSocket): void {

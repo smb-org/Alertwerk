@@ -103,7 +103,8 @@ export async function setup(options: {
         if (method === "DELETE") {
           topfiNotConfigured = true;
           latestTopfi = { ...latestTopfi, enabled: false };
-          latestTopfiStatus = { ...latestTopfiStatus, configured: false, enabled: false, checking: false, last: null };
+          latestTopfiStatus = { ...latestTopfiStatus, configured: false, credentials_stored: false,
+            enabled: false, checking: false, last: null };
           return new Response(null, { status: 204 });
         }
         topfiNotConfigured = false;

@@ -21,12 +21,16 @@ test.afterEach(async ({ page }) => {
 
 test("an open overlay shows the widget only while the delegation is on", async ({ page, context }) => {
   // Das Widget kommt aus dem Test, nichts geht an einen echten Dienst.
-  await context.route("https://topfi.example/**", (route) => route.fulfill({ contentType: "text/html", body: "<p>Widget</p>" }));
+  await context.route(/^https:\/\/topfi(-two)?\.example\//u, (route) => route.fulfill({ contentType: "text/html", body: "<p>Widget</p>" }));
   await open(page);
-  await page.getByLabel("Overlay-URL", { exact: true }).fill("https://topfi.example/widget#key=fixture-widget-key");
-  await page.getByLabel("API-URL", { exact: true }).fill("https://topfi.example");
-  await page.getByLabel("API-Key", { exact: true }).fill("fixture-api-key");
-  await page.getByRole("button", { name: "Zugangsdaten speichern" }).click();
+  const saveSecrets = async (widgetOrigin: string) => {
+    await page.getByLabel("Overlay-URL", { exact: true }).fill(`${widgetOrigin}/widget#key=fixture-widget-key`);
+    await page.getByLabel("API-URL", { exact: true }).fill(widgetOrigin);
+    await page.getByLabel("API-Key", { exact: true }).fill("fixture-api-key");
+    await page.getByRole("button", { name: "Zugangsdaten speichern" }).click();
+    await expect(page.getByLabel("API-Key", { exact: true })).toHaveValue("");
+  };
+  await saveSecrets("https://topfi.example");
   const chip = page.locator("[data-topfi-status]");
   await expect(chip).toHaveText("Delegation ist aus");
 
@@ -55,8 +59,22 @@ test("an open overlay shows the widget only while the delegation is on", async (
   await setDelegation(false);
   await expect(widget).toHaveCount(0);
   await setDelegation(true);
-  await expect(widget).toHaveCount(1, { timeout: 15_000 });
   await expect(overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
+  await expect(widget).toHaveCount(1);
+  // Dieselbe Adresse ist im geladenen Dokument schon erlaubt, die Seite bleibt stehen.
+  expect(loads).toBe(2);
+  const placement = (target: Page) => target.locator("#topfi-canvas").evaluate((element) => {
+    const { width, height, transform, zIndex } = getComputedStyle(element);
+    return { width, height, transform, zIndex, first: element === document.body.firstElementChild };
+  });
+  const recreated = await placement(overlay);
+
+  await saveSecrets("https://topfi-two.example");
+  await expect(widget).toHaveAttribute("src", /^https:\/\/topfi-two\.example\/widget#/u, { timeout: 15_000 });
+  await expect(overlay.frameLocator("iframe#topfi").getByText("Widget")).toBeVisible();
+  expect(loads).toBe(3);
+  // Der im Dokument neu erzeugte Rahmen liegt genauso wie der vom Server gelieferte.
+  expect(recreated).toEqual(await placement(overlay));
 
   page.once("dialog", (dialog) => { void dialog.dismiss(); });
   await page.getByRole("button", { name: "Zugangsdaten entfernen" }).click();

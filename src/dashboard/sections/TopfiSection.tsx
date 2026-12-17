@@ -47,7 +47,9 @@ const HINT_READY = "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle 
 
 function delegationHint(status: TopfiStatusResponse | undefined, failed: boolean): string {
   if (failed) return "Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.";
-  if (!status?.configured) return "Zugangsdaten werden für die Delegation benötigt.";
+  if (!status?.configured) return status?.credentials_stored
+    ? "Die gespeicherten Zugangsdaten sind nicht nutzbar. Bitte neu eintragen."
+    : "Zugangsdaten werden für die Delegation benötigt.";
   return delegationOff(status) ? "Das Widget erscheint im Alert-Overlay, sobald die Delegation aktiv ist." : HINT_READY;
 }
 
@@ -180,7 +182,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
       }
       queryClient.setQueryData<TopfiResponse>(queryKey, (current) => current && { ...current, enabled: false });
       queryClient.setQueryData<TopfiStatusResponse>(keys.topfiStatus(channelId), (current) => ({ ...current,
-        configured: false, enabled: false, checking: false, last: null, warning: null }));
+        configured: false, credentials_stored: false, enabled: false, checking: false, last: null, warning: null }));
       focusAfterAction.current = secretHeading;
       toast(`${secretsLabel} entfernt.`);
       check.clearMessage();
@@ -266,7 +268,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
               onClick={() => { void saveSecrets(); }}>
               {secretAction === "save" ? "Wird gespeichert …" : `${secretsLabel} speichern`}
             </button>
-            {status?.configured && <button type="button" ref={removeButton} className="danger" data-topfi-remove-secrets
+            {(status?.configured || status?.credentials_stored) && <button type="button" ref={removeButton} className="danger" data-topfi-remove-secrets
               disabled={secretAction !== null || topfiWrite.isPending} onClick={() => { void removeSecrets(); }}>
               {secretAction === "remove" ? "Wird entfernt …" : `${secretsLabel} entfernen`}
             </button>}

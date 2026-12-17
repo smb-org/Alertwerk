@@ -248,6 +248,22 @@ describe("Topfi-Zugangsdaten entfernen", () => {
     expect(await removeButton()).toBeEnabled();
   });
 
+  it("removes stored credentials that are no longer usable", async () => {
+    stubConfirm(true);
+    const app = await setup({ topfiNotConfigured: true, topfiStatus: { configured: false, credentials_stored: true,
+      enabled: false, checking: false, last: null, last_delegation: null } });
+    openTopfi();
+    const button = await removeButton();
+    expect(chip()).toHaveTextContent("Nicht eingerichtet");
+    expect(hint()).toHaveTextContent("Die gespeicherten Zugangsdaten sind nicht nutzbar. Bitte neu eintragen.");
+    expect(hint().textContent!.length).toBeLessThan(hint().parentElement!.dataset.reserve!.length);
+    fireEvent.click(button);
+    expect(await screen.findByText("Zugangsdaten entfernt.")).toBeInTheDocument();
+    expect(deletes(app)).toHaveLength(1);
+    expect(queryRemove()).toBeNull();
+    expect(hint()).toHaveTextContent("Zugangsdaten werden für die Delegation benötigt.");
+  });
+
   it("asks first and keeps everything when cancelled", async () => {
     const confirm = stubConfirm(false);
     const app = await setup({ topfi: on });

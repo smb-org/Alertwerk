@@ -36,7 +36,7 @@ import {
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
-import { hasStoredTopfiSecret } from "./topfi-credentials";
+import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
@@ -1122,8 +1122,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const overlayChanged = embedChanged || enabledChanged;
     this.ctx.storage.transactionSync(() => {
       this.writeKv("topfi", JSON.stringify(config));
-      /* The last status describes Topfi with or without the widget, so it does not outlive the switch. */
-      if (enabledChanged) this.writeKv("topfi_last", "null");
+      if (enabledChanged) recordTopfiSwitch(this.topfiCredentialContext());
       if (overlayChanged) this.bumpTopfiOverlayConfigVersion();
     });
     if (overlayChanged) this.notifyTopfiOverlayConfigChanged();

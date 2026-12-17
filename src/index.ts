@@ -99,7 +99,7 @@ interface ChannelRpc {
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
-    configured?: boolean; enabled?: boolean; checking?: boolean;
+    configured?: boolean; credentials_stored: boolean; enabled?: boolean; checking?: boolean;
     last?: { at: number; ready: boolean; reason: string | null; busy: boolean; budget: { available: boolean } } | null;
     warning?: { at: number; reason: string } | null; last_delegation: LastDelegation | null; error?: string;
     latency_ms?: number
