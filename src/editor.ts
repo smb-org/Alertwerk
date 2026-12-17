@@ -323,8 +323,9 @@ export function resizeGeometry(
       ? aspectRatio : original.w / original.h;
     const widthChange = next.w - original.w;
     const heightChange = (next.h - original.h) * ratio;
-    if (widthChange * heightChange < 0) {
-      // Opposite axes: the sum keeps the size continuous where the dominant axis would flip.
+    const startsOnRatio = Math.abs(original.w / original.h / ratio - 1) <= 0.01;
+    if (startsOnRatio && widthChange * heightChange < 0) {
+      // Opposite axes on a box already in the target ratio: the sum keeps the size continuous where the dominant axis would flip.
       next.w = Math.max(0.1, original.w + widthChange + heightChange);
       next.h = next.w / ratio;
     } else if (Math.abs(widthChange) >= Math.abs(heightChange)) next.h = next.w / ratio;

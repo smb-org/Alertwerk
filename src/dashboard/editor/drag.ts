@@ -34,7 +34,7 @@ export function keepsAspect(type: CompositionLayer["type"], handle: string, shif
 
 export function canvasHint(type: CompositionLayer["type"] | undefined): string {
   return type === "video" || type === "image"
-    ? "Ziehen zum Verschieben · Ecken halten das Verhältnis, mit Umschalt frei · Alt deaktiviert Einrasten · Pfeiltasten verschieben."
+    ? "Ziehen verschiebt · Ecken halten das Verhältnis, Umschalt löst es · Alt ohne Einrasten · Pfeiltasten verschieben."
     : "Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.";
 }
 

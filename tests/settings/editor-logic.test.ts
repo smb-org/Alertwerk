@@ -64,6 +64,14 @@ describe("composition editor logic", () => {
       expect(result.y + result.h).toBeCloseTo(50, 3);
     });
 
+    it("does not jump for a box that is not in the target ratio yet", () => {
+      const avatar = { x: 10, y: 10, w: 40, h: 20 };
+      const a = resizeGeometry(avatar, "se", 0.2, 10, true, 9 / 16);
+      const b = resizeGeometry(avatar, "se", -0.2, 10, true, 9 / 16);
+      expect(Math.abs(a.w - b.w)).toBeLessThan(1);
+      expect(Math.abs(a.h - b.h)).toBeLessThan(1);
+    });
+
     it("keeps a given aspect ratio", () => {
       const result = corner("se", 20, -10, 1080 / 1920);
       expect(result.w / result.h).toBeCloseTo(1080 / 1920, 3);

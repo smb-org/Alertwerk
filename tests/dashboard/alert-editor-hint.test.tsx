@@ -33,7 +33,7 @@ describe("canvas hint in the editor", () => {
     expect(hint()).toBe(canvasHint("text"));
     act(() => store.actions.setSelectedLayer("v"));
     expect(hint()).toBe(canvasHint("video"));
-    expect(hint()).toContain("Ecken halten das Verhältnis");
+    expect(hint()).toContain("Ecken halten das Verhältnis, Umschalt löst es");
     act(() => store.actions.setSelectedLayer(null));
     expect(hint()).toBe(canvasHint(undefined));
   });
