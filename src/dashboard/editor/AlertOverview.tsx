@@ -129,13 +129,14 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
       const tabs = document.querySelector<HTMLElement>(".side-nav [role=tablist]");
       const tabBounds = tabs?.getBoundingClientRect();
       const tabsOverlapStage = Boolean(tabBounds && tabBounds.left < bounds.right && tabBounds.right > bounds.left);
-      const visibleTop = tabsOverlapStage ? tabBounds!.bottom : 0;
+      const headerBottom = document.querySelector(".global-header")?.getBoundingClientRect().bottom ?? 0;
+      const visibleTop = tabsOverlapStage ? tabBounds!.bottom : headerBottom;
       const stageVisible = bounds.top >= visibleTop && bounds.bottom <= window.innerHeight && bounds.left >= 0 &&
         bounds.right <= window.innerWidth;
       if (!stageVisible) stage.scrollIntoView({ block: "nearest", inline: "nearest" });
 
       const afterScroll = stage.getBoundingClientRect();
-      const delta = tabsOverlapStage && afterScroll.top < visibleTop ? afterScroll.top - visibleTop
+      const delta = afterScroll.top < visibleTop ? afterScroll.top - visibleTop
         : afterScroll.bottom > window.innerHeight ? afterScroll.bottom - window.innerHeight : 0;
       if (delta !== 0) window.scrollBy({ top: delta, left: 0 });
     }

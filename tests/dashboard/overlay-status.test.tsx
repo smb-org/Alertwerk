@@ -543,7 +543,7 @@ describe("overlay popover", () => {
     expect(popover()).toBeNull();
   });
 
-  describe("when the header is hidden", () => {
+  describe("when the editor hides the chip", () => {
     let resize: (width: number, height: number) => void;
 
     beforeEach(() => {
@@ -556,7 +556,7 @@ describe("overlay popover", () => {
         disconnect() { observed = null; }
       });
       resize = (width, height) => {
-        expect(observed).toBe(document.querySelector(".global-header"));
+        expect(observed).toBe(chip());
         act(() => notify([{ contentRect: { width, height } } as ResizeObserverEntry], {} as ResizeObserver));
       };
     });

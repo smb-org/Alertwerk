@@ -60,13 +60,16 @@ function toDraft(value: TopfiResponse | undefined): TopfiDraft {
   };
 }
 
-export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, onOpenEvent }: {
+export function TopfiSection({ channelId, active, foreignChannelName, asideMount, onPlaceInScene, onOpenEvent }: {
   channelId: string;
   active: boolean;
+  /** Name des Kanals, wenn es nicht der eigene ist. Die Zugangsdaten gelten sofort, deshalb steht er am Knopf. */
+  foreignChannelName: string | null;
   asideMount: HTMLElement | null;
   onPlaceInScene: () => void;
   onOpenEvent: (seq: number) => void;
 }) {
+  const secretsLabel = foreignChannelName === null ? "Zugangsdaten" : `Zugangsdaten für ${foreignChannelName}`;
   const draftStart = useRef<TopfiDraft | null>(null);
   const editedFields = useRef(new Set<keyof TopfiDraft>());
   const topfiQuery = useQuery({
@@ -143,13 +146,13 @@ export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, on
       });
       setSecretDraft(emptySecrets);
       focusAfterSave.current = "heading";
-      toast("Zugangsdaten gespeichert.");
+      toast(`${secretsLabel} gespeichert.`);
       check.clearMessage();
       void statusQuery.refetch();
     } catch (error) {
       focusAfterSave.current = "button";
       const known = error instanceof ApiError && Object.hasOwn(secretErrors, error.code) ? secretErrors[error.code] : undefined;
-      toast(known ?? `Zugangsdaten konnten nicht gespeichert werden: ${displayError(error)}`, "error");
+      toast(known ?? `${secretsLabel} konnten nicht gespeichert werden: ${displayError(error)}`, "error");
     } finally { setSecretSaving(false); }
   }
 
@@ -223,7 +226,7 @@ export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, on
           onChange={(event) => setSecretDraft({ ...secretDraft, api_key: event.currentTarget.value })} /></label>
         <button type="button" ref={secretButton} data-topfi-save-secrets disabled={secretSaving || !secretDraft.overlay_url.trim() ||
           !secretDraft.api_url.trim() || !secretDraft.api_key} onClick={() => { void saveSecrets(); }}>
-          {secretSaving ? "Wird gespeichert …" : "Zugangsdaten speichern"}
+          {secretSaving ? "Wird gespeichert …" : `${secretsLabel} speichern`}
         </button>
       </div>
     </section>
