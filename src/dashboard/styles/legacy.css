@@ -612,7 +612,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .canvas-stage-area{padding:10px}
   .timeline-panel{padding:0 8px 8px}
   .timeline-head h3{display:none}
-  .timeline-head,.timeline-head .timeline-tools{gap:4px}
+  .timeline-head{gap:4px}
   .savebar{min-height:64px;padding:8px 10px}
   .savebar [data-page-save-state]{max-width:40%;font-size:11px}
   .savebar [data-page-save],.savebar [data-page-discard]{height:40px;min-height:40px;padding:0 12px}

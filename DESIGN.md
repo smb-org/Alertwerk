@@ -187,14 +187,14 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 - **Papierweiß** (`ink`): Text. **Grauton** (`muted`): Beschreibungen, Labels, inaktive Navigation.
 
 ### Status
-- **Signalgrün** (`ok`): verbunden, gültig, TTS-Spur in der Zeitleiste.
+- **Signalgrün** (`ok`): verbunden, gültig.
 - **Warnrot** (`danger`): getrennt, nicht autorisiert, Fehler, Löschen.
 - **Konflikt-Bernstein** (`conflict-bg` mit `conflict-line`): Hinweisflächen bei Revisionskonflikten und Box-Konflikten.
 
 ### Weitere Tokens
 Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`). Sie sind nach Zweck gruppiert:
 - **Status-Nebenfarben:** `ok-line` (Rahmen des Status-Chips „ok“), `conflict-bg` und `conflict-line` (Konflikte).
-- **Zeitleiste und Medien:** `track-exit` (Ausgangsbalken), `media-wave` (Wellenform der Audio-Vorschau).
+- **Zeitleiste und Medien:** `conflict-line` (Eingangsbalken), `track-exit` (Ausgangsbalken), `ok-line` (Sprachausgabe-Spur), `media-wave` (Wellenform der Audio-Vorschau).
 - **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
 - **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung, liegt über der Szene). Versatz und Weichzeichnung stehen je Stelle im Selektor.
 - **Topfi-Vorschau:** `topfi-*` für Verlauf, Lichtschein, Ring, Avatar und Untertitel.
