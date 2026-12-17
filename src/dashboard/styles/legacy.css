@@ -55,7 +55,6 @@ button:disabled{opacity:1;color:var(--color-muted);background:transparent;border
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[role=tab]:focus-visible{outline:2px solid var(--color-amber);outline-offset:2px}
 a{color:var(--color-amber);text-decoration:none}
 .btn-primary,.savebar [data-page-save]{height:44px;min-height:44px;padding:0 18px;background:var(--color-amber);border-color:var(--color-amber);color:var(--color-amber-ink);font-weight:700}
-.btn-quiet{background:transparent;border-color:transparent;color:var(--color-amber)}
 .btn-small{height:32px;min-height:32px}
 .toolbar,.action-row{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin:12px 0}
 .toolbar label,.action-row label{min-width:0}
@@ -124,6 +123,8 @@ a{color:var(--color-amber);text-decoration:none}
 .rule-row{min-height:56px;display:grid;grid-template-columns:32px 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--color-line)}
 .rule-row.is-selected{background:var(--color-surface-raised);box-shadow:inset 3px 0 var(--color-amber)}
 .rule-info{min-width:0}
+.rule-row:has([data-rule-warning])>.rule-edit:first-child{align-self:start;margin-top:-7px}
+.rule-row:has([data-rule-warning])>.rule-toggle{align-self:start;margin-top:-1px}
 .rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 .rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
 .rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -586,15 +587,16 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .rule-fields .name-field,.rule-fields .cooldown-pair{grid-column:1}
   .rule-fields .cooldown-pair{grid-template-columns:1fr 1fr}
   .rule-row{grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px}
-  .rules-reserved{min-height:480px}
+  .rules-reserved{min-height:334px}
+  .rule-row>.rule-edit:first-child{align-self:start;margin-top:-7px}
+  .rule-row>.rule-toggle{align-self:start;margin-top:-1px}
   .rules-empty-message{min-height:inherit}
-  .rules-skeleton-row{height:160px;grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px;align-content:space-between}
+  .rules-skeleton-row{height:92px;grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px;align-content:space-between}
   .rules-skeleton-marker{width:24px;height:24px}
   .rules-skeleton-copy{grid-column:1/-1;width:80%;}
   .rules-skeleton-actions{display:block;grid-column:1/-1;justify-self:end;width:min(220px,72%);height:24px;border-radius:4px;
     background:repeating-linear-gradient(to right,var(--color-surface-raised) 0 36px,transparent 36px 42px)}
   .rule-tags{grid-column:3;justify-content:flex-start}
-  .rule-edit{grid-column:1/-1;justify-self:end}
   .condition{grid-template-columns:minmax(0,1fr) 32px}
   .condition select:first-child{grid-column:1}
   .condition select:nth-child(2){grid-column:1}
@@ -946,7 +948,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .topfi-switch small{grid-column:3;grid-row:1;margin-left:12px}
 .connection-links .status-line{min-height:32px;align-items:center}
 .connection-links p{padding:0;border:0}
-.manager-card .member-row{min-height:32px;gap:8px;padding:0}
+.manager-card .member-row{min-height:44px;gap:8px;padding:6px 0}
 .manager-card .member-row+.member-row{border-top:1px solid var(--color-line)}
 @media(max-width:1279px){
   .section-aside details[open] .aside-content{height:216px;max-height:216px;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden;gap:12px}

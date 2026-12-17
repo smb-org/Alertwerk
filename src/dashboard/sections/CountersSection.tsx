@@ -194,7 +194,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
             aria-label="Anzeigename des neuen Zählers" disabled={createWrite.isPending}
             onChange={(event) => setNewLabel(event.currentTarget.value)} />
         </label>
-        <button type="submit" className="btn-primary" disabled={createWrite.isPending}>
+        <button type="submit" disabled={createWrite.isPending}>
           {createWrite.isPending ? "Wird angelegt …" : "Zähler anlegen"}
         </button>
       </form>
