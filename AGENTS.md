@@ -21,6 +21,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
+  - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
   - `last-delegation.ts`: freie Funktion für die letzte Delegation an Topfi in `GET /topfi/status`, liest zeilenweise bis zum ersten Treffer.
 - Regeln für `src/channel*`:
@@ -31,7 +32,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
-- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
+- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.

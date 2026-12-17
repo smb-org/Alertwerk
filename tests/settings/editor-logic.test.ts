@@ -107,6 +107,7 @@ describe("composition editor logic", () => {
     expect(validateUpload({ type: "application/pdf", size: 1_000 })).toBe("unsupported_type");
     expect(validateUpload({ type: "image/png", size: 60 * 1024 * 1024 })).toBe("too_large");
     expect(validateUpload({ type: "audio/x-wav", size: 1_000 })).toBeNull();
+    expect(validateUpload({ type: "audio/x-wav", size: 0 })).toBe("empty");
   });
 
   it("crops a full-scene alert to its content and preserves scene-space pixel geometry", () => {
