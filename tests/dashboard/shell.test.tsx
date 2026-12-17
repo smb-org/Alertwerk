@@ -9,7 +9,7 @@ import { Aside } from "../../src/dashboard/sections/Aside";
 import { registerDraft, useDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { toast } from "../../src/dashboard/shell/toast";
-import { renderDashboard } from "./test-utils";
+import { renderDashboard, resizeTo, stubMatchMedia } from "./test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -269,26 +269,7 @@ describe("settings column", () => {
   const summary = () => column().querySelector("summary")!;
   const slot = () => undefined;
 
-  // happy-dom wertet Medienabfragen nicht gegen das gestellte `innerWidth` aus. Wie im Browser kommt
-  // `change` nur, wenn sich das Ergebnis ändert, `resize` bei jeder Größenänderung.
-  beforeEach(() => vi.stubGlobal("matchMedia", (media: string) => {
-    const limit = Number(/^\(min-width: (\d+)px\)$/u.exec(media)?.[1]);
-    const query = Object.defineProperty(new EventTarget(), "matches", { get: () => window.innerWidth >= limit });
-    let reported = window.innerWidth >= limit;
-    window.addEventListener("resize", () => {
-      if (reported === window.innerWidth >= limit) return;
-      reported = !reported;
-      query.dispatchEvent(new Event("change"));
-    });
-    return query;
-  }));
-
-  function resizeTo(width: number, height = 900): void {
-    act(() => {
-      Object.assign(window, { innerWidth: width, innerHeight: height });
-      window.dispatchEvent(new Event("resize"));
-    });
-  }
+  beforeEach(() => stubMatchMedia());
 
   function stubApi(): void {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {

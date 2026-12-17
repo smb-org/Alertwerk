@@ -7,7 +7,7 @@ import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import type { SceneTarget } from "../../src/dashboard/editor/SceneView";
+import type { SceneRequest, SceneTarget } from "../../src/dashboard/editor/SceneView";
 import type { AlertDocument } from "../../src/shared/types";
 
 const pendingResponseReleases = new Set<() => void>();
@@ -86,7 +86,8 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
   onOpenTopfiSettings?: () => void;
 }) {
   const [activeSection, setActiveSection] = useState<"alerts" | "scene">(selectedTarget ? "scene" : "alerts");
-  const [target, setTarget] = useState(selectedTarget);
+  const [request, setRequest] = useState<SceneRequest | undefined>(
+    selectedTarget === undefined ? undefined : { id: 1, target: selectedTarget });
   return <>
     <nav role="tablist" aria-label="Einstellungsbereiche">
       <button type="button" role="tab" data-section="alerts" aria-selected={activeSection === "alerts"}
@@ -95,8 +96,11 @@ function SceneTestShell({ active, selectedTarget, onOpenTopfiSettings }: {
         onClick={() => setActiveSection("scene")}>Szene</button>
     </nav>
     <AlertsSection channelId="scene-channel" active={active} editorActive={active && activeSection === "alerts"}
-      activeSection={active ? activeSection : "inactive"} selectedTarget={target}
-      onOpenScene={(selected) => { setTarget(selected); setActiveSection("scene"); }}
+      activeSection={active ? activeSection : "inactive"} sceneRequest={request}
+      onOpenScene={(target) => {
+        if (target !== undefined) setRequest((current) => ({ id: (current?.id ?? 0) + 1, target }));
+        setActiveSection("scene");
+      }}
       onOpenAlerts={() => setActiveSection("alerts")} onOpenTopfiSettings={onOpenTopfiSettings} />
     <SaveBar activeSection={activeSection} />
   </>;

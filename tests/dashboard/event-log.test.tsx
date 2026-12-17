@@ -165,6 +165,38 @@ describe("Event-Log", () => {
     expect(reopen.get("user")).toBe("applied_viewer");
   });
 
+  it("opens a requested event once, even when the filter hides it", async () => {
+    const { view } = eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });
+      const seq = Number(call.url.pathname.split("/").at(-1));
+      if (seq === 7) return Response.json({ error: "event_not_found" }, { status: 404 });
+      return Response.json({ event: { ...event, seq, user_name: `Viewer ${String(seq)}` }, trace: { rules: [] },
+        playback: {}, history: [], actions: [] });
+    });
+    const show = (active: boolean, request?: { id: number; seq: number }) =>
+      view.rerender(<><Toasts /><EventLogSection channelId="1234" active={active} request={request} /></>);
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+
+    for (const id of [1, 2]) {
+      show(false);
+      show(true, { id, seq: 12 });
+      expect(await screen.findByText("Viewer 12")).toBeInTheDocument();
+      expect(document.querySelector("[data-event-log-detail-heading]")).toHaveFocus();
+      expect(document.querySelector('[data-event-seq="12"]')).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Schließen" }));
+    await waitFor(() => expect(document.querySelector("[data-event-log-list]")).toHaveFocus());
+
+    // Verbraucht: Ein späterer Besuch beginnt wieder ohne Auswahl.
+    show(false, { id: 2, seq: 12 });
+    show(true, { id: 2, seq: 12 });
+    expect(screen.getByText("Wähle ein Ereignis aus der Liste.")).toBeInTheDocument();
+
+    show(false, { id: 2, seq: 12 });
+    show(true, { id: 3, seq: 7 });
+    expect(await screen.findByText(/Ereignisdetails konnten nicht geladen werden/u)).toBeInTheDocument();
+  });
+
   it("uses semantic event-log cells and returns focus when closing announced details", async () => {
     eventLog((call) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [event], next_before: null });

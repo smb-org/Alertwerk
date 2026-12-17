@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -15,18 +16,45 @@ export interface TopfiStatusResponse {
   last?: { at: number; ready: boolean; reason: string | null; busy: boolean;
     budget: { available: boolean } } | null;
   warning?: { at: number; reason: string } | null;
+  /** Fehlt bei einem älteren Worker. `null` heißt: keine Delegation im Event-Log. */
+  last_delegation?: TopfiLastDelegation | null;
 }
 
-export type TopfiStatus = TopfiStatusResponse;
+export interface TopfiLastDelegation {
+  seq: number;
+  at: number;
+  type: string;
+  /** Ein neuerer Worker kann weitere Ergebnisse kennen. */
+  outcome: string;
+}
+
+const LIVE_POLL_MS = 15_000;
+
+/** Ohne Zugangsdaten antwortet der Server mit 503. Das ist hier ein normaler Status, kein Fehler. */
+async function fetchTopfiStatus(channelId: string, signal: AbortSignal): Promise<TopfiStatusResponse> {
+  try {
+    return await request<TopfiStatusResponse>(`/api/c/${encodeURIComponent(channelId)}/topfi/status`, { signal });
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "topfi_not_configured") return { ...error.data, configured: false };
+    throw error;
+  }
+}
+
+/** Gemeinsame Abfrage für den Schlüssel `topfiStatus`: Alle Nutzer teilen sich Antwort und Fehler. */
+export function topfiStatusQueryOptions(channelId: string) {
+  return {
+    queryKey: keys.topfiStatus(channelId),
+    queryFn: ({ signal }: { signal: AbortSignal }) => fetchTopfiStatus(channelId, signal),
+    retry: false as const
+  };
+}
 
 export function mapTopfiWidgetStatus(query: {
   isPending: boolean;
   isError: boolean;
-  error: unknown;
   data?: TopfiStatusResponse;
 }): TopfiWidgetStatus {
   if (query.isPending) return "checking";
-  if (query.error instanceof ApiError && query.error.code === "topfi_not_configured") return "unconfigured";
   if (query.isError) return "unavailable";
   if (query.data?.configured === false) return "unconfigured";
   if (query.data?.configured === true) {
@@ -57,25 +85,28 @@ export function topfiWidgetStatusLabel(status: TopfiWidgetStatus): string {
   return "Verbindung wird geprüft …";
 }
 
-export function useTopfiStatus(channelId: string, enabled = true) {
-  return useQuery({
-    queryKey: keys.topfiStatus(channelId),
-    queryFn: ({ signal }) => request<TopfiStatus>(`/api/c/${encodeURIComponent(channelId)}/topfi/status`, { signal }),
-    enabled,
-    retry: false,
+/** Mit `live` alle 15 Sekunden, solange der Tab sichtbar ist. Während einer Prüfung einmal je Sekunde. */
+export function useTopfiStatus(channelId: string, { live = false }: { live?: boolean } = {}) {
+  const query = useQuery({
+    ...topfiStatusQueryOptions(channelId),
     staleTime: 30_000,
-    refetchInterval: (query) => query.state.data?.checking ? 1_000 : false
+    refetchInterval: ({ state }) => state.data?.checking && state.data.configured !== false ? 1_000
+      : live ? LIVE_POLL_MS : false,
+    ...(live ? { refetchOnWindowFocus: "always" as const } : {})
   });
+  const { refetch } = query;
+  useEffect(() => {
+    if (live) void refetch({ cancelRefetch: false });
+  }, [live, refetch]);
+  // Nach einem gescheiterten Versuch ohne Daten nicht bei jeder Abfrage auf "wird geladen" zurückspringen.
+  const failed = query.isError || (query.isPending && query.errorUpdateCount > 0);
+  return { ...query, failed, loading: query.isPending && !failed };
 }
 
-export function isTopfiNotConfiguredError(error: unknown): boolean {
-  return error instanceof ApiError && error.code === "topfi_not_configured";
-}
-
-export function topfiStatusState(status: TopfiStatus | undefined, pending: boolean, error: unknown,
+export function topfiStatusState(status: TopfiStatusResponse | undefined, pending: boolean, failed: boolean,
   checking: boolean): "error" | "muted" | "warning" | "ok" {
-  if (error !== undefined && error !== null && !isTopfiNotConfiguredError(error)) return "error";
-  if (isTopfiNotConfiguredError(error)) return "muted";
+  if (failed) return "error";
+  if (status?.configured === false) return "muted";
   if (checking || pending || status?.checking) return "warning";
   if (status?.configured && status.last === null) return "muted";
   if (status?.configured && status.last?.reason === "unavailable") return "error";
@@ -83,14 +114,17 @@ export function topfiStatusState(status: TopfiStatus | undefined, pending: boole
   return "warning";
 }
 
-export function topfiStatusLabel(status: TopfiStatus | undefined, pending: boolean, error?: unknown): string {
+export function topfiStatusLabel(status: TopfiStatusResponse | undefined, pending: boolean, failed: boolean): string {
   if (pending) return "Wird geprüft";
-  if (isTopfiNotConfiguredError(error)) return "Nicht eingerichtet";
-  if (error !== undefined && error !== null) return "Status nicht abrufbar";
+  if (failed) return "Status nicht abrufbar";
   if (!status?.configured) return "Nicht eingerichtet";
   if (status.checking) return "Verbindung wird geprüft …";
-  if (!status.last) return "Noch nicht geprüft";
-  if (status.last.reason === "unavailable") return "Status nicht abrufbar";
-  if (status.last.busy) return "Topfi ist beschäftigt";
-  return status.last.ready && status.last.budget.available ? "Bereit" : "Gerade nicht bereit";
+  return status.last ? topfiLastLabel(status.last) : "Noch nicht geprüft";
+}
+
+/** Der zuletzt gemeldete Zustand, derselbe Text im Chip und in der Ergebniszeile. */
+export function topfiLastLabel(last: NonNullable<TopfiStatusResponse["last"]>): string {
+  if (last.reason === "unavailable") return "Status nicht abrufbar";
+  if (last.busy) return "Topfi ist beschäftigt";
+  return last.ready && last.budget.available ? "Bereit" : "Gerade nicht bereit";
 }

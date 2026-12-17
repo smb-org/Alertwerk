@@ -791,6 +791,31 @@ describe("Szenenansicht", () => {
     expect(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" })).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("opens the scene for Topfi twice in a row", async () => {
+    renderSceneSection();
+    await waitFor(() => expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "false"));
+    for (let round = 0; round < 2; round++) {
+      fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
+      const topfi = document.querySelector("[data-scene-topfi]");
+      expect(topfi).toHaveClass("is-selected");
+      expect(topfi).toHaveFocus();
+      fireEvent.click(document.querySelector('.scene-list-row[data-target-id="41"]')!);
+      expect(topfi).not.toHaveClass("is-selected");
+      fireEvent.click(screen.getByRole("button", { name: "Topfi in der Szene ausblenden" }));
+      expect(document.querySelector("[data-scene-topfi]")).toBeNull();
+    }
+  });
+
+  it("focuses the scene heading while the Topfi box is locked", async () => {
+    const app = renderSceneSection(undefined, { deferConfig: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Topfi in der Szene platzieren" }));
+    expect(document.querySelector("[data-scene-topfi]")).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-scene-topfi]")).toHaveClass("is-selected");
+    expect(screen.getByRole("heading", { name: "Szene" })).toHaveFocus();
+    app.finishConfigLoad();
+  });
+
   it("warns about clamped crop changes before saving and lets the user cancel or confirm", async () => {
     const source = sceneAlert();
     const layer = source.doc.layers.find((item) => item.type === "text");

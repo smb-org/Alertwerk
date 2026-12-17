@@ -48,6 +48,9 @@ interface CropWarning {
 
 export type SceneTarget = number | "topfi";
 
+/** Ein Klick, der die Szene für ein Ziel öffnet. Die eigene Kennung macht auch den zweiten Klick wirksam. */
+export interface SceneRequest { id: number; target: SceneTarget }
+
 interface ActiveDrag {
   id: string;
   handle: string;

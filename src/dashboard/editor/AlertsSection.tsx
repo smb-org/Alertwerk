@@ -14,8 +14,8 @@ import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
-import { mapTopfiWidgetStatus, type TopfiStatusResponse } from "./topfi-status";
-import type { SceneTarget } from "./SceneView";
+import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
+import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
@@ -58,13 +58,13 @@ const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
-export function AlertsSection({ channelId, active = true, editorActive = active, selectedTarget, onOpenScene = () => undefined,
+export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
   activeSection = "alerts" }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
-  selectedTarget?: SceneTarget;
+  sceneRequest?: SceneRequest;
   activeSection?: "inactive" | "alerts" | "scene";
   onOpenScene?: (target?: SceneTarget) => void;
   onOpenAlerts?: () => void;
@@ -152,10 +152,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryKey: keys.topfi(channelId),
     queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal })
   });
-  const topfiStatusQuery = useQuery<TopfiStatusResponse>({
-    queryKey: keys.topfiStatus(channelId),
-    queryFn: ({ signal }) => request<TopfiStatusResponse>(`${api}/topfi/status`, { signal }), retry: false
-  });
+  const topfiStatusQuery = useQuery(topfiStatusQueryOptions(channelId));
 
   const configSize = readSceneSize(configQuery.data?.config);
   const hasConfigSize = configSize !== null;
@@ -869,7 +866,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   return <div id="composition-editor" ref={rootRef}>
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
-      selectedTarget={selectedTarget}
+      sceneRequest={sceneRequest}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}

@@ -1,152 +1,17 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
-import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
 import { keys } from "../../src/dashboard/data/keys";
-import { renderDashboard } from "./test-utils";
+import { releasePendingSettingsResponses, setup } from "./settings-test-utils";
+import { stubMatchMedia } from "./test-utils";
 
-type Call = { path: string; method: string; body?: Record<string, unknown> };
 let clipboardDescriptor: PropertyDescriptor | undefined;
-const pendingTopfiReleases = new Set<() => void>();
 
-function holdTopfiResponse(releases: Array<() => void>, response: () => Response,
-  signal?: AbortSignal | null): Promise<Response> {
-  const pending = new Promise<Response>((resolve) => {
-    const release = (): void => {
-      pendingTopfiReleases.delete(release);
-      resolve(response());
-    };
-    releases.push(release);
-    pendingTopfiReleases.add(release);
-  });
-  return waitForAbortableGate(pending, signal);
-}
-
-async function setup(options: {
-  path?: string;
-  status?: Record<string, unknown>;
-  topfiStatus?: Record<string, unknown>;
-  subscriptions?: Record<string, unknown>;
-  links?: Record<string, unknown>;
-  topfi?: Record<string, unknown>;
-  deferTopfi?: boolean;
-  deferTopfiPut?: boolean;
-  topfiStatusFailure?: boolean;
-  topfiNotConfigured?: boolean;
-  topfiCheckFailure?: "rate_limited" | "network";
-  members?: Array<{ userId: string; login: string; role: string }>;
-  me?: Record<string, unknown>;
-  role?: string;
-} = {}) {
-  const calls: Call[] = [];
-  let latestTopfi = options.topfi ?? {
-    enabled: false, preview_media_id: null, embed: { x: 100, foot: 200, size: 300, subtitles: true },
-    scene_place: { scene: { w: 1920, h: 1080 }, x: 64.84, y: 28.52, sw: 26.56 }
-  };
-  let latestTopfiStatus = options.topfiStatus ?? {
-    configured: true, enabled: false, ready: true, checking: false,
-    last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
-  };
-  let topfiStatusFailure = options.topfiStatusFailure === true;
-  const releaseTopfiLoad: Array<() => void> = [];
-  const releaseTopfiPut: Array<() => void> = [];
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const url = new URL(String(input), "https://alertwerk.test");
-    const method = init.method ?? "GET";
-    const call: Call = { path: url.pathname, method,
-      ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) };
-    calls.push(call);
-    if (url.pathname === "/api/channels") return Response.json({ channels: [
-      { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active",
-        role: options.role ?? "owner" }
-    ] });
-    if (url.pathname === "/auth/me") return Response.json(options.me ?? { channels: [
-      { channel_id: "1234", login: "fixture_channel", oauth: { status: "authorized", scopes: ["channel:read:subscriptions"] } }
-    ] });
-    if (url.pathname.endsWith("/voices")) return method === "PUT"
-      ? Response.json({ voice: call.body?.voice }) : Response.json({ voice: "de-DE-Neural2-B" });
-    if (url.pathname.endsWith("/topfi/status")) {
-      if (topfiStatusFailure) throw new Error("offline");
-      if (options.topfiNotConfigured) return Response.json({ error: "topfi_not_configured" }, { status: 503 });
-      return Response.json(latestTopfiStatus);
-    }
-    if (url.pathname.endsWith("/topfi/secrets")) return Response.json({ ok: true });
-    if (url.pathname.endsWith("/topfi/check")) {
-      if (options.topfiCheckFailure === "network") throw new Error("offline");
-      if (options.topfiCheckFailure === "rate_limited") return Response.json({ error: "rate_limited" }, { status: 429 });
-      latestTopfiStatus = { ...latestTopfiStatus, checking: true };
-      return Response.json({ accepted: true, requested_at: Date.now() });
-    }
-    if (url.pathname.endsWith("/topfi")) {
-      if (method === "PUT") {
-        const saveTopfi = () => {
-          const embed = { ...(latestTopfi.embed as Record<string, unknown>), ...(call.body?.embed as Record<string, unknown> ?? {}) };
-          const requestedPlace = call.body?.scene_place as { x: number; y: number; sw: number } | undefined;
-          const expectedPlace = call.body?.expected_scene_place as { x: number; y: number; sw: number } | undefined;
-          const currentPlace = latestTopfi.scene_place as { x: number; y: number; sw: number };
-          const applyRequestedPlace = requestedPlace && (!expectedPlace ||
-            (expectedPlace.x === currentPlace.x && expectedPlace.y === currentPlace.y && expectedPlace.sw === currentPlace.sw));
-          if (applyRequestedPlace && requestedPlace) {
-            embed.x = Math.round(requestedPlace.x / 100 * 1920);
-            embed.size = Math.round(requestedPlace.sw / 100 * 1920);
-            embed.foot = Math.round(requestedPlace.y / 100 * 1080) + Number(embed.size);
-          }
-          const scene_place = applyRequestedPlace && requestedPlace ? requestedPlace : { x: Number(embed.x) / 1920 * 100,
-            y: (Number(embed.foot) - Number(embed.size)) / 1080 * 100, sw: Number(embed.size) / 1920 * 100 };
-          latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place };
-          return Response.json(latestTopfi);
-        };
-        if (options.deferTopfiPut) return holdTopfiResponse(releaseTopfiPut, saveTopfi, init.signal);
-        return saveTopfi();
-      }
-      if (options.deferTopfi) return holdTopfiResponse(releaseTopfiLoad, () => Response.json(latestTopfi), init.signal);
-      return Response.json(latestTopfi);
-    }
-    if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] });
-    if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
-    if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
-    if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
-    if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
-    if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
-    if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
-    if (url.pathname.endsWith("/rules")) return Response.json({ rules: [] });
-    if (url.pathname.endsWith("/media")) return Response.json({ media: [
-      { id: 8, kind: "image", name: "Wolken", mime: "image/png", bytes: 42, duration_ms: null, url: "/media/clouds" }
-    ] });
-    if (url.pathname.endsWith("/lists")) return Response.json({ lists: [] });
-    return Response.json({ accepted: true });
-  });
-  vi.stubGlobal("fetch", fetcher);
-  window.history.replaceState(null, "", options.path ?? "/settings/1234");
-  const view = renderDashboard(<SettingsPage channelId="1234" />);
-  await waitFor(() => expect(document.querySelector('[data-section="rules"]')).toBeInTheDocument());
-  if (!options.deferTopfi) await waitFor(() => {
-    expect(view.client.getQueryData(keys.alerts("1234"))).toBeDefined();
-    expect(view.client.getQueryData(keys.config("1234"))).toBeDefined();
-    expect(view.client.getQueryData(keys.topfi("1234"))).toBeDefined();
-  });
-  return { ...view, calls, fetcher, get latestTopfi() { return latestTopfi; },
-    refreshTopfi(value: Record<string, unknown>) {
-      latestTopfi = structuredClone(value);
-      view.client.setQueryData(keys.topfi("1234"), latestTopfi);
-    },
-    remoteMoveTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
-    finishTopfiLoad() { for (const release of releaseTopfiLoad.splice(0)) release(); },
-    finishTopfiPut() { for (const release of releaseTopfiPut.splice(0)) release(); },
-    failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
-    completeTopfiCheck(at: number) {
-      latestTopfiStatus = { ...latestTopfiStatus, checking: false,
-        last: { at, ready: true, reason: null, busy: false, budget: { available: true } } };
-    }
-  };
-}
+beforeEach(() => stubMatchMedia());
 
 afterEach(() => {
   cleanup();
-  releasePendingAbortableGates();
-  for (const release of pendingTopfiReleases) release();
-  pendingTopfiReleases.clear();
+  releasePendingSettingsResponses();
   vi.unstubAllGlobals();
   if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   else Reflect.deleteProperty(navigator, "clipboard");
@@ -177,10 +42,9 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("keeps Topfi controls usable when its settings response has no embed", async () => {
     await setup({ topfi: {} });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    expect(screen.getByLabelText("Widget-X")).toHaveValue(0);
-    expect(screen.getByLabelText("Widget-Fuß")).toHaveValue(0);
-    expect(screen.getByLabelText("Widget-Größe")).toHaveValue(0);
     expect(screen.getByLabelText("Untertitel")).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).not.toBeChecked();
+    expect(document.querySelector("select[data-topfi-preview-image]")).toHaveValue("");
   });
 
   it("shows an unchecked Topfi connection as not checked yet in settings", async () => {
@@ -259,7 +123,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("keeps a failed Topfi status in the error state when cached data is still checking", async () => {
     expect(topfiStatusState({ configured: true, enabled: false, ready: true, checking: true,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } },
-    false, new Error("offline"), false)).toBe("error");
+    false, true, false)).toBe("error");
   });
 
   it("shows an unconfigured status response distinctly from a failed status fetch", async () => {
@@ -290,7 +154,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
     fireEvent.click(await screen.findByRole("button", { name: "Verbindung prüfen" }));
     expect(await screen.findByText(/Zu viele Prüfungen/u)).toBeInTheDocument();
-    expect(document.querySelector("[data-topfi-status-slot]")).toHaveAttribute("role", "status");
+    expect(document.querySelector("[data-topfi-check-result]")).toHaveAttribute("role", "status");
   });
 
   it("reports when the Topfi connection check has not refreshed before timeout", async () => {
@@ -396,27 +260,6 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(app.latestTopfi.scene_place).toMatchObject({ x: 60 });
   });
 
-  it("applies a Topfi coordinate edit instead of the earlier local scene placement", async () => {
-    const app = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.click(await screen.findByLabelText("Untertitel"));
-
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
-    fireEvent.change(await screen.findByLabelText("Topfi X %"), { target: { value: "50" } });
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
-
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.change(await screen.findByLabelText("Widget-X"), { target: { value: "1110" } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(2));
-
-    const body = app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")[1]?.body;
-    expect(body?.embed).toEqual({ x: 1110, subtitles: false });
-    expect(body?.scene_place).toBeUndefined();
-    expect(app.latestTopfi.scene_place).toMatchObject({ x: 1110 / 1920 * 100 });
-  });
-
   it("sends only edited Topfi fields and leaves a concurrently moved scene in place", async () => {
     const app = await setup();
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
@@ -467,22 +310,22 @@ describe("Stimme, Topfi und Verbindung", () => {
     const app = await setup({ deferTopfiPut: true });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
     const subtitles = await screen.findByLabelText("Untertitel");
-    const widgetX = screen.getByLabelText("Widget-X");
+    const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
+    await waitFor(() => expect(enabled).toBeEnabled());
     fireEvent.click(subtitles);
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT"))
       .toHaveLength(1));
 
-    expect(widgetX).toBeDisabled();
+    expect(enabled).toBeDisabled();
     expect(subtitles).toBeDisabled();
-    expect(document.querySelector("[data-topfi-preview-image]")).toBeDisabled();
-    app.remoteMoveTopfi({ ...app.latestTopfi,
-      embed: { ...(app.latestTopfi.embed as Record<string, unknown>), x: 1110 } });
+    expect(document.querySelector("select[data-topfi-preview-image]")).toBeDisabled();
+    app.remoteMoveTopfi({ ...app.latestTopfi, preview_media_id: 8 });
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
     expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1);
     app.finishTopfiPut();
-    await waitFor(() => expect(widgetX).toBeEnabled());
-    expect(widgetX).toHaveValue(1110);
+    await waitFor(() => expect(enabled).toBeEnabled());
+    expect(document.querySelector("select[data-topfi-preview-image]")).toHaveValue("8");
     expect(subtitles).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
     expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1);
@@ -500,22 +343,6 @@ describe("Stimme, Topfi und Verbindung", () => {
 
     expect(app.calls.find((call) => call.path.endsWith("/topfi") && call.method === "PUT")?.body)
       .toEqual({ embed: { subtitles: false } });
-  });
-
-  it.each([
-    ["Widget-X", "x", "225"],
-    ["Widget-Fuß", "foot", "425"],
-    ["Widget-Größe", "size", "625"]
-  ])("saves the edited %s coordinate without a stale scene placement", async (label, field, value) => {
-    const { calls } = await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.change(await screen.findByLabelText(label), { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toBe(true));
-    const body = calls.find((call) => call.path.endsWith("/topfi") && call.method === "PUT")?.body;
-    expect(body?.scene_place).toBeUndefined();
-    expect(body?.embed).toMatchObject({ [field!]: Number(value) });
   });
 
   it("changes the active tab and saves the chosen standard voice through the settings API", async () => {

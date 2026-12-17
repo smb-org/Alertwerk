@@ -687,3 +687,35 @@ test.describe("tab strips on narrow windows", () => {
     await expect.poll(() => visibleActive(page, "nav")).toBe(true);
   });
 });
+
+for (const width of [320, 360, 430]) {
+  test(`Topfi page does not scroll sideways on a phone at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await page.locator('[role=tab][data-section="topfi"]').click();
+    const panel = page.locator("[data-panel=topfi]");
+    await expect(panel).toBeVisible();
+    // .workspace-main can scroll on its own, so the document alone would not show the overflow.
+    const overflow = () => page.evaluate(() => ["html", ".workspace-main"].map((selector) => {
+      const element = document.querySelector(selector)!;
+      return element.scrollWidth - element.clientWidth;
+    }));
+    const secrets = panel.getByRole("heading", { name: "Zugangsdaten" });
+    const summary = page.locator("[data-settings-aside] summary");
+
+    expect(await overflow(), "top").toEqual([0, 0]);
+    await secrets.scrollIntoViewIfNeeded();
+    expect(await overflow(), "secrets").toEqual([0, 0]);
+
+    await summary.click();
+    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
+    expect(await overflow(), "open column").toEqual([0, 0]);
+    const cards = await page.locator("[data-aside-slot=topfi] .aside-card").evaluateAll((elements) =>
+      elements.map((element) => element.getBoundingClientRect()).map(({ left, right, top }) => ({ left, right, top })));
+    expect(cards).toHaveLength(3);
+    for (const [index, card] of cards.entries()) {
+      expect(card.left).toBeGreaterThanOrEqual(0);
+      expect(card.right).toBeLessThanOrEqual(width);
+      if (index) expect(card.top).toBeGreaterThan(cards[index - 1]!.top);
+    }
+  });
+}
