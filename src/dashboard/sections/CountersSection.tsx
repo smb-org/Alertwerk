@@ -4,6 +4,7 @@ import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
+import { copyText } from "../shell/clipboard";
 
 interface Counter {
   name: string;
@@ -179,26 +180,9 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     const base = linksQuery.data?.links?.goal;
     if (!base) return;
     const url = `${base}${base.includes("?") ? "&" : "?"}counter=${encodeURIComponent(counter.name)}`;
-    try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
-      else {
-        const input = document.createElement("textarea");
-        input.value = url;
-        input.setAttribute("readonly", "");
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.appendChild(input);
-        try {
-          input.select();
-          if (!document.execCommand("copy")) throw new Error("Clipboard fallback rejected the copy command.");
-        } finally { input.remove(); }
-      }
-      toast("Zielleisten-Link kopiert.");
-    } catch {
-      const message = "Der Zielleisten-Link konnte nicht kopiert werden.";
-      setFeedback({ name: counter.name, text: message, error: true });
-      toast(message, "error");
-    }
+    const copied = await copyText(url, { success: "Zielleisten-Link kopiert.",
+      failure: "Der Zielleisten-Link konnte nicht kopiert werden." });
+    if (!copied) setFeedback({ name: counter.name, text: "Der Zielleisten-Link konnte nicht kopiert werden.", error: true });
   }
 
   return <>

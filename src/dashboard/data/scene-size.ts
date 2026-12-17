@@ -1,0 +1,23 @@
+import { useQuery } from "@tanstack/react-query";
+import { request } from "./api";
+import { keys } from "./keys";
+
+export interface SceneSize { w: number; h: number }
+
+interface SceneConfig { alert_box?: { preset?: string; w?: unknown; h?: unknown } }
+
+export function readSceneSize(config: SceneConfig | undefined): SceneSize | null {
+  const box = config?.alert_box;
+  const { w, h } = box ?? {};
+  if (typeof w !== "number" || typeof h !== "number") return null;
+  return Number.isSafeInteger(w) && Number.isSafeInteger(h) && w > 0 && h > 0 ? { w, h } : null;
+}
+
+/** The saved scene size from the channel config, never a draft. */
+export function useSavedSceneSize(channelId: string): SceneSize | null {
+  const query = useQuery<{ config?: SceneConfig }>({
+    queryKey: keys.config(channelId),
+    queryFn: ({ signal }) => request(`/api/c/${encodeURIComponent(channelId)}/config`, { signal })
+  });
+  return readSceneSize(query.data?.config);
+}

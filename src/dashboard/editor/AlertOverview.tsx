@@ -9,7 +9,7 @@ import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
-import { toast } from "../shell/toast";
+import { copyText } from "../shell/clipboard";
 import { topfiWidgetStatusLabel, type TopfiWidgetStatus } from "./topfi-status";
 
 interface AlertOverviewProps {
@@ -146,22 +146,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
 
   async function copyOverlayUrl(): Promise<void> {
     if (!overlayUrl) return;
-    try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(overlayUrl);
-      else {
-        const input = document.createElement("textarea");
-        input.value = overlayUrl;
-        input.setAttribute("readonly", "");
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.appendChild(input);
-        try {
-          input.select();
-          if (!document.execCommand("copy")) throw new Error("Clipboard fallback rejected the copy command.");
-        } finally { input.remove(); }
-      }
-      toast("Overlay-URL kopiert.");
-    } catch { toast("Die Overlay-URL konnte nicht kopiert werden.", "error"); }
+    await copyText(overlayUrl, { success: "Overlay-URL kopiert.", failure: "Die Overlay-URL konnte nicht kopiert werden." });
   }
 
   return <>

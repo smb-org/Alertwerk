@@ -8,6 +8,7 @@ import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
+import { readSceneSize } from "../data/scene-size";
 import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
@@ -159,8 +160,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryFn: ({ signal }) => request<TopfiStatusResponse>(`${api}/topfi/status`, { signal }), retry: false
   });
 
-  const configSize = configQuery.data?.config?.alert_box;
-  const hasConfigSize = Boolean(configSize && Number.isSafeInteger(configSize.w) && Number.isSafeInteger(configSize.h));
+  const configSize = readSceneSize(configQuery.data?.config);
+  const hasConfigSize = configSize !== null;
   const loadedAlerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : undefined;
   const hasLoadedAlerts = loadedAlerts !== undefined;
   const loadedAlertsHaveFrames = loadedAlerts?.every((alert) => alert.doc.frame &&
@@ -174,8 +175,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
   const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
     ? "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
-  const savedWidth = hasConfigSize ? configSize!.w! : 1920;
-  const savedHeight = hasConfigSize ? configSize!.h! : 1080;
+  const savedWidth = configSize?.w ?? 1920;
+  const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
   const sceneSizeDraft = snapshot.boxDirty;
   const alertDraftDirty = Boolean(snapshot.doc && JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);

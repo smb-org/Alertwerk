@@ -3,6 +3,7 @@ import { EVENT_TYPES } from "../../shared/types";
 import { ApiError, displayError, request } from "../data/api";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
+import { copyText } from "../shell/clipboard";
 import { useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
 
 export function ConnectionSection({ channelId }: { channelId: string }) {
@@ -86,23 +87,7 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
   }
 
   async function copyUrl(url: string, label: string): Promise<void> {
-    try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
-      else {
-        const input = document.createElement("textarea");
-        input.value = url;
-        input.setAttribute("readonly", "");
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand("copy");
-        input.remove();
-      }
-      announce(`${label}-Browserquellen-URL kopiert.`);
-    } catch {
-      announce("Die URL konnte nicht kopiert werden.", true);
-    }
+    await copyText(url, { success: `${label}-Browserquellen-URL kopiert.`, failure: "Die URL konnte nicht kopiert werden." });
   }
 
   const urlRows = (["overlay", "goal"] as const).flatMap((key) => {
