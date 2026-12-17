@@ -77,7 +77,7 @@ Weitere Regeln:
 - **Wiederholung eines Ereignisses geht vor:** Wird ein Alert nach einem Verbindungsabbruch erneut zugestellt, spielt er seinen gespeicherten Eintrag, auch wenn ein überholender Alert gerade denselben gespielt hat. Das ist die einzige Ausnahme vom Wiederholungsverbot.
 - „Zuletzt gespielt“ wird beim Wählen gesetzt, nicht beim bestätigten Start. Scheitert die Zustellung endgültig, wird der Eintrag beim nächsten Mal übersprungen; das ist unschädlich **(F)**. Eine Zustellwiederholung behält ihre Wahl, verbucht sie aber erneut als `media_last_id` und leert `media_next_id`, falls dort derselbe Eintrag steht. Sonst könnte ein frisches Ereignis denselben Eintrag direkt danach noch einmal spielen.
 - **Maßgeblich ist der Stand beim Wählen.** Wird das Medium in den Sekunden danach gelöscht, während Avatar, Text und Stimme vorbereitet werden, fehlt es für dieses Mal wie heute, der Rest des Alerts läuft **(F)**.
-- Beim abschließenden Schreiben von `render` bleiben `media_choice` und parallel geschriebene Aktionsergebnisse erhalten.
+- Beim abschließenden Schreiben von `render` bleiben `media_choice` und parallel geschriebene Aktionsergebnisse erhalten. Ausnahme: Enthält die gespielte Szene die Ebene der Wahl nicht, entfällt `render.media_choice`.
 - Zufällige Tests durchlaufen dieselben Schritte. Erzwungene Tests und Replays ändern beide Spalten nie, auch nicht bei einer Zustellwiederholung.
 - Ist kein Eintrag mehr vorhanden, entfällt die Ebene wie heute bei fehlendem Medium, und der Rest des Alerts läuft.
 - Wurde die Liste zwischenzeitlich entfernt, läuft das Dokument, wie es ist.

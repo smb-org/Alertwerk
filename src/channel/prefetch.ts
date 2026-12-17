@@ -48,7 +48,7 @@ export function planNextPrefetch(ctx: MediaChoiceContext): Array<{ media_id: num
   if (!head || head.alertId === null || Number.isSafeInteger(head.plan.replay_of)) return [];
   const alert = ctx.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", head.alertId).toArray()[0];
   if (!alert) return [];
-  // A forced test whose entry has left the list plays without a choice; it must not use up the next reservation.
+  // A forced test whose entry has left the list draws its own on delivery; it must not touch the reservation.
   const forcedTest = isRecord(head.plan.media_choice) && head.plan.media_choice.forced === true;
   const choice = storedMedia(ctx.sql, head.plan) ?? (forcedTest ? null : reserveNextMedia(ctx, head.alertId));
   const doc = applyMediaChoice(JSON.parse(alert.doc) as AlertDocument, choice);

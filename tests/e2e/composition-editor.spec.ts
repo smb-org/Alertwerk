@@ -1186,7 +1186,6 @@ for (const size of [{ width: 360, height: 740 }, { width: 768, height: 1024 }]) 
       return element?.closest("summary") !== null && element?.closest(".layer-add-menu") !== null;
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     expect(hit).toBe(true);
-    await page.screenshot({ path: `/home/dev/projects/worktrees/alertwerk-medienliste/.superpowers/sdd/alertwerk-117-plan/shots/add-layer-${String(size.width)}x${String(size.height)}.png` });
   });
 }
 
