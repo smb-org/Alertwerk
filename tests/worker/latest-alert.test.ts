@@ -73,6 +73,14 @@ describe("findLatestAlert", () => {
     )).toEqual({ at: 1_000, type: "channel.raid" });
   });
 
+  it("ignores alert actions without a positive id", async () => {
+    expect(await latestOf(
+      { type: "channel.raid", at: 1_000, plan: { actions: [{ type: "alert", alert_id: 0 }] } },
+      { type: "channel.follow", at: 2_000, plan: { actions: [{ type: "alert", alert_id: null }] } },
+      { type: "channel.cheer", at: 3_000, plan: { actions: [{ type: "topfi", fallback_alert_id: 0 }] } }
+    )).toBeNull();
+  });
+
   it("ignores test events, stream events and events that never reached the stage", async () => {
     expect(await latestOf(
       { type: "channel.follow", at: 1_000, plan: alertPlan },

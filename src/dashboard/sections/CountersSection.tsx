@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { linksQueryOptions } from "./connection-data";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { copyText } from "../shell/clipboard";
@@ -15,10 +16,6 @@ interface Counter {
 
 interface CountersResponse {
   counters: Counter[];
-}
-
-interface LinksResponse {
-  links?: { goal?: string };
 }
 
 interface Feedback {
@@ -63,8 +60,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     refetchInterval: active ? 5_000 : false
   });
   const linksQuery = useQuery({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<LinksResponse>(channelApi(channelId, "/links"), { signal }),
+    ...linksQueryOptions(channelId),
     enabled: active,
     staleTime: 0
   });

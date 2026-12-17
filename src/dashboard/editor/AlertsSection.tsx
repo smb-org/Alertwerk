@@ -6,6 +6,7 @@ import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "..
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { linksQueryOptions } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { readSceneSize } from "../data/scene-size";
@@ -29,7 +30,6 @@ interface ConfigResponse {
 interface AlertsResponse { alerts: EditorAlert[] }
 interface MediaResponse { media: EditorMedia[] }
 interface VoiceResponse { voice?: string }
-interface LinksResponse { links?: { overlay?: string } }
 interface RuleAction { type?: string; alert_id?: number; fallback_alert_id?: number }
 interface RuleRow { name?: string; event_type?: string; always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }> }
 interface RulesResponse { rules?: RuleRow[] }
@@ -143,10 +143,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryKey: keys.voices(channelId),
     queryFn: ({ signal }) => request<VoiceResponse>(`${api}/voices`, { signal }), enabled: active
   });
-  const linksQuery = useQuery<LinksResponse>({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<LinksResponse>(`${api}/links`, { signal }), enabled: active
-  });
+  const linksQuery = useQuery({ ...linksQueryOptions(channelId), enabled: active });
   const rulesQuery = useQuery<RulesResponse>({
     queryKey: keys.rules(channelId),
     queryFn: ({ signal }) => request<RulesResponse>(`${api}/rules`, { signal }), enabled: active

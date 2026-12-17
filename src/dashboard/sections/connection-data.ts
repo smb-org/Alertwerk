@@ -54,31 +54,46 @@ export function overlayState(socket: ConnectionStatus["overlay_socket"], failed:
 }
 
 /** Ein Abbruchsignal je Versuch: das von React Query und eine eigene Frist (kein `AbortSignal.timeout`, damit Fake-Timer greifen). */
-async function fetchStatus(channelId: string, signal: AbortSignal): Promise<ConnectionStatus> {
+async function fetchWithDeadline<T>(path: string, signal: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal.aborted) abort();
   else signal.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, STATUS_ATTEMPT_TIMEOUT_MS);
   try {
-    return await request<ConnectionStatus>(`/api/c/${encodeURIComponent(channelId)}/status`, { signal: controller.signal });
+    return await request<T>(path, { signal: controller.signal });
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", abort);
   }
 }
 
+/** Offline soll der Abruf scheitern statt still zu pausieren; bei 4xx keine, sonst höchstens eine Wiederholung. */
+const deadlineRetry = {
+  // Dieser Modus schaltet refetchOnReconnect ab, daher bei Bedarf "always".
+  networkMode: "always" as const,
+  retry: (failureCount: number, error: Error) => !(error instanceof ApiError && error.status < 500) && failureCount < 1,
+  retryDelay: STATUS_RETRY_DELAY_MS
+};
+
+/** Gemeinsame Abfrage für den Schlüssel `links`: Wer ihn nutzt, bekommt dieselbe Frist, egal wer zuerst abruft. */
+export function linksQueryOptions(channelId: string) {
+  return {
+    queryKey: keys.links(channelId),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchWithDeadline<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, signal),
+    ...deadlineRetry
+  };
+}
+
 export function useConnectionStatus(channelId: string, { enabled = true, live = false }: QueryOptions & { live?: boolean } = {}) {
   return useQuery({
     queryKey: keys.status(channelId),
-    queryFn: ({ signal }) => fetchStatus(channelId, signal),
+    queryFn: ({ signal }) => fetchWithDeadline<ConnectionStatus>(`/api/c/${encodeURIComponent(channelId)}/status`, signal),
     enabled,
     staleTime: 30_000,
-    // Offline soll der Abruf scheitern statt still zu pausieren. Dieser Modus schaltet refetchOnReconnect ab, daher "always".
-    networkMode: "always",
+    ...deadlineRetry,
     refetchOnReconnect: "always",
-    retry: (failureCount, error) => !(error instanceof ApiError && error.status < 500) && failureCount < 1,
-    retryDelay: STATUS_RETRY_DELAY_MS,
     ...(live ? { refetchInterval: STATUS_POLL_MS, refetchOnWindowFocus: "always" as const } : {})
   });
 }
@@ -94,8 +109,7 @@ export function useSubscriptions(channelId: string, { enabled = true }: QueryOpt
 
 export function useConnectionLinks(channelId: string, { enabled = true, reloadOnMount = false }: QueryOptions & { reloadOnMount?: boolean } = {}) {
   return useQuery({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, { signal }),
+    ...linksQueryOptions(channelId),
     enabled,
     ...(reloadOnMount ? { refetchOnMount: "always" as const } : {})
   });
