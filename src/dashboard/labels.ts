@@ -24,6 +24,8 @@ export const statusLabels: Record<string, string> = {
   delegating: "Wird übergeben", delegated: "Übergeben", active: "Aktiv", enabled: "Aktiv", unknown: "Unbekannt"
 };
 
+export const roleLabels: Record<string, string> = { owner: "Besitzer", manager: "Manager", admin: "Super-Admin" };
+
 export const actionStateLabels: Record<string, string> = {
   pending: "Ausstehend", running: "Läuft", done: "Erledigt", failed: "Fehlgeschlagen", unknown: "Unbekannt",
   skipped: "Übersprungen"

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
+import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import type { MediaUsage as Usage } from "../../shared/media-limits";
+import { MediaUsage } from "./MediaUsage";
 
 interface MediaItem {
   id: number;
@@ -19,6 +22,7 @@ interface MediaItem {
 
 interface MediaResponse {
   media: MediaItem[];
+  usage?: Usage;
 }
 
 interface DeleteVariables {
@@ -33,6 +37,8 @@ interface UploadVariables {
   onProgress: (value: number) => void;
 }
 
+type NameState = "edited" | "saving";
+
 interface MediaFeedback {
   text: string;
   kind: "ok" | "error";
@@ -43,6 +49,7 @@ interface MediaFeedback {
 const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
 export function MediaSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+  const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -57,6 +64,24 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
     queryFn: ({ signal }) => request<MediaResponse>(channelApi(channelId, "/media"), { signal })
   });
   const refetchMedia = mediaQuery.refetch;
+
+  // The cards report their open names; the save bar sees one entry for all of them.
+  const [openNames, setOpenNames] = useState<ReadonlyMap<number, NameState>>(new Map());
+  const reportName = useCallback((id: number, state: NameState | null) => {
+    setOpenNames((previous) => {
+      if (previous.get(id) === state || (state === null && !previous.has(id))) return previous;
+      const next = new Map(previous);
+      if (state === null) next.delete(id); else next.set(id, state);
+      return next;
+    });
+  }, []);
+  const namesOpen = openNames.size > 0;
+  const namesSaving = [...openNames.values()].some((state) => state === "saving");
+  useEffect(() => {
+    if (!namesOpen) return;
+    // Each name has its own buttons; the bar only reports them, so there is nothing for it to save or discard.
+    return registerDraft("media", { dirty: true, pending: namesSaving, valid: true, save: () => Promise.resolve(), discard: () => undefined });
+  }, [namesOpen, namesSaving]);
 
   useEffect(() => {
     if (active) void refetchMedia();
@@ -96,12 +121,16 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
     setQueuedCount(uploadQueue.current.length);
     setProgress(0);
     setFeedback({ text: `Lade ${file.name} hoch …`, kind: "ok", hidden: false });
+    // The usage before the upload: a file that arrived although its answer was lost must not count twice.
+    const before = loadedUsage(queryClient, channelId);
     void runUpload({ file, onProgress: setProgress }).then((result) => {
       if (!result) return;
       if (result.ok) {
         reservedFeedback("Medium hochgeladen.", false);
       } else {
-        reservedFeedback(uploadErrorMessage(result.error), true);
+        // Only a usage that the reload after the failed upload has confirmed may explain a missing answer.
+        const confirmed = loadedUsage(queryClient, channelId) !== undefined;
+        reservedFeedback(uploadErrorMessage(result.error, file, confirmed ? before : undefined), true);
       }
     }).finally(() => {
       uploadRunning.current = false;
@@ -110,7 +139,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       setQueuedCount(uploadQueue.current.length);
       setQueueVersion((version) => version + 1);
     });
-  }, [reservedFeedback, runUpload, uploadPending]);
+  }, [channelId, queryClient, reservedFeedback, runUpload, uploadPending]);
 
   useEffect(() => { pumpQueue(); }, [pumpQueue, queueVersion]);
 
@@ -158,8 +187,9 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           onChange={(event) => { enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
         <span>Dateien hierher ziehen oder auswählen</span>
         <span className="btn-small upload-select-button">Dateien auswählen</span>
-        <small>Bis zu 50 MB je Datei · 100 Medien · 500 MB je Kanal</small>
+        <small>Bis zu 50 MB je Datei</small>
       </label>
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} />
       <div className="upload-progress-slot">
         <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       </div>
@@ -170,30 +200,24 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           : feedback?.text ?? ""}
       </div>
       <div className="media-grid" data-media-list>
-        {media.length === 0 && !mediaQuery.isPending
-          ? <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>
-          : media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId}
-            onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+        {media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId} onNameState={reportName}
+          onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+        {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>}
+        {mediaQuery.isError && !mediaQuery.data && <p className="media-empty">Medien konnten nicht geladen werden. {" "}
+          <button type="button" className="btn-small" onClick={() => { void refetchMedia(); }}>Erneut laden</button></p>}
       </div>
     </div>
   </>;
 }
 
-function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
+function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
   item: MediaItem;
   channelId: string;
+  onNameState: (id: number, state: NameState | null) => void;
   onDeletePending: () => void;
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
   onDeleteSuccess: () => void;
 }) {
-  const renameWrite = useWrite<{ id: number; name: string }, MediaItem>({
-    channelId,
-    resource: "media",
-    fn: ({ id, name: nextName }) => request<MediaItem>(channelApi(channelId, `/media/${String(id)}`), {
-      method: "PATCH", body: { name: nextName }
-    }),
-    onSaved: () => toast("Medienname gespeichert.")
-  });
   const deleteWrite = useWrite<DeleteVariables, DeleteResult>({
     channelId,
     resource: "media",
@@ -229,28 +253,112 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
   return <article className="media-card" data-kind={item.kind}>
     {item.kind === "image" || item.kind === "video"
       ? item.kind === "video"
-        ? <video src={item.url} className="media-preview" muted playsInline controls />
-        : <img src={item.url} className="media-preview" alt={item.name} />
+        ? <VideoPreview url={item.url} />
+        : <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
       : <AudioPreview url={item.url} />}
-    <input className="media-card-name" defaultValue={item.name} aria-label={`Name von ${item.name}`}
-      onBlur={(event) => {
-        const input = event.currentTarget;
-        const name = input.value;
-        if (name === item.name) return;
-        void renameWrite.run({ id: item.id, name }).then((saved) => {
-          if (!saved) input.value = item.name;
-        });
-      }} />
-    <p className="media-meta muted">
-      <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
-      <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
-    </p>
+    <MediaNameForm item={item} channelId={channelId} onNameState={onNameState}>
+      <p className="media-meta muted">
+        <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
+        <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
+      </p>
+    </MediaNameForm>
     <p className="muted">{item.used_by?.length
       ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
       : "Nicht verwendet"}</p>
     <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
       aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>
   </article>;
+}
+
+/** The buttons cover the details in `children` while a name is being edited, so the card keeps its height. */
+function MediaNameForm({ item, channelId, onNameState, children }: {
+  item: MediaItem;
+  channelId: string;
+  onNameState: (id: number, state: NameState | null) => void;
+  children: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const inputRef = useRef<HTMLInputElement>(null);
+  /** `null` while the field shows the stored name, which may then change underneath. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const renameWrite = useWrite<{ id: number; name: string }, { name: string }>({
+    channelId,
+    resource: "media",
+    fn: async ({ id, name }) => {
+      const saved = await request<{ name: string }>(channelApi(channelId, `/media/${String(id)}`), {
+        method: "PATCH", body: { name }
+      });
+      // The field shows the saved name even if the list cannot be reloaded afterwards.
+      queryClient.setQueryData<MediaResponse>(keys.media(channelId), (current) => current && {
+        ...current, media: current.media.map((entry) => entry.id === id ? { ...entry, name: saved.name } : entry)
+      });
+      return saved;
+    },
+    onSaved: () => toast("Medienname gespeichert.")
+  });
+  const saving = renameWrite.isPending;
+  const editing = saving || draft !== null;
+  const name = (draft ?? item.name).trim();
+
+  const id = item.id;
+  useEffect(() => {
+    if (!editing) return;
+    onNameState(id, saving ? "saving" : "edited");
+    // A card that is deleted or no longer listed takes its name with it.
+    return () => onNameState(id, null);
+  }, [editing, id, onNameState, saving]);
+
+  function cancel(): void {
+    if (saving) return;
+    setDraft(null);
+    inputRef.current?.focus();
+  }
+
+  async function save(): Promise<void> {
+    if (!editing || saving || !name) return;
+    // Before the button disappears, so the focus never falls back to the page.
+    inputRef.current?.focus();
+    try { if (await renameWrite.run({ id: item.id, name })) setDraft(null); }
+    catch { /* useWrite has reported the error, the typed name stays. */ }
+  }
+
+  return <form className="media-name-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving}
+      data-editing={editing} placeholder="Name eingeben" aria-label={`Name von ${item.name}`} aria-invalid={editing && !name}
+      onChange={(event) => {
+        const value = withoutControlCharacters(event.currentTarget.value);
+        setDraft(value === item.name ? null : value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && editing && !event.nativeEvent.isComposing) cancel();
+      }} />
+    <div className="media-name-line" data-editing={editing}>
+      {children}
+      {editing && <div className="media-name-actions">
+        <button type="submit" disabled={saving || !name} aria-label={`${saving ? "Speichert …" : "Speichern"}: Name von ${item.name}`}>
+          {saving ? "Speichert …" : "Speichern"}</button>
+        <button type="button" disabled={saving} aria-label={`Abbrechen: Name von ${item.name}`} onClick={cancel}>Abbrechen</button>
+      </div>}
+    </div>
+  </form>;
+}
+
+/** Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. */
+function VideoPreview({ url }: { url: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (near || !video) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { rootMargin: "300px" });
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [near]);
+
+  return <video ref={videoRef} src={near ? url : undefined} className="media-preview" muted playsInline controls preload="metadata" />;
 }
 
 function AudioPreview({ url }: { url: string }) {
@@ -321,18 +429,33 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
-function uploadErrorMessage(error: unknown): string {
-  const code = error instanceof Error ? error.message : "upload_failed";
+function loadedUsage(queryClient: QueryClient, channelId: string): Usage | undefined {
+  const key = keys.media(channelId);
+  return queryClient.getQueryState(key)?.status === "success" ? queryClient.getQueryData<MediaResponse>(key)?.usage : undefined;
+}
+
+function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined): string {
+  let code = typeof error === "string" ? error : error instanceof Error ? error.message : "upload_failed";
+  // The server refuses before it has read a large file; the browser then only sees a broken connection.
+  if (code === "upload_failed" && usage && (usage.count >= usage.max_count || usage.bytes + file.size > usage.max_bytes)) {
+    code = "media_limit";
+  }
   const messages: Record<string, string> = {
+    empty: "Datei ist leer.",
     too_large: "Datei ist größer als 50 MB.",
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
-    media_limit: "Der Medienspeicher dieses Kanals ist voll.",
+    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };
   return messages[code] ?? "Upload fehlgeschlagen. Bitte Dateityp und Verbindung prüfen.";
+}
+
+/** The server rejects control characters in names; a name pasted from elsewhere may contain some. */
+function withoutControlCharacters(value: string): string {
+  return Array.from(value).filter((character) => character > "\u001f" && character !== "\u007f").join("");
 }
 
 function channelApi(channelId: string, path: string): string {

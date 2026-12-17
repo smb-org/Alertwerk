@@ -113,21 +113,20 @@ test.describe("overlay warning", () => {
           popover: rect(document.querySelector("[data-overlay-popover]")),
           chip: rect(document.querySelector("[data-overlay-warning]")),
           channels: rect(links.find((element) => element.textContent === "Kanäle") ?? null),
-          logout: rect(links.find((element) => element.textContent === "Abmelden") ?? null),
           scrollWidth: document.documentElement.scrollWidth,
           viewport: innerWidth
         };
       });
-      for (const key of ["popover", "chip", "channels", "logout"] as const) {
+      for (const key of ["popover", "chip", "channels"] as const) {
         const box = boxes[key]!;
         expect(box, key).toBeTruthy();
         expect(box.left, `${key} left at ${String(width)}`).toBeGreaterThanOrEqual(0);
         expect(box.right, `${key} right at ${String(width)}`).toBeLessThanOrEqual(width);
       }
       expect(boxes.scrollWidth).toBeLessThanOrEqual(boxes.viewport);
-      // Keine Überlappung im Kopf: Chip, "Kanäle", "Abmelden" nebeneinander.
+      // Keine Überlappung im Kopf: Chip und "Kanäle" nebeneinander. "Abmelden" steht am Handy nur in der Kanalliste.
       expect(boxes.chip!.right).toBeLessThanOrEqual(boxes.channels!.left);
-      expect(boxes.channels!.right).toBeLessThanOrEqual(boxes.logout!.left);
+      await expect(page.getByRole("button", { name: "Abmelden" })).toBeHidden();
       await page.keyboard.press("Escape");
     }
   });
@@ -924,24 +923,394 @@ test.describe("side column and full-width sections", () => {
     }
   });
 
-  // Bei 560 px ist die Spalte höher als der Platz und muss in sich scrollen.
-  for (const height of [800, 560]) test(`the column never ends below the save bar at 1280 x ${String(height)}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height });
-    await openSection(page, "topfi");
-    const aside = page.locator("[data-settings-aside]");
-    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
-    const place = aside.locator("[data-topfi-place]");
-    // Mitten in der Seite: Dort klebt die Spalte, und ihr Ende muss ohne Seitenscroll erreichbar sein.
-    await page.evaluate(() => { window.scrollTo(0, 200); });
-    await aside.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    const savebar = (await page.locator(".savebar").boundingBox())!;
-    const column = (await aside.boundingBox())!;
-    expect(column.y + column.height, "Spalte endet über der Leiste").toBeLessThanOrEqual(savebar.y);
-    const last = await aside.locator("button:visible, a:visible").last().boundingBox();
-    expect(last!.y + last!.height).toBeLessThanOrEqual(column.y + column.height + 0.5);
-    expect(last!.y + last!.height).toBeLessThanOrEqual(savebar.y);
-    await expect(place).toBeVisible();
-    // Auch das Ende der Spalte ist erreichbar, wenn sie höher ist als der Platz.
-    expect(await aside.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(1);
+  const columnSections = ["rules", "topfi", "voice", "connection"];
+
+  /** Lage der ersten Karten in Inhalt und Spalte, des letzten Bedienelements der Spalte und der Speichern-Leiste. */
+  const columnLayout = (page: Page) => page.evaluate(() => {
+    const visible = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+      .filter((element) => element.getClientRects().length > 0);
+    const aside = document.querySelector<HTMLElement>("[data-settings-aside]")!;
+    return {
+      content: visible(document.querySelector("[data-panel]:not([hidden])")!, ".card")[0]?.getBoundingClientRect().top ?? null,
+      column: visible(aside, ".aside-card")[0]!.getBoundingClientRect().top,
+      lastBottom: visible(aside, "button,a[href]").at(-1)!.getBoundingClientRect().bottom,
+      savebar: document.querySelector(".savebar")!.getBoundingClientRect().top,
+      overflowY: getComputedStyle(aside).overflowY, inner: aside.scrollHeight - aside.clientHeight
+    };
   });
+  const scrollPage = (page: Page, to: number) => page.evaluate((top) => { window.scrollTo(0, top); }, to);
+  const pageEnd = 100_000;
+  const setStyle = (page: Page, selector: string, property: string, value: string) => page.locator(selector)
+    .evaluate((element, [name, next]) => { (element as HTMLElement).style.setProperty(name!, next!); }, [property, value]);
+
+  for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
+    for (const id of columnSections) test(`content and column scroll together: ${id} at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openSection(page, id);
+      await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
+      const start = await columnLayout(page);
+      expect(start.overflowY).toBe("visible");
+      expect(start.inner, "kein eigener Scrollbereich").toBe(0);
+      expect(Math.abs(start.column - start.content!), "Oberkanten bündig").toBeLessThanOrEqual(1);
+
+      const card = `:nth-match([data-panel=${id}] .card, 1)`;
+      // Genug Höhe zum Scrollen, unabhängig vom Inhalt des gemeinsamen Testkanals.
+      await setStyle(page, card, "min-height", "3000px");
+      const before = await columnLayout(page);
+      await scrollPage(page, 200);
+      const after = await columnLayout(page);
+      expect(before.content! - after.content!).toBeCloseTo(200, 0);
+      expect(before.column - after.column, "die Spalte klebt nicht").toBeCloseTo(200, 0);
+
+      await setStyle(page, card, "min-height", "0");
+      await scrollPage(page, pageEnd);
+      const end = await columnLayout(page);
+      expect(end.lastBottom, "letzter Knopf über der Leiste").toBeLessThan(end.savebar);
+    });
+  }
+
+  test("first cards stay level when the page header wraps or grows", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const id of columnSections) {
+      await openSection(page, id);
+      const before = await columnLayout(page);
+      const intro = page.locator(`[data-panel=${id}] .panel-intro`);
+      const text = await intro.textContent();
+      await intro.evaluate((element) => { element.textContent = `${element.textContent ?? ""} `.repeat(8); });
+      await setStyle(page, `[data-panel=${id}] .panel-title`, "font-size", "48px");
+      const after = await columnLayout(page);
+      expect(after.content! - before.content!, `${id}: Kopf ist gewachsen`).toBeGreaterThan(20);
+      expect(Math.abs(after.column - after.content!), id).toBeLessThanOrEqual(1);
+      await intro.evaluate((element, original) => { element.textContent = original; }, text);
+    }
+  });
+
+  test("the column layout stays clickable after visiting alerts", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Nach dem Besuch bleibt die leere Hülle des Alert-Editors neben den Bereichen stehen.
+    await openSection(page, "alerts");
+    await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
+    for (const [id, control] of [["rules", "[data-new-rule]"], ["topfi", "[data-topfi-preview-image]"],
+      ["voice", "[data-default-voice]"], ["connection", "[data-refresh-connection]"]] as const) {
+      await openSection(page, id);
+      await page.locator(control).click({ trial: true, timeout: 5_000 });
+      const { content, column } = await columnLayout(page);
+      expect(Math.abs(column - content!), id).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("the page reaches the end of a column taller than the content", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await openSection(page, "rules");
+    await expect(page.locator("[data-rule-test-send]")).toBeVisible();
+    await setStyle(page, "[data-panel=rules] .rule-layout", "display", "none");
+    expect((await columnLayout(page)).lastBottom, "ohne Scrollen verdeckt").toBeGreaterThan((await columnLayout(page)).savebar);
+    await scrollPage(page, pageEnd);
+    const end = await columnLayout(page);
+    expect(end.lastBottom).toBeLessThan(end.savebar);
+  });
+
+  test("keyboard focus shows the controls of a tall column in full", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await openSection(page, "rules");
+    await expect(page.locator("[data-rule-test-send]")).toBeEnabled();
+    // So niedrig, dass der letzte Knopf ohne Scrollen noch im Fenster, aber hinter der Leiste liegt.
+    await page.setViewportSize({ width: 1280, height: Math.ceil((await columnLayout(page)).lastBottom) + 10 });
+    expect((await columnLayout(page)).lastBottom).toBeGreaterThan((await columnLayout(page)).savebar);
+    const controls = page.locator("[data-settings-aside]").locator("button:visible:enabled, a:visible, select:visible:enabled, input:visible:enabled");
+    const count = await controls.count();
+    expect(count).toBeGreaterThan(1);
+    await controls.first().evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
+    for (const key of ["Tab", "Shift+Tab"]) for (let step = 1; step < count; step += 1) {
+      await page.keyboard.press(key);
+      await expect.poll(() => page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        const { top, bottom } = element.getBoundingClientRect();
+        return element.closest("[data-settings-aside]") !== null && top >= document.querySelector(".global-header")!.getBoundingClientRect().bottom &&
+          bottom <= document.querySelector(".savebar")!.getBoundingClientRect().top;
+      }), `${key} ${String(step)}`).toBe(true);
+    }
+  });
+});
+
+/** Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt. */
+async function mockManyEntries(page: Page, count: number): Promise<void> {
+  const many = <Item,>(item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));
+  const extend = (url: string | RegExp, change: (data: Record<string, unknown[]>) => Record<string, unknown>) =>
+    page.route(url, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json() as Record<string, unknown[]>;
+      await route.fulfill({ response, json: { ...data, ...change(data) } });
+    });
+  const copy = (index: number) => ({ id: 9001 + index, record_id: `copy-${String(index)}`, name: `Kopie ${String(index + 1)}` });
+  await extend(/\/api\/c\/4567\/rules\?event_type=/, ({ rules }) => ({ rules: [...many((index) => ({
+    ...rules!.at(-1) as object, ...copy(index), position: index, is_fallback: false, is_legacy_fallback: false })), ...rules!] }));
+  await extend("**/api/c/4567/alerts", ({ alerts }) => ({ alerts: [...alerts!, ...many((index) => ({ ...alerts![0] as object, ...copy(index) }))] }));
+  await extend("**/api/c/4567/lists", ({ lists }) => ({ lists: [...lists!, ...many((index) => ({ ...copy(index), system: false, revision: 1 }))] }));
+  await page.route(/\/lists\/\d+\/members/, (route) => route.fulfill({ json: { next_cursor: null, total: count,
+    members: many((index) => ({ user_id: String(index + 1), login: `mitglied_mit_langem_namen_${String(index)}`,
+      display_name: `Mitglied_mit_langem_Namen_${String(index)}` })) } }));
+  await extend("**/api/c/4567/members", () => ({ members: many((index) => ({ user_id: String(index + 1),
+    login: `manager_${String(index)}`, role: "manager" })) }));
+}
+
+/** Der Bereich, den weder Kopf und Reiterleiste noch die Speichern-Leiste verdecken. */
+const freeArea = (page: Page) => page.evaluate(() => {
+  const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+  const nav = box(".side-nav");
+  return { top: nav.right > box(".workspace-main").left ? nav.bottom : box(".global-header").bottom, bottom: document.querySelector(".savebar")!.getBoundingClientRect().top };
+});
+
+test.describe("long lists", () => {
+  for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 },
+    { width: 360, height: 740 }]) {
+    test(`rules, lists, members and managers scroll with the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 30);
+      await page.reload();
+
+      for (const { section, list, last } of [
+        { section: "rules", list: "#rules", last: "[data-rule-id]" },
+        { section: "lists", list: "[data-list-items]", last: ".list-row" },
+        { section: "lists", list: ".member-table-scroll", last: ".member-row" },
+        { section: "connection", list: "[data-manager-list]", last: ".member-row" }
+      ]) {
+        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        await expect.poll(() => page.locator(`${list} ${last}`).count(), list).toBeGreaterThanOrEqual(30);
+        const layout = await page.locator(list).evaluate((element, rows) => ({
+          inner: element.scrollHeight - element.clientHeight, sideways: element.scrollWidth - element.clientWidth,
+          bottom: element.getBoundingClientRect().bottom, last: [...element.querySelectorAll(rows)].at(-1)!.getBoundingClientRect().bottom,
+          page: ["html", ".workspace-main"].map((selector) => {
+            const target = document.querySelector(selector)!;
+            return target.scrollWidth - target.clientWidth;
+          })
+        }), last);
+        expect.soft(layout.inner, `${list}: kein senkrechter innerer Scroll`).toBeLessThanOrEqual(1);
+        expect.soft(layout.last, `${list}: letzter Eintrag sichtbar`).toBeLessThanOrEqual(layout.bottom + 1);
+        if (list !== ".member-table-scroll") expect.soft(layout.sideways, `${list}: nichts ragt heraus`).toBeLessThanOrEqual(0);
+        expect.soft(layout.page, `${list}: Seite scrollt nicht seitwärts`).toEqual([0, 0]);
+      }
+    });
+  }
+
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 1024, height: 768 }, { width: 360, height: 740 }]) {
+    test(`tabbing never leaves a control behind the fixed bars at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      test.slow();
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 8);
+      await page.reload();
+      for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
+        { section: "scene", root: ".scene-list" }, { section: "lists", root: ".member-table-scroll" },
+        { section: "connection", root: "[data-manager-list]" }]) {
+        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        const controls = page.locator(root).locator(
+          "button:visible:enabled, a[href]:visible, input:visible:enabled, select:visible:enabled, summary:visible");
+        await expect.poll(() => controls.count(), root).toBeGreaterThan(7);
+        await page.evaluate(() => { window.scrollTo(0, 0); });
+        await controls.first().evaluate((element) => { (element as HTMLElement).focus(); });
+        const area = await freeArea(page);
+        const hidden: string[] = [];
+        let steps = 0;
+        for (const key of ["Tab", "Shift+Tab"]) {
+          for (let inside = true; inside && steps < 400; steps += 1) {
+            await page.keyboard.press(key);
+            const focus = await page.evaluate((selector) => {
+              const element = document.activeElement as HTMLElement;
+              const { top, bottom } = element.getBoundingClientRect();
+              return { inside: element.closest(selector) !== null, top, bottom, main: element.closest(".workspace-main") !== null,
+                name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? element.tagName };
+            }, root);
+            if (focus.main && (focus.top < area.top || focus.bottom > area.bottom)) {
+              hidden.push(`${key} ${focus.name}: ${String(Math.round(focus.top))} bis ${String(Math.round(focus.bottom))}`);
+            }
+            inside = focus.inside;
+          }
+        }
+        expect(steps, root).toBeGreaterThan(16);
+        expect(steps, root).toBeLessThan(400);
+        expect.soft(hidden, `${root}: frei sind ${String(area.top)} bis ${String(area.bottom)}`).toEqual([]);
+      }
+    });
+  }
+
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
+    test(`three rules load into their reserved space at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const response = await route.fetch();
+        const { rules } = await response.json() as { rules: object[] };
+        // With a condition each: rules without one would carry the taller "Wird nie erreicht" hint.
+        await gate;
+        await route.fulfill({ response, json: { rules: [0, 1, 2].map((index) => ({ ...rules.at(-1), id: 9001 + index,
+          record_id: `copy-${String(index)}`, position: index, name: `Kopie ${String(index + 1)}`, is_fallback: false,
+          is_legacy_fallback: false, conditions: { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 30 - index }] }, choices: [], cooldown_s: 0, priority: 0,
+          always_actions: [{ type: "ignore", count_as: null }] })) } });
+      });
+      await page.reload();
+      await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
+      const editorTop = () => page.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+      const before = await editorTop();
+      release();
+      await expect(page.locator("#rules [data-rule-id]")).toHaveCount(3);
+      expect(Math.abs(await editorTop() - before), "der Editor bleibt stehen").toBeLessThanOrEqual(2);
+    });
+  }
+
+  for (const { width, height, padding } of [{ width: 1519, height: 739, padding: "92px" }, { width: 1024, height: 768, padding: "144px" }]) {
+    test(`focusing the sticky header and navigation does not move the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 12);
+      await page.reload();
+      await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
+      const scrollY = () => page.evaluate(() => window.scrollY);
+      await page.evaluate(() => { window.scrollTo(0, 400); });
+      for (const control of [".side-nav [aria-selected=true]", ".global-header a:visible", "[data-page-discard]"]) {
+        await page.locator(control).first().evaluate((element) => { (element as HTMLElement).focus(); });
+        expect(await scrollY(), control).toBe(400);
+      }
+      // Mit Maus und Tastatur ebenso. Danach gilt der Abstand für Sprünge im Inhalt weiter.
+      await page.locator(".side-nav [aria-selected=true]").click();
+      expect(await scrollY(), "Klick auf den Reiter").toBe(400);
+      expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(padding);
+      await page.keyboard.press("Tab");
+      await expect(page.locator(".global-header :focus")).toHaveCount(1);
+      expect(await scrollY(), "Tab in den Kopf").toBe(400);
+
+      // Weiter vom Kopf in den Inhalt: Das erste Bedienelement liegt oben und darf nicht hinter dem Kopf landen.
+      await page.locator("[data-logout]").focus();
+      await page.keyboard.press("Tab");
+      const focused = page.locator(".workspace-main :focus");
+      await expect(focused).toHaveCount(1);
+      expect((await focused.boundingBox())!.y, "Tab aus dem Kopf in den Inhalt").toBeGreaterThanOrEqual((await freeArea(page)).top);
+    });
+  }
+
+  for (const { width, height, foreign } of [{ width: 1519, height: 739, foreign: false }, { width: 360, height: 740, foreign: false },
+    { width: 1024, height: 768, foreign: true }]) {
+    test(`the rule editor comes into view below a long list at ${String(width)} x ${String(height)}${foreign ? " in a foreign channel" : ""}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 15);
+      // Ein anderes Konto: Der Kopf eines fremden Kanals ist unter 1100 px höher.
+      if (foreign) await page.route("**/api/channels", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json() as object, user_id: "42" } });
+      });
+      await page.reload();
+      const row = page.locator('#rules [data-rule-id="9002"]');
+      await expect(row).toBeVisible();
+      await expect(page.locator(".app-shell[data-foreign]")).toHaveCount(foreign ? 1 : 0);
+      const scrollY = () => page.evaluate(() => window.scrollY);
+      const toList = () => page.evaluate(() => { window.scrollTo(0, 120); });
+      const editorInView = async (title: string) => {
+        // Ohne Animation: gleich nach dem Klick an Ort und Stelle.
+        const area = await freeArea(page);
+        const editor = await page.evaluate(() => {
+          const head = document.querySelector(".satz-head")!.getBoundingClientRect();
+          return { top: head.top, bottom: head.bottom, when: document.querySelector("#wann-heading")!.getBoundingClientRect().bottom,
+            title: document.querySelector("[data-rule-editor-title]")!.textContent,
+            focus: document.activeElement?.getAttribute("aria-label") };
+        });
+        expect(editor.title).toBe(title);
+        expect(editor.top, title).toBeGreaterThanOrEqual(area.top);
+        expect(editor.when, title).toBeLessThanOrEqual(area.bottom);
+        expect(editor.focus, "Fokus steht am Kopf des Editors").toBe(title);
+      };
+
+      await toList();
+      await row.locator(".rule-info").click();
+      await expect(page.locator("[data-rule-editor-title]")).toHaveText("Regel „Kopie 2“");
+      expect(await scrollY(), "Auswählen einer Zeile scrollt nicht").toBe(120);
+
+      await page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await editorInView("Regel „Kopie 3“");
+      await page.keyboard.press("Tab");
+      await expect(page.locator("#name"), "weiter geht es beim Namen").toBeFocused();
+      const shown = await scrollY();
+
+      // Der Kopf ist schon sichtbar: kein Sprung.
+      await page.locator("[data-new-rule]").evaluate((element) => { (element as HTMLElement).click(); });
+      await expect(page.locator("[data-rule-editor-title]")).toHaveText("Neue Regel");
+      expect(await scrollY(), "sichtbarer Editor springt nicht").toBe(shown);
+
+      await toList();
+      await page.locator("[data-new-rule]").click();
+      await editorInView("Neue Regel");
+
+      // Ungespeicherte Änderungen: Wer den Wechsel abbricht, bleibt an seiner Stelle.
+      await row.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await page.locator("#name").fill("Entwurf");
+      const answers: ("accept" | "dismiss")[] = ["dismiss", "dismiss", "accept"];
+      page.on("dialog", (dialog) => { void dialog[answers.shift()!](); });
+      for (const control of [page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }),
+        page.locator("[data-new-rule]")]) {
+        await toList();
+        await control.scrollIntoViewIfNeeded();
+        const before = await scrollY();
+        await control.click();
+        expect(await scrollY(), "Abbruch scrollt nicht").toBe(before);
+        await expect(page.locator("#name")).toHaveValue("Entwurf");
+      }
+
+      await page.locator("[data-rule-template]").click();
+      await page.locator("[data-template-kind='Bot-Schutz']").click();
+      expect(answers, "jeder Wechsel hat nachgefragt").toEqual([]);
+      await editorInView("Neue Regel");
+      await expect(page.locator("#name")).toHaveValue("Bot-Schutz");
+    });
+  }
+
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
+    test(`adding members and blocked terms stays above a long member list at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 30);
+      await page.reload();
+      await page.locator("[role=tab][data-section=lists]").click();
+      await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
+      const boxes = await page.evaluate(() => ["[data-member-logins]", "[data-member-add]", "[data-block-term-input]", "[data-block-term-add]",
+        "[data-member-search]", "[data-member-next]", ".member-table"].map((selector) => {
+        const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();
+        return { selector, top, bottom, left, right };
+      }));
+      const table = boxes.pop()!;
+      const card = (await page.locator(".list-layout > .card").nth(1).locator(".card-head").boundingBox())!;
+      for (const control of boxes) {
+        expect(control.bottom, `${control.selector} über der Tabelle`).toBeLessThanOrEqual(table.top);
+        expect(control.left, control.selector).toBeGreaterThanOrEqual(card.x);
+        expect(control.right, control.selector).toBeLessThanOrEqual(card.x + card.width + 0.5);
+      }
+      await page.locator("[data-member-logins]").focus();
+      const order: string[] = [];
+      for (let step = 0; step < 4; step += 1) {
+        await page.keyboard.press("Tab");
+        order.push(await page.evaluate(() => Object.keys((document.activeElement as HTMLElement).dataset)[0] ?? document.activeElement!.textContent!));
+      }
+      expect(order).toEqual(["memberAdd", "blockTermInput", "blockTermAdd", "memberSearch"]);
+    });
+  }
+});
+
+test("without subgrid the column stands beside the content and covers nothing", async ({ page }) => {
+  // Ein Browser ohne Subgrid verwirft den Wert; hier ersetzt ihn ein unbekanntes Wort.
+  await page.route("**/*.css", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replaceAll("subgrid", "unbekannt") });
+  });
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await page.reload();
+  for (const id of ["rules", "topfi", "voice", "connection"]) {
+    await page.locator(`[role=tab][data-section="${id}"]`).click();
+    await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
+    const { panel, aside } = await page.evaluate((section) => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return { panel: box(`[data-panel=${section}]`), aside: box("[data-settings-aside]") };
+    }, id);
+    expect(panel.right, id).toBeLessThanOrEqual(aside.left);
+    expect(panel.width, id).toBeGreaterThan(800);
+    expect(aside.width, id).toBeGreaterThanOrEqual(300);
+    expect(aside.top, `${id}: neben dem Inhalt`).toBeLessThan(panel.bottom);
+  }
 });

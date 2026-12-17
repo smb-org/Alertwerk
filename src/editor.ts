@@ -172,13 +172,14 @@ export function orderLayersForEditor<T extends { z: number }>(layers: readonly T
     .map(({ layer }) => layer);
 }
 
-export function validateUpload(file: { type: string; size: number }): "unsupported_type" | "too_large" | null {
+export function validateUpload(file: { type: string; size: number }): "unsupported_type" | "empty" | "too_large" | null {
   const allowedTypes = new Set([
     "image/png", "image/jpeg", "image/webp", "image/gif",
     "video/webm", "video/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-wav"
   ]);
   if (!allowedTypes.has(file.type.toLowerCase())) return "unsupported_type";
-  if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 50 * 1024 * 1024) return "too_large";
+  if (file.size === 0) return "empty";
+  if (!Number.isFinite(file.size) || file.size < 0 || file.size > 50 * 1024 * 1024) return "too_large";
   return null;
 }
 

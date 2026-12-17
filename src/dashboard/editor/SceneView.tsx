@@ -440,7 +440,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
         <div className="scene-list-head"><h2>Platzierungen</h2><button type="button" className={`btn-small scene-show-all${hiddenTargets.size === 0 ? " is-empty" : ""}`}
           aria-label="Alle einblenden" aria-hidden={hiddenTargets.size === 0} disabled={hiddenTargets.size === 0}
           onClick={onShowAll}>Alle einblenden</button></div>
-        <div className="scene-list-scroll">
+        <div className="scene-list-rows">
           {alerts.map((alert) => {
             const frame = frameForAlert(alert);
             const rowDisabled = !placementReady;
