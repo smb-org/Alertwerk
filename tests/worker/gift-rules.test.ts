@@ -26,6 +26,9 @@ interface GiftChannel extends ChannelAlarmStub {
   setSubStateForTest(rows: Array<{ user_id: string; tier: "1000" | "2000" | "3000"; source: "paid" | "gift" | "prime";
     ended_at: number | null; updated_at: number }>): Promise<void>;
   createCounter(label: string): Promise<{ counter?: { name: string } }>;
+  nextWakeForTest(now: number): Promise<void>;
+  deleteAlarmForTest(): Promise<void>;
+  eventStatuses(seqs: number[]): Promise<string[]>;
   barrierEdgesForTest(): Promise<Array<{ dependentSeq: number; predecessorSeq: number }>>;
 }
 
@@ -345,25 +348,45 @@ describe("cooldown shared by subs and gifts", () => {
     await instance.deferPendingEvalAdoptionForTest();
     const resolving = instance.processPendingEvaluationsForTest(Date.now());
     await vi.waitFor(async () => expect(await instance.pendingEvalAdoptionWaitingForTest()).toBe(true),
-      { timeout: 20_000 });
+      { timeout: 10_000 });
     const giftEvent = await send(instance, GIFT, gift(channelId, "7702"));
     expect(giftEvent).toMatchObject({ status: "queued", rule_id: shared.id });
     await instance.resumePendingEvalAdoptionForTest();
     await resolving;
 
     expect(await instance.eventByMessageIdForTest(String(waiting.message_id))).toMatchObject({ status: "pending_eval" });
+    // The alarm so far comes from the gift's ingest. Clear it and let the scheduler derive the wake from the
+    // pending row alone: the sub that stayed pending must make the next tick due by itself.
+    await instance.deleteAlarmForTest();
+    expect(await instance.getAlarmForTest()).toBeNull();
+    await instance.nextWakeForTest(Date.now());
     const due = await instance.getAlarmForTest();
     expect(due).not.toBeNull();
     expect(due!).toBeLessThanOrEqual(Date.now());
 
     await instance.runAlarmForTest();
-    const settled = await instance.eventByMessageIdForTest(String(waiting.message_id));
-    expect(settled).toMatchObject({ status: "cooldown", rule_id: shared.id });
-    const nextAlarm = await instance.getAlarmForTest();
-    const pendingLeft = await instance.eventByMessageIdForTest(String(waiting.message_id));
-    expect(pendingLeft?.status).not.toBe("pending_eval");
+    expect(await instance.eventByMessageIdForTest(String(waiting.message_id)))
+      .toMatchObject({ status: "cooldown", rule_id: shared.id });
+    // Exactly one alert: the gift's. The sub ended as cooldown.
+    expect(await instance.eventStatuses([Number(waiting.seq), Number(giftEvent.seq)]))
+      .toEqual([`${String(waiting.seq)}:cooldown`, `${String(giftEvent.seq)}:queued`]);
     // No pending evaluation is left, so nothing is due immediately: no loop without progress.
+    const nextAlarm = await instance.getAlarmForTest();
     expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
+  });
+
+  it("orders a second waiting gift behind the first when a later flagged sub rule has a cooldown", async () => {
+    const { instance, channelId } = await setup("cooldown-pending-scopes");
+    await silenceFallbacks(instance);
+    await addRule(instance, GIFT, "Kontoalter", { conditions: { v: 1, all: [
+      { field: "ctx.account_age_days", op: "gte", value: 0 }] }, always_actions: [{ type: "ignore", count_as: null }],
+      choices: [] });
+    await addRule(instance, "alertwerk.sub", "Geteilt", { include_gifts: true, cooldown_s: 60 });
+    const first = await send(instance, GIFT, gift(channelId, "7801"));
+    const second = await send(instance, GIFT, gift(channelId, "7802"));
+    expect([first.status, second.status]).toEqual(["pending_eval", "pending_eval"]);
+    expect(JSON.parse(String(first.plan))).not.toHaveProperty("cooldown_blocked_seq");
+    expect(JSON.parse(String(second.plan))).toMatchObject({ cooldown_blocked_seq: first.seq });
   });
 });
 
