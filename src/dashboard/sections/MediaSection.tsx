@@ -46,6 +46,7 @@ interface MediaFeedback {
 const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
 export function MediaSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+  const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -104,7 +105,9 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       if (result.ok) {
         reservedFeedback("Medium hochgeladen.", false);
       } else {
-        reservedFeedback(uploadErrorMessage(result.error, file.name), true);
+        // The write has reloaded the list, so this is the usage after the failed upload.
+        const usage = queryClient.getQueryData<MediaResponse>(keys.media(channelId))?.usage;
+        reservedFeedback(uploadErrorMessage(result.error, file, usage), true);
       }
     }).finally(() => {
       uploadRunning.current = false;
@@ -113,7 +116,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       setQueuedCount(uploadQueue.current.length);
       setQueueVersion((version) => version + 1);
     });
-  }, [reservedFeedback, runUpload, uploadPending]);
+  }, [channelId, queryClient, reservedFeedback, runUpload, uploadPending]);
 
   useEffect(() => { pumpQueue(); }, [pumpQueue, queueVersion]);
 
@@ -399,14 +402,18 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
-function uploadErrorMessage(error: unknown, fileName: string): string {
-  const code = error instanceof Error ? error.message : "upload_failed";
+function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined): string {
+  let code = typeof error === "string" ? error : error instanceof Error ? error.message : "upload_failed";
+  // The server refuses before it has read a large file; the browser then only sees a broken connection.
+  if (code === "upload_failed" && usage && (usage.count >= usage.max_count || usage.bytes + file.size > usage.max_bytes)) {
+    code = "media_limit";
+  }
   const messages: Record<string, string> = {
     too_large: "Datei ist größer als 50 MB.",
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
-    media_limit: `${fileName} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
+    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };

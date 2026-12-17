@@ -165,6 +165,43 @@ describe("Medien usage", () => {
   });
 });
 
+describe("Medien upload without an answer", () => {
+  // Bei großen Dateien trennt der Server nach der Absage die Verbindung, der Browser sieht dann nur einen Netzwerkfehler.
+  it.each([
+    ["the count is used up", { count: 100 }, /^gross\.png passt nicht mehr/u],
+    ["the file is larger than the free space", { bytes: 500 * MB - 2 }, /^gross\.png passt nicht mehr/u],
+    ["there is enough space", {}, /^Upload fehlgeschlagen/u]
+  ])("names the likely reason when %s", async (_name, values, expected) => {
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onerror: (() => void) | null = null;
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { this.onerror?.(); }
+    });
+    stubApi(() => Response.json({ media: [], usage: usage(values) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    fireEvent.change(document.querySelector("[data-media-upload]")!,
+      { target: { files: [new File(["drei"], "gross.png", { type: "image/png" })] } });
+    await waitFor(() => expect(document.querySelector("[data-media-status]")!.textContent).toMatch(expected));
+  });
+});
+
+describe("Medien upload refused before sending", () => {
+  it.each([
+    ["too large", "image/png", 51 * MB, "Datei ist größer als 50 MB."],
+    ["an unknown type", "text/plain", 4, "Dateityp wird nicht unterstützt."]
+  ])("names the reason for a file that is %s", async (_name, type, size, expected) => {
+    stubApi(() => Response.json({ media: [], usage: usage({ count: 100 }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    const file = Object.defineProperty(new File(["drei"], "datei", { type }), "size", { value: size });
+    fireEvent.change(document.querySelector("[data-media-upload]")!, { target: { files: [file] } });
+    await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent(expected));
+  });
+});
+
 describe("Medien rename", () => {
   interface Options { patch?: (name: string) => Response | Promise<Response>; names?: () => string[] }
   const renames: string[] = [];
