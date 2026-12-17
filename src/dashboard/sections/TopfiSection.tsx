@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { TopfiScenePreview } from "../editor/TopfiScenePreview";
-import { topfiLastLabel, topfiStatusLabel, topfiStatusState, useTopfiStatus, type TopfiStatusResponse } from "../editor/topfi-status";
+import { delegationOff, topfiLastLabel, topfiStatusLabel, topfiStatusState, useTopfiStatus, type TopfiStatusResponse } from "../editor/topfi-status";
 import { eventLabels } from "../labels";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
@@ -42,12 +42,13 @@ const outcomes: Record<string, { label: string; state: string }> = {
   failed: { label: "fehlgeschlagen", state: "error" }
 };
 
-/** Der längste der drei Hinweise unter dem Schalter. Er steht als unsichtbare Reserve im Rahmen, damit nichts springt. */
+/** Der längste der Hinweise unter dem Schalter. Er steht als unsichtbare Reserve im Rahmen, damit nichts springt. */
 const HINT_READY = "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich.";
 
 function delegationHint(status: TopfiStatusResponse | undefined, failed: boolean): string {
   if (failed) return "Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.";
-  return status?.configured ? HINT_READY : "Zugangsdaten werden für die Delegation benötigt.";
+  if (!status?.configured) return "Zugangsdaten werden für die Delegation benötigt.";
+  return delegationOff(status) ? "Das Widget erscheint im Alert-Overlay, sobald die Delegation aktiv ist." : HINT_READY;
 }
 
 function toDraft(value: TopfiResponse | undefined): TopfiDraft {
@@ -70,6 +71,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   onOpenEvent: (seq: number) => void;
 }) {
   const secretsLabel = foreignChannelName === null ? "Zugangsdaten" : `Zugangsdaten für ${foreignChannelName}`;
+  const queryClient = useQueryClient();
   const draftStart = useRef<TopfiDraft | null>(null);
   const editedFields = useRef(new Set<keyof TopfiDraft>());
   const topfiQuery = useQuery({
@@ -95,8 +97,9 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
       } });
     }
   });
+  const [secretAction, setSecretAction] = useState<"save" | "remove" | null>(null);
   const serverValue = useMemo(() => toDraft(topfiQuery.data), [topfiQuery.data]);
-  const draft = useDraft("topfi", serverValue, { validate: () => !topfiWrite.isPending, save: async (value) => {
+  const draft = useDraft("topfi", serverValue, { validate: () => !topfiWrite.isPending && secretAction !== "remove", save: async (value) => {
     const saved = await topfiWrite.run(value);
     if (!saved) return undefined;
     draftStart.current = toDraft(saved);
@@ -107,25 +110,28 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
     if (draft.dirty && draftStart.current === null && topfiQuery.data) draftStart.current = structuredClone(serverValue);
   }, [draft.dirty, serverValue, topfiQuery.data]);
   const settings = draft.draft;
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
+  const settingsLocked = topfiWrite.isPending || secretAction === "remove";
   const status = statusQuery.data;
   const secretPlaceholder = status?.configured ? "••••••••" : "";
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
   const check = useConnectionCheck(channelId, statusQuery);
 
   const [secretDraft, setSecretDraft] = useState(emptySecrets);
-  const [secretSaving, setSecretSaving] = useState(false);
   const secretHeading = useRef<HTMLHeadingElement>(null);
   const secretButton = useRef<HTMLButtonElement>(null);
-  const focusAfterSave = useRef<"heading" | "button" | null>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const focusAfterAction = useRef<RefObject<HTMLElement | null> | null>(null);
   // Der gesperrte Knopf hat den Fokus verloren. Hat der Nutzer ihn selbst woanders hingesetzt, bleibt er dort.
   useLayoutEffect(() => {
-    const next = focusAfterSave.current;
-    if (secretSaving || !next) return;
-    focusAfterSave.current = null;
+    const next = focusAfterAction.current;
+    if (secretAction !== null || !next) return;
+    focusAfterAction.current = null;
     const focused = document.activeElement;
-    if (focused && focused !== document.body && focused !== secretButton.current) return;
-    (next === "heading" ? secretHeading : secretButton).current?.focus();
-  }, [secretSaving]);
+    if (focused && focused !== document.body && focused !== secretButton.current && focused !== removeButton.current) return;
+    next.current?.focus();
+  }, [secretAction]);
 
   function setDraft(field: keyof TopfiDraft, value: TopfiDraft): void {
     if (!draft.dirty) {
@@ -139,22 +145,50 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   }
 
   async function saveSecrets(): Promise<void> {
-    setSecretSaving(true);
+    setSecretAction("save");
     try {
       await request<{ ok: true }>(`/api/c/${encodeURIComponent(channelId)}/topfi/secrets`, {
         method: "PUT", body: secretDraft
       });
       setSecretDraft(emptySecrets);
-      focusAfterSave.current = "heading";
+      focusAfterAction.current = secretHeading;
       toast(`${secretsLabel} gespeichert.`);
       check.clearMessage();
       void statusQuery.refetch();
     } catch (error) {
-      focusAfterSave.current = "button";
+      focusAfterAction.current = secretButton;
       const known = error instanceof ApiError && Object.hasOwn(secretErrors, error.code) ? secretErrors[error.code] : undefined;
       toast(known !== undefined && foreignChannelName === null ? known
         : `${secretsLabel} konnten nicht gespeichert werden: ${known ?? displayError(error)}`, "error");
-    } finally { setSecretSaving(false); }
+    } finally { setSecretAction(null); }
+  }
+
+  async function removeSecrets(): Promise<void> {
+    if (!window.confirm(`Topfi-${secretsLabel} entfernen? Die Delegation wird ausgeschaltet, ` +
+      "und das Widget verschwindet aus dem Overlay.")) return;
+    setSecretAction("remove");
+    try {
+      await request<null>(`/api/c/${encodeURIComponent(channelId)}/topfi/secrets`, { method: "DELETE", body: {} });
+      const queryKey = keys.topfi(channelId);
+      await queryClient.cancelQueries({ queryKey });
+      // Der Server hat die Delegation mit ausgeschaltet. Der Entwurf zieht nach, sonst wollte er sie wieder einschalten.
+      const { dirty, draft: value, setDraft: replaceDraft } = latestDraft.current;
+      if (dirty) {
+        if (draftStart.current) draftStart.current = { ...draftStart.current, enabled: false };
+        editedFields.current.delete("enabled");
+        replaceDraft({ ...value, enabled: false });
+      }
+      queryClient.setQueryData<TopfiResponse>(queryKey, (current) => current && { ...current, enabled: false });
+      queryClient.setQueryData<TopfiStatusResponse>(keys.topfiStatus(channelId), (current) => ({ ...current,
+        configured: false, enabled: false, checking: false, last: null, warning: null }));
+      focusAfterAction.current = secretHeading;
+      toast(`${secretsLabel} entfernt.`);
+      check.clearMessage();
+      void queryClient.invalidateQueries({ queryKey });
+    } catch (error) {
+      focusAfterAction.current = removeButton;
+      toast(`${secretsLabel} konnten nicht entfernt werden: ${displayError(error)}`, "error");
+    } finally { setSecretAction(null); }
   }
 
   const aside = <>
@@ -189,7 +223,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
       </div>
       <label className="property-check topfi-switch">
         <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
-          disabled={topfiWrite.isPending || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}
+          disabled={settingsLocked || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}
           checked={settings.enabled}
           onChange={(event) => setDraft("enabled", { ...settings, enabled: event.currentTarget.checked })} />
         <span>Delegation aktiv</span>
@@ -198,12 +232,12 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
         </small>
       </label>
       <label className="property-check topfi-switch">
-        <input type="checkbox" data-topfi-subtitles disabled={topfiWrite.isPending} checked={settings.subtitles}
+        <input type="checkbox" data-topfi-subtitles disabled={settingsLocked} checked={settings.subtitles}
           onChange={(event) => setDraft("subtitles", { ...settings, subtitles: event.currentTarget.checked })} />
         <span>Untertitel</span>
       </label>
       <label className="topfi-preview-image-setting">Vorschaubild für die Szene
-        <select data-topfi-preview-image value={settings.preview_media_id ?? ""} disabled={mediaQuery.isPending || topfiWrite.isPending}
+        <select data-topfi-preview-image value={settings.preview_media_id ?? ""} disabled={mediaQuery.isPending || settingsLocked}
           onChange={(event) => setDraft("preview_media_id", { ...settings, preview_media_id: event.currentTarget.value
             ? Number(event.currentTarget.value) : null })}>
           <option value="">Kein Bild ausgewählt</option>
@@ -217,18 +251,25 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
       <div className="topfi-secret-fields">
         <p className="muted">Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.</p>
         <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}
-          disabled={secretSaving} value={secretDraft.overlay_url}
+          disabled={secretAction !== null} value={secretDraft.overlay_url}
           onChange={(event) => setSecretDraft({ ...secretDraft, overlay_url: event.currentTarget.value })} /></label>
         <label>API-URL<input type="url" autoComplete="off" data-topfi-api-url placeholder={secretPlaceholder}
-          disabled={secretSaving} value={secretDraft.api_url}
+          disabled={secretAction !== null} value={secretDraft.api_url}
           onChange={(event) => setSecretDraft({ ...secretDraft, api_url: event.currentTarget.value })} /></label>
         <label>API-Key<input type="password" autoComplete="new-password" data-topfi-api-key placeholder={secretPlaceholder}
-          disabled={secretSaving} value={secretDraft.api_key}
+          disabled={secretAction !== null} value={secretDraft.api_key}
           onChange={(event) => setSecretDraft({ ...secretDraft, api_key: event.currentTarget.value })} /></label>
-        <button type="button" ref={secretButton} data-topfi-save-secrets disabled={secretSaving || !secretDraft.overlay_url.trim() ||
-          !secretDraft.api_url.trim() || !secretDraft.api_key} onClick={() => { void saveSecrets(); }}>
-          {secretSaving ? "Wird gespeichert …" : `${secretsLabel} speichern`}
-        </button>
+        <div className="topfi-secret-actions">
+          <button type="button" ref={secretButton} data-topfi-save-secrets disabled={secretAction !== null ||
+            !secretDraft.overlay_url.trim() || !secretDraft.api_url.trim() || !secretDraft.api_key}
+            onClick={() => { void saveSecrets(); }}>
+            {secretAction === "save" ? "Wird gespeichert …" : `${secretsLabel} speichern`}
+          </button>
+          {status?.configured && <button type="button" ref={removeButton} className="danger" data-topfi-remove-secrets
+            disabled={secretAction !== null || topfiWrite.isPending} onClick={() => { void removeSecrets(); }}>
+            {secretAction === "remove" ? "Wird entfernt …" : `${secretsLabel} entfernen`}
+          </button>}
+        </div>
       </div>
     </section>
     {active && asideMount && createPortal(aside, asideMount)}
@@ -290,6 +331,12 @@ function useConnectionCheck(channelId: string, statusQuery: ReturnType<typeof us
       let refreshed = false;
       while (Date.now() - startedAt < 5_000) {
         const result = await statusQuery.refetch();
+        // Die Zugangsdaten wurden inzwischen entfernt, der Server hat den Auftrag verworfen.
+        if (result.data?.configured === false) {
+          refreshed = true;
+          setRequestedAt(null);
+          break;
+        }
         if ((result.data?.last?.at ?? 0) >= accepted.requested_at) {
           refreshed = true;
           setRequestedAt(null);
@@ -320,7 +367,7 @@ function ConnectionResult({ lineRef, status, loading, running, message }: {
   else if (!status) content = "Status nicht abrufbar.";
   else if (!status.configured) content = "Zuerst die Zugangsdaten speichern.";
   else if (!status.last) content = "Noch nicht geprüft.";
-  else content = <>Letzter Verbindungsstatus: {topfiLastLabel(status.last)} · <span className="mono">{timeText(status.last.at)}</span></>;
+  else content = <>Letzter Verbindungsstatus: {topfiLastLabel(status)} · <span className="mono">{timeText(status.last.at)}</span></>;
   return <p ref={lineRef} className="topfi-check-result" data-topfi-check-result role="status" aria-live="polite">{content}</p>;
 }
 

@@ -15,6 +15,7 @@ import {
 import { QUEUE_TTL_MS } from "./constants";
 import { selectSocketOwner } from "./overlay-owner";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
+import { hasStoredTopfiSecret, removeTopfiCredentials, topfiDelegationEnabled } from "./topfi-credentials";
 import { ChannelBase } from "./base";
 
 interface EncryptedTopfiSecret extends AesGcmEnvelope {
@@ -114,6 +115,14 @@ export abstract class ChannelTopfi extends ChannelBase {
     return { ok: true };
   }
 
+  async removeTopfiSecret(): Promise<void> {
+    const removed = removeTopfiCredentials({ readKv: (key) => this.readKv(key),
+      writeKv: (key, value) => { this.writeKv(key, value); },
+      transaction: (run) => { this.ctx.storage.transactionSync(run); } });
+    if (removed) this.notifyTopfiOverlayConfigChanged();
+    await this.nextWake();
+  }
+
   private topfiOverlayConfigVersion(): number {
     return readGeneration(this.readKv("topfi_overlay_config_version"));
   }
@@ -124,10 +133,26 @@ export abstract class ChannelTopfi extends ChannelBase {
     return version;
   }
 
+  /**
+   * Only the owner gets the widget, but every open overlay may have embedded it when its page was loaded. Topfi serves
+   * a single widget, so once there is none to show, all of them have to drop it.
+   */
   protected notifyTopfiOverlayConfigChanged(): void {
+    if (!this.topfiDelegationEnabled() || !hasStoredTopfiSecret(this.readKv("topfi_secret"))) {
+      const message = { t: "topfi_config", version: this.topfiOverlayConfigVersion(), src: null,
+        scene: this.sceneSize() };
+      for (const socket of this.getWebSockets("overlay")) {
+        if (socket.readyState === WebSocket.OPEN && readAttachment(socket).helloAt > 0) send(socket, message);
+      }
+      return;
+    }
     const previousOwner = this.observedOverlayOwner;
     const owner = this.getOwner("overlay");
     if (owner && owner === previousOwner) this.trackBackgroundWork(this.sendTopfiConfig(owner));
+  }
+
+  protected topfiDelegationEnabled(): boolean {
+    return topfiDelegationEnabled(this.readKv("topfi"));
   }
 
   protected async sendTopfiConfig(socket: WebSocket): Promise<void> {
@@ -145,7 +170,7 @@ export abstract class ChannelTopfi extends ChannelBase {
 
   async overlayConfig(generation: number): Promise<TopfiOverlayConfig | null> {
     const channelId = this.readKv("channel_id");
-    if (!channelId || !this.checkLink(channelId, "o", generation)) return null;
+    if (!channelId || !this.checkLink(channelId, "o", generation) || !this.topfiDelegationEnabled()) return null;
     const configVersion = this.topfiOverlayConfigVersion();
     const secret = await this.readTopfiSecret();
     if (!secret || !this.checkLink(channelId, "o", generation) ||
@@ -271,7 +296,8 @@ export abstract class ChannelTopfi extends ChannelBase {
     if (!isTopfiStageFree(reportedOccupant, occupyingJobId, current.deadline_at, now)) return;
     if (!configuration || configuration.version !== topfiPlan.credential_version ||
         configuration.secret.apiUrl !== topfiPlan.origin) {
-      this.finishTopfiFailure(current, "origin_changed");
+      if (this.topfiDelegationEnabled()) this.finishTopfiFailure(current, "origin_changed");
+      else await this.startLocalFallback(current, "disabled", now, now + 8_000, fetcher);
       return;
     }
     if (topfiPlan.after_busy !== "retopfi") {
@@ -364,8 +390,7 @@ export abstract class ChannelTopfi extends ChannelBase {
       return () => {
         if (this.isSuspended()) throw new TopfiDispatchGuardError("suspended");
         if (permission === "delegate") {
-          const settings = parseJson(this.readKv("topfi"));
-          if (!isRecord(settings) || settings.enabled !== true) throw new TopfiDispatchGuardError("disabled");
+          if (!this.topfiDelegationEnabled()) throw new TopfiDispatchGuardError("disabled");
         }
         if (!revalidation.configurationCurrent ||
             readGeneration(this.readKv("topfi_secret_version")) !== configuration.version) {
@@ -392,9 +417,11 @@ export abstract class ChannelTopfi extends ChannelBase {
     });
   }
 
-  private async handleTopfiDispatchGuardFailure(row: EventSqlRow, reason: TopfiDispatchGuardReason,
+  private async handleTopfiDispatchGuardFailure(row: EventSqlRow, guardReason: TopfiDispatchGuardReason,
     now: number, fetcher: ActionFetcher, reservedPostAt?: number): Promise<void> {
-    if (reason === "event_changed") return;
+    if (guardReason === "event_changed") return;
+    /* Removing the credentials also switches the delegation off, and then the event gets its fallback alert. */
+    const reason = guardReason === "origin_changed" && !this.topfiDelegationEnabled() ? "disabled" : guardReason;
     let current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
     if (!current || current.status !== "delegating") return;
     if (reservedPostAt !== undefined && current.phase === "posting") {
@@ -413,9 +440,11 @@ export abstract class ChannelTopfi extends ChannelBase {
       this.finishTopfiFailure(current, reason);
       return;
     }
-    if (reason === "disabled" && !priorSendMayPlay) {
+    /* Only the event on the stage can hand it over to its fallback alert. */
+    if (reason === "disabled" && !priorSendMayPlay && current.deadline_at !== null) {
       if (waitingOnTopfi) {
-        this.setTopfiWaitRetry(current, now);
+        /* Without the credentials Topfi cannot be asked again, so the known end of the other job has to do. */
+        this.setTopfiWaitRetry(current, guardReason === "origin_changed" ? current.deadline_at! : now);
       } else if (current.phase === "wait_job") {
         await this.finishTopfiWait(current, now, fetcher);
       } else {
@@ -521,14 +550,13 @@ export abstract class ChannelTopfi extends ChannelBase {
           const currentTopfiPlan = isRecord(currentPlanRecord.topfi) ? currentPlanRecord.topfi : {};
           const action = this.topfiAction(currentPlanRecord);
           if (!action || typeof currentTopfiPlan.local === "string") return;
-          const settings = parseJson(this.readKv("topfi"));
           const eventPayload = parseJson(currentQueued.payload);
           const envelope = buildEnvelope({ id: topfiId, type: currentQueued.event_type, occurredAt: currentQueued.occurred_at,
             payload: eventPayload, isTest: currentQueued.is_test === 1 });
           const options = parseJson(currentQueued.opts);
           const isReplay = Number.isSafeInteger(currentTopfiPlan.replay_of);
           const simulated = currentQueued.is_test === 1 && (!isRecord(options) || options.runFx !== true);
-          const precheck = !isRecord(settings) || settings.enabled !== true ? "disabled" : !secret ? "not_configured" :
+          const precheck = !this.topfiDelegationEnabled() ? "disabled" : !secret ? "not_configured" :
             !TOPFI_TYPES.includes(currentQueued.event_type as typeof TOPFI_TYPES[number]) ? "unsupported_type" :
               !envelope || envelope.bytes > MAX_ENVELOPE_BYTES ? "too_large" : currentQueued.blocked === 1 ? "blocked" :
                 isReplay ? "replay" : simulated ? "simulated" :
@@ -588,7 +616,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     const topfiPlan = isRecord(plan.topfi) ? plan.topfi : {};
     if (!configuration || typeof topfiPlan.origin !== "string" ||
         topfiPlan.credential_version !== configuration.version || configuration.secret.apiUrl !== topfiPlan.origin) {
-      this.finishTopfiFailure(current, "origin_changed");
+      await this.handleTopfiDispatchGuardFailure(current, "origin_changed", now, fetcher);
       return;
     }
     if (row.phase === "status" || row.phase === "wait_job") {
@@ -624,7 +652,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     const current = revalidation.row;
     if (!current) return;
     if (!revalidation.configurationCurrent) {
-      this.finishTopfiFailure(current, "origin_changed");
+      await this.handleTopfiDispatchGuardFailure(current, "origin_changed", now, fetcher);
       return;
     }
     if (!result) {
@@ -694,7 +722,7 @@ export abstract class ChannelTopfi extends ChannelBase {
     const preflight = await this.revalidateTopfiRequest(configuration, row);
     if (!preflight.eventCurrent) return;
     if (!preflight.configurationCurrent) {
-      if (preflight.row) this.finishTopfiFailure(preflight.row, "origin_changed");
+      if (preflight.row) await this.handleTopfiDispatchGuardFailure(preflight.row, "origin_changed", now, fetcher);
       return;
     }
     const prepared = this.persistTopfiAttempt(row, now);
@@ -754,7 +782,8 @@ export abstract class ChannelTopfi extends ChannelBase {
         response.headers.get("retry-after"), id)
       : { kind: "unclear" as const };
     const receivedAt = responseReceivedAt ?? Date.now();
-    if (!revalidation.configurationCurrent) {
+    /* With the delegation off the answer still decides: a job that Topfi accepted may speak to its end. */
+    if (!revalidation.configurationCurrent && this.topfiDelegationEnabled()) {
       if (result.kind === "unclear") {
         this.finishTopfiFailure(afterPost, "origin_changed");
       } else if (result.kind === "job" || result.kind === "after_job") {
@@ -872,7 +901,8 @@ export abstract class ChannelTopfi extends ChannelBase {
       return;
     }
     if (result.kind === "allowed") {
-      if ([400, 401, 413, 415].includes(httpStatus ?? 0)) {
+      if ([400, 401, 413, 415].includes(httpStatus ?? 0) &&
+          topfiPlan.credential_version === readGeneration(this.readKv("topfi_secret_version"))) {
         this.writeKv("topfi_warning", JSON.stringify({ at: now, reason: safeTopfiReason(result.reason) }));
       }
       await this.startLocalFallback(row, safeTopfiReason(result.reason), now, now + 8_000, fetcher, httpStatus);

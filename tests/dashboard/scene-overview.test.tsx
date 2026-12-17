@@ -747,11 +747,16 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(topfi.querySelector(".topfi-tile-hint")).toHaveTextContent("Widget bereit"));
   });
 
-  it("zeigt die Widget-Bereitschaft unabhängig vom Delegationsschalter an", async () => {
-    renderSceneSection(undefined, { topfiEnabled: false, topfiStatusReady: true });
+  it.each([
+    ["Widget bereit", { enabled: true, ready: true, reason: null }],
+    ["Delegation ist aus", { enabled: false, ready: false, reason: "no_widget" }],
+    ["Kein Overlay verbunden", { enabled: true, ready: false, reason: "no_widget" }]
+  ] as const)("zeigt in der Topfi-Kachel „%s“", async (text, { enabled, ready, reason }) => {
+    const last = { at: 1, ready, reason, busy: false, budget: { available: true } };
+    renderSceneSection(undefined, { topfiEnabled: enabled, topfiStatus: { configured: true, enabled, checking: false, last } });
     await screen.findByRole("button", { name: "Topfi in der Szene platzieren" });
     const topfi = document.querySelector<HTMLElement>("[data-topfi-tile]")!;
-    await waitFor(() => expect(topfi.querySelector(".topfi-tile-hint")).toHaveTextContent("Widget bereit"));
+    await waitFor(() => expect(topfi.querySelector(".topfi-tile-hint")).toHaveTextContent(text));
   });
 
   it("uses the selected Topfi preview image in the overview tile", async () => {

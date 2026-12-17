@@ -23,6 +23,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
+  - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
   - `last-delegation.ts`: freie Funktion für die letzte Delegation an Topfi in `GET /topfi/status`, liest zeilenweise bis zum ersten Treffer.
 - Regeln für `src/channel*`:
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.

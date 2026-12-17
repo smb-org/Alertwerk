@@ -217,6 +217,187 @@ describe("Topfi-Zugangsdaten", () => {
   });
 });
 
+describe("Topfi-Zugangsdaten entfernen", () => {
+  const on = { enabled: true, preview_media_id: null, embed: { x: 100, foot: 200, size: 300, subtitles: true },
+    scene_place: { x: 5.2, y: -9.26, sw: 15.625 } };
+  const stubConfirm = (answer: boolean) => {
+    const confirm = vi.fn<(message: string) => boolean>(() => answer);
+    vi.stubGlobal("confirm", confirm);
+    return confirm;
+  };
+  const removeButton = () => screen.findByRole("button", { name: "Zugangsdaten entfernen" });
+  const queryRemove = () => screen.queryByRole("button", { name: "Zugangsdaten entfernen" });
+  const deletes = (app: App) => app.calls.filter((call) => call.path.endsWith("/topfi/secrets") && call.method === "DELETE");
+  const enabledBox = () => screen.getByRole("checkbox", { name: "Delegation aktiv" });
+
+  it("offers the removal only with stored credentials", async () => {
+    await setup({ topfiNotConfigured: true });
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent("Nicht eingerichtet"));
+    expect(queryRemove()).toBeNull();
+    cleanup();
+
+    await setup({ topfiStatusFailure: true });
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent("Status nicht abrufbar"));
+    expect(queryRemove()).toBeNull();
+    cleanup();
+
+    await setup();
+    openTopfi();
+    expect(await removeButton()).toBeEnabled();
+  });
+
+  it("asks first and keeps everything when cancelled", async () => {
+    const confirm = stubConfirm(false);
+    const app = await setup({ topfi: on });
+    openTopfi();
+    fireEvent.click(await removeButton());
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Topfi-Zugangsdaten entfernen? Die Delegation wird ausgeschaltet, " +
+      "und das Widget verschwindet aus dem Overlay.");
+    expect(deletes(app)).toHaveLength(0);
+    expect(await removeButton()).toBeEnabled();
+    expect(enabledBox()).toBeChecked();
+  });
+
+  it("shows Topfi as not configured right after the removal", async () => {
+    stubConfirm(true);
+    const options = { topfi: on, deferTopfiSecrets: true, deferTopfiStatus: false };
+    const app = await setup(options);
+    openTopfi();
+    fireEvent.change(screen.getByLabelText("API-URL"), { target: { value: "https://topfi.example" } });
+    const button = await removeButton();
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent("Wird entfernt …");
+    expect(enabledBox()).toBeDisabled();
+    expect(screen.getByLabelText("API-URL")).toBeDisabled();
+    // Die Anzeige wartet nicht auf die nächste Statusabfrage.
+    options.deferTopfiStatus = true;
+    app.finishTopfiSecrets();
+
+    expect(await screen.findByText("Zugangsdaten entfernt.")).toBeInTheDocument();
+    expect(deletes(app)).toHaveLength(1);
+    expect(chip()).toHaveTextContent("Nicht eingerichtet");
+    expect(chip()).toHaveAttribute("data-state", "muted");
+    expect(checkResult()).toHaveTextContent("Zuerst die Zugangsdaten speichern.");
+    expect(hint()).toHaveTextContent("Zugangsdaten werden für die Delegation benötigt.");
+    expect(enabledBox()).not.toBeChecked();
+    expect(enabledBox()).toBeDisabled();
+    expect(queryRemove()).toBeNull();
+    expect(screen.getByLabelText("API-URL")).toHaveAttribute("placeholder", "");
+    expect(screen.getByLabelText("API-URL")).toHaveValue("https://topfi.example");
+    expect(screen.getByRole("heading", { name: "Zugangsdaten" })).toHaveFocus();
+    expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false);
+  });
+
+  it("keeps the credentials and the focus when the removal fails", async () => {
+    stubConfirm(true);
+    await setup({ topfi: on, topfiSecretsFailure: "forbidden" });
+    openTopfi();
+    const button = await removeButton();
+    button.focus();
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Zugangsdaten konnten nicht entfernt werden: Du darfst diese Änderung nicht vornehmen.");
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(button).toHaveFocus();
+    expect(enabledBox()).toBeChecked();
+  });
+
+  it("keeps another unsaved setting and saves it without a conflict", async () => {
+    stubConfirm(true);
+    const app = await setup({ topfi: on });
+    openTopfi();
+    fireEvent.click(screen.getByLabelText("Untertitel"));
+    fireEvent.click(await removeButton());
+    expect(await screen.findByText("Zugangsdaten entfernt.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Untertitel")).not.toBeChecked();
+    expect(enabledBox()).not.toBeChecked();
+    expect(hasDirtyDrafts(getDraftSnapshot())).toBe(true);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(puts(app)).toHaveLength(1));
+    expect(puts(app)[0]?.body).toEqual({ embed: { subtitles: false } });
+    await waitFor(() => expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each<[boolean, string]>([[true, "switched off"], [false, "switched on"]])(
+    "drops an unsaved switch with the credentials (stored %s, %s in the draft)", async (enabled) => {
+      stubConfirm(true);
+      await setup({ topfi: { ...on, enabled } });
+      openTopfi();
+      const button = await removeButton();
+      fireEvent.click(enabledBox());
+      expect(hasDirtyDrafts(getDraftSnapshot())).toBe(true);
+      fireEvent.click(button);
+      expect(await screen.findByText("Zugangsdaten entfernt.")).toBeInTheDocument();
+      expect(enabledBox()).not.toBeChecked();
+      await waitFor(() => expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false));
+    });
+
+  it("ends a running check without a complaint", async () => {
+    stubConfirm(true);
+    const app = await setup({ topfi: on });
+    openTopfi();
+    await waitFor(() => expect(checkButton()).toBeEnabled());
+    vi.useFakeTimers({ now: Date.now() });
+    fireEvent.click(checkButton());
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    fireEvent.click(screen.getByRole("button", { name: "Zugangsdaten entfernen" }));
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(deletes(app)).toHaveLength(1);
+    expect(chip()).toHaveTextContent("Nicht eingerichtet");
+    expect(checkResult()).toHaveTextContent("Zuerst die Zugangsdaten speichern.");
+  });
+
+  it("can be set up again", async () => {
+    stubConfirm(true);
+    await setup({ topfi: on });
+    openTopfi();
+    fireEvent.click(await removeButton());
+    await waitFor(() => expect(queryRemove()).toBeNull());
+    for (const [label, value] of [["Overlay-URL", "https://topfi.example/widget"], ["API-URL", "https://topfi.example"],
+      ["API-Key", "fixture-api-key"]] as const) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Zugangsdaten speichern" }));
+    expect(await screen.findByText("Zugangsdaten gespeichert.")).toBeInTheDocument();
+  });
+});
+
+describe("Topfi-Status und Delegation", () => {
+  const noWidget = { ...readyLast, ready: false, reason: "no_widget" };
+
+  it.each<[string, string, string, Record<string, unknown>]>([
+    ["Delegation ist aus", "muted", "Letzter Verbindungsstatus: Topfi erreichbar, Delegation ist aus · 14:32",
+      { enabled: false, last: noWidget }],
+    ["Delegation ist aus", "muted", "Letzter Verbindungsstatus: Status nicht abrufbar · 14:32",
+      { enabled: false, last: { ...noWidget, reason: "unavailable" } }],
+    ["Delegation ist aus", "muted", "Noch nicht geprüft.", { enabled: false, last: null }],
+    ["Kein Overlay mit Topfi verbunden", "warning",
+      "Letzter Verbindungsstatus: Kein Overlay mit Topfi verbunden · 14:32", { last: noWidget }],
+    ["Gerade nicht bereit", "warning", "Letzter Verbindungsstatus: Gerade nicht bereit · 14:32",
+      { last: { ...noWidget, reason: null } }],
+    ["Bereit", "ok", "Letzter Verbindungsstatus: Bereit · 14:32", { enabled: undefined }]
+  ])("shows „%s“ (%s) with the line „%s“", async (text, state, line, patch) => {
+    await setup({ topfi: { enabled: patch.enabled !== false, embed: { subtitles: true } }, topfiStatus: status(patch) });
+    openTopfi();
+    await waitFor(() => expect(chip()).toHaveTextContent(text));
+    expect(chip()).toHaveAttribute("data-state", state);
+    expect(checkResult().textContent).toBe(line);
+  });
+
+  it("says under the switch that the widget needs the delegation", async () => {
+    await setup({ topfiStatus: status({ enabled: false }) });
+    openTopfi();
+    await waitFor(() => expect(hint()).toHaveTextContent(
+      "Das Widget erscheint im Alert-Overlay, sobald die Delegation aktiv ist."));
+    expect(hint().textContent!.length).toBeLessThan(hint().parentElement!.dataset.reserve!.length);
+  });
+});
+
 describe("Topfi-Spalte: Verbindung", () => {
   it("shows the check button only in the column", async () => {
     await setup({ topfiCheckFailure: "rate_limited" });

@@ -8658,6 +8658,12 @@ describe("ChannelObject WebSocket roles", () => {
 });
 
 describe("Topfi scheduler integration", () => {
+  const enableTopfi = async (instance: ChannelTestStub) => {
+    expect((await instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }))).status).toBe(200);
+  };
+
   it("pushes updated Topfi credentials and embed settings to the overlay owner without reloading", async () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
@@ -8676,6 +8682,7 @@ describe("Topfi scheduler integration", () => {
 
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
       api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+    await enableTopfi(instance);
     await vi.waitFor(() => expect(messages.some((message) => message.t === "topfi_config" &&
       message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1245&topfiFuss=818&topfiGroesse=510&untertitel=1&sichtbar=1"))
       .toBe(true));
@@ -8700,6 +8707,7 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
       api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+    await enableTopfi(instance);
 
     const previous = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const previousMessages: Array<Record<string, unknown>> = [];
@@ -8748,6 +8756,7 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
       api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+    await enableTopfi(instance);
 
     const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const firstMessages: Array<Record<string, unknown>> = [];
@@ -8789,6 +8798,7 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
       api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+    await enableTopfi(instance);
 
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];

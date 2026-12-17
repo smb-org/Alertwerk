@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env } from "cloudflare:test";
+import { abortAllDurableObjects, env, runInDurableObject } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +45,8 @@ type TopfiTestChannel = {
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
     { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
+  removeTopfiSecret(): Promise<void>;
+  overlayConfig(generation: number): Promise<{ overlayUrl: string; configVersion?: number } | null>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; delayMs?: number }>): Promise<void>;
   setLegacyRuleConditionsForTest(ruleId: number, conditions: { v: 1;
@@ -2096,7 +2098,8 @@ async function openOverlay(instance: TopfiTestChannel, channel: string) {
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(before));
   };
   await hello();
-  return { socket, hello, alerts: () => messages.filter((message) => message.t === "alert"),
+  return { socket, hello, received: (type: string) => messages.filter((message) => message.t === type),
+    alerts: () => messages.filter((message) => message.t === "alert"),
     relay: (eventId: string, overrides: Record<string, unknown> = {}) => socket.send(JSON.stringify({ t: "topfi_msg",
       type: "discarded", event_id: eventId, job_id: discardJobId, reason: "start_timeout", sent_to_widget: false,
       ...overrides })) };
@@ -2727,5 +2730,368 @@ describe("Last delegation in the Topfi status", () => {
 
     expect(await instance.topfiStatus()).toMatchObject({ status: 503, body: { error: "topfi_not_configured",
       last_delegation: { seq: event?.seq, outcome: "running" } } });
+  });
+});
+
+/** What a channel does when its credentials are removed or its delegation is switched off. */
+describe("Topfi withdrawal", () => {
+  const withdrawals = ["removed", "switched off"] as const;
+  type Withdrawal = typeof withdrawals[number];
+
+  const putSettings = (instance: TopfiTestChannel, body: Record<string, unknown>) =>
+    instance.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+    }));
+  const setDelegation = async (instance: TopfiTestChannel, enabled: boolean): Promise<void> => {
+    expect((await putSettings(instance, { enabled })).status).toBe(200);
+  };
+  const withdraw = (instance: TopfiTestChannel, how: Withdrawal): Promise<void> =>
+    how === "removed" ? instance.removeTopfiSecret() : setDelegation(instance, false);
+  const settings = async (instance: TopfiTestChannel) =>
+    await (await instance.fetch(new Request("https://channel.internal/topfi"))).json() as Record<string, unknown>;
+  const kv = (instance: TopfiTestChannel, key: string): Promise<string | null> =>
+    runInDurableObject(instance as unknown as DurableObjectStub, (_object: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null);
+  const newSecret = () => ({ overlay_url: "https://topfi.example/widget#key=second-widget-key",
+    api_url: "https://topfi.example", api_key: `api-${crypto.randomUUID()}` });
+  const busyStatus = (latestEndAt: number) => ({ path: "/api/v1/status", body: { ready: false, reason: "busy", busy: true,
+    current_job: { id: "job_occupying", latest_end_at: new Date(latestEndAt).toISOString() }, budget: { available: true } } });
+  const topfiOf = async (instance: TopfiTestChannel, eventId: string, column: "plan" | "render") =>
+    JSON.parse((await instance.eventByMessageIdForTest(eventId))?.[column] as string).topfi as Record<string, unknown>;
+  const expectLocal = async (instance: TopfiTestChannel, eventId: string, reason: string): Promise<void> => {
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "queued", phase: null,
+      deadline_at: null, next_try_at: null });
+    expect(await topfiOf(instance, eventId, "plan")).toMatchObject({ local: reason });
+    expect(await topfiOf(instance, eventId, "render")).toMatchObject({ state: "local", reason, fallback: true });
+    expect(await instance.getStageHolder()).toBeNull();
+  };
+  const ingestSub = (instance: TopfiTestChannel, channel: string, eventId: string, at = Date.now()) =>
+    instance.ingest("channel.subscribe", "1", eventId, at,
+      { ...fixtureFor("channel.subscribe", { actorId: uniqueTwitchId() }), broadcaster_user_id: channel });
+
+  it("forgets the credentials, switches the delegation off and keeps the other settings", async () => {
+    const { instance } = await configuredTopfi();
+    expect((await putSettings(instance, { embed: { x: 900, foot: 700, size: 400, subtitles: false } })).status).toBe(200);
+    await instance.setFetchFixturesForTest([readyStatus]);
+    await instance.requestTopfiCheckForTest();
+    await instance.processTopfiStepForTest();
+    expect((await instance.topfiStatus()).body.last).toMatchObject({ ready: true });
+    expect(await instance.requestTopfiCheck()).toMatchObject({ ok: true });
+    const before = { secret: Number(await kv(instance, "topfi_secret_version")),
+      overlay: Number(await kv(instance, "topfi_overlay_config_version")) };
+
+    await instance.removeTopfiSecret();
+
+    expect(await kv(instance, "topfi_secret")).toBe("null");
+    expect(Number(await kv(instance, "topfi_secret_version"))).toBe(before.secret + 1);
+    expect(Number(await kv(instance, "topfi_overlay_config_version"))).toBe(before.overlay + 1);
+    expect(await settings(instance)).toMatchObject({ enabled: false,
+      embed: { x: 900, foot: 700, size: 400, subtitles: false } });
+    expect(await instance.topfiStatus()).toMatchObject({ status: 503, body: { configured: false, enabled: false,
+      checking: false, last: null, warning: null, error: "topfi_not_configured" } });
+    expect(await instance.overlayConfig(0)).toBeNull();
+    expect((await putSettings(instance, { enabled: true })).status).toBe(409);
+
+    const calls = (await instance.fetchCallsForTest()).length;
+    await instance.processTopfiStepForTest();
+    expect(await instance.fetchCallsForTest()).toHaveLength(calls);
+    expect((await instance.topfiStatus()).body.last).toBeNull();
+  });
+
+  it("changes nothing when the credentials are removed again", async () => {
+    const { instance } = await configuredTopfi();
+    await instance.removeTopfiSecret();
+    const state = async () => ({ secret: await kv(instance, "topfi_secret_version"),
+      overlay: await kv(instance, "topfi_overlay_config_version"), settings: await settings(instance),
+      status: await instance.topfiStatus() });
+    const first = await state();
+    await instance.removeTopfiSecret();
+    expect(await state()).toEqual(first);
+  });
+
+  it("is harmless in a channel that never had credentials", async () => {
+    const channel = channelId();
+    const instance = topfiChannel(channel);
+    await instance.suppressAlarmsForTest(true);
+    await instance.activate(channel);
+    await instance.removeTopfiSecret();
+    expect(await instance.topfiStatus()).toMatchObject({ status: 503, body: { configured: false } });
+  });
+
+  it("can be set up again, with a higher credential version and the delegation still off", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const version = Number(await kv(instance, "topfi_secret_version"));
+    await instance.removeTopfiSecret();
+    expect(await instance.setTopfiSecret(newSecret())).toMatchObject({ ok: true });
+
+    expect(Number(await kv(instance, "topfi_secret_version"))).toBe(version + 2);
+    expect((await instance.topfiStatus()).body).toMatchObject({ configured: true, enabled: false, last: null });
+    expect(await instance.overlayConfig(0)).toBeNull();
+    await setDelegation(instance, true);
+    expect((await instance.overlayConfig(0))?.overlayUrl).toContain("second-widget-key");
+    await delegateToTopfi(instance, channel, "topfi-after-second-setup");
+  });
+
+  it("does not enable the delegation when the credentials disappear during the validation", async () => {
+    const { instance } = await configuredTopfi();
+    await setDelegation(instance, false);
+    await instance.deferTopfiConfigurationSecretReadForTest();
+    const enabling = putSettings(instance, { enabled: true });
+    await vi.waitFor(async () => expect(await instance.topfiConfigurationSecretReadWaitingForTest()).toBe(true));
+    await instance.removeTopfiSecret();
+    await instance.resumeTopfiConfigurationSecretReadForTest();
+
+    const response = await enabling;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "topfi_not_configured" });
+    expect(await settings(instance)).toMatchObject({ enabled: false });
+  });
+
+  it("embeds the widget only while the delegation is on", async () => {
+    const { instance } = await configuredTopfi();
+    expect((await instance.overlayConfig(0))?.overlayUrl).toContain("fixture-widget-key");
+    await setDelegation(instance, false);
+    expect(await instance.overlayConfig(0)).toBeNull();
+    await setDelegation(instance, true);
+    expect((await instance.overlayConfig(0))?.overlayUrl).toContain("fixture-widget-key");
+  });
+
+  it("drops the last status when the delegation is switched, because it describes the other state", async () => {
+    const { instance } = await configuredTopfi();
+    const check = async () => {
+      await instance.setFetchFixturesForTest([readyStatus]);
+      await instance.requestTopfiCheckForTest();
+      await instance.processTopfiStepForTest();
+      expect((await instance.topfiStatus()).body.last).toMatchObject({ ready: true });
+    };
+    await check();
+    await putSettings(instance, { enabled: true, embed: { x: 900 } });
+    expect((await instance.topfiStatus()).body.last).toMatchObject({ ready: true });
+    await setDelegation(instance, false);
+    expect((await instance.topfiStatus()).body.last).toBeNull();
+    await check();
+    await setDelegation(instance, true);
+    expect((await instance.topfiStatus()).body.last).toBeNull();
+  });
+
+  it.each(withdrawals)("tells every open overlay to drop the widget once it is %s", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const earlier = await openOverlay(instance, channel);
+    const owner = await openOverlay(instance, channel);
+    await vi.waitFor(() => expect(owner.received("topfi_config")).toHaveLength(1));
+    const loaded = owner.received("topfi_config")[0]!;
+    expect(loaded.src).toContain("fixture-widget-key");
+
+    await withdraw(instance, how);
+
+    for (const overlay of [earlier, owner]) {
+      await vi.waitFor(() => expect(overlay.received("topfi_config").at(-1)).toMatchObject({ src: null,
+        scene: { w: 1920, h: 1080 }, version: (loaded.version as number) + 1 }));
+    }
+    expect(owner.received("topfi_config")).toHaveLength(2);
+  });
+
+  it("offers the widget only to the owner when the delegation is switched on", async () => {
+    const { channel, instance } = await configuredTopfi();
+    await setDelegation(instance, false);
+    const earlier = await openOverlay(instance, channel);
+    const owner = await openOverlay(instance, channel);
+    await vi.waitFor(() => expect(owner.received("topfi_config")).toHaveLength(1));
+    expect(owner.received("topfi_config")[0]).toMatchObject({ src: null });
+
+    await setDelegation(instance, true);
+    await vi.waitFor(() => expect(owner.received("topfi_config").at(-1)?.src).toContain("fixture-widget-key"));
+    await setDelegation(instance, true);
+    await owner.hello();
+    expect(owner.received("topfi_config").filter((message) => message.src !== null)).toHaveLength(2);
+    expect(earlier.received("topfi_config").every((message) => message.src === null)).toBe(true);
+  });
+
+  it.each(withdrawals)("plays the fallback of a queued event after Topfi was %s", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const eventId = "topfi-withdrawn-queued";
+    await ingestSub(instance, channel, eventId);
+    await withdraw(instance, how);
+    await instance.processTopfiForTest();
+    await expectLocal(instance, eventId, "disabled");
+    expect(await instance.fetchCallsForTest()).toHaveLength(0);
+  });
+
+  it("plays the fallback when the credentials are removed while the status is requested", async () => {
+    const { channel, instance } = await configuredTopfi();
+    const eventId = "topfi-removed-status";
+    await instance.setFetchFixturesForTest([readyStatus]);
+    await ingestSub(instance, channel, eventId);
+    await instance.deferTopfiStatusResponseForTest();
+    const step = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
+    await instance.removeTopfiSecret();
+    await instance.resumeTopfiStatusResponseForTest();
+    await step;
+
+    await expectLocal(instance, eventId, "disabled");
+    expect(await postCount(instance)).toBe(0);
+    expect((await instance.topfiStatus()).body.last).toBeNull();
+  });
+
+  it.each(withdrawals)("plays the fallback of an event that was ready to send when Topfi was %s", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-withdrawn-ready";
+    await prepareTopfiPost(instance, channel, eventId);
+    await withdraw(instance, how);
+    await instance.processTopfiForTest();
+
+    expect(await topfiOf(instance, eventId, "plan")).toMatchObject({ local: "disabled" });
+    await finishFallback(instance, overlay, eventId);
+    expect(await postCount(instance)).toBe(0);
+    await expectNothingLeftToPlay(instance, overlay, 1);
+  });
+
+  it.each(withdrawals)("takes the reserved POST back when Topfi is %s right before it", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const eventId = "topfi-withdrawn-before-post";
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.deferTopfiPostSendForTest();
+    const step = instance.processTopfiForTest();
+    await vi.waitFor(async () => expect(await instance.topfiPostSendWaitingForTest()).toBe(true));
+    await withdraw(instance, how);
+    await instance.resumeTopfiPostSendForTest();
+    await step;
+
+    await expectLocal(instance, eventId, "disabled");
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ attempts: 0 });
+    expect(await postCount(instance)).toBe(0);
+    expect(await instance.topfiPostsForTest()).toHaveLength(0);
+  });
+
+  it.each(withdrawals)("neither repeats nor replaces an unclear POST after Topfi was %s", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const eventId = "topfi-withdrawn-retry";
+    await prepareTopfiPost(instance, channel, eventId);
+    await instance.setFetchFixturesForTest([{ path: "/api/v1/events", status: 503 }]);
+    await instance.processTopfiForTest();
+    const retry = await instance.eventByMessageIdForTest(eventId);
+    expect(retry).toMatchObject({ status: "delegating", phase: "retry" });
+
+    await withdraw(instance, how);
+    await instance.processTopfiForTest(retry?.next_try_at as number);
+
+    // Topfi may be speaking this event, so it keeps the stage until the deadline and no second voice starts.
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "failed", phase: null,
+      next_try_at: null, deadline_at: retry?.deadline_at });
+    expect(await topfiOf(instance, eventId, "render")).toMatchObject({ state: "failed", reason: "disabled" });
+    expect(await postCount(instance)).toBe(1);
+    await instance.advanceDueTransitionsForTest(retry?.deadline_at as number);
+    expect(await instance.getStageHolder()).toBeNull();
+  });
+
+  it.each(["fallback", "retopfi"] as const)(
+    "waits for the occupying job without asking Topfi once the credentials are removed (%s)", async (afterBusy) => {
+      const { channel, instance } = await configuredTopfi("channel.subscribe", afterBusy);
+      const eventId = "topfi-removed-waiting";
+      const occurredAt = Date.now();
+      await instance.setFetchFixturesForTest([busyStatus(occurredAt + 30_000)]);
+      await ingestSub(instance, channel, eventId, occurredAt);
+      await instance.processTopfiForTest(occurredAt);
+      const waiting = await instance.eventByMessageIdForTest(eventId);
+      expect(waiting).toMatchObject({ status: "delegating", phase: "wait_job" });
+      const calls = (await instance.fetchCallsForTest()).length;
+
+      await instance.removeTopfiSecret();
+      await instance.processTopfiForTest(waiting?.next_try_at as number);
+      expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegating", phase: "wait_job",
+        deadline_at: waiting?.deadline_at, next_try_at: waiting?.deadline_at });
+
+      await instance.advanceDueTransitionsForTest(waiting?.deadline_at as number);
+      await expectLocal(instance, eventId, "disabled");
+      expect(await instance.fetchCallsForTest()).toHaveLength(calls);
+    });
+
+  it.each(withdrawals)("lets a speaking job finish after Topfi was %s, then clears the stage", async (how) => {
+    const { channel, instance } = await configuredTopfi();
+    const overlay = await openOverlay(instance, channel);
+    const eventId = "topfi-withdrawn-speaking";
+    await delegateToTopfi(instance, channel, eventId);
+    const speaking = await instance.eventByMessageIdForTest(eventId);
+    const clears = overlay.received("stage_clear").length;
+
+    await withdraw(instance, how);
+    await vi.waitFor(() => expect(overlay.received("topfi_config").at(-1)).toMatchObject({ src: null }));
+    await instance.processTopfiForTest();
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated",
+      deadline_at: speaking?.deadline_at });
+    expect(overlay.received("stage_clear")).toHaveLength(clears);
+
+    overlay.relay(eventId, { type: "done", reason: undefined, sent_to_widget: undefined });
+    await vi.waitFor(() => expect(overlay.received("stage_clear")).toHaveLength(clears + 1));
+    expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "delegated", deadline_at: null });
+    expect(await topfiOf(instance, eventId, "render")).toMatchObject({ state: "done" });
+    await expectNothingLeftToPlay(instance, overlay, 0);
+    expect(await postCount(instance)).toBe(1);
+  });
+
+  describe("removal while the POST is on its way", () => {
+    const removeDuringPost = async (instance: TopfiTestChannel, channel: string, eventId: string,
+      response: Parameters<TopfiTestChannel["setFetchFixturesForTest"]>[0][number]) => {
+      await prepareTopfiPost(instance, channel, eventId);
+      await instance.setFetchFixturesForTest([response]);
+      await instance.deferTopfiPostResponseForTest();
+      const step = instance.processTopfiForTest();
+      await vi.waitFor(async () => expect(await instance.topfiPostResponseWaitingForTest()).toBe(true));
+      await instance.removeTopfiSecret();
+      await instance.resumeTopfiPostResponseForTest();
+      await step;
+    };
+    const problem = (body: Record<string, unknown>) => ({ path: "/api/v1/events", status: 422,
+      headers: { "content-type": "application/problem+json" }, body });
+
+    it("keeps an accepted job on the stage until its end", async () => {
+      const { channel, instance } = await configuredTopfi();
+      const eventId = "topfi-removed-accepted";
+      await removeDuringPost(instance, channel, eventId, jobResponse(eventId));
+      const event = await instance.eventByMessageIdForTest(eventId);
+      expect(event).toMatchObject({ status: "delegated", deadline_at: expect.any(Number) });
+      await instance.advanceDueTransitionsForTest(event?.deadline_at as number);
+      expect(await instance.getStageHolder()).toBeNull();
+    });
+
+    it("plays the fallback when Topfi rejects the event", async () => {
+      const { channel, instance } = await configuredTopfi();
+      const eventId = "topfi-removed-rejected";
+      await removeDuringPost(instance, channel, eventId, problem({ reason: "no_widget", fallback: "allowed" }));
+      await expectLocal(instance, eventId, "no_widget");
+    });
+
+    it("plays the fallback after the job that occupies Topfi", async () => {
+      const { channel, instance } = await configuredTopfi();
+      const eventId = "topfi-removed-after-job";
+      await removeDuringPost(instance, channel, eventId, problem({ reason: "busy", fallback: "after_job",
+        current_job_id: "job_occupying", latest_end_at: new Date(Date.now() + 20_000).toISOString(), retry_after_s: 2 }));
+      const waiting = await instance.eventByMessageIdForTest(eventId);
+      expect(waiting).toMatchObject({ status: "delegating", phase: "wait_job" });
+      await instance.processTopfiForTest(waiting?.next_try_at as number);
+      await instance.advanceDueTransitionsForTest(waiting?.deadline_at as number);
+      await expectLocal(instance, eventId, "disabled");
+    });
+
+    it("holds the stage without a second POST when the outcome stays unclear", async () => {
+      const { channel, instance } = await configuredTopfi();
+      const eventId = "topfi-removed-unclear";
+      await removeDuringPost(instance, channel, eventId, { path: "/api/v1/events", status: 503 });
+      const retry = await instance.eventByMessageIdForTest(eventId);
+      await instance.processTopfiForTest(Number(retry?.next_try_at));
+      expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ status: "failed",
+        deadline_at: retry?.deadline_at });
+      expect(await postCount(instance)).toBe(1);
+    });
+  });
+
+  it("wakes the scheduler after the removal", async () => {
+    const { instance } = await configuredTopfi();
+    await instance.suppressAlarmsForTest(false);
+    await instance.deleteAlarmForTest();
+    await instance.removeTopfiSecret();
+    expect(await instance.getAlarmForTest()).not.toBeNull();
   });
 });

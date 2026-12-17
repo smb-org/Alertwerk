@@ -20,7 +20,8 @@ const args = ["exec", "wrangler", "--cwd", "dist/alertwerk", "--config", "wrangl
   "--var", `SESSION_KEY:${process.env.SESSION_KEY}`,
   "--var", `LINK_KEY:${process.env.LINK_KEY}`,
   "--var", `TOKEN_ENC_KEYS:${process.env.TOKEN_ENC_KEYS}`,
-  "--var", `PUBLIC_BASE_URL:${process.env.PUBLIC_BASE_URL}`];
+  "--var", `PUBLIC_BASE_URL:${process.env.PUBLIC_BASE_URL}`,
+  "--var", `TOPFI_ALLOWED_ORIGINS:${process.env.TOPFI_ALLOWED_ORIGINS}`];
 const worker = spawn("pnpm", args, { stdio: "inherit", env: process.env });
 const stop = () => worker.kill("SIGTERM");
 process.once("SIGINT", stop);

@@ -116,6 +116,10 @@ describe("ChannelObject multichannel RPCs", () => {
     await expect(object.setTopfiSecret({
       origin: "https://topfi.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
     })).resolves.toEqual({ ok: true });
+    expect(await object.overlayConfig(0)).toBeNull();
+    await object.fetch(new Request("https://channel.internal/topfi", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    }));
     await expect(object.overlayConfig(0)).resolves.toMatchObject({
       overlayUrl: "https://topfi.example/widget#key=private-widget-key",
       embed: { x: 1245, foot: 818, size: 510, subtitles: true }

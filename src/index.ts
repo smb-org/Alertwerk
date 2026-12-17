@@ -95,6 +95,7 @@ interface ChannelRpc {
   setSuspended(suspended: boolean, channelId: string): Promise<SuspensionResult>;
   setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
     Promise<{ ok: boolean; error?: string }>;
+  removeTopfiSecret(): Promise<void>;
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
@@ -1026,12 +1027,16 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       : errorResponse("member_not_found", 404);
   }
 
-  if (channelPath === "/topfi/secrets" && request.method === "PUT") {
+  if (channelPath === "/topfi/secrets" && (request.method === "PUT" || request.method === "DELETE")) {
     if (role !== "owner" && role !== "manager" &&
         !(role === "admin" && isConfiguredSuperAdmin(session.uid, env.SUPER_ADMIN_IDS))) {
       return errorResponse("forbidden", 403);
     }
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    if (request.method === "DELETE") {
+      await env.CHANNEL.getByName(channelId).removeTopfiSecret();
+      return new Response(null, { status: 204, headers: noStoreHeaders() });
+    }
     const parsed = await readJson(request, 4_096);
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
     if (!isRecord(parsed.value) || typeof parsed.value.overlay_url !== "string" ||
