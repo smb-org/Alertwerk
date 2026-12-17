@@ -200,7 +200,7 @@ function colorsIn(value: string): string[] {
   ];
 }
 
-function scanCss(file: string, text: string, allowList: ReadonlySet<string>, scale: boolean): Scan {
+function scanCss(file: string, text: string, allowList: ReadonlySet<string>): Scan {
   const model = parseCss(text);
   const scan: Scan = { hits: [], allowed: [], themeBlocks: [], colorUses: [] };
   scan.themeBlocks.push(...model.themeBlocks);
@@ -222,7 +222,7 @@ function scanCss(file: string, text: string, allowList: ReadonlySet<string>, sca
       else scan.hits.push({ file, line: decl.line, what: `${where}  (direkte Farbe ${direct.join(", ")}, stattdessen ein --color-*-Token)` });
     }
     // Radien.
-    if (scale && RADIUS_PROPS.has(decl.prop)) {
+    if (RADIUS_PROPS.has(decl.prop)) {
       const bad = splitTop(decl.value).filter((part) => !RADII.has(part));
       if (bad.length > 0) {
         if (allowList.has(key)) allow();
@@ -231,7 +231,7 @@ function scanCss(file: string, text: string, allowList: ReadonlySet<string>, sca
     }
     // Schriftgrößen.
     const size = decl.prop === "font-size" ? decl.value : decl.prop === "font" ? fontShorthandSize(decl.value) : undefined;
-    if (scale && size !== undefined && !FONT_SIZES.has(size)) {
+    if (size !== undefined && !FONT_SIZES.has(size)) {
       if (allowList.has(key)) allow();
       else scan.hits.push({ file, line: decl.line, what: `${where}  (Schriftgröße ${size} nicht in 11, 12, 13, 14, 16, 20, 28 px)` });
     }
@@ -271,7 +271,7 @@ const TW_ROUNDED_RE = new RegExp(`${CLASS_START}${VARIANTS}rounded(?:-[a-z]{1,2}
 const TW_ROUNDED_BARE_RE = /className\s*=\s*\{?\s*["'`][^"'`]*?(?<![\w-])rounded(?![\w-])/gu;
 const TW_TEXT_SIZE_RE = new RegExp(`${CLASS_START}${VARIANTS}text-(?:xs|sm|base|lg|xl|[2-9]xl)${CLASS_END}`, "gu");
 
-function scanSource(file: string, text: string, allowList: ReadonlySet<string>, scale: boolean): Scan {
+function scanSource(file: string, text: string, allowList: ReadonlySet<string>): Scan {
   const stripped = stripTsComments(file, text);
   const scan: Scan = { hits: [], allowed: [], themeBlocks: [], colorUses: [] };
   const lineAt = (i: number) => stripped.slice(0, i).split("\n").length;
@@ -293,7 +293,7 @@ function scanSource(file: string, text: string, allowList: ReadonlySet<string>, 
 
   // Radien und Schriftgrößen als Eigenschaften von Style-Objekten. Nur Literale zählen,
   // `fontSize: number` in einem Typ ist kein Wert.
-  if (scale) for (const m of stripped.matchAll(/(?<![\w.])(borderRadius|border\w*Radius|fontSize|font)\s*:\s*("[^"\n]*"|'[^'\n]*'|`[^`\n]*`|-?\d+(?:\.\d+)?)(?![\w.])/gu)) {
+  for (const m of stripped.matchAll(/(?<![\w.])(borderRadius|border\w*Radius|fontSize|font)\s*:\s*("[^"\n]*"|'[^'\n]*'|`[^`\n]*`|-?\d+(?:\.\d+)?)(?![\w.])/gu)) {
     const key = m[1]!;
     const raw = m[2]!;
     const isString = /^["'`]/u.test(raw);
@@ -321,12 +321,11 @@ function scanSource(file: string, text: string, allowList: ReadonlySet<string>, 
   return scan;
 }
 
-// `scale` schaltet die Regeln für Radien und Schriftgrößen zu (Task 2 des Plans stellt sie scharf).
-export function evaluate(files: SourceFile[], exceptions: Exceptions = { css: CSS_EXCEPTIONS, content: CONTENT_EXCEPTIONS }, scale = true): string[] {
+export function evaluate(files: SourceFile[], exceptions: Exceptions = { css: CSS_EXCEPTIONS, content: CONTENT_EXCEPTIONS }): string[] {
   const cssAllow = new Set(exceptions.css.map((e) => cssExceptionKey(e.file, e.selector, e.prop, e.value)));
   const contentAllow = new Set(exceptions.content.map((e) => contentKey(e.file, e.key, e.value.toLowerCase())));
   const messages: string[] = [];
-  const scans = files.map((f) => ({ file: f.path, scan: /\.css$/u.test(f.path) ? scanCss(f.path, f.text, cssAllow, scale) : scanSource(f.path, f.text, contentAllow, scale) }));
+  const scans = files.map((f) => ({ file: f.path, scan: /\.css$/u.test(f.path) ? scanCss(f.path, f.text, cssAllow) : scanSource(f.path, f.text, contentAllow) }));
   const allowedCounts = new Map<string, number>();
   const defined = new Set<string>();
   const themeBlocks: { file: string; prelude: string; line: number }[] = [];
@@ -352,8 +351,7 @@ export function evaluate(files: SourceFile[], exceptions: Exceptions = { css: CS
   }
   // Ausnahmen: genau so oft wie angegeben, auch bei zu wenigen Treffern.
   const expected = new Map<string, number>();
-  const scaleProp = (prop: string) => RADIUS_PROPS.has(prop) || prop === "font-size" || prop === "font";
-  for (const e of exceptions.css) if (scale || !scaleProp(e.prop)) expected.set(cssExceptionKey(e.file, e.selector, e.prop, e.value), e.count);
+  for (const e of exceptions.css) expected.set(cssExceptionKey(e.file, e.selector, e.prop, e.value), e.count);
   for (const e of exceptions.content) expected.set(contentKey(e.file, e.key, e.value.toLowerCase()), e.count);
   for (const [key, count] of expected) {
     const actual = allowedCounts.get(key) ?? 0;
@@ -369,11 +367,33 @@ function readAll(dir: string): SourceFile[] {
     .map((name) => ({ path: relative(dir, join(dir, name)).replace(/\\/gu, "/"), text: readFileSync(join(dir, name), "utf8") }));
 }
 
+// Regel 7: `colors` in den Kopfdaten von DESIGN.md und der @theme-Block haben dieselben Namen und Werte.
+export function compareDesign(designText: string, themeCss: string): string[] {
+  const head = /^---\n([\s\S]*?)\n---/u.exec(designText)?.[1] ?? "";
+  const block = /^colors:\n((?: {2}[\w-]+: "[^"\n]*"\n?)+)/mu.exec(head)?.[1] ?? "";
+  const design = new Map([...block.matchAll(/^ {2}([\w-]+): "([^"]*)"/gmu)].map((m) => [m[1]!, m[2]!.toLowerCase()]));
+  const theme = new Map(
+    [...(/@theme\s+static\s*\{([^}]*)\}/u.exec(themeCss)?.[1] ?? "").matchAll(/--color-([\w-]+)\s*:\s*([^;]+);/gu)].map((m) => [m[1]!, m[2]!.trim().toLowerCase()]),
+  );
+  const messages: string[] = [];
+  for (const [name, value] of theme) {
+    if (!design.has(name)) messages.push(`--color-${name}: fehlt in den Kopfdaten (colors) von DESIGN.md`);
+    else if (design.get(name) !== value) messages.push(`--color-${name}: ${value} in app.css, ${design.get(name)} in DESIGN.md`);
+  }
+  for (const name of design.keys()) if (!theme.has(name)) messages.push(`colors.${name}: in DESIGN.md, aber nicht im @theme-Block`);
+  if (design.size === 0) messages.push("DESIGN.md: keine Farben (colors) in den Kopfdaten gefunden");
+  return messages;
+}
+
 describe("Design-Tokens im Dashboard", () => {
   it("hält Farben, Radien und Schriftgrößen im Token-Satz", () => {
     const files = readAll(ROOT);
     expect(files.length).toBeGreaterThan(40);
     expect(evaluate(files)).toEqual([]);
+  });
+
+  it("hält DESIGN.md und den @theme-Block deckungsgleich", () => {
+    expect(compareDesign(readFileSync("DESIGN.md", "utf8"), readFileSync(join(ROOT, THEME_FILE), "utf8"))).toEqual([]);
   });
 });
 
@@ -433,6 +453,16 @@ describe("Selbstprobe des Wächters", () => {
   it("meldet ein nicht definiertes --color-* in CSS und TSX", () => {
     expect(css(".a{color:var(--color-amber-typo)}")).toHaveLength(1);
     expect(tsx("const c = \"var(--color-nope)\";")).toHaveLength(1);
+  });
+
+  it("gleicht die Farben aus DESIGN.md mit dem @theme-Block ab", () => {
+    const md = (colors: string) => `---\nname: X\ncolors:\n${colors}\ntypography:\n  body:\n---\n`;
+    const same = md('  bg: "#17181B"\n  amber: "#e9a23b"');
+    expect(compareDesign(same, theme)).toEqual([]);
+    expect(compareDesign(md('  bg: "#17181b"\n  amber: "#e9a23c"'), theme)).toHaveLength(1);
+    expect(compareDesign(md('  bg: "#17181b"'), theme)).toHaveLength(1);
+    expect(compareDesign(md('  bg: "#17181b"\n  amber: "#e9a23b"\n  extra: "#000"'), theme)).toHaveLength(1);
+    expect(compareDesign("kein Kopf", theme).length).toBeGreaterThan(0);
   });
 
   it("nennt Datei, Stelle, Eigenschaft und Wert", () => {

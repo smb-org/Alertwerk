@@ -13,9 +13,31 @@ colors:
   amber: "#e9a23b"
   amber-ink: "#17181b"
   ok: "#6fcf97"
+  ok-line: "#2f5a42"
   danger: "#f28b7d"
   conflict-bg: "#2a2418"
   conflict-line: "#6a5428"
+  track-exit: "#4a3d22"
+  media-wave: "#c7c4bc"
+  scrim: "#17181bd9"
+  scrim-soft: "#17181b52"
+  shadow-toast: "#0008"
+  shadow-popover: "#0009"
+  shadow-dialog: "#000b"
+  mask: "#000"
+  topfi-from: "#233d34"
+  topfi-to: "#15231f"
+  topfi-glow: "#516b5b"
+  topfi-mint: "#d5efdc"
+  topfi-avatar: "#c9d2c9"
+  topfi-figure: "#51625b"
+  topfi-shadow: "#0006"
+  topfi-subtitle-bg: "#101411dc"
+  topfi-subtitle-line: "#ffffff3d"
+  topfi-subtitle-ink: "#f5fff6"
+  share-2: "#8fa3ff"
+  share-3: "#d98fd0"
+  share-4: "#c9b27a"
 typography:
   display:
     fontFamily: "Schibsted Grotesk, Arial, sans-serif"
@@ -54,6 +76,11 @@ typography:
     fontSize: "12px"
     fontWeight: 400
     lineHeight: 1.35
+  micro:
+    fontFamily: "Schibsted Grotesk, Arial, sans-serif"
+    fontSize: "11px"
+    fontWeight: 400
+    lineHeight: 1.3
   mono:
     fontFamily: "Commit Mono, ui-monospace, SFMono-Regular, monospace"
     fontSize: "12px"
@@ -164,6 +191,15 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 - **Warnrot** (`danger`): getrennt, nicht autorisiert, Fehler, Löschen.
 - **Konflikt-Bernstein** (`conflict-bg` mit `conflict-line`): Hinweisflächen bei Revisionskonflikten und Box-Konflikten.
 
+### Weitere Tokens
+Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`). Sie sind nach Zweck gruppiert:
+- **Status-Nebenfarben:** `ok-line` (Rahmen des Status-Chips „ok“), `conflict-bg` und `conflict-line` (Konflikte).
+- **Zeitleiste und Medien:** `track-exit` (Ausgangsbalken), `media-wave` (Wellenform der Audio-Vorschau).
+- **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
+- **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung, liegt über der Szene). Versatz und Weichzeichnung stehen je Stelle im Selektor.
+- **Topfi-Vorschau:** `topfi-*` für Verlauf, Lichtschein, Ring, Avatar und Untertitel.
+- **Anteilsbalken der Regeln:** `share-2` bis `share-4` für die weiteren Varianten. Die erste nutzt `amber`.
+
 ### Named Rules
 **Die Ein-Signal-Regel.** Bernstein bedeutet „an, gewählt oder gleich live“. Für Dekoration, Überschriften oder Links ohne Zustand wird es nie verwendet. Pro Ansicht gibt es höchstens eine gefüllte Bernstein-Schaltfläche.
 
@@ -185,6 +221,7 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 - **Control** (400, 13 px): Schaltflächen, Felder, Navigation.
 - **Label** (700, 13 px, 0.06em, Versalien, `muted`): Abschnittsköpfe in Karten und Editor-Spalten („EBENEN“, „ZUGANGSDATEN“).
 - **Small** (12 px): Chips, Hinweise, Tabellenzellen im Event-Log.
+- **Micro** (11 px): enge Feldbeschriftungen, Maßfahnen und Hinweise im Editor, wo 12 px nicht mehr passt.
 - **Mono** (12–13 px, tabellarische Ziffern): Zahlenfelder, Maße, URLs, Zähler, Zeitangaben.
 
 ### Named Rules
@@ -205,9 +242,10 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 Das Pult ist flach. Tiefe entsteht über vier Flächenstufen: `rail` → `bg` → `surface` → `surface-raised`. Dazu kommen 1-px-Linien in `line`. Eingabefelder liegen bewusst dunkler als ihre Karte, also eingelassen statt aufgesetzt.
 
 ### Shadow Vocabulary
-- **Schwebend** (`box-shadow: 0 8px 30px #0008`): nur für den Toast.
-- **Popover** (`box-shadow: 0 12px 28px #0009`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen).
-- **Auswahlkante** (`box-shadow: inset 3px 0 var(--ui-accent)`): ausgewählte Regelzeile. Mobil wird daraus der Reiter-Unterstrich `inset 0 -2px`.
+- **Schwebend** (`box-shadow: 0 8px 30px var(--color-shadow-toast)`): nur für den Toast.
+- **Popover** (`box-shadow: 0 12px 28px var(--color-shadow-popover)`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen).
+- **Dialog** (`--color-shadow-dialog`): nur die Warnung beim Zuschneiden, sie liegt über der Szene und braucht den kräftigeren Schatten.
+- **Auswahlkante** (`box-shadow: inset 3px 0 var(--color-amber)`): ausgewählte Regelzeile. Mobil wird daraus der Reiter-Unterstrich `inset 0 -2px`.
 
 ### Named Rules
 **Die Flach-Regel.** Ruhende Flächen haben keinen Schatten. Schatten bekommt nur, was über anderem schwebt (Toast, Popover). Auswahl wird über eine Bernstein-Kante gezeigt, nicht über einen Schatten.
@@ -219,6 +257,7 @@ Leicht gerundete Ecken, kein weiches Konsumenten-UI.
 - **8 px:** Behälter (Karten, Toast, Leinwand, Popover).
 - **Pille (999 px):** Chips, Status-Chips, Schalter.
 - **Kreis:** Avatare, Statuspunkte, Schalterknopf.
+- **Ausnahmen:** Zierformen von 1 und 2 px (Ziehgriff, Farbfeld im Regelsatz) und die Figur der Topfi-Vorschau.
 
 Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestrichelte Bernstein-Linie für den Szenenrahmen.
 
@@ -265,11 +304,11 @@ Ein Schalter von 36 × 20 px. Aus heißt `line`-Grund mit hellem Knopf, an heiß
 ## Do's and Don'ts
 
 ### Do:
-- **Do** Farben nur über die Tokens (`--ui-*`) setzen. Neue Zustände bekommen ein benanntes Token, keinen neuen Hex-Wert im Selektor.
+- **Do** Farben nur über die Tokens (`--color-*`) setzen. Sie stehen im Block `@theme static` in `app.css`; neue Zustände bekommen dort ein benanntes Token und einen Eintrag in den Kopfdaten, keinen Hex-Wert im Selektor. Ausgenommen sind Inhaltsfarben (Standardfarben neuer Alert-Ebenen, Szenen-Hintergründe, Beispiel-Avatar), die gespeichert oder im Overlay gezeigt werden. Ein Test in `tests/dashboard` hält das fest.
 - **Do** Zahlen, Maße, URLs und Zeiten in Commit Mono mit tabellarischen Ziffern setzen.
 - **Do** Meldungen als Toast oder in einem reservierten festen Bereich zeigen. Nichts schiebt den Inhalt nach unten.
 - **Do** jede neue Einstellung mit Vorschau oder „Test senden“ prüfbar machen.
-- **Do** Radien auf 4 px (Bedienelement), 8 px (Behälter) und Pille beschränken.
+- **Do** Radien auf 4 px (Bedienelement), 8 px (Behälter) und Pille beschränken, Schriftgrößen auf 11, 12, 13, 14, 16, 20 und 28 px.
 
 ### Don't:
 - **Don't** Bernstein für Dekoration, Überschriften oder mehrere gefüllte Schaltflächen nebeneinander verwenden.
