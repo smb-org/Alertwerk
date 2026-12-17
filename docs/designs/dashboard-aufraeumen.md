@@ -34,19 +34,21 @@ Nicht-Ziele:
 
 ## Teil 1: Tokens (#101)
 
-- Es gibt einen Token-Satz im `@theme`-Block von `app.css`. Die Farben heißen `--color-<name>` mit den Namen aus `DESIGN.md`: `bg`, `rail`, `surface`, `surface-raised`, `line`, `line-strong`, `ink`, `muted`, `amber`, `amber-ink`, `ok`, `danger`, `conflict-bg`, `conflict-line`. Alle `--ui-*` verschwinden, auch in TSX.
+- Es gibt einen Token-Satz im `@theme static`-Block von `app.css`. `static` ist nötig, weil Tailwind Tokens sonst weglässt, die nur aus TSX benutzt werden. Die Farben heißen `--color-<name>` mit den Namen aus `DESIGN.md`: `bg`, `rail`, `surface`, `surface-raised`, `line`, `line-strong`, `ink`, `muted`, `amber`, `amber-ink`, `ok`, `danger`, `conflict-bg`, `conflict-line`. Alle `--ui-*` verschwinden, auch in TSX.
 - Werte, die einem Token gleichen oder kaum sichtbar davon abweichen, nutzen das Token: `rgb(20, 21, 24)` wird `rail`, `#6b5426` wird `conflict-line`. **(F)**
-- Was kein Gegenstück hat, bekommt einen benannten Token: Zeitleisten-Spuren, Topfi-Vorschau, Toast-Flächen, Abdunkelungen, Farben des Anteilsbalkens in den Regeln. Neue Tokens stehen auch in `DESIGN.md`.
+- Was kein Gegenstück hat, bekommt einen benannten Token: Zeitleisten-Spuren, Topfi-Vorschau, Toast-Flächen, Abdunkelungen, Farben des Anteilsbalkens in den Regeln. Neue Tokens stehen auch in `DESIGN.md`, und dessen Beispiele mit `--ui-*` werden umgestellt.
 - Radien: 4 px, 8 px und Pille (`999px`), dazu `0`, `50%` und `inherit`. 3 und 5 px werden 4 px, 6 und 7 px werden 8 px. Zierformen mit 1 und 2 px sowie die Figur der Topfi-Vorschau bleiben. **(F)**
 - Schriftgrößen: 11, 12, 13, 14, 16, 20 und 28 px. 9 und 10 px werden 11 px, 15 px wird 14 px, 18 px wird 16 px, 22 px wird 20 px. Die mitskalierende Größe in der Topfi-Vorschau (`clamp`) bleibt. 11 px kommt in `DESIGN.md` dazu. Läuft Text durch die größere Schrift über, wird die Stelle angepasst, nicht die Skala. **(F)**
 - **Ausgenommen** sind Farben, die Inhalt und keine Oberfläche sind: Standardfarben neuer Alert-Ebenen, Szenen-Hintergründe, der Beispiel-Avatar. Sie werden gespeichert oder im Overlay gezeigt.
-- Ein Vitest-Test liest die CSS-Dateien und schlägt fehl bei einer direkten Farbe außerhalb der Token-Definition, bei einem `--ui-*` und bei Radien oder Schriftgrößen außerhalb der Skala, auch in der Kurzform `font:`. **(F)**
+- Ein Vitest-Test liest die CSS-Dateien und die TSX-Dateien des Dashboards und schlägt fehl bei einer direkten Farbe außerhalb der Token-Definition, bei einem `--ui-*` und bei Radien oder Schriftgrößen außerhalb der Skala, auch in der Kurzform `font:`. Außerdem muss jedes benutzte `--color-*` definiert sein. Ausnahmen für Inhaltsfarben sind einzeln aufgeführt. **(F)**
 
 Fertig, wenn der Test grün ist und der lokale Screenshot-Vergleich nur Abweichungen zeigt, die sich auf die oben genannten Rundungen zurückführen lassen.
 
 ## Teil 2: Overlay-Warnung (#99)
 
-- Ist das Overlay getrennt, ist der Chip im Kopf ein Knopf. Er öffnet ein Popover mit „Overlay-URL kopieren“, dem Satz „In OBS als Browserquelle einfügen, 1920 × 1080.“ und dem Link „Verbindung und Status“.
+- „Getrennt“ heißt: Kein Overlay kann gerade abspielen. Heute gilt schon ein bloß geöffneter Socket als verbunden. Der Status liefert deshalb zusätzlich, ob ein Overlay abspielbereit ist (Anmeldung abgeschlossen, Lebenszeichen frisch, dieselbe Regel wie bei der Zustellung). Die Abfrage darf den Overlay-Besitzer nicht verändern. Chip und Popover richten sich danach, die Anzahl der Verbindungen bleibt reine Zusatzangabe. **(F)**
+- Ist das Overlay getrennt, ist der Chip im Kopf ein Knopf. Er öffnet ein Popover mit „Overlay-URL kopieren“, dem Satz „In OBS als Browserquelle einfügen, Breite × Höhe: …“ mit den gespeicherten Maßen der Alert-Box und dem Link „Verbindung und Status“.
+- Die Maße kommen aus derselben Quelle wie in den Alert-Box-Einstellungen, also auch Hochformat und eigene Größen. Sind sie nicht geladen, steht dort stattdessen „Die Größe steht in der Szene.“
 - In allen anderen Zuständen (verbunden, wird geprüft, nicht verfügbar) bleibt der Chip reiner Text ohne Popover.
 - Das Popover schließt mit Escape, mit einem Klick außerhalb, nach dem Link und wenn das Overlay sich verbindet. Nach Escape liegt der Fokus wieder auf dem Chip. War der Fokus im Popover, während sich das Overlay verbindet, geht er auf den Seitenkopf und nicht verloren.
 - Kopieren meldet Erfolg und Fehler als Toast. Ist die URL noch nicht geladen, ist der Knopf gesperrt; scheitert das Laden, steht dort ein Hinweis mit „Erneut versuchen“.
@@ -61,7 +63,7 @@ Fertig, wenn man von der Warnung mit einem Klick zum Popover und mit dem zweiten
 Gilt bis 600 px Breite.
 
 - Im Kopf der Regelkarte stehen die Aktionen nebeneinander unter dem Titel. Der Titel bricht bei den vorhandenen Ereignisnamen nicht um.
-- Die Navigation und die Ereignis-Reiter zeigen am Rand einen weichen Verlauf, und zwar nur auf der Seite, auf der es weitergeht. Das gilt überall, wo die Leisten scrollen, also auch oberhalb von 600 px. Der aktive Reiter ist beim Öffnen sichtbar.
+- Die Navigation und die Ereignis-Reiter zeigen am Rand einen weichen Verlauf, und zwar nur auf der Seite, auf der es weitergeht. Das gilt überall, wo die Leisten scrollen, also auch oberhalb von 600 px. Der aktive Reiter ist beim Öffnen und nach jedem Wechsel ganz sichtbar, auch beim Wechsel mit den Pfeiltasten über das Ende der Liste hinaus. Die Seite selbst scrollt dabei nicht.
 - Die Speichern-Leiste ist 56 px hoch, die Knöpfe bleiben 44 px hoch.
 - Der Zustandstext heißt mobil „Gespeichert“, „Ungespeichert“ und „Speichert …“. „Ungespeichert“ steht auch für Änderungen in einem anderen Bereich. Am Desktop und für Screenreader bleiben die langen Texte. **(F)**
 
@@ -72,6 +74,7 @@ Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hi
 ### Topfi-Seite
 
 - Die Felder Widget-X, Widget-Fuß und Widget-Größe fallen weg. Platziert wird nur in der Szene. Der Server nimmt `embed` weiter an, das Dashboard schickt daraus nur noch `subtitles`.
+- Weil die Szene dann der einzige Ort ist, lässt sich Topfi dort auch platzieren, wenn die Alert-Liste noch lädt oder nicht geladen werden konnte. Nötig sind nur Topfi-Daten und Szenengröße. Der Konfliktschutz bleibt.
 - Die Zugangsdaten sind eine eigene Karte unter der Topfi-Karte mit dem Hinweis „Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.“ Erfolg und Fehler kommen als Toast. Bei einem Fehler bleiben die Eingaben stehen.
 - „Verbindung prüfen“ zieht in die Spalte um und steht nicht zusätzlich auf der Seite. Der Verbindungszustand bleibt neben dem Schalter der Delegation sichtbar.
 
@@ -86,15 +89,26 @@ Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hi
 | Listen, Zähler, Medien | keine Spalte, volle Breite |
 | Alerts, Szene, Event-Log | unverändert ohne Spalte |
 
-- **Regeln:** Ohne Auswahl zeigt die Vorschau die erste Regel des Ereignisses, sonst die Sonst-Regel. Hat eine Regel mehrere Varianten, zählt die in „Variante erzwingen“ gewählte, sonst die erste mit Alert. Delegiert die Variante an Topfi, erscheint die Topfi-Vorschau; spielt sie nichts, steht dort „Diese Regel zeigt keinen Alert.“ Ungespeicherte Änderungen zählen mit. **(F)**
-- **Topfi:** „Letzte Delegation“ zeigt Zeitpunkt, Ereignis und Ergebnis des jüngsten an Topfi übergebenen Ereignisses aus dem Event-Log, mit Link dorthin. Gibt es keine, steht dort „Noch keine Delegation.“ Dafür wird die vorhandene Event-Abfrage genutzt und kein neuer Endpunkt gebaut, sofern sie delegierte und gescheiterte Delegationen liefern kann. **(F)**
-- **Verbindung:** Die EventSub-Zahl steht nur noch in der Twitch-Karte. Die Overlay-URL wird in der Hilfe nicht wiederholt, sie verweist auf das Feld daneben.
+- **Regeln:** Ohne Auswahl zeigt die Vorschau die erste Regel des Ereignisses, sonst die Sonst-Regel. Hat eine Regel mehrere Varianten, zählt die in „Variante erzwingen“ gewählte, sonst die erste mit einem Anteil über 0 %, die etwas zeigt. Bei mehreren Varianten steht dabei, welche zu sehen ist und mit welchem Anteil. Delegiert die Variante an Topfi, erscheint die Topfi-Vorschau; spielt sie nichts, steht dort „Diese Regel zeigt keinen Alert.“ Ungespeicherte Änderungen zählen mit. **(F)**
+- **Topfi:** „Letzte Delegation“ zeigt Zeitpunkt, Ereignis und Ergebnis des jüngsten echten Ereignisses, das an Topfi übergeben wurde, mit Link ins Event-Log. Ergebnisse sind „läuft“, „gespielt“, „Ersatz-Alert“ und „fehlgeschlagen“. Der Status allein genügt nicht, denn nach einem Ersatz-Alert endet das Ereignis als erledigt. Deshalb liefert der Server das Ergebnis als zusätzliches Feld einer vorhandenen Status-Antwort. Testereignisse und Ersatz-Alerts ohne Aufruf an Topfi zählen nicht. Gibt das Log nichts mehr her, steht dort „Keine Delegation im Event-Log.“ **(F)**
+- **Verbindung:** Die EventSub-Zahl steht nur noch in der Twitch-Karte. Die Overlay-URL wird in der Hilfe nicht wiederholt, sie verweist auf das Feld daneben. Die OBS-Maße stammen aus derselben Quelle wie in Teil 2.
 - Die Breite der Spalte bleibt bei 300 bis 360 px. Unter 1280 px steht sie wie heute unter dem Inhalt.
 - `DESIGN.md` und `PRODUCT.md` werden angepasst, wo sie die alte Spalte beschreiben.
 
 Fertig, wenn kein Bereich etwas zeigt, das auf derselben Seite schon steht oder nicht zu ihm gehört, und wenn die Platzierung nur noch in der Szene änderbar ist.
 
 ## Prüfung
+
+Diese Fälle müssen Tests abdecken:
+
+- Overlay-Socket ohne Anmeldung, mit abgelaufenem Lebenszeichen und nach dem Wiederaufbau.
+- OBS-Maße bei Hochformat und eigener Größe.
+- Ein jüngerer verworfener Topfi-Auftrag mit Ersatz-Alert nach einem älteren Erfolg.
+- Topfi-Platzierung bei fehlgeschlagener Alert-Liste.
+- Eine Regel mit 0 % Alert und 100 % „Nichts abspielen“.
+- Pfeiltaste vom ersten zum letzten Reiter bei 360 px und bei einer Breite über 600 px.
+
+Außerdem gilt:
 
 - Die Prüfbefehle aus [AGENTS.md](../../AGENTS.md) sind je PR grün.
 - Vor Teil 1 entstehen lokal Referenz-Screenshots vom unveränderten Stand (`CAPTURE_SETTINGS_SHOTS=1`). Jeder Teil wird dagegen verglichen, und jede Abweichung wird angesehen. Die Bilder kommen nicht ins Repo.
