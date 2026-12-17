@@ -47,7 +47,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
     const [previewCaption, setPreviewCaption] = useState<string | null>(null);
     return <>
       <header className="global-status">
-        <HeaderOverlayStatus channelId="1234" />
+        <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />
         <span data-live-status hidden />
       </header>
       <div className="section-layout" data-active-panel="rules">

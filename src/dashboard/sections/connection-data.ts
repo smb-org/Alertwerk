@@ -92,10 +92,12 @@ export function useSubscriptions(channelId: string, { enabled = true }: QueryOpt
   });
 }
 
-export function useConnectionLinks(channelId: string) {
+export function useConnectionLinks(channelId: string, { enabled = true, reloadOnMount = false }: QueryOptions & { reloadOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, { signal })
+    queryFn: ({ signal }) => request<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, { signal }),
+    enabled,
+    ...(reloadOnMount ? { refetchOnMount: "always" as const } : {})
   });
 }
 

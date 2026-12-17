@@ -99,10 +99,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     return true;
   }
 
-  function selectSection(name: string, focus = false): void {
-    if (!canLeaveActiveSection(name)) return;
+  function selectSection(name: string, focus = false): boolean {
+    if (!canLeaveActiveSection(name)) return false;
     setActiveSection(name);
     if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
+    return true;
   }
 
   const panelContent = {
@@ -143,14 +144,15 @@ export function SettingsPage({ channelId }: { channelId: string }) {
         </div>
       </nav>
       <div className="workspace" data-invited={invited ? "true" : undefined}>
-        <header className="global-header">
+        <header className="global-header" tabIndex={-1}>
           <div className="global-brand">
             <strong>Alertwerk</strong>
             <span>Einstellungen für {channel.displayName || channel.login}</span>
             <span className="sr-only" data-current-section>{sections.find(([name]) => name === activeSection)?.[1]}</span>
           </div>
           <div className="global-status">
-            <HeaderOverlayStatus channelId={channelId} />
+            <HeaderOverlayStatus channelId={channelId} invited={invited}
+              onOpenConnection={() => selectSection("connection", true)} />
             <a className="btn-small" href="/channels">Kanäle</a>
             <LogoutButton />
           </div>

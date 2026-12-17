@@ -1,9 +1,12 @@
-import { act } from "@testing-library/react";
-import { focusManager, onlineManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardClient } from "../../src/dashboard/data/client";
+import { keys } from "../../src/dashboard/data/keys";
 import { overlayState, useConnectionLinks, useConnectionStatus } from "../../src/dashboard/sections/connection-data";
 import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
+import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
 type Socket = { connected?: boolean; count?: number; ready?: boolean } | undefined;
@@ -14,6 +17,8 @@ let calls: Call[];
 let statusSocket: Socket;
 let statusMode: "ok" | "hang" | "fail";
 let linksHang: boolean;
+let respondLinks: () => Response | Promise<Response>;
+let respondConfig: () => Response;
 
 function setVisibility(state: "visible" | "hidden"): void {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -27,7 +32,8 @@ function stubFetch(): void {
     const hang = () => new Promise<Response>((_resolve, reject) => {
       init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
     });
-    if (path.endsWith("/links")) return linksHang ? hang() : Promise.resolve(Response.json({ links: {} }));
+    if (path.endsWith("/links")) return linksHang ? hang() : Promise.resolve(respondLinks());
+    if (path.endsWith("/config")) return Promise.resolve(respondConfig());
     if (statusMode === "hang") return hang();
     if (statusMode === "fail" || !onlineManager.isOnline()) return Promise.reject(new TypeError("Failed to fetch"));
     return Promise.resolve(Response.json({ overlay_socket: statusSocket, live_since: null }));
@@ -38,13 +44,15 @@ function Fixture() {
   useConnectionStatus("1234");
   useConnectionStatus("1234");
   useConnectionLinks("1234");
-  return <HeaderOverlayStatus channelId="1234" />;
+  return <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />;
 }
 
 function mount() {
   return renderDashboard(<Fixture />, createDashboardClient());
 }
 
+const sceneConfig = (w: number, h: number) =>
+  Response.json({ config: { alert_box: { preset: "custom", w, h } }, block_terms: [], revision: 1 });
 const statusCalls = () => calls.filter((call) => call.path.endsWith("/status"));
 const chip = () => document.querySelector("[data-shell-status]") as HTMLElement;
 async function advance(ms: number): Promise<void> {
@@ -57,6 +65,8 @@ beforeEach(() => {
   statusSocket = { connected: true, count: 1, ready: true };
   statusMode = "ok";
   linksHang = false;
+  respondLinks = () => Response.json({ links: {} });
+  respondConfig = () => sceneConfig(1920, 1080);
   stubFetch();
 });
 
@@ -198,3 +208,437 @@ describe("header overlay status", () => {
   });
 });
 
+
+const overlayUrl = "https://alertwerk.test/overlay/current";
+const popover = () => document.querySelector<HTMLElement>("[data-overlay-popover]");
+// Nur im Popover suchen: Die Szene hat ebenfalls einen Knopf "Overlay-URL kopieren".
+const popoverButton = (name: string) => {
+  const element = popover();
+  return element && within(element).queryByRole("button", { name });
+};
+const copyButton = () => popoverButton("Overlay-URL kopieren");
+const retryButton = () => popoverButton("Erneut versuchen");
+const linkCalls = () => calls.filter((call) => call.path.endsWith("/links"));
+
+describe("overlay popover", () => {
+  let writeText: ReturnType<typeof vi.fn>;
+
+  function PopoverFixture({ invited = false }: { invited?: boolean }) {
+    return <>
+      <Toasts />
+      <header className="global-header" tabIndex={-1}>
+        <HeaderOverlayStatus channelId="1234" invited={invited} onOpenConnection={() => true} />
+      </header>
+      <button type="button" data-alert-back>← Alerts</button>
+      <input aria-label="Feld" />
+    </>;
+  }
+
+  async function mountDisconnected(options: { invited?: boolean; client?: QueryClient } = {}): Promise<QueryClient> {
+    const client = options.client ?? createDashboardClient();
+    renderDashboard(<PopoverFixture invited={options.invited} />, client);
+    await advance(0);
+    return client;
+  }
+
+  async function toggle(): Promise<void> {
+    act(() => chip().focus());
+    fireEvent.pointerDown(chip());
+    fireEvent.click(chip());
+    await advance(20);
+  }
+
+  async function connect(): Promise<void> {
+    statusSocket = { connected: true, count: 1, ready: true };
+    await advance(15_100);
+    expect(chip()).toHaveTextContent("Overlay verbunden · 1");
+  }
+
+  beforeEach(() => {
+    statusSocket = { connected: false, count: 0, ready: false };
+    respondLinks = () => Response.json({ links: { overlay: overlayUrl } });
+    writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", Object.create(window.navigator, { clipboard: { value: { writeText } } }) as Navigator);
+  });
+
+  it("opens the popover only while disconnected", async () => {
+    await mountDisconnected();
+    expect(chip().tagName).toBe("BUTTON");
+    expect(chip()).toHaveAttribute("data-overlay-warning");
+    expect(popover()).toBeNull();
+    await toggle();
+    expect(popover()).toHaveAccessibleName("Overlay verbinden");
+    await connect();
+    expect(chip().tagName).toBe("SPAN");
+    expect(chip()).not.toHaveAttribute("data-overlay-warning");
+    expect(popover()).toBeNull();
+    statusMode = "fail";
+    await advance(16_200);
+    expect(chip()).toHaveTextContent("Overlay-Status nicht verfügbar");
+    expect(chip().tagName).toBe("SPAN");
+  });
+
+  it("exposes the expanded state and the controlled popover", async () => {
+    await mountDisconnected();
+    expect(chip()).toHaveAttribute("aria-expanded", "false");
+    await toggle();
+    expect(chip()).toHaveAttribute("aria-expanded", "true");
+    expect(chip().getAttribute("aria-controls")).toBe(popover()!.id);
+    expect(chip().nextElementSibling).toBe(popover());
+    expect(chip()).toHaveFocus();
+    await toggle();
+    expect(chip()).toHaveAttribute("aria-expanded", "false");
+    expect(popover()).toBeNull();
+    expect(chip()).toHaveFocus();
+  });
+
+  it("copies the overlay URL from the popover and keeps it open", async () => {
+    await mountDisconnected();
+    await toggle();
+    act(() => copyButton()!.focus());
+    fireEvent.click(copyButton()!);
+    await advance(20);
+    expect(writeText.mock.calls).toEqual([[overlayUrl]]);
+    expect(document.querySelector("[data-toast]")).toHaveTextContent("Overlay-URL kopiert.");
+    expect(popover()).not.toBeNull();
+    expect(copyButton()).toHaveFocus();
+  });
+
+  it("shows the saved portrait size and follows a saved change", async () => {
+    respondConfig = () => sceneConfig(1080, 1920);
+    const client = await mountDisconnected();
+    await toggle();
+    expect(popover()).toHaveTextContent("In OBS als Browserquelle einfügen, Breite × Höhe: 1080 × 1920.");
+    act(() => { client.setQueryData(keys.config("1234"), { config: { alert_box: { preset: "custom", w: 800, h: 300 } } }); });
+    await advance(0);
+    expect(popover()).toHaveTextContent("Breite × Höhe: 800 × 300.");
+  });
+
+  it("points to the scene when the size is not loaded", async () => {
+    respondConfig = () => Response.json({ error: "forbidden" }, { status: 403 });
+    await mountDisconnected();
+    await toggle();
+    expect(popover()).toHaveTextContent("In OBS als Browserquelle einfügen. Die Größe steht in der Szene.");
+    expect(popover()).not.toHaveTextContent("Breite × Höhe");
+  });
+
+  it("ignores a cached URL until the reload answers", async () => {
+    const client = createDashboardClient();
+    client.setQueryData(keys.links("1234"), { links: { overlay: "https://alertwerk.test/overlay/rotated" } });
+    let answer!: (response: Response) => void;
+    respondLinks = () => new Promise<Response>((resolve) => { answer = resolve; });
+    await mountDisconnected({ client });
+    await toggle();
+    expect(copyButton()).toBeDisabled();
+    answer(Response.json({ links: { overlay: overlayUrl } }));
+    await advance(0);
+    expect(copyButton()).toBeEnabled();
+    fireEvent.click(copyButton()!);
+    await advance(0);
+    expect(writeText.mock.calls).toEqual([[overlayUrl]]);
+  });
+
+  it("never offers a cached URL after a failed reload", async () => {
+    const client = createDashboardClient();
+    client.setQueryData(keys.links("1234"), { links: { overlay: "https://alertwerk.test/overlay/rotated" } });
+    respondLinks = () => Response.json({ error: "forbidden" }, { status: 403 });
+    await mountDisconnected({ client });
+    await toggle();
+    expect(popover()).toHaveTextContent("Die Overlay-URL konnte nicht geladen werden.");
+    expect(copyButton()).toBeNull();
+    expect(retryButton()).toBeEnabled();
+  });
+
+  it("reloads the URL on every opening", async () => {
+    await mountDisconnected();
+    expect(linkCalls()).toHaveLength(0);
+    await toggle();
+    expect(linkCalls()).toHaveLength(1);
+    await toggle();
+    await toggle();
+    expect(linkCalls()).toHaveLength(2);
+  });
+
+  it("offers a retry when the URL cannot be loaded", async () => {
+    respondLinks = () => Response.json({ links: {} });
+    await mountDisconnected();
+    await toggle();
+    expect(popover()).toHaveTextContent("Die Overlay-URL konnte nicht geladen werden.");
+    let answer!: (response: Response) => void;
+    respondLinks = () => new Promise<Response>((resolve) => { answer = resolve; });
+    act(() => retryButton()!.focus());
+    fireEvent.click(retryButton()!);
+    await advance(20);
+    expect(copyButton()).toBeDisabled();
+    expect(popover()).toHaveFocus();
+    answer(Response.json({ links: { overlay: overlayUrl } }));
+    await advance(20);
+    expect(copyButton()).toBeEnabled();
+    expect(popover()).toHaveFocus();
+  });
+
+  it("falls back to the retry and keeps the focus when a later reload fails", async () => {
+    const client = await mountDisconnected();
+    await toggle();
+    act(() => copyButton()!.focus());
+    respondLinks = () => Response.json({ error: "forbidden" }, { status: 403 });
+    await act(async () => { await client.invalidateQueries({ queryKey: keys.links("1234") }); });
+    await advance(20);
+    expect(copyButton()).toBeNull();
+    expect(retryButton()).toBeEnabled();
+    expect(popover()).toHaveFocus();
+  });
+
+  it("explains the missing URL of an invited channel", async () => {
+    await mountDisconnected({ invited: true });
+    await toggle();
+    expect(popover()).toHaveTextContent("Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.");
+    expect(within(popover()!).queryAllByRole("button")).toHaveLength(0);
+    expect(linkCalls()).toHaveLength(0);
+  });
+
+  it("offers a retry for a 409 on an active channel", async () => {
+    respondLinks = () => Response.json({ error: "channel_not_active" }, { status: 409 });
+    await mountDisconnected();
+    await toggle();
+    expect(retryButton()).toBeEnabled();
+    expect(popover()).not.toHaveTextContent("Twitch-Autorisierung");
+  });
+
+  it("closes on an outside press without moving the focus", async () => {
+    await mountDisconnected();
+    await toggle();
+    act(() => copyButton()!.focus());
+    fireEvent.pointerDown(popover()!);
+    expect(popover()).not.toBeNull();
+    fireEvent.pointerDown(document.body);
+    await advance(20);
+    expect(popover()).toBeNull();
+    expect(chip()).not.toHaveFocus();
+  });
+
+  it("closes when the focus moves on", async () => {
+    await mountDisconnected();
+    await toggle();
+    act(() => copyButton()!.focus());
+    await advance(20);
+    expect(popover()).not.toBeNull();
+    const field = screen.getByLabelText("Feld");
+    act(() => field.focus());
+    await advance(20);
+    expect(popover()).toBeNull();
+    expect(field).toHaveFocus();
+  });
+
+  it("stays open when the focus returns within the same frame", async () => {
+    await mountDisconnected();
+    await toggle();
+    act(() => copyButton()!.focus());
+    act(() => { screen.getByLabelText("Feld").focus(); copyButton()!.focus(); });
+    await advance(20);
+    expect(popover()).not.toBeNull();
+  });
+
+  it.each([["popover", copyButton], ["chip", chip]] as const)(
+    "moves the focus to the page header when the overlay connects: focus in the %s", async (_name, target) => {
+      await mountDisconnected();
+      await toggle();
+      act(() => target()!.focus());
+      await connect();
+      expect(popover()).toBeNull();
+      expect(document.querySelector(".global-header")).toHaveFocus();
+    });
+
+  it("leaves the focus alone when it is elsewhere", async () => {
+    await mountDisconnected();
+    await toggle();
+    expect(popover()).not.toBeNull();
+    const field = screen.getByLabelText("Feld");
+    act(() => field.focus());
+    await advance(20);
+    // React stellt den Fokus nach einem Commit selbst wieder her, deshalb zusätzlich der Aufruf.
+    const headerFocus = vi.spyOn(document.querySelector<HTMLElement>(".global-header")!, "focus");
+    await connect();
+    expect(headerFocus).not.toHaveBeenCalled();
+    expect(field).toHaveFocus();
+  });
+
+  it("leaves the focus alone after a press next to the popover", async () => {
+    await mountDisconnected();
+    await toggle();
+    expect(popover()).not.toBeNull();
+    fireEvent.pointerDown(document.body);
+    act(() => chip().blur());
+    const headerFocus = vi.spyOn(document.querySelector<HTMLElement>(".global-header")!, "focus");
+    await connect();
+    expect(headerFocus).not.toHaveBeenCalled();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("starts closed after a second disconnect", async () => {
+    await mountDisconnected();
+    await toggle();
+    await connect();
+    statusSocket = { connected: true, count: 1, ready: false };
+    await advance(15_100);
+    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveAttribute("aria-expanded", "false");
+    expect(popover()).toBeNull();
+  });
+
+  describe("when the header is hidden", () => {
+    let resize: (width: number, height: number) => void;
+
+    beforeEach(() => {
+      let notify: ResizeObserverCallback = () => undefined;
+      let observed: Element | null = null;
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: ResizeObserverCallback) { notify = callback; }
+        observe(element: Element) { observed = element; }
+        unobserve() { observed = null; }
+        disconnect() { observed = null; }
+      });
+      resize = (width, height) => {
+        expect(observed).toBe(document.querySelector(".global-header"));
+        act(() => notify([{ contentRect: { width, height } } as ResizeObserverEntry], {} as ResizeObserver));
+      };
+    });
+
+    it("closes and hands the focus to the editor", async () => {
+      await mountDisconnected();
+      await toggle();
+      resize(1200, 40);
+      expect(popover()).not.toBeNull();
+      resize(0, 0);
+      expect(popover()).toBeNull();
+      expect(document.querySelector("[data-alert-back]")).toHaveFocus();
+      const onKeyDown = vi.fn();
+      document.addEventListener("keydown", onKeyDown);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      document.removeEventListener("keydown", onKeyDown);
+      expect(onKeyDown).toHaveBeenCalledOnce();
+      resize(1440, 40);
+      expect(popover()).toBeNull();
+    });
+
+    it("closes without touching a focus that is elsewhere", async () => {
+      await mountDisconnected();
+      await toggle();
+      const field = screen.getByLabelText("Feld");
+      act(() => field.focus());
+      resize(0, 0);
+      expect(popover()).toBeNull();
+      expect(field).toHaveFocus();
+    });
+  });
+});
+
+describe("overlay popover on the settings page", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] });
+      if (path.endsWith("/alerts")) return Response.json({ alerts: [{ id: 41, record_id: "scene-alert", name: "Raid", revision: 1,
+        doc: { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+          tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+          duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, layers: [],
+          frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } } }] });
+      if (path.endsWith("/media")) return Response.json({ media: [] });
+      if (path.endsWith("/config")) return sceneConfig(1920, 1080);
+      if (path.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+      if (path.endsWith("/links")) return Response.json({ links: { overlay: overlayUrl } });
+      if (path.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      if (path.endsWith("/topfi/status")) return Response.json({ ready: false });
+      if (path.endsWith("/topfi")) return Response.json({ enabled: false, embed: {}, scene_place: {
+        scene: { w: 1920, h: 1080 }, x: 64, y: 28, sw: 27
+      } });
+      if (path.endsWith("/status")) return Response.json({ configured: {}, unconfigured: [],
+        overlay_socket: { connected: false, count: 0, ready: false }, queue_size: 0 });
+      if (path.endsWith("/lists")) return Response.json({ lists: [] });
+      if (path.endsWith("/subscriptions")) return Response.json({ subscriptions: { ids: [] } });
+      return Response.json({});
+    }));
+  });
+
+  async function openPopover(): Promise<HTMLElement> {
+    const button = await screen.findByRole("button", { name: "Overlay getrennt" });
+    act(() => button.focus());
+    fireEvent.click(button);
+    await waitFor(() => expect(copyButton()).toBeEnabled());
+    return popover()!;
+  }
+
+  const openTab = async (name: string) => fireEvent.click(await screen.findByRole("tab", { name }));
+
+  it("closes on Escape, focuses the chip and leaves the page untouched", async () => {
+    renderDashboard(<SettingsPage channelId="1234" />);
+    await screen.findByRole("button", { name: "Overlay getrennt" });
+    const template = await waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>("[data-rule-template]");
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    fireEvent.click(template);
+    expect(template).toHaveAttribute("aria-expanded", "true");
+    await openPopover();
+    act(() => copyButton()!.focus());
+    fireEvent.keyDown(copyButton()!, { key: "Escape" });
+    expect(popover()).toBeNull();
+    expect(chip()).toHaveFocus();
+    expect(template).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(chip(), { key: "Escape" });
+    expect(template).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("does not show an unsaved scene size", async () => {
+    renderDashboard(<SettingsPage channelId="1234" />);
+    await openTab("Szene");
+    await screen.findByLabelText("Raid X %");
+    fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
+    expect(document.querySelector("[data-obs-size]")).toHaveTextContent("1080 × 1920");
+    expect(await openPopover()).toHaveTextContent("Breite × Höhe: 1920 × 1080.");
+  });
+
+  it("opens the connection section from the link", async () => {
+    renderDashboard(<SettingsPage channelId="1234" />);
+    const link = within(await openPopover()).getByRole("link", { name: "Verbindung und Status" });
+    expect(link).toHaveAttribute("href", "#connection");
+    act(() => link.focus());
+    fireEvent.click(link);
+    expect(popover()).toBeNull();
+    const tab = screen.getByRole("tab", { name: "Verbindung und Status" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(tab).toHaveFocus());
+    expect(window.location.hash).toBe("");
+  });
+
+  it("stays open when leaving the editor is declined", async () => {
+    renderDashboard(<SettingsPage channelId="1234" />);
+    await openTab("Alerts");
+    fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    fireEvent.change(await waitFor(() => {
+      const name = document.querySelector("[data-alert-name]");
+      expect(name).not.toBeNull();
+      return name!;
+    }), { target: { value: "Raid neu" } });
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    const link = within(await openPopover()).getByRole("link", { name: "Verbindung und Status" });
+    act(() => link.focus());
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledWith("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
+    expect(popover()).not.toBeNull();
+    expect(link).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("gives the page header a programmatic focus target", async () => {
+    renderDashboard(<SettingsPage channelId="1234" />);
+    await screen.findByRole("button", { name: "Overlay getrennt" });
+    expect(document.querySelector("header.global-header")).toHaveAttribute("tabindex", "-1");
+  });
+});
