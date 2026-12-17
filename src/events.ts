@@ -209,7 +209,8 @@ export function parseEvent(type: EventType, version: string, value: unknown): Pa
       (type === "channel.shoutout.create"
         ? text(value.broadcaster_user_name) : "");
   placeholders.channel = channelName;
-  const phrase = PHRASES[type] ?? "";
+  const phrase = type === "channel.subscription.gift" && placeholders.amount === 1
+    ? "verschenkt {amount} Abo" : PHRASES[type] ?? "";
   placeholders.event = phrase.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
     const placeholder = placeholders[key.toLowerCase()];
     return placeholder === null || placeholder === undefined ? "" : String(placeholder);

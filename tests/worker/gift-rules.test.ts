@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { fixtureFor } from "../../src/fixtures";
+import { parseEvent } from "../../src/events";
 import { mergeGiftRules } from "../../src/shared/gift-rules";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 import { uniqueTwitchId } from "./test-ids";
@@ -481,5 +482,89 @@ describe("rule changes during a pending gift evaluation", () => {
     const event = await prepare("snapshot-plain", null, "flagged");
     expect(event.status).toBe("ignored");
     expect(String(event.trace)).not.toContain("rule_changed_during_evaluation");
+  });
+});
+
+describe("rule preview as a gift", () => {
+  const preview = (instance: GiftChannel, ruleId: number, body: Record<string, unknown>) =>
+    call(instance, "POST", `/rules/${ruleId}/preview`, body);
+
+  it("checks a flagged sub rule as a gift: text with the amount, months left empty", async () => {
+    const { instance } = await setup("preview-gift");
+    const rule = await addRule(instance, "alertwerk.sub", "Mit Haken", { include_gifts: true });
+    const response = await preview(instance, rule.id, { as: "gift", fields: { "twitch.total": 3,
+      "twitch.cumulative_months": 9, "ctx.sub_months": 9 } });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { matched: boolean; text: string | null; decision: { kind: string } };
+    expect(body.matched).toBe(true);
+    expect(body.text).toContain("3");
+    expect(body.text).not.toContain("9");
+    expect(String(body.text)).toMatch(/Abos/u);
+  });
+
+  it("shows a sub-only condition as not met and does not match", async () => {
+    const { instance } = await setup("preview-gift-subonly");
+    const rule = await addRule(instance, "alertwerk.sub", "Nur-Sub-Bedingung", { include_gifts: true,
+      conditions: { v: 1, all: [{ field: "ctx.duration_months", op: "gte", value: 3 }] } });
+    const body = await (await preview(instance, rule.id, { as: "gift" })).json() as
+      { matched: boolean; conditions: Array<{ field: string; matched: boolean }> };
+    expect(body.matched).toBe(false);
+    expect(body.conditions).toEqual([expect.objectContaining({ field: "ctx.duration_months", matched: false })]);
+  });
+
+  it("rejects the gift preview without the flag, for a gift rule and for an unknown value", async () => {
+    const { instance } = await setup("preview-gift-reject");
+    const plain = await addRule(instance, "alertwerk.sub", "Ohne Haken");
+    const giftRule = await addRule(instance, GIFT, "Geschenk");
+    for (const id of [plain.id, giftRule.id]) {
+      const response = await preview(instance, id, { as: "gift" });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ fields: [{ field: "as", code: "include_gifts" }] });
+    }
+    const unknown = await preview(instance, plain.id, { as: "raid" });
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toMatchObject({ fields: [{ field: "as", code: "enum" }] });
+  });
+
+  it("keeps the preview without as and with as sub unchanged", async () => {
+    const { instance } = await setup("preview-sub-same");
+    const rule = await addRule(instance, "alertwerk.sub", "Mit Haken", { include_gifts: true });
+    const stable = (body: Record<string, unknown>) => JSON.parse(JSON.stringify(body)
+      .replace(/"checked_at":\d+/gu, '"checked_at":0')) as Record<string, unknown>;
+    const plain = await (await preview(instance, rule.id, {})).json() as Record<string, unknown>;
+    const asSub = await (await preview(instance, rule.id, { as: "sub" })).json() as Record<string, unknown>;
+    expect(stable(asSub)).toEqual(stable(plain));
+    expect(plain.text).not.toMatch(/Abo/u);
+  });
+
+  it("plays the flagged sub rule for a test gift", async () => {
+    const { instance, channelId } = await setup("test-gift");
+    const rule = await addRule(instance, "alertwerk.sub", "Mit Haken", { include_gifts: true });
+    const messageId = "fixture-test-gift";
+    expect(await instance.ingest(GIFT, "1", messageId, Date.now(), gift(channelId, "7961"),
+      { isTest: true, forceRuleId: rule.id })).toBe("accepted");
+    expect(await instance.eventByMessageIdForTest(messageId)).toMatchObject({ rule_id: rule.id, is_test: 1 });
+  });
+});
+
+describe("singular for one gifted sub", () => {
+  it("says 1 Abo in the phrase for one, and Abos for five or an unknown amount", () => {
+    const phrase = (patch: Record<string, unknown>) => {
+      const parsed = parseEvent(GIFT, "1", { ...fixtureFor(GIFT, { broadcasterId: "1", actorId: "2" }), ...patch });
+      if (!parsed.ok) throw new Error("parse_failed");
+      return parsed.event.placeholders.event;
+    };
+    expect(phrase({ total: 1 })).toBe("verschenkt 1 Abo");
+    expect(phrase({ total: 5 })).toBe("verschenkt 5 Abos");
+    expect(phrase({ total: 0 })).toBe("verschenkt 0 Abos");
+  });
+
+  it("writes 1 Abo and 5 Abos into the event log summary", async () => {
+    const { instance, channelId } = await setup("summary");
+    await send(instance, GIFT, gift(channelId, "7971", { total: 1 }));
+    await send(instance, GIFT, gift(channelId, "7972", { total: 5 }));
+    const log = await (await call(instance, "GET", `/events?type=${GIFT}&limit=10`)).json() as
+      { events: Array<{ summary: string }> };
+    expect(log.events.map((item) => item.summary).sort()).toEqual(["1 Abo", "5 Abos"]);
   });
 });

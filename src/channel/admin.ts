@@ -38,6 +38,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { ChannelIngest } from "./ingest";
+import { giftPreviewFields, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
 
@@ -666,11 +667,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private previewRule(id: number, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice"].includes(key));
+    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice", "as"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
     const type = row.event_type as RuleEventType;
+    const previewAs = resolvePreviewAs(value.as, row);
+    if (typeof previewAs === "object") return apiValidation([previewAs]);
     if (value.event !== undefined && value.fields !== undefined) {
       return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
     }
@@ -678,14 +681,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
     const storedConditions = parseJson(row.conditions);
-    const incomingType: EventType = type === "alertwerk.sub"
+    const givenFields = isRecord(value.fields)
+      ? (previewAs === "gift" ? giftPreviewFields(value.fields) : value.fields) : undefined;
+    const incomingType: EventType = previewAs === "gift" ? "channel.subscription.gift" : type === "alertwerk.sub"
       ? concreteSubType(value.event !== undefined
         ? { payload: value.event as Record<string, unknown> }
         : { fields: isRecord(value.fields) ? value.fields : {},
           conditions: isRecord(storedConditions) && Array.isArray(storedConditions.all)
             ? storedConditions as unknown as RuleConditions : { v: 1, all: [] } })
       : type as EventType;
-    const previewFields = isRecord(value.fields) ? { ...value.fields } : {};
+    const previewFields = givenFields ? { ...givenFields } : {};
     if (type === "alertwerk.sub") {
       delete previewFields["ctx.sub_kind"];
       if (incomingType === "channel.subscription.message") {
@@ -756,7 +761,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           return count;
         },
         remote: (target) => this.remoteConditionValues(target, parsed.event, now, true, new Set(), {}, undefined,
-          isRecord(value.fields) ? value.fields : {})
+          givenFields ?? {})
       };
       const remoteValues = env.remote(rule, parsed.event);
       const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
@@ -1733,7 +1738,9 @@ function eventLogSummary(type: EventType, version: string, payload: string): str
     ? String(placeholders.amount) : "";
   if (type === "channel.raid") return `${String(placeholders.viewers ?? 0)} Zuschauer`;
   if (type === "channel.cheer" || type === "channel.bits.use") return amount ? `${amount} Bits` : "Bits";
-  if (type === "channel.subscription.gift") return amount ? `${amount} Abos` : "Verschenkte Abos";
+  if (type === "channel.subscription.gift") {
+    return amount ? `${amount} ${placeholders.amount === 1 ? "Abo" : "Abos"}` : "Verschenkte Abos";
+  }
   if (type === "channel.subscription.message") return `${String(placeholders.months ?? "")} Monate`;
   if (type === "channel.channel_points_custom_reward_redemption.add") return `${String(placeholders.cost ?? "")} Punkte`;
   if (type.startsWith("channel.hype_train.")) return `Level ${String(placeholders.level ?? "")}`;
