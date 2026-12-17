@@ -35,6 +35,8 @@ interface MediaChannel {
   nextWakeForTest(now: number): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
   overlayMediaTokenForTest(): Promise<string | null>;
+  setConfigForTest(patch: Record<string, unknown>): Promise<void>;
+  setSuspended(suspended: boolean): Promise<unknown>;
 }
 
 interface AlertMessage { id: string; delivery_id: string; deadline_ms: number; scene: {
@@ -234,6 +236,26 @@ describe("media choice before playback", () => {
     expect((await test.plan("topfi-fallback")).media_choice).toEqual({ alert_id: alertId, layer_id: "clip", media_id: ids[1] });
     await test.finish("topfi-fallback", fallback, second);
     expect((await test.instance.alertMediaStateForTest(alertId)).media_last_id).toBe(ids[1]);
+  });
+
+  it("plays the Topfi fallback alert once with the chosen entry while the overlay stays connected", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test);
+    await test.useActions([{ type: "topfi", fallback_alert_id: alertId, after_busy: "fallback" }]);
+    await test.enqueue("topfi-connected");
+    await test.instance.processTopfiForTest();
+    await vi.waitFor(() => expect(test.overlay.alerts()).toHaveLength(1));
+    const fallback = test.overlay.alerts()[0]!;
+    const chosen = await test.chosen("topfi-connected");
+    expect(ids).toContain(chosen);
+    expect(clip(fallback)?.media?.url).toContain(chosen === ids[0] ? "media%2Fa" : "media%2Fb");
+    expect((await test.render("topfi-connected")).media_choice).toEqual({
+      media_id: chosen, name: chosen === ids[0] ? "a" : "b", kind: "video" });
+    await test.instance.processTopfiForTest();
+    await test.instance.processQueuedAlertForTest();
+    expect(test.overlay.alerts()).toHaveLength(1);
+    await test.finish("topfi-connected", fallback);
+    expect((await test.instance.alertMediaStateForTest(alertId)).media_last_id).toBe(chosen);
   });
 
   it("redelivers exactly once with the same choice when the socket breaks after alert and before started", async () => {
@@ -801,6 +823,31 @@ describe("prefetching the next entry", () => {
     expect(await wakeDelay(test)).toBeGreaterThan(1_000);
   });
 
+  it("sends nothing to the socket while ingest runs; the load follows as its own task", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    const { held, tick } = await holdTick(test, [{ type: "ignore", count_as: null }]);
+    const during = await runInDurableObject(test.stub, async (instance) => {
+      const target = instance as unknown as { prefetchIfDue(): void;
+        ingest(...args: unknown[]): Promise<string> };
+      const original = target.prefetchIfDue.bind(target);
+      let calls = 0;
+      target.prefetchIfDue = () => { calls += 1; original(); };
+      const result = await target.ingest("channel.cheer", "1", "during-ingest", Date.now(), {
+        ...fixtureFor("channel.cheer", { broadcasterId: test.channelId, actorId: "viewer-fixture" }) },
+      { isTest: true, runFx: true });
+      const callsAtReturn = calls;
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      return { result, callsAtReturn, callsLater: calls };
+    });
+    expect(during).toEqual({ result: "accepted", callsAtReturn: 0, callsLater: 1 });
+    await vi.waitFor(() => expect(prefetches(test.overlay)).toHaveLength(1));
+    await held.release();
+    await tick;
+  });
+
   it("loads for an event whose pending evaluation ends in this tick", async () => {
     const test = await setupPrefetch();
     const { alertId } = await listAlert(test);
@@ -1024,8 +1071,11 @@ describe("alert test without rules", () => {
     const test = await setup();
     const { alertId } = await listAlert(test);
     const other = await test.createAlert(mediaDocument([]));
-    await test.useActions([{ type: "alert", alert_id: other }, { type: "ignore", count_as: null }]);
+    await test.useActions([{ type: "alert", alert_id: other }, { type: "ignore", count_as: null }],
+      [{ type: "counter", counter: "alert_test_probe", delta: 1 }]);
     await alertTest(test, "single", { forceAlertId: alertId, runFx: true });
+    await test.instance.runFxForTest();
+    expect(await test.sql("SELECT value FROM counter WHERE name = 'alert_test_probe'")).toEqual([]);
     const stored = await test.plan("single");
     expect(stored.actions).toEqual([{ type: "alert", alert_id: alertId, i: 0, source: "always", state: "pending" }]);
     expect(stored).toMatchObject({ rule_id: null, choice_index: null });
@@ -1074,6 +1124,34 @@ describe("alert test without rules", () => {
     expect(await test.instance.getAlarmForTest()).not.toBeNull();
   });
 
+  it("still enforces the queue limit for alert tests", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    await test.instance.setConfigForTest({ queue_max: 1 });
+    for (const id of ["q1", "q2", "q3"]) expect(await alertTest(test, id, { forceAlertId: alertId })).toBe("accepted");
+    const states = await test.sql<{ message_id: string; status: string }>(
+      "SELECT message_id, status FROM event WHERE message_id IN ('q1','q2','q3') ORDER BY seq");
+    expect(states.filter((item) => item.status === "queued")).toHaveLength(1);
+    expect(states.filter((item) => item.status === "expired")).toHaveLength(2);
+    expect(states.at(-1)).toEqual({ message_id: "q3", status: "queued" });
+  });
+
+  it("still reports a repeated message id as duplicate and stores one row", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    expect(await alertTest(test, "twice", { forceAlertId: alertId })).toBe("accepted");
+    expect(await alertTest(test, "twice", { forceAlertId: alertId })).toBe("duplicate");
+    expect(await test.sql("SELECT 1 FROM event WHERE message_id = 'twice'")).toHaveLength(1);
+  });
+
+  it("refuses an alert test for a suspended channel without storing anything", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    await test.instance.setSuspended(true);
+    expect(await alertTest(test, "blocked-channel", { forceAlertId: alertId })).toBe("suspended");
+    expect(await test.instance.eventByMessageIdForTest("blocked-channel")).toBeNull();
+  });
+
   it("rejects wrong combinations and unknown targets", async () => {
     const test = await setup();
     const { alertId, ids } = await listAlert(test);
@@ -1089,6 +1167,44 @@ describe("alert test without rules", () => {
     await test.sql("UPDATE media SET pending_deletion = 1 WHERE id = ?", ids[0]!);
     expect(await alertTest(test, "m8", { forceAlertId: alertId, forceMediaId: ids[0] })).toBe("force_media_mismatch");
     for (const id of ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]) expect(await test.instance.eventByMessageIdForTest(id)).toBeNull();
+  });
+});
+
+describe("blocked person", () => {
+  const states = (list: Array<"normal" | "neutral">): Partial<VideoLayer> => ({ states: list });
+
+  it("shows the neutral scene: no clip when the layer is normal-only, and its length comes from the neutral state", async () => {
+    const test = await setup();
+    const a = await test.media("video", "a", 9_000);
+    const b = await test.media("video", "b", 9_000);
+    const alertId = await test.createAlert(mediaDocument([videoLayer(a, [a, b], states(["normal"]))],
+      { duration: { mode: "media", min_ms: 2_000, max_ms: 30_000, exact: true } }));
+    await test.useAlert(alertId);
+    await test.enqueue("person");
+    await test.enqueue("blocked-person");
+    await test.sql("UPDATE event SET blocked = 1 WHERE message_id = 'blocked-person'");
+    const normal = await test.deliver();
+    expect(normal.scene.visible_ms).toBe(9_000);
+    await test.finish("person", normal);
+    const neutral = await test.deliver();
+    expect(clip(neutral)).toBeUndefined();
+    expect(neutral.scene.visible_ms).toBe(2_000);
+    expect(await test.chosen("blocked-person")).toEqual(expect.any(Number));
+  });
+
+  it("keeps the clip and its length when the layer is also shown in the neutral state", async () => {
+    const test = await setup();
+    const a = await test.media("video", "a", 9_000);
+    const b = await test.media("video", "b", 5_000);
+    const alertId = await test.createAlert(mediaDocument([videoLayer(a, [a, b], states(["normal", "neutral"]))],
+      { duration: { mode: "media", min_ms: 2_000, max_ms: 30_000, exact: true } }));
+    await test.useAlert(alertId);
+    await test.enqueue("blocked-visible");
+    await test.sql("UPDATE event SET blocked = 1 WHERE message_id = 'blocked-visible'");
+    const alert = await test.deliver();
+    const chosen = (await test.chosen("blocked-visible"))!;
+    expect(clip(alert)?.media?.url).toContain(chosen === a ? "media%2Fa" : "media%2Fb");
+    expect(alert.scene.visible_ms).toBe(chosen === a ? 9_000 : 5_000);
   });
 });
 
@@ -1136,6 +1252,16 @@ describe("event log and media library", () => {
     expect(summary).not.toContain("plain");
     expect(summary).not.toContain("undefined");
     expect((await detail(test, "plain")).playback.media_choice).toBeNull();
+  });
+
+  it("lists an entry that is both in a layer and in the list once for that alert", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test, ["a", "b"]);
+    const listed = await (await test.request("/media")).json() as { media: Array<{ id: number;
+      used_by: Array<{ kind: string; id: number; layer?: string }> }> };
+    const refs = (id: number) => listed.media.find((item) => item.id === id)!.used_by.filter((ref) => ref.kind === "alert" && ref.id === alertId);
+    expect(refs(ids[0]!)).toEqual([expect.objectContaining({ layer: "Clip" })]);
+    expect(refs(ids[1]!)).toEqual([expect.objectContaining({ layer: "Medienliste" })]);
   });
 
   it("protects an entry that is only in a list and names the alert once", async () => {

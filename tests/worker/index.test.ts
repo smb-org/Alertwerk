@@ -10,6 +10,7 @@ import { getUserByLogin as lookupTwitchUser } from "../../src/twitch";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { EVENT_TYPES } from "../../src/shared/types";
 import type { AlertDocument } from "../../src/shared/types";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
@@ -2392,6 +2393,26 @@ describe("multichannel Worker routes", () => {
     expect(unknownMedia.status).toBe(400);
     expect(await unknownMedia.json()).toMatchObject({ error: "validation_failed",
       fields: [{ field: "force_media_id", code: "not_in_list" }] });
+    const mediaFixture = channelObject as unknown as { insertMediaForTest(kind: "video", name: string): Promise<number> };
+    const listIds = [await mediaFixture.insertMediaForTest("video", "http-a"), await mediaFixture.insertMediaForTest("video", "http-b")];
+    const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+    const standard = createStandardAlertDocument();
+    const listAlertResponse = await handleRequest(json(`${firstPath}/alerts`, managerCookie, {
+      name: "HTTP-Medienliste", expected_revision: 0, doc: { ...standard, layers: [...standard.layers, {
+        id: "clip", type: "video", name: "Clip", media_id: listIds[0], audio: false, loop: false, fit: "cover",
+        x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal", "neutral"],
+        media_list: { ids: listIds } }] }
+    }), env);
+    expect(listAlertResponse.status, await listAlertResponse.clone().text()).toBe(201);
+    const listAlertId = (await listAlertResponse.json() as { id: number }).id;
+    const forcedMedia = await alertTest({ force_alert_id: listAlertId, force_media_id: listIds[1] });
+    expect(forcedMedia.status).toBe(202);
+    const forcedMediaBody = await forcedMedia.json() as { accepted: boolean; message_id: string };
+    expect(forcedMediaBody.accepted).toBe(true);
+    const forcedRow = await channelObject.eventByMessageIdForTest(forcedMediaBody.message_id);
+    expect(forcedRow).toMatchObject({ status: "queued", rule_id: null, is_test: 1 });
+    expect(JSON.parse(String(forcedRow?.plan))).toMatchObject({ media_choice: {
+      alert_id: listAlertId, layer_id: "clip", media_id: listIds[1], forced: true } });
     const wrongOrigin = await handleRequest(sessionRequest(`${firstPath}/test`, managerCookie, {
       method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" },
       body: JSON.stringify({ type: "channel.follow" })
