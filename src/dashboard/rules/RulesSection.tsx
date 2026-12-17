@@ -14,6 +14,7 @@ import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
+import { useTabStrip } from "../shell/tab-strip";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
@@ -46,6 +47,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
 }) {
   const queryClient = useQueryClient();
   const [eventType, setEventType] = useState<RuleEventType>("channel.raid");
+  const eventTabs = useTabStrip(eventType);
   const [selectedRuleState, setSelectedRuleState] = useState<Rule | null>(null);
   const [creating, setCreating] = useState(false);
   const [rulesLoadingAnnounced, setRulesLoadingAnnounced] = useState(false);
@@ -851,7 +853,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       <p className="panel-intro">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
     </div>
     <div className="rule-layout">
-      <div className="event-tabs" role="tablist" aria-label="Ereignistypen" data-rule-tabs>
+      <div className="event-tabs" ref={eventTabs} role="tablist" aria-label="Ereignistypen" data-rule-tabs>
         {visibleEventTypes.map((type) => <button
           key={type}
           type="button"
@@ -865,7 +867,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             const index = visibleEventTypes.indexOf(type);
             const offset = event.key === "ArrowRight" ? 1 : -1;
             const next = visibleEventTypes[(index + offset + visibleEventTypes.length) % visibleEventTypes.length]!;
-            document.querySelector<HTMLButtonElement>('[data-rule-tabs] [data-event="' + next + '"]')?.focus();
+            document.querySelector<HTMLButtonElement>('[data-rule-tabs] [data-event="' + next + '"]')?.focus({ preventScroll: true });
             switchType(next);
             event.preventDefault();
           }}

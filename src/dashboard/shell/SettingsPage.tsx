@@ -13,6 +13,7 @@ import { NotFound } from "./NotFound";
 import { AlertsSection } from "../editor/AlertsSection";
 import { RulesSection } from "../rules/RulesSection";
 import { SaveBar } from "./SaveBar";
+import { useTabStrip } from "./tab-strip";
 import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
 import { toast } from "./toast";
 import { Toasts } from "./Toasts";
@@ -53,6 +54,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [selectedSceneTarget, setSelectedSceneTarget] = useState<SceneTarget | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
+  const sectionTabs = useTabStrip(activeSection);
   const updateRulePreviewCaption = useCallback((caption: string | null) => setRulePreviewCaption(caption), []);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
@@ -122,25 +124,27 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     <div className="app-shell">
       <nav className="side-nav" aria-label="Einstellungen">
         <div className="brand">Alertwerk</div>
-        <div role="tablist" aria-label="Einstellungsbereiche">
-          {sections.map(([name, label]) => <button
-            key={name}
-            id={`tab-${name}`}
-            type="button"
-            role="tab"
-            aria-selected={activeSection === name}
-            aria-controls={`panel-${name}`}
-            data-section={name}
-            tabIndex={activeSection === name ? 0 : -1}
-            onClick={() => selectSection(name)}
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-              event.preventDefault();
-              const index = sections.findIndex(([section]) => section === name);
-              const offset = event.key === "ArrowRight" ? 1 : -1;
-              selectSection(sections[(index + offset + sections.length) % sections.length]![0], true);
-            }}
-          >{label}</button>)}
+        <div className="side-nav-scroll" ref={sectionTabs}>
+          <div role="tablist" aria-label="Einstellungsbereiche">
+            {sections.map(([name, label]) => <button
+              key={name}
+              id={`tab-${name}`}
+              type="button"
+              role="tab"
+              aria-selected={activeSection === name}
+              aria-controls={`panel-${name}`}
+              data-section={name}
+              tabIndex={activeSection === name ? 0 : -1}
+              onClick={() => selectSection(name)}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                const index = sections.findIndex(([section]) => section === name);
+                const offset = event.key === "ArrowRight" ? 1 : -1;
+                selectSection(sections[(index + offset + sections.length) % sections.length]![0], true);
+              }}
+            >{label}</button>)}
+          </div>
         </div>
       </nav>
       <div className="workspace" data-invited={invited ? "true" : undefined}>

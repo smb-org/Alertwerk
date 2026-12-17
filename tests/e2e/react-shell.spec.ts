@@ -185,3 +185,543 @@ test.describe("overlay warning", () => {
     }
   });
 });
+
+test.describe("rule card header on phones", () => {
+  const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
+
+  for (const width of [360, 320]) {
+    test(`rule card titles and actions fit a phone at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const tabs = page.locator(".event-tabs [role=tab]");
+      const count = await tabs.count();
+      expect(count).toBeGreaterThan(3);
+      for (let index = 0; index < count; index++) {
+        await tabs.nth(index).click();
+        const card = await box(page.locator(".rules-list"));
+        const title = await box(page.locator("[data-rule-event-label]"));
+        const template = await box(page.locator("[data-rule-template]"));
+        const add = await box(page.locator("[data-new-rule]"));
+        const name = await tabs.nth(index).evaluate((element) => element.firstChild?.textContent);
+        expect(title.height, name ?? "").toBeLessThanOrEqual(21);
+        expect(Math.abs(template.y - add.y), name ?? "").toBeLessThanOrEqual(1);
+        expect(Math.min(template.y, add.y), name ?? "").toBeGreaterThanOrEqual(title.y + title.height);
+        for (const part of [title, template, add]) {
+          expect(part.x).toBeGreaterThanOrEqual(card.x);
+          expect(part.x + part.width).toBeLessThanOrEqual(card.x + card.width);
+        }
+        expect(add.x + add.width).toBeLessThanOrEqual(card.x + card.width);
+        expect(add.y + add.height).toBeLessThanOrEqual(card.y + card.height);
+      }
+    });
+  }
+
+  test("rule template menu stays inside the card on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const card = await box(page.locator(".rules-list"));
+    const menuBox = await box(menu);
+    expect(menuBox.x).toBeGreaterThanOrEqual(card.x);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(card.x + card.width);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(card.y + card.height);
+    const items = menu.locator("button");
+    for (let index = 0; index < await items.count(); index++) {
+      const item = await box(items.nth(index));
+      expect(item.x).toBeGreaterThanOrEqual(card.x);
+      expect(item.x + item.width).toBeLessThanOrEqual(card.x + card.width);
+      expect(item.y + item.height).toBeLessThanOrEqual(card.y + card.height);
+    }
+    const first = await box(items.first());
+    const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-template-kind]")?.getAttribute("data-template-kind"),
+      { x: first.x + first.width / 2, y: first.y + first.height / 2 });
+    expect(hit).toBe("Bot-Schutz");
+  });
+
+  test("rule template menu scrolls in a low window", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 260 });
+    await page.locator(".event-tabs [role=tab]", { hasText: "Sub" }).first().click();
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const card = await box(page.locator(".rules-list"));
+    const menuBox = await box(menu);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(card.y + card.height + 0.5);
+    const overflow = await menu.evaluate((element) => element.scrollHeight - element.clientHeight);
+    expect(overflow).toBeGreaterThan(0);
+    const target = menu.locator("[data-template-kind='Topfi teilweise']");
+    const inView = async () => {
+      const item = await box(target);
+      const menuNow = await box(menu);
+      const savebar = await box(page.locator(".savebar"));
+      const nav = await box(page.locator(".side-nav"));
+      return item.y >= Math.max(menuNow.y, nav.y + nav.height) && item.y + item.height <= menuNow.y + menuNow.height &&
+        item.y + item.height <= savebar.y;
+    };
+    // Wheel over the part of the menu that is visible between navigation and save bar: first the menu scrolls, then the page.
+    const visibleBand = async () => page.evaluate(() => {
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
+      const bar = document.querySelector(".savebar")!.getBoundingClientRect();
+      const menuRect = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
+      const top = Math.max(nav.bottom, menuRect.top);
+      const bottom = Math.min(bar.top, menuRect.bottom);
+      return { x: menuRect.left + menuRect.width / 2, y: (top + bottom) / 2, height: bottom - top };
+    });
+    for (let step = 0; step < 12 && !(await inView()); step++) {
+      const band = await visibleBand();
+      if (band.height <= 0) {
+        await page.mouse.move(5, 150);
+      } else {
+        await page.mouse.move(band.x, band.y);
+      }
+      await page.mouse.wheel(0, 40);
+      await page.waitForTimeout(50);
+    }
+    expect(await inView()).toBe(true);
+    await target.click();
+    await expect(menu).toBeHidden();
+    await expect(page.locator("[data-rule-editor-event]")).toBeVisible();
+  });
+
+  test("open template menu stays below the sticky navigation", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const menuTop = await menu.evaluate((element) => element.getBoundingClientRect().top + scrollY);
+    await page.evaluate((top) => scrollTo(0, top - 10), menuTop);
+    const result = await page.evaluate(() => {
+      const header = document.querySelector(".global-header")!.getBoundingClientRect();
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
+      const menu = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
+      const x = menu.left + 20;
+      const hit = (y: number, selector: string) => !!document.elementFromPoint(x, y)?.closest(selector);
+      return {
+        menuTop: menu.top, menuBottom: menu.bottom, navBottom: nav.bottom,
+        headerHit: hit(header.top + header.height / 2, ".global-header"),
+        navHit: hit(nav.top + nav.height / 2, ".side-nav"),
+        menuHit: hit(nav.bottom + 8, "[data-rule-template-menu]")
+      };
+    });
+    expect(result.menuTop).toBeLessThan(result.navBottom);
+    expect(result.menuBottom).toBeGreaterThan(result.navBottom + 8);
+    expect(result.headerHit).toBe(true);
+    expect(result.navHit).toBe(true);
+    expect(result.menuHit).toBe(true);
+  });
+});
+
+test.describe("save bar on phones", () => {
+  type PageT = import("@playwright/test").Page;
+  const longText = "Ungespeicherte Änderungen in einem anderen Bereich";
+  const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
+  const shown = async (locator: import("@playwright/test").Locator) => {
+    if (await locator.count() === 0) return false;
+    const rect = await locator.boundingBox();
+    return rect !== null && rect.width > 2 && rect.height > 2;
+  };
+  const openSection = async (page: PageT, section: string) => {
+    await page.locator(`[role="tab"][data-section="${section}"]`).click();
+    await expect(page.locator(`[role="tab"][data-section="${section}"]`)).toHaveAttribute("aria-selected", "true");
+  };
+  // A changed scene format makes a draft that is unsaved, but belongs to another section once Listen is open.
+  const sceneDraft = async (page: PageT) => {
+    await openSection(page, "scene");
+    const preset = page.locator("[data-box-preset]");
+    const current = await preset.inputValue();
+    const other = await preset.locator("option").evaluateAll((options, value) =>
+      (options as HTMLOptionElement[]).map((option) => option.value).find((option) => option !== value && option !== ""), current);
+    await preset.selectOption(other!);
+    await expect(page.locator("[data-page-save]")).toBeEnabled();
+  };
+  test.beforeEach(({ page }) => { page.on("dialog", (dialog) => { void dialog.accept(); }); });
+  // Stellt den Ausgangszustand her und prüft die Antwort: Ein 409 hieße, dass der gemeinsame Testkanal verändert bleibt.
+  const restoreConfig = async (page: PageT, baseline: unknown) => {
+    const status = await page.evaluate(async (state) => {
+      const base = state as { config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
+      const current = await fetch("/api/c/4567/config").then((response) => response.json()) as { revision: number };
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: current.revision, alert_box: base.config.alert_box,
+          scene_bg: base.config.scene_bg ?? { kind: "checker" }, block_terms: base.config.block_terms }) });
+      return response.status;
+    }, baseline);
+    expect(status, "restore of the shared test channel").toBe(200);
+  };
+
+  for (const width of [360, 320]) {
+    test(`save bar is 56 px high on phones at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      await sceneDraft(page);
+      await openSection(page, "lists");
+      const bar = await box(page.locator(".savebar"));
+      expect(bar.height).toBe(56);
+      expect(bar.y + bar.height).toBe(740);
+      const discard = await box(page.locator("[data-page-discard]"));
+      const save = await box(page.locator("[data-page-save]"));
+      expect(discard.height).toBe(44);
+      expect(save.height).toBe(44);
+      const short = page.locator("[data-page-save-short]");
+      await expect(short).toHaveText("Ungespeichert");
+      const text = await box(short);
+      expect(text.height).toBeLessThanOrEqual(18);
+      expect(text.x + text.width).toBeLessThanOrEqual(discard.x);
+      const long = await box(page.locator("[data-page-save-state]"));
+      expect(long.width).toBeLessThanOrEqual(2);
+      const tree = await page.locator(".savebar").ariaSnapshot();
+      expect(tree).toContain(longText);
+      expect(tree).not.toMatch(/Ungespeichert$/m);
+    });
+  }
+
+  test("save bar keeps its long text above 600 px", async ({ page }) => {
+    await page.setViewportSize({ width: 601, height: 740 });
+    await sceneDraft(page);
+    await openSection(page, "lists");
+    const bar = await box(page.locator(".savebar"));
+    expect(bar.height).toBe(69);
+    const state = page.locator("[data-page-save-state]");
+    await expect(state).toHaveText(longText);
+    const rect = await box(state);
+    const discard = await box(page.locator("[data-page-discard]"));
+    // At 601 px the sentence may need a second line; it must stay whole and inside the 69 px bar.
+    expect(rect.height).toBeLessThanOrEqual(40);
+    expect(rect.y).toBeGreaterThanOrEqual(bar.y);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(bar.y + bar.height);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(discard.x);
+    expect(await shown(page.locator("[data-page-save-short]"))).toBe(false);
+  });
+
+  test("save bar switches texts at 600 px and shows one text while saving", async ({ page }) => {
+    await page.setViewportSize({ width: 600, height: 740 });
+    const baseline = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()));
+    await sceneDraft(page);
+    const short = page.locator("[data-page-save-short]");
+    const state = page.locator("[data-page-save-state]");
+    expect(await shown(short)).toBe(true);
+    expect(await shown(state)).toBe(false);
+    await page.setViewportSize({ width: 601, height: 740 });
+    expect(await shown(short)).toBe(false);
+    expect(await shown(state)).toBe(true);
+    await page.setViewportSize({ width: 600, height: 740 });
+    expect(await shown(short)).toBe(true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Wird erst gesetzt, wenn ein PUT abgefangen ist, und löst auf, sobald der Server ihn beantwortet hat.
+    let held: Promise<void> | undefined;
+    await page.route("**/api/c/4567/config", async (route) => {
+      if (route.request().method() !== "PUT") { await route.continue(); return; }
+      held = (async () => { await gate; await route.fulfill({ response: await route.fetch() }); })();
+      await held;
+    });
+    let clicked = false;
+    try {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.locator("[data-page-save]").click();
+      clicked = true;
+      for (const width of [360, 601]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expect(state).toHaveText("Speichert …");
+        expect(await shown(state)).toBe(true);
+        expect(await shown(short)).toBe(false);
+        expect(await page.getByText("Speichert …").count()).toBe(1);
+        const tree = await page.locator(".savebar").ariaSnapshot();
+        expect(tree.split("Speichert …").length - 1).toBe(1);
+      }
+      await page.setViewportSize({ width: 360, height: 740 });
+      release();
+      await expect(short).toHaveText("Gespeichert");
+    } finally {
+      release();
+      // Ein gestarteter PUT muss durch sein, bevor wiederhergestellt wird, sonst scheitert die Wiederherstellung mit 409.
+      // Wurde gar keiner gestartet, wartet nichts: `held` bleibt leer, und nach dem Klick gibt es nur kurz Zeit dafür.
+      if (clicked) await expect.poll(() => held !== undefined, { timeout: 2000 }).toBe(true).catch(() => {});
+      if (held) await held;
+      await page.unroute("**/api/c/4567/config");
+      await restoreConfig(page, baseline);
+    }
+  });
+
+  test("save bar grows with larger text", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await sceneDraft(page);
+    await openSection(page, "lists");
+    const scale = (value: boolean) => page.evaluate((large) => {
+      for (const element of document.querySelectorAll<HTMLElement>(".savebar button, .savebar [data-page-save-state], .savebar [data-page-save-short]")) {
+        element.style.fontSize = large ? (element.tagName === "BUTTON" ? "28px" : "24px") : "";
+      }
+    }, value);
+    await scale(true);
+    await expect.poll(async () => (await box(page.locator(".savebar"))).height).toBeGreaterThan(56);
+    const bar = await box(page.locator(".savebar"));
+    const parts = [] as Array<{ x: number; y: number; width: number; height: number }>;
+    for (const locator of [page.locator("[data-page-save-short]"), page.locator("[data-page-discard]"), page.locator("[data-page-save]")]) {
+      const rect = await box(locator);
+      expect(rect.x).toBeGreaterThanOrEqual(bar.x);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5);
+      expect(rect.y).toBeGreaterThanOrEqual(bar.y);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+      parts.push(rect);
+    }
+    for (let a = 0; a < parts.length; a++) for (let b = a + 1; b < parts.length; b++) {
+      const one = parts[a]!, two = parts[b]!;
+      const apart = one.x + one.width <= two.x + 0.5 || two.x + two.width <= one.x + 0.5 ||
+        one.y + one.height <= two.y + 0.5 || two.y + two.height <= one.y + 0.5;
+      expect(apart, `parts ${a} and ${b} overlap`).toBe(true);
+    }
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const ends = await page.evaluate(() => {
+      const bottom = document.querySelector(".savebar")!.getBoundingClientRect().top;
+      const last = [...document.querySelectorAll(".workspace-main *")].filter((element) => element.checkVisibility() &&
+        getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
+      return bottom - last;
+    });
+    expect(ends).toBeGreaterThanOrEqual(20);
+    await scale(false);
+    await expect.poll(async () => (await box(page.locator(".savebar"))).height).toBe(56);
+  });
+
+  test("content ends above the lower save bar", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const gap = () => page.evaluate(async () => {
+      const main = document.querySelector<HTMLElement>(".workspace-main");
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      if (main) main.scrollTop = main.scrollHeight;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const top = document.querySelector(".savebar")!.getBoundingClientRect().top;
+      const last = [...document.querySelectorAll(".workspace-main *")].filter((element) => element.checkVisibility() &&
+        getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
+      return top - last;
+    });
+    for (const section of ["rules", "media"]) {
+      await openSection(page, section);
+      expect(await gap(), section).toBeGreaterThanOrEqual(20);
+    }
+    await openSection(page, "alerts");
+    await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
+    await expect(page.locator(".editor-layout")).toBeVisible();
+    const edges = await page.evaluate(() => ({
+      bar: document.querySelector(".savebar")!.getBoundingClientRect().top,
+      shell: document.querySelector(".app-shell")!.getBoundingClientRect().bottom,
+      layout: document.querySelector(".editor-layout")!.getBoundingClientRect().bottom
+    }));
+    expect(Math.abs(edges.shell - edges.bar)).toBeLessThanOrEqual(1);
+    expect(edges.layout).toBeLessThanOrEqual(edges.bar + 1);
+  });
+});
+
+test.describe("tab strips on narrow windows", () => {
+  type PageT = import("@playwright/test").Page;
+  const strips = { nav: ".side-nav-scroll", events: ".event-tabs" } as const;
+  const tabsOf = (page: PageT, strip: keyof typeof strips) => page.locator(`${strips[strip]} [role=tab]`);
+  const state = (page: PageT, strip: keyof typeof strips) => page.locator(strips[strip]).evaluate((element) => ({
+    fade: element.getAttribute("data-scroll-fade"),
+    left: element.scrollLeft,
+    max: element.scrollWidth - element.clientWidth,
+    mask: getComputedStyle(element).maskImage
+  }));
+  const scrollStrip = (page: PageT, strip: keyof typeof strips, to: "start" | "middle" | "end") =>
+    page.locator(strips[strip]).evaluate((element, target) => {
+      const max = element.scrollWidth - element.clientWidth;
+      element.scrollLeft = target === "start" ? 0 : target === "end" ? max : Math.round(max / 2);
+    }, to);
+  // The active tab lies in the strip and not under a fade that is shown.
+  const visibleActive = (page: PageT, strip: keyof typeof strips) => page.locator(strips[strip]).evaluate((element) => {
+    const target = element.querySelector<HTMLElement>('[role=tab][aria-selected="true"]')!;
+    const box = element.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    const fade = element.getAttribute("data-scroll-fade");
+    const inset = (side: "start" | "end") => fade === "both" || fade === side ? 24 : 0;
+    return rect.left >= box.left + inset("start") - 0.5 && rect.right <= box.right - inset("end") + 0.5;
+  });
+  const focusTab = (page: PageT, strip: keyof typeof strips, index: number) =>
+    tabsOf(page, strip).nth(index).evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+
+  for (const width of [360, 700]) {
+    test(`tab strips fade only where they continue at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      for (const strip of ["nav", "events"] as const) {
+        await scrollStrip(page, strip, "start");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("end");
+        await scrollStrip(page, strip, "middle");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("both");
+        await scrollStrip(page, strip, "end");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("start");
+        expect((await state(page, strip)).mask, strip).not.toBe("none");
+      }
+    });
+  }
+
+  test("tab strips fade only where they continue at 800 and 1440 px", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 740 });
+    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
+    await expect.poll(() => state(page, "events").then((s) => s.fade)).toBe("end");
+  });
+
+  for (const width of [360, 700]) {
+    test(`arrow keys wrap around both tab strips without moving the page at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const events = tabsOf(page, "events");
+      const count = await events.count();
+      // Start with the strip cut off at the top of the window: focusing a tab must not scroll the page.
+      await page.evaluate(() => {
+        const strip = document.querySelector(".event-tabs")!;
+        window.scrollTo(0, Math.max(0, strip.getBoundingClientRect().top + window.scrollY + 10));
+      });
+      const before = await page.evaluate(() => window.scrollY);
+      expect(before).toBeGreaterThan(0);
+      await focusTab(page, "events", 0);
+      await page.keyboard.press("ArrowLeft");
+      await expect(events.nth(count - 1)).toHaveAttribute("aria-selected", "true");
+      await expect(events.nth(count - 1)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "events")).toBe(true);
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+      await page.keyboard.press("ArrowRight");
+      await expect(events.nth(0)).toHaveAttribute("aria-selected", "true");
+      await expect(events.nth(0)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "events")).toBe(true);
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const nav = tabsOf(page, "nav");
+      const sections = await nav.count();
+      await focusTab(page, "nav", 0);
+      await page.keyboard.press("ArrowLeft");
+      await expect(nav.nth(sections - 1)).toHaveAttribute("aria-selected", "true");
+      await expect(nav.nth(sections - 1)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      await expect(nav.nth(0)).toHaveAttribute("aria-selected", "true");
+      await expect(nav.nth(0)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+    });
+  }
+
+  for (const strip of ["nav", "events"] as const) {
+    test(`the ${strip === "nav" ? "section" : "event"} tab stays visible while the window shrinks step by step`, async ({ page }) => {
+      await page.setViewportSize({ width: 700, height: 740 });
+      await scrollStrip(page, strip, "start");
+      // Der letzte Reiter, der am rechten Rand noch ganz sichtbar ist, wird aktiv und liegt dann nahe der Kante.
+      const index = await page.locator(strips[strip]).evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
+        return tabs.reduce((last, tab, at) => (tab.getBoundingClientRect().right <= box.right - 24 ? at : last), -1);
+      });
+      expect(index).toBeGreaterThan(0);
+      await tabsOf(page, strip).nth(index).click();
+      await expect(tabsOf(page, strip).nth(index)).toHaveAttribute("aria-selected", "true");
+      // Mit der Tastatur zum nächsten Reiter: Die Leiste scrollt und lässt 24 px Luft zur Kante.
+      await focusTab(page, strip, index);
+      await page.keyboard.press("ArrowRight");
+      await expect(tabsOf(page, strip).nth(index + 1)).toHaveAttribute("aria-selected", "true");
+      await expect.poll(() => visibleActive(page, strip)).toBe(true);
+      for (let width = 700; width >= 360; width -= 7) {
+        await page.setViewportSize({ width, height: 740 });
+        await expect.poll(() => visibleActive(page, strip), `${strip} at ${width} px`).toBe(true);
+      }
+    });
+  }
+
+  test("leaving deeply scrolled rules only clamps the page", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-new-rule]").click();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const before = await page.evaluate(() => window.scrollY);
+    expect(before).toBeGreaterThan(200);
+    await focusTab(page, "nav", 0);
+    await page.keyboard.press("ArrowLeft");
+    const last = tabsOf(page, "nav").last();
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    const after = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }));
+    expect(after.y).toBe(Math.min(before, Math.max(0, after.max)));
+    await expect(last).toBeFocused();
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+
+  for (const strip of ["nav", "events"] as const) {
+    test(`tapping a partly visible ${strip === "nav" ? "section" : "event"} tab selects and reveals it`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await scrollStrip(page, strip, "start");
+      const cut = await page.locator(strips[strip]).evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
+        const index = tabs.findIndex((tab) => tab.getBoundingClientRect().right > box.right + 1);
+        const rect = tabs[index]!.getBoundingClientRect();
+        return { index, x: (rect.left + box.right) / 2, y: rect.top + rect.height / 2, visible: box.right - rect.left };
+      });
+      expect(cut.visible).toBeGreaterThan(4);
+      await page.mouse.click(cut.x, cut.y);
+      await expect(tabsOf(page, strip).nth(cut.index)).toHaveAttribute("aria-selected", "true");
+      await expect.poll(() => visibleActive(page, strip)).toBe(true);
+    });
+  }
+
+  test("the active event tab stays visible after returning to rules", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const events = tabsOf(page, "events");
+    await focusTab(page, "events", 0);
+    await page.keyboard.press("ArrowLeft");
+    await expect(events.last()).toHaveAttribute("aria-selected", "true");
+    await page.locator('[role=tab][data-section="lists"]').click();
+    await expect(page.locator('[role=tab][data-section="lists"]')).toHaveAttribute("aria-selected", "true");
+    await page.locator('[role=tab][data-section="rules"]').click();
+    await expect(page.locator('[role=tab][data-section="rules"]')).toHaveAttribute("aria-selected", "true");
+    await expect(events.last()).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => visibleActive(page, "events")).toBe(true);
+  });
+
+  test("section tabs stay opaque above scrolled content", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => window.scrollTo(0, 300));
+    const look = await page.locator(".side-nav").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { mask: style.maskImage, background: style.backgroundColor };
+    });
+    expect(look.mask).toBe("none");
+    expect(look.background).not.toMatch(/rgba\(.*, ?0\)$|transparent/);
+  });
+
+  for (const strip of ["nav", "events"] as const) {
+    test(`focus ring of the first and last ${strip} tab is not clipped by its strip`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      const tabs = tabsOf(page, strip);
+      const count = await tabs.count();
+      for (const [index, end] of [[0, "start"], [count - 1, "end"]] as const) {
+        await scrollStrip(page, strip, end);
+        // A key press first, so that :focus-visible applies to the scripted focus.
+        await page.keyboard.press("Shift");
+        await focusTab(page, strip, index);
+        const room = await tabs.nth(index).evaluate((element, selector) => {
+          const style = getComputedStyle(element);
+          const grow = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+          const box = element.getBoundingClientRect();
+          const clip = document.querySelector(selector)!;
+          const bounds = clip.getBoundingClientRect();
+          return {
+            style: style.outlineStyle,
+            top: box.top - grow - bounds.top,
+            left: box.left - grow - bounds.left,
+            right: bounds.left + clip.clientWidth - (box.right + grow),
+            bottom: bounds.top + clip.clientHeight - (box.bottom + grow)
+          };
+        }, strips[strip]);
+        expect(room.style, `${strip} ${index}`).toBe("solid");
+        for (const side of ["top", "bottom"] as const) expect(room[side], `${strip} ${index} ${side}`).toBeGreaterThanOrEqual(-0.5);
+        // The side towards the cut-off end is the one that is clipped; the fade covers the other.
+        expect(room[end === "start" ? "left" : "right"], `${strip} ${index} ${end}`).toBeGreaterThanOrEqual(-0.5);
+      }
+    });
+  }
+
+  test("the connection link of the overlay warning reveals its tab", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-overlay-warning]").click();
+    await page.locator("[data-overlay-popover]").getByRole("link", { name: "Verbindung und Status" }).click();
+    const tab = page.locator('[role=tab][data-section="connection"]');
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toBeFocused();
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+});
