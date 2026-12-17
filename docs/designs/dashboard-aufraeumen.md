@@ -64,10 +64,10 @@ Gilt bis 600 px Breite.
 
 - Im Kopf der Regelkarte stehen die Aktionen nebeneinander unter dem Titel. Der Titel bricht bei den vorhandenen Ereignisnamen nicht um.
 - Die Navigation und die Ereignis-Reiter zeigen am Rand einen weichen Verlauf, und zwar nur auf der Seite, auf der es weitergeht. Das gilt überall, wo die Leisten scrollen, also auch oberhalb von 600 px. Der aktive Reiter ist beim Öffnen und nach jedem Wechsel ganz sichtbar, auch beim Wechsel mit den Pfeiltasten über das Ende der Liste hinaus. Die Seite selbst scrollt dabei nicht.
-- Die Speichern-Leiste ist 56 px hoch, die Knöpfe bleiben 44 px hoch.
-- Der Zustandstext heißt mobil „Gespeichert“, „Ungespeichert“ und „Speichert …“. „Ungespeichert“ steht auch für Änderungen in einem anderen Bereich. Am Desktop und für Screenreader bleiben die langen Texte. **(F)**
+- Die Speichern-Leiste ist mindestens 56 px hoch und wächst mit größerer Schrift, die Knöpfe bleiben 44 px hoch.
+- Der Zustandstext heißt mobil „Gespeichert“, „Ungespeichert“ und „Speichert …“. „Ungespeichert“ steht auch für Änderungen in einem anderen Bereich. Die Farbe des Zustands folgt dem Text, auch am Desktop: Änderungen in einem anderen Bereich sind bernsteinfarben mit Punkt. Am Desktop und für Screenreader bleiben die langen Texte. **(F)**
 
-Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hinweis zeigt und die Leiste 56 px hoch ist.
+Fertig, wenn bei 360 × 740 kein Titel umbricht, jede scrollbare Leiste ihren Hinweis zeigt und die Leiste bei Standardschrift 56 px hoch ist.
 
 ## Teil 4: Topfi-Seite und Seitenspalte (#97, #98)
 
