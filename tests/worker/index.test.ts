@@ -149,6 +149,52 @@ beforeEach(async () => {
   }
 });
 
+// A delegated job holds the stage, so every case needs its own channel.
+async function sendTopfiRuleTest(type: string, ruleType: string, fields?: Record<string, unknown>) {
+  const { channelId, login } = await addActiveChannel();
+  const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
+  await topfi.suppressAlarmsForTest(true);
+  await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
+    api_url: "https://topfi.example", api_key: "api-secret" });
+  await topfi.fetch(new Request("https://channel.internal/topfi", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+  }));
+  const cookie = await sessionCookie(channelId, login);
+  const api = (path: string, body: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
+    method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const created = await handleRequest(api("/rules", {
+    event_type: ruleType, name: "Topfi rule test", enabled: true, priority: 1,
+    conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+    always_actions: [],
+    choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }],
+    expected_revision: 0
+  }), env);
+  expect(created.status).toBe(201);
+  const { id: ruleId } = await created.json() as { id: number };
+  const response = await handleRequest(api("/test", { type, run_fx: true, force_rule_id: ruleId,
+    ...(fields ? { fields } : {}) }), env);
+  expect(response.status).toBe(202);
+  const { message_id: messageId } = await response.json() as { message_id: string };
+  await topfi.setFetchFixturesForTest([
+    { path: "/api/v1/status", body: { ready: true, reason: null, busy: false, current_job: null,
+      budget: { available: true } } },
+    { path: "/api/v1/events", status: 202, headers: { "content-type": "application/json" }, body: {
+      id: "job_abcdefgh", event_id: messageId, event_type: type, state: "accepted",
+      latest_end_at: new Date(Date.now() + 60_000).toISOString(), sent_to_widget: true } }
+  ]);
+  await topfi.processTopfiForTest(Date.now());
+  await topfi.processTopfiForTest(Date.now());
+  const post = (await topfi.fetchCallsForTest()).find((call) => call.method === "POST");
+  expect(post, `${type} reaches Topfi`).toBeDefined();
+  const sent = JSON.parse(post!.body) as { id: string; type: string; event: Record<string, unknown> };
+  const stored = JSON.parse((await topfi.eventByMessageIdForTest(messageId))!.payload as string) as
+    Record<string, unknown>;
+  expect(sent).toMatchObject({ id: messageId, type });
+  return { event: sent.event, stored };
+}
+
 describe("multichannel Worker routes", () => {
   it("returns counter identifiers and display labels from GET /counters", async () => {
     const { channelId, login } = await addActiveChannel();
@@ -1593,6 +1639,51 @@ describe("multichannel Worker routes", () => {
     expect(calls).toHaveLength(1);
     expect(calls).toMatchObject([{ url: "https://topfi.example/api/v1/status", method: "GET",
       headers: { "x-api-key": "[redacted]" }, redirect: "manual", topfiApiKeyMatchesSecret: true }]);
+  });
+
+  const digits = /^[0-9]{1,32}$/u;
+  const expectTopfiUser = (event: Record<string, unknown>, stored: Record<string, unknown>) => {
+    expect(stored.user_id).toMatch(/^test-/u);
+    expect(event.user_id).toMatch(digits);
+    expect(event.user_id).not.toBe(stored.user_id);
+    expect(event.user_login).toMatch(/^[A-Za-z0-9_]{1,25}$/u);
+    expect(typeof event.user_name).toBe("string");
+    expect((event.user_name as string).length).toBeGreaterThanOrEqual(1);
+    expect((event.user_name as string).length).toBeLessThanOrEqual(50);
+    expect(["1000", "2000", "3000"]).toContain(event.tier);
+  };
+
+  it("sends the rule test of a sub to Topfi with a digit user ID, and a different one each time", async () => {
+    const first = await sendTopfiRuleTest("channel.subscribe", "alertwerk.sub");
+    expectTopfiUser(first.event, first.stored);
+    expect(typeof first.event.is_gift).toBe("boolean");
+    const second = await sendTopfiRuleTest("channel.subscribe", "alertwerk.sub");
+    expectTopfiUser(second.event, second.stored);
+    expect(second.event.user_id).not.toBe(first.event.user_id);
+  });
+
+  it("sends the rule test of a resub to Topfi with a digit user ID", async () => {
+    const resub = await sendTopfiRuleTest("channel.subscription.message", "alertwerk.sub");
+    expectTopfiUser(resub.event, resub.stored);
+    expect(Number.isInteger(resub.event.cumulative_months)).toBe(true);
+    expect(resub.event.cumulative_months as number).toBeGreaterThanOrEqual(1);
+    expect(typeof (resub.event.message as { text: unknown }).text).toBe("string");
+  });
+
+  it("sends the rule test of a gift to Topfi with a digit user ID", async () => {
+    const gift = await sendTopfiRuleTest("channel.subscription.gift", "channel.subscription.gift");
+    expectTopfiUser(gift.event, gift.stored);
+    expect(Number.isInteger(gift.event.total)).toBe(true);
+    expect(gift.event.total as number).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps the user of an anonymous gift test null in the Topfi envelope", async () => {
+    const anonymous = await sendTopfiRuleTest("channel.subscription.gift", "channel.subscription.gift",
+      { is_anonymous: true });
+    expect(anonymous.event).toMatchObject({ is_anonymous: true, user_id: null, user_login: null, user_name: null });
+    expect(anonymous.stored.user_id).toBeNull();
+    expect(["1000", "2000", "3000"]).toContain(anonymous.event.tier);
+    expect(anonymous.event.total as number).toBeGreaterThanOrEqual(1);
   });
 
   it("does not instantiate an unknown channel for the administrative Topfi status route", async () => {
