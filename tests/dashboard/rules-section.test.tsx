@@ -154,7 +154,7 @@ describe("rules page editor", () => {
     expect(list).toHaveClass("rules-reserved");
   });
 
-  it("shows connection and event status in the rules sidebar", async () => {
+  it("shows the overlay status in the header and no status card in the rules sidebar", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
       if (url.pathname.endsWith("/status")) return Response.json({
@@ -167,9 +167,10 @@ describe("rules page editor", () => {
     const window = mountRules(fetchMock);
 
     await vi.waitFor(() => expect(window.document.querySelector("[data-shell-status]")?.textContent).toBe("Overlay getrennt"));
-    expect(window.document.querySelector("[data-aside-eventsub]")?.textContent?.trim()).toBe("2");
-    expect(window.document.querySelector("[data-aside-queue]")?.textContent?.trim()).toBe("0");
-    expect(window.document.querySelector("[data-aside-last-alert]")?.textContent?.trim()).toMatch(/^Raid · \d{2}:\d{2}$/u);
+    expect(window.document.querySelector("[data-rule-test-mount]")).toBeInTheDocument();
+    for (const value of ["eventsub", "queue", "last-alert"]) {
+      expect(window.document.querySelector(`[data-aside-${value}]`)).toBeNull();
+    }
   });
 
   it("shows catalog labels and saves weighted variants through the fixed save event", async () => {

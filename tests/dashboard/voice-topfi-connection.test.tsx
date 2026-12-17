@@ -611,6 +611,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2, ready: true }, queue_size: 3,
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });

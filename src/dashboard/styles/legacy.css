@@ -33,11 +33,13 @@ h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight
 .overlay-popover a{color:var(--color-ink);text-decoration:underline;text-underline-offset:2px}
 .workspace-main{min-width:0;min-height:0;padding:24px 28px calc(var(--savebar-height) + 27px);overflow:auto}
 .section-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:24px;align-items:start}
-.section-layout[data-active-panel=alerts],.section-layout[data-active-panel=event-log]{grid-template-columns:minmax(0,1fr)}
+.section-layout:has(>.section-aside[hidden]){grid-template-columns:minmax(0,1fr)}
 .sections{min-width:0}
 .panel{display:flex;flex-direction:column;gap:20px;min-width:0}
 .panel-intro,.intro{margin:0;color:var(--color-muted);font-size:13px}
 .panel-title{margin:0}
+/* 57ch sind in dieser Schrift höchstens 78 Zeichen je Zeile. */
+:is([data-panel=lists],[data-panel=counters],[data-panel=media]) :is(.panel-intro,.section-state,.counter-empty-state p,.counter-confirm p){max-width:57ch}
 .card,.editor-column{min-width:0;background:var(--color-surface);border:1px solid var(--color-line);border-radius:8px;padding:16px}
 .card-head{min-height:44px;margin:-4px 0 12px;padding:0 0 12px;border-bottom:1px solid var(--color-line);display:flex;align-items:center;justify-content:space-between;gap:12px}
 .card-head h2{font-size:16px;font-weight:700}
@@ -187,7 +189,7 @@ a{color:var(--color-amber);text-decoration:none}
 .weight-status[data-valid=false]{color:var(--color-danger)}
 .weight-status button{font:12px "Schibsted Grotesk",Arial,sans-serif}
 .editor-error{min-height:20px;font-size:12px;color:var(--color-danger)}
-.section-aside{position:sticky;top:88px;display:grid;gap:16px}
+.section-aside{display:grid;gap:16px}
 .aside-card{padding:16px}
 .aside-card h2{margin-bottom:12px}
 .aside-preview{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:4px;background-color:var(--color-surface);background-image:linear-gradient(45deg,var(--color-surface-raised) 25%,transparent 25%,transparent 75%,var(--color-surface-raised) 75%),linear-gradient(45deg,var(--color-surface-raised) 25%,transparent 25%,transparent 75%,var(--color-surface-raised) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
@@ -510,7 +512,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .workspace{grid-template-rows:64px minmax(0,1fr)}
   .workspace-main{padding:20px 20px calc(var(--savebar-height) + 27px)}
   .section-layout{grid-template-columns:minmax(0,1fr)}
-  .section-aside{position:static}
   .section-aside details{display:block}
   .section-aside summary{display:block;min-height:36px;padding:8px 12px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:4px;cursor:pointer}
   .section-aside details[open] .aside-content{height:360px;max-height:360px;overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:12px;margin-top:8px}
@@ -833,6 +834,10 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .global-header{grid-column:1/-1;grid-row:1;position:relative;z-index:4;background:var(--color-bg)}
   .side-nav{grid-column:1;grid-row:2;height:calc(100dvh - 64px);top:64px;padding:20px 12px}
   .workspace-main{grid-column:2;grid-row:2}
+  /* Gescrollt wird hier das Dokument. Mit overflow:auto würde die Spalte an .workspace-main kleben und mitlaufen. */
+  .workspace-main:has(.section-aside:not([hidden])){overflow:visible}
+  /* 64 px Kopfzeile + 24 px Rand, unten 24 px Luft zur Speichern-Leiste. */
+  .section-aside{position:sticky;top:88px;max-height:calc(100dvh - 112px - var(--savebar-height));overflow-y:auto;scrollbar-width:thin}
   body[data-editor-open=true] .app-shell{height:calc(100dvh - var(--savebar-height) + 1px);min-height:0}
 }
 @media(max-width:1279px){
@@ -899,7 +904,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .term-chip-remove{width:20px;height:20px;min-height:20px;padding:0;border:0;background:transparent;color:var(--color-muted);line-height:1}
 .term-chip-remove:hover{color:var(--color-danger)!important}
 .term-entry-row{display:flex;gap:8px;align-items:end}
-.term-entry-row input{flex:1}
+.term-entry-row input{flex:1;max-width:520px}
 .media-content,.voice-content{display:grid;align-content:start;gap:12px}
 .media-content .upload-drop{margin-bottom:0}
 .upload-select-button{display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid var(--color-line);border-radius:4px;background:var(--color-surface-raised);color:var(--color-ink);font-size:13px;font-weight:400}
@@ -1090,7 +1095,6 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .member-add-row{margin-bottom:0}
 .member-empty{padding:8px!important;color:var(--color-muted);font-size:13px;font-weight:400}
 .selection-label{transform:translateY(calc(-100% - 2px))}
-.section-aside{top:24px}
 @media(min-width:1280px){
   body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(100px,1fr) 22px 22px;column-gap:4px;padding-inline:4px}
   body[data-editor-open=true] .layer-row>[data-layer-action=visibility],
