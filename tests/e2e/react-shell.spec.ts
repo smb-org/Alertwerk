@@ -497,11 +497,15 @@ test.describe("save bar on phones", () => {
     const loaded = {
       rules: async () => {
         await expect(page.locator("[data-rule-revision]")).toHaveText(/Revision/);
-        await expect(page.locator("[data-rule-preview-mount]")).not.toBeEmpty();
-        await expect(page.locator("[data-rule-preview-mount]")).not.toContainText("wird geladen");
+        // Die Vorschau steckt bei 360 px im zugeklappten Bereich und ändert die Seitenhöhe nicht. Gewartet wird auf den
+        // Regel-Editor mit geladener Alert-Auswahl, nicht auf die Szenenkonfiguration.
+        const alert = page.locator("[data-action-alert]").first();
+        await expect(alert).toBeVisible();
+        await expect(alert).not.toContainText(/Unbekannter Alert|Alert wählen/);
       },
       media: async () => {
-        await expect(page.locator("[data-media-list] :is(.media-card, .media-empty)").first()).toBeVisible();
+        // Der Fehlerzustand rendert ebenfalls .media-empty, hat aber den Knopf „Erneut laden“.
+        await expect(page.locator("[data-media-list] :is(.media-card, .media-empty:not(:has(button)))").first()).toBeVisible();
       }
     };
     for (const section of ["rules", "media"] as const) {
