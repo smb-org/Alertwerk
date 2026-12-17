@@ -779,6 +779,38 @@ describe("prefetching the next entry", () => {
     await expectSingleAttempt(test, 2);
   });
 
+  it("loads again after a saved alert drops the reserved entry during playback, without a manual wake", async () => {
+    const test = await setupPrefetch();
+    const { alertId, ids } = await listAlert(test, ["a", "b", "c"]);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    await expectSingleAttempt(test, 1);
+    const reserved = (await test.instance.alertMediaStateForTest(alertId)).media_next_id!;
+    expect(ids).toContain(reserved);
+
+    const stored = await (await test.request(`/alerts/${String(alertId)}`)).json() as {
+      name: string; doc: AlertDocument; revision: number; record_id: string };
+    const doc = structuredClone(stored.doc);
+    for (const layer of doc.layers) {
+      if (layer.type === "video" && layer.media_list) {
+        const remaining = ids.filter((id) => id !== reserved);
+        layer.media_list = { ids: remaining };
+        layer.media_id = remaining[0]!;
+      }
+    }
+    const saved = await test.request(`/alerts/${String(alertId)}`, "PUT", {
+      name: stored.name, doc, expected_revision: stored.revision, expected_record_id: stored.record_id });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+
+    // The PUT itself wakes the scheduler: the alarm is due again although nobody called nextWake.
+    await vi.waitFor(async () => expect(await test.instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now()));
+    await expectSingleAttempt(test, 2);
+    const renewed = (await test.instance.alertMediaStateForTest(alertId)).media_next_id!;
+    expect(renewed).not.toBe(reserved);
+    expect(ids.filter((id) => id !== reserved)).toContain(renewed);
+  });
+
   it("survives a failing prefetch without aborting the tick and counts the attempt", async () => {
     const test = await setupPrefetch();
     await listAlert(test);
