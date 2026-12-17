@@ -38,6 +38,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { ChannelIngest } from "./ingest";
+import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
 
@@ -491,7 +492,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiValidation([{ field: "event_type", code: "event_type" }]);
     }
     const eventType = value.event_type as RuleEventType;
-    const draft: Record<string, unknown> = { ...value, is_fallback: false };
+    const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -511,14 +512,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
         eventType, fallbackPosition);
       this.ctx.storage.sql.exec(
         `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
-           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id,
+           include_gifts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
         eventType, fallbackPosition, value.enabled === false ? 0 : 1, String(value.name).trim(),
         JSON.stringify(conditions), typeof value.text_override === "string" ? value.text_override : null,
         value.cooldown_s, value.cooldown_scope, value.priority,
         JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(eventType, conditions) ? 1 : 0,
-        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID()
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
+        value.include_gifts === true ? 1 : 0
       );
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
     });
@@ -542,7 +545,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (row.is_fallback === 1 && (!isRecord(value.conditions) || !Array.isArray(value.conditions.all) ||
         value.conditions.all.length !== 0)) return apiError("fallback_conditions_empty", 400);
     if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
-    const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1 };
+    const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1,
+      is_legacy_fallback: row.is_legacy_fallback === 1 };
     const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -554,13 +558,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
     this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
-           revision = ?
+           revision = ?, include_gifts = ?
          WHERE id = ? AND revision = ? AND record_id = ?`,
         row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
         typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
         value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(row.event_type as RuleEventType, conditions) ? 1 : 0,
         value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
+        typeof value.include_gifts === "boolean" ? (value.include_gifts ? 1 : 0) : row.include_gifts,
         id, row.revision, row.record_id
       ));
     this.invalidateRuleCache();
@@ -662,11 +667,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private previewRule(id: number, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice"].includes(key));
+    const unknown = Object.keys(value).find((key) => !["event", "fields", "force_choice", "as"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
     const type = row.event_type as RuleEventType;
+    const previewAs = resolvePreviewAs(value.as, row);
+    if (typeof previewAs === "object") return apiValidation([previewAs]);
     if (value.event !== undefined && value.fields !== undefined) {
       return apiValidation([{ field: "event", code: "mutually_exclusive" }]);
     }
@@ -674,14 +681,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.fields !== undefined && !isRecord(value.fields)) return apiValidation([{ field: "fields", code: "object_required" }]);
     const channelId = this.readKv("channel_id") ?? "1";
     const storedConditions = parseJson(row.conditions);
-    const incomingType: EventType = type === "alertwerk.sub"
+    const givenFields = isRecord(value.fields)
+      ? (previewAs === "gift" ? giftPreviewFields(value.fields) : value.fields) : undefined;
+    const incomingType: EventType = previewAs === "gift" ? "channel.subscription.gift" : type === "alertwerk.sub"
       ? concreteSubType(value.event !== undefined
         ? { payload: value.event as Record<string, unknown> }
         : { fields: isRecord(value.fields) ? value.fields : {},
           conditions: isRecord(storedConditions) && Array.isArray(storedConditions.all)
             ? storedConditions as unknown as RuleConditions : { v: 1, all: [] } })
       : type as EventType;
-    const previewFields = isRecord(value.fields) ? { ...value.fields } : {};
+    const previewFields = givenFields ? { ...givenFields } : {};
     if (type === "alertwerk.sub") {
       delete previewFields["ctx.sub_kind"];
       if (incomingType === "channel.subscription.message") {
@@ -704,6 +713,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(incomingType, {
       broadcasterId: channelId, actorId: "preview-user", message: "Preview"
     }), previewFields);
+    if (previewAs === "gift") rawEvent = normalizeGiftPayload(rawEvent);
     if (incomingType === "channel.subscribe") {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
         isRecord(value.fields) ? value.fields : {}) };
@@ -752,7 +762,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           return count;
         },
         remote: (target) => this.remoteConditionValues(target, parsed.event, now, true, new Set(), {}, undefined,
-          isRecord(value.fields) ? value.fields : {})
+          givenFields ?? {})
       };
       const remoteValues = env.remote(rule, parsed.event);
       const conditionResults = rule.conditions.all.map((condition) => ({ field: condition.field,
@@ -1729,7 +1739,9 @@ function eventLogSummary(type: EventType, version: string, payload: string): str
     ? String(placeholders.amount) : "";
   if (type === "channel.raid") return `${String(placeholders.viewers ?? 0)} Zuschauer`;
   if (type === "channel.cheer" || type === "channel.bits.use") return amount ? `${amount} Bits` : "Bits";
-  if (type === "channel.subscription.gift") return amount ? `${amount} Abos` : "Verschenkte Abos";
+  if (type === "channel.subscription.gift") {
+    return amount ? `${amount} ${placeholders.amount === 1 ? "Abo" : "Abos"}` : "Verschenkte Abos";
+  }
   if (type === "channel.subscription.message") return `${String(placeholders.months ?? "")} Monate`;
   if (type === "channel.channel_points_custom_reward_redemption.add") return `${String(placeholders.cost ?? "")} Punkte`;
   if (type.startsWith("channel.hype_train.")) return `Level ${String(placeholders.level ?? "")}`;

@@ -2444,6 +2444,37 @@ describe("multichannel Worker routes", () => {
     expect((await handleRequest(sessionRequest(`${secondPath}/rules`, secondOwnerCookie), env)).status).toBe(404);
   });
 
+  it("plays the alert of a flagged sub rule for a test gift sent over POST /test", async () => {
+    const channel = await addActiveChannel();
+    const cookie = await sessionCookie(channel.channelId, channel.login);
+    const path = `/api/c/${channel.channelId}`;
+    const post = (target: string, body: unknown): Request => sessionRequest(target, cookie, {
+      method: "POST", headers: { origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const channelObject = trackedWorkerChannel(channel.channelId) as unknown as ChannelFixtureRpc;
+    const alerts = await (await handleRequest(sessionRequest(`${path}/alerts`, cookie), env)).json() as
+      { alerts: Array<{ id: number }> };
+    const alertId = alerts.alerts[0]!.id;
+    const created = await handleRequest(post(`${path}/rules`, {
+      event_type: "alertwerk.sub", name: "Mit Haken", enabled: true, priority: 0, include_gifts: true,
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+      always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
+      expected_revision: 0
+    }), env);
+    expect(created.status, await created.clone().text()).toBe(201);
+    const rule = await created.json() as { id: number };
+    const tested = await handleRequest(post(`${path}/test`, {
+      type: "channel.subscription.gift", force_rule_id: rule.id, run_fx: false
+    }), env);
+    expect(tested.status, await tested.clone().text()).toBe(202);
+    const { message_id: messageId } = await tested.json() as { message_id: string };
+    const stored = await channelObject.eventByMessageIdForTest(messageId) as unknown as
+      { status: string; rule_id: number; plan: string };
+    expect(stored).toMatchObject({ rule_id: rule.id, status: "queued" });
+    expect(JSON.parse(stored.plan)).toMatchObject({ actions: [{ type: "alert", alert_id: alertId }] });
+  });
+
   it("enforces the Directory chat-rule capacity when rules are enabled and disabled", async () => {
     const channels: Array<{ channelId: string; login: string; cookie: string }> = [];
     for (let index = 0; index < 3; index += 1) {

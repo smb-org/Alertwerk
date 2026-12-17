@@ -253,6 +253,26 @@ describe("Event-Log", () => {
     expect(detail.textContent).not.toContain("0. Mara willkommen heißen");
   });
 
+  it("names a sub-only condition of a gift step by its sub field label", async () => {
+    const giftEvent = { ...event, seq: 53, type: "channel.subscription.gift", is_test: false };
+    eventLog((call) => {
+      if (call.url.pathname.endsWith("/events")) return Response.json({ events: [giftEvent], next_before: null });
+      if (call.url.pathname.endsWith("/events/53")) return Response.json({ event: giftEvent, playback: {}, history: [], actions: [],
+        trace: { reason: "matched", rules: [{ id: 7, position: 0, name: "Aus Subs", outcome: "skipped", conditions: [
+          { field: "ctx.duration_months", op: "gte", result: "false", actual: 1 },
+          { field: "twitch.tier", op: "eq", result: "true", actual: "1000" },
+          { field: "ctx.unknown_field", op: "eq", result: "false", actual: 1 }
+        ] }] } });
+      return Response.json({});
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="53"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="53"]')!);
+    await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("Schritt 1 · Aus Subs"));
+    const labels = [...document.querySelectorAll("[data-event-log-detail] dt")].map((label) => label.textContent ?? "");
+    expect(labels.some((label) => label.startsWith("Monate im Voraus "))).toBe(true);
+    expect(labels.filter((label) => label.startsWith("Bedingung "))).toHaveLength(1);
+  });
+
   it("shows the subscription-upgrade result, months, and notice status in event details", async () => {
     const cases = [
       { stamp: { v: 1, upgrade: true, kind: "tier", previous_tier: "1000",

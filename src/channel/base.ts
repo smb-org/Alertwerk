@@ -16,6 +16,7 @@ import {
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import { rulesForEvaluation } from "../shared/gift-rules";
 
 export interface StageHolderRow {
   [key: string]: string | number | null;
@@ -75,6 +76,9 @@ export abstract class ChannelBase extends DurableObject<Env> {
   protected topfiPostResponsePauseEnabledForTest = false;
   protected topfiPostResponsePauseEnteredForTest = false;
   protected readonly topfiPostResponsePauseResolversForTest: Array<() => void> = [];
+  protected pendingEvalGapPauseEnabledForTest = false;
+  protected pendingEvalGapPauseEnteredForTest = false;
+  protected readonly pendingEvalGapPauseResolversForTest: Array<() => void> = [];
   protected userAccessTokenOverrideForTest: string | null = null;
   protected readonly pendingBackgroundWork = new Set<Promise<unknown>>();
   protected fetcher: ActionFetcher = (input, init, beforeDispatch) =>
@@ -97,6 +101,11 @@ export abstract class ChannelBase extends DurableObject<Env> {
     return rules;
   }
 
+  /** Rules in checking order. Gifts also check flagged sub rules; the merged positions never go back to the database. */
+  protected evaluationRules(type: EventType | RuleEventType | null): Rule[] {
+    return rulesForEvaluation(type, (ruleType) => this.readRules(ruleType as EventType | RuleEventType | null));
+  }
+
   protected ruleFromRow(row: RuleSqlRow): Rule {
     return {
       id: row.id, record_id: row.record_id, event_type: row.event_type as RuleEventType, position: row.position,
@@ -106,6 +115,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
       text_override: row.text_override,
       cooldown_s: row.cooldown_s, cooldown_scope: row.cooldown_scope, priority: row.priority as 0 | 1,
       is_fallback: row.is_fallback === 1, is_legacy_fallback: row.is_legacy_fallback === 1,
+      include_gifts: row.include_gifts === 1,
       always_actions: parseJson(row.always_actions) as RuleAction[],
       choices: parseJson(row.choices) as RuleChoice[], needs_remote: row.needs_remote === 1,
       tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,
@@ -249,7 +259,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
     });
   }
 
-  private waitForTestPause(resolvers: Array<() => void>, signal?: AbortSignal | null): Promise<void> {
+  protected waitForTestPause(resolvers: Array<() => void>, signal?: AbortSignal | null): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const cleanup = (): void => signal?.removeEventListener("abort", onAbort);
       const resume = (): void => { cleanup(); resolve(); };

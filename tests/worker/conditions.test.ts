@@ -8,7 +8,7 @@ function rule(type: EventType, conditions: RuleCondition[], overrides: Partial<R
   return {
     id: 1, event_type: ruleEventTypeFor(type) ?? (type as unknown as RuleEventType), position: 0, enabled: true, name: "Condition",
     conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-    priority: 0, is_fallback: false, always_actions: [{ type: "alert", alert_id: 1 }], choices: [],
+    priority: 0, is_fallback: false, include_gifts: false, always_actions: [{ type: "alert", alert_id: 1 }], choices: [],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1, ...overrides
   };
 }
