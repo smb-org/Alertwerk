@@ -51,13 +51,13 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
       else if (host.getAttribute("data-scroll-fade") !== value) host.setAttribute("data-scroll-fade", value);
     }
 
-    function isVisible(tab: HTMLElement): boolean {
+    function isVisible(tab: HTMLElement, tolerance = TOLERANCE): boolean {
       const { left, right } = edges(tab);
       const shown = host.getAttribute("data-scroll-fade");
       const startInset = shown === "start" || shown === "both" ? FADE : 0;
       const endInset = shown === "end" || shown === "both" ? FADE : 0;
       // Reiterbreiten sind Bruchzahlen, der Browser rundet `scrollLeft`: ein Bruchteil eines Pixels zählt nicht.
-      return left >= host.scrollLeft + startInset - TOLERANCE && right <= host.scrollLeft + host.clientWidth - endInset + TOLERANCE;
+      return left >= host.scrollLeft + startInset - tolerance && right <= host.scrollLeft + host.clientWidth - endInset + tolerance;
     }
 
     function activeTab(): HTMLElement | undefined {
@@ -67,7 +67,8 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
     function reveal(tab: HTMLElement | undefined = activeTab()): void {
       if (host.clientWidth === 0) return;
       updateFade();
-      if (tab && !isVisible(tab)) {
+      // Ohne Toleranz: Wächst die Leiste durch eine späte Schrift, ragt der letzte Reiter sonst bis zu 1 px hinaus und bleibt dort.
+      if (tab && !isVisible(tab, 0)) {
         const { left, right } = edges(tab);
         const room = host.clientWidth;
         const limit = Math.max(0, host.scrollWidth - room);

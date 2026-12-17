@@ -333,13 +333,24 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1);
   });
 
-  it("keeps fallback coordinates out of a draft started before Topfi settings load", async () => {
-    const app = await setup({ deferTopfi: true });
+  it("locks the Topfi fields until the settings are loaded and then saves only the edited field", async () => {
+    const app = await setup({ deferTopfi: true, topfi: { enabled: true, preview_media_id: 8, embed: { subtitles: true } } });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    fireEvent.click(await screen.findByLabelText("Untertitel"));
+    // Die anderen Abfragen sind da, nur die Einstellungen fehlen noch.
+    await waitFor(() => expect(app.client.getQueryData(keys.topfiStatus("1234"))).toBeDefined());
+    await waitFor(() => expect(app.client.getQueryData(keys.media("1234"))).toBeDefined());
+    const subtitles = screen.getByLabelText("Untertitel");
+    const enabled = screen.getByRole("checkbox", { name: "Delegation aktiv" });
+    const image = document.querySelector("select[data-topfi-preview-image]");
+    for (const field of [subtitles, enabled, image]) expect(field).toBeDisabled();
 
     app.finishTopfiLoad();
-    await waitFor(() => expect(app.client.getQueryData(keys.topfi("1234"))).toBeDefined());
+    await waitFor(() => expect(subtitles).toBeEnabled());
+    expect(enabled).toBeChecked();
+    expect(image).toHaveValue("8");
+    fireEvent.click(subtitles);
+    // Die Delegation bleibt an, sonst schaltete das Speichern sie nebenbei aus.
+    expect(enabled).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitFor(() => expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT")).toHaveLength(1));
 

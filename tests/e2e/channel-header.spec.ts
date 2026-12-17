@@ -68,6 +68,8 @@ for (const width of [1440, 390]) {
     await page.getByRole("tab", { name: "Topfi" }).click();
     await page.setViewportSize({ width, height: 500 });
     for (const target of [page.getByLabel("Untertitel"), page.getByLabel("Overlay-URL", { exact: true })]) {
+      // Ein gesperrtes Feld nimmt keinen Fokus an, „Untertitel“ ist es bis zum Laden der Einstellungen.
+      await expect(target).toBeEnabled();
       // Das Feld liegt zuerst oben im Fenster, also hinter dem klebenden Rand.
       await target.evaluate((element) => scrollTo({ top: element.getBoundingClientRect().top + scrollY - 10, behavior: "instant" }));
       await target.focus();
@@ -80,6 +82,8 @@ for (const width of [1440, 390]) {
 
 test("a long foreign name fits a phone without sideways scrolling", async ({ page }) => {
   await open(page, { foreign: true, name: LONG_NAME });
+  // Der dritte Knopf, die Overlay-Warnung, kommt erst mit dem Verbindungsstatus.
+  await expect(page.locator("[data-overlay-warning]")).toBeVisible();
   for (const width of [390, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(channelName(page)).toBeVisible();

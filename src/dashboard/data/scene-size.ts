@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { request } from "./api";
 import { keys } from "./keys";
@@ -20,6 +21,12 @@ export function useSceneSizeState(channelId: string): { size: SceneSize | null; 
     queryFn: ({ signal }) => request(`/api/c/${encodeURIComponent(channelId)}/config`, { signal })
   });
   return { size: readSceneSize(query.data?.config), loading: query.isPending };
+}
+
+/** The box of a scene preview in the side column, in the ratio of the scene (`.scene-ratio-preview`). */
+export function sceneRatioStyle(size: SceneSize | null): CSSProperties | undefined {
+  return size ? { aspectRatio: `${String(size.w)} / ${String(size.h)}`, "--scene-ratio": String(size.w / size.h) } as CSSProperties
+    : undefined;
 }
 
 export function useSavedSceneSize(channelId: string): SceneSize | null {

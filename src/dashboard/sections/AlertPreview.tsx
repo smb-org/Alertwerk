@@ -1,125 +1,101 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { AlertDocument, CanvasSize, Rule } from "../../shared/types";
-import { resolveScene } from "../../shared/compose";
-import { applyMediaChoice, defaultMediaChoice, exactVisualMs } from "../../shared/media-list";
+import { concreteSubType } from "../../shared/subscription";
+import type { AlertDocument, EventType, ResolvedScene, RuleConditions, RuleEventType } from "../../shared/types";
 import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
-import { examplePlaceholdersForType } from "../editor/preview";
+import { neutralPreview } from "../rules/rule-preview";
+import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
+import { resolveEditorScene, type EditorMedia } from "../editor/preview";
 
-interface AlertRow { id: number; name: string; doc?: AlertDocument }
-interface MediaRow { id: number; kind: "image" | "video" | "audio"; url: string; duration_ms: number | null }
-interface ConfigResponse { config?: { alert_box?: { w?: number; h?: number } } }
-interface RuleList { rules?: Rule[] }
-const noMedia: MediaRow[] = [];
-
-export function AlertPreview({ channelId, caption }: { channelId: string; caption?: string | null }) {
-  const api = "/api/c/" + encodeURIComponent(channelId);
-  const alertsQuery = useQuery<{ alerts: AlertRow[] }>({
-    queryKey: keys.alerts(channelId),
-    queryFn: ({ signal }) => request<{ alerts: AlertRow[] }>(api + "/alerts", { signal })
-  });
-  const mediaQuery = useQuery<{ media: MediaRow[] }>({
+/**
+ * Ein Alert an seiner Stelle in der Szene, mit Beispielwerten des Ereignisses. Aus einer Medienliste
+ * steht hier immer ihr Standardeintrag, wie im Editor. `textOverride` ist der eigene Text der Regel,
+ * `variant` nennt die gezeigte Variante, `caption` ersetzt die Bildunterschrift. `forRule` markiert die
+ * Vorschau einer Regel: Verlangen ihre Bedingungen gesperrt oder anonym, steht die neutrale Szene da, und
+ * bei einem Alert mit KI ist unter dem Bild Platz für den Hinweis zum eigenen Text.
+ */
+export function AlertPreview({ channelId, alert, eventType, conditions, textOverride, variant, caption, forRule = false }: {
+  channelId: string; alert: { name: string; doc: AlertDocument }; eventType: RuleEventType; conditions: RuleConditions;
+  textOverride: string | null; variant?: string | null; caption?: string | null; forRule?: boolean;
+}) {
+  const mediaQuery = useQuery<{ media: EditorMedia[] }>({
     queryKey: keys.media(channelId),
-    queryFn: ({ signal }) => request<{ media: MediaRow[] }>(api + "/media", { signal })
+    queryFn: ({ signal }) => request(`/api/c/${encodeURIComponent(channelId)}/media`, { signal })
   });
-  const configQuery = useQuery<ConfigResponse>({
-    queryKey: keys.config(channelId),
-    queryFn: ({ signal }) => request<ConfigResponse>(api + "/config", { signal })
-  });
-  const raidRulesQuery = useQuery<RuleList>({
-    queryKey: keys.rules(channelId, "channel.raid"),
-    queryFn: ({ signal }) => request<RuleList>(api + "/rules?event_type=channel.raid", { signal })
-  });
-
-  const alerts = alertsQuery.data?.alerts ?? [];
-  const media = mediaQuery.data?.media ?? noMedia;
-  const raidRule = raidRulesQuery.data?.rules?.find((rule) => !rule.is_fallback);
-  const previewId = referencedAlertId(raidRule);
-  const alert = alerts.find((item) => item.id === previewId) ??
-    alerts.find((item) => item.name.toLocaleLowerCase("de-DE") === "raid") ?? alerts[0];
-  const previewAlert = alert?.doc ? alert as AlertRow & { doc: AlertDocument } : null;
-  const box = configQuery.data?.config?.alert_box;
-  const canvas = useMemo<CanvasSize>(() => ({
-    w: positiveDimension(box?.w, 1920), h: positiveDimension(box?.h, 1080)
-  }), [box?.h, box?.w]);
-  const scene = useMemo(() => previewAlert ? resolveAlertPreview(previewAlert, media, canvas) : null,
-    [previewAlert, canvas, media]);
-  const previewRef = useRef<HTMLDivElement>(null);
-  const renderedRef = useRef<ReturnType<typeof renderStaticScenePreview> | null>(null);
+  const { size, loading: sizeLoading } = useSceneSizeState(channelId);
+  const media = mediaQuery.data?.media;
+  const loading = sizeLoading || mediaQuery.isPending;
+  const type: EventType = eventType === "alertwerk.sub" ? concreteSubType({ conditions }) : eventType;
+  const { doc } = alert;
+  // Über den Text verglichen: Beim Tippen wird nur neu gezeichnet, wenn sich die Szene wirklich ändert.
+  const state = forRule && neutralPreview(eventType, conditions) ? "neutral" : "normal";
+  const sceneText = useMemo(() => media && size
+    ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride)) : null,
+  [doc, media, size, type, state, textOverride]);
+  const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
+  const hasScene = scene !== null;
+  const ttsActive = doc.tts.enabled;
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    const element = previewRef.current;
-    const preview = element?.parentElement;
-    if (!element) return;
+    const canvas = canvasRef.current;
+    const preview = canvas?.parentElement;
+    if (!canvas || !preview || !scene) return;
+    let rendered: ReturnType<typeof renderStaticScenePreview> | null = null;
+    let drawnSize = "";
     const dispose = (): void => {
-      renderedRef.current?.disposeEffects();
-      renderedRef.current = null;
+      rendered?.disposeEffects();
+      rendered = null;
     };
-    if (!preview || !scene || !previewAlert) {
-      dispose();
-      element.replaceChildren();
-      for (const property of ["width", "height", "left", "top", "transform"]) element.style.removeProperty(property);
-      return;
-    }
     const draw = (): void => {
-      if (!preview.clientWidth || !preview.clientHeight) return;
-      const placement = overlayPlacement({ width: preview.clientWidth, height: preview.clientHeight },
-        scene.canvas, scene.place);
-      element.style.width = `${String(scene.canvas.w)}px`;
-      element.style.height = `${String(scene.canvas.h)}px`;
-      element.style.left = `${String(placement.left)}px`;
-      element.style.top = `${String(placement.top)}px`;
-      element.style.transform = `scale(${String(placement.scale)})`;
+      const width = preview.clientWidth;
+      const height = preview.clientHeight;
+      // Der Beobachter meldet sich auch gleich nach dem Anmelden. Ohne neue Größe bleibt das Bild stehen.
+      if (!width || !height || drawnSize === `${String(width)}x${String(height)}`) return;
+      drawnSize = `${String(width)}x${String(height)}`;
+      const placement = overlayPlacement({ width, height }, scene.canvas, scene.place);
+      Object.assign(canvas.style, { width: `${String(scene.canvas.w)}px`, height: `${String(scene.canvas.h)}px`,
+        left: `${String(placement.left)}px`, top: `${String(placement.top)}px`, transform: `scale(${String(placement.scale)})` });
       dispose();
-      renderedRef.current = renderStaticScenePreview(element, scene, { canvasHeight: scene.canvas.h, muted: true,
-        autoplay: false, videoPreload: "metadata", ttsActive: previewAlert.doc.tts.enabled });
+      rendered = renderStaticScenePreview(canvas, scene, { canvasHeight: scene.canvas.h, muted: true,
+        autoplay: false, videoPreload: "metadata", ttsActive });
     };
     draw();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(draw);
     observer?.observe(preview);
+    // Die Kinder bleiben stehen: `renderScene` übernimmt vorhandene Videos, statt sie neu zu laden.
     return () => { observer?.disconnect(); dispose(); };
-  }, [previewAlert, canvas, scene]);
+  }, [scene, ttsActive]);
+  // Ohne Szene (andere Regel, Laden, Fehler) soll nichts vom letzten Bild übrig bleiben.
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!hasScene) canvas?.replaceChildren();
+    return () => { canvas?.replaceChildren(); };
+  }, [hasScene]);
 
   return <>
-    <div className="aside-preview" data-sidebar-preview aria-label="Alert-Vorschau">
-      <div className="aside-preview-canvas" data-sidebar-preview-canvas ref={previewRef} style={{ overflow: "hidden" }} />
+    <div className="aside-preview scene-ratio-preview" data-sidebar-preview style={sceneRatioStyle(size)}
+      {...(scene ? { role: "img", "aria-label": "Alert-Vorschau" } : {})}>
+      <div className="aside-preview-canvas" data-sidebar-preview-canvas ref={canvasRef} style={{ overflow: "hidden" }} />
+      {!scene && <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>}
     </div>
-    <p className="aside-caption" data-sidebar-caption>
-      {caption ?? (previewAlert ? `${previewAlert.name} · Vorschau mit Beispielwerten` : "Standard · Vorschau wird geladen")}
-    </p>
+    <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)}
+      {...(forRule && doc.ai.enabled && scene ? { aiNote: Boolean(textOverride?.trim()) && state === "normal" } : {})} />
   </>;
 }
 
-function referencedAlertId(rule: Rule | undefined): number | undefined {
-  if (!rule) return undefined;
-  const actions = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions ?? [])];
-  const alert = actions.find((action) => action.type === "alert");
-  if (alert?.type === "alert") return alert.alert_id;
-  return undefined;
-}
-
-function resolveAlertPreview(alert: AlertRow & { doc: AlertDocument }, media: MediaRow[], canvas: CanvasSize) {
-  const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
-    .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
-  const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
-    .map((item) => [item.id, item.duration_ms!]));
-  const followWave = alert.name.toLocaleLowerCase("de-DE").includes("follow-welle") ||
-    alert.doc.layers.some((layer) => layer.type === "text" && layer.text.includes("{count}"));
-  const type = followWave ? "alertwerk.follow_wave" : "channel.raid";
-  const placeholders = examplePlaceholdersForType(type);
-  const avatar = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\" fill=\"rgb(52 57 64)\"/><circle cx=\"50\" cy=\"36\" r=\"18\" fill=\"#a6a39b\"/><path d=\"M14 100c2-23 16-36 36-36s34 13 36 36\" fill=\"#a6a39b\"/></svg>";
-  const soundUrl = alert.doc.sound_media_id === null ? null : media.find((item) => item.id === alert.doc.sound_media_id)?.url ?? null;
-  const choice = defaultMediaChoice(alert.doc, new Map(media.map((item) => [item.id, item.kind])));
-  const visualMs = exactVisualMs(alert.doc, choice, "normal", mediaDurations);
-  return resolveScene(applyMediaChoice(alert.doc, choice), "normal", {
-    type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatar)}`
-  }, { canvas, mediaUrls, mediaDurations, soundUrl, aiText: placeholders.ai,
-    availableMediaIds: new Set(media.map((item) => item.id)),
-    ...(visualMs === undefined ? {} : { visualMs }) });
-}
-
-function positiveDimension(value: number | undefined, fallback: number): number {
-  return Number.isSafeInteger(value) && value! >= 200 && value! <= 4096 ? value! : fallback;
+/**
+ * Die Zeilen unter der Vorschau. Die Bildunterschrift behält ihren Platz auch ohne Text. `aiNote` gibt es
+ * nur bei einem Alert mit KI: Die Zeile ist dann immer da, aber unsichtbar, solange es nichts zu sagen gibt.
+ */
+export function PreviewText({ variant, caption, aiNote }: { variant?: string | null; caption: string | null; aiNote?: boolean }) {
+  return <div className="aside-preview-text">
+    {variant && <p className="aside-caption" data-rule-preview-variant>{variant}</p>}
+    <p className="aside-caption" data-sidebar-caption>{caption}</p>
+    {aiNote !== undefined && <p className="aside-caption aside-caption-note" data-rule-preview-ai-note
+      {...(aiNote ? {} : { "aria-hidden": true })}>
+      Dieser Alert zeigt KI-Text. Der eigene Text erscheint nur, wenn die KI ausfällt.</p>}
+  </div>;
 }

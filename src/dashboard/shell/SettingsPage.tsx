@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -42,12 +42,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [mediaDetour, setMediaDetour] = useState(false);
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
+  const [rulePreviewMount, setRulePreviewMount] = useState<HTMLDivElement | null>(null);
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [topfiMount, setTopfiMount] = useState<HTMLDivElement | null>(null);
   const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
-  const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
   const sectionTabs = useTabStrip(activeSection);
-  const updateRulePreviewCaption = useCallback((caption: string | null) => setRulePreviewCaption(caption), []);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
     queryFn: ({ signal }) => request<ChannelListResponse>("/api/channels", { signal })
@@ -122,7 +121,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
-      onPreviewCaption={updateRulePreviewCaption} showInternalEvents={channel.role === "admin"} />,
+      previewMount={rulePreviewMount} showInternalEvents={channel.role === "admin"} />,
   };
 
   return <>
@@ -187,7 +186,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                   hidden={activeSection !== name}
                 >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
             </div>
-            <Aside channelId={channelId} activeSection={activeSection} rulePreviewCaption={rulePreviewCaption}
+            <Aside channelId={channelId} activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
               onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} onVoiceMount={setVoiceMount} />
           </div>
         </main>

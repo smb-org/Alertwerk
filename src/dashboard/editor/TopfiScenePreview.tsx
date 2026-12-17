@@ -1,9 +1,8 @@
-import type { CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ScenePlace } from "../../shared/types";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
-import { useSceneSizeState } from "../data/scene-size";
+import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 
 interface TopfiResponse {
@@ -35,13 +34,12 @@ export function TopfiScenePreview({ channelId, subtitles, previewMediaId }: {
   const mediaId = previewMediaId === undefined ? topfiQuery.data?.preview_media_id ?? null : previewMediaId;
   const loading = scene.loading || topfiQuery.isPending || (mediaId !== null && mediaQuery.isPending);
   const image = mediaQuery.data?.media.find((item) => item.id === mediaId && item.kind === "image");
-  const frame: CSSProperties | undefined = scene.size ? { aspectRatio: `${String(scene.size.w)} / ${String(scene.size.h)}`,
-    "--scene-ratio": String(scene.size.w / scene.size.h) } as CSSProperties : undefined;
+  const frame = sceneRatioStyle(scene.size);
 
-  if (loading || !scene.size || !place) return <div className="aside-preview topfi-scene-preview" data-topfi-scene-preview style={frame}>
+  if (loading || !scene.size || !place) return <div className="aside-preview scene-ratio-preview" data-topfi-scene-preview style={frame}>
     <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>
   </div>;
-  return <div className="aside-preview topfi-scene-preview" data-topfi-scene-preview role="img" aria-label="Topfi in der Szene"
+  return <div className="aside-preview scene-ratio-preview" data-topfi-scene-preview role="img" aria-label="Topfi in der Szene"
     style={frame}>
     <div className="topfi-scene-box" data-topfi-scene-box
       style={{ left: `${String(place.x)}%`, top: `${String(place.y)}%`, width: `${String(place.sw)}%` }}>

@@ -151,6 +151,15 @@ describe("useTabStrip", () => {
     expect(strip(container).scrollLeft).toBe(268);
   });
 
+  it("follows when a late font pushes the active tab out by less than a pixel", () => {
+    const { container, rerender } = render(<Harness active={5} width={300} />);
+    expect(strip(container).scrollLeft).toBe(344);
+    // Jeder Reiter wächst etwas, der letzte ragt danach 0,75 px über die Kante, die 12 px Innenabstand sind verbraucht.
+    rerender(<Harness active={5} width={300} tab={TAB + (PAD + 0.75) / 6} />);
+    fireResize();
+    expect(strip(container).scrollLeft).toBeCloseTo(356.75);
+  });
+
   it("keeps the active tab visible with fractional widths and a rounded scroll position", () => {
     const { container, rerender } = render(<Harness active={3} width={300} tab={100.3} rounded />);
     // Der Browser rundet scrollLeft ab (149 statt 149,2): der Reiter fehlt um 0,2 px und gilt trotzdem als sichtbar.
