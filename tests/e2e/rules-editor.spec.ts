@@ -274,6 +274,46 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await expect(preview).toContainText("Diese Regel zeigt keinen Alert.");
 });
 
+test("rule preview note stays readable in a very flat scene", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const seeded = await seedPreviewRules(page);
+  const baseline = await page.evaluate(async () => {
+    const config = await (await fetch("/api/c/4567/config")).json() as { revision: number; config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
+    return config;
+  });
+  try {
+    const status = await page.evaluate(async (revision) => {
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, alert_box: { preset: "custom", w: 4096, h: 200 } }) });
+      return response.status;
+    }, baseline.revision);
+    expect(status).toBe(200);
+    await page.reload();
+    await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+    const details = page.locator("[data-settings-aside] details");
+    if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+    await page.locator(`#rules [data-rule-id="${String(seeded.none)}"] .rule-info`).click();
+    const frame = page.locator("[data-rule-preview-mount] .scene-ratio-preview");
+    const note = frame.locator("p");
+    await expect(note).toHaveText("Diese Regel zeigt keinen Alert.");
+    const [frameBox, noteBox] = await Promise.all([frame.boundingBox(), note.evaluate((element) => ({
+      client: element.scrollHeight, shown: element.clientHeight }))]);
+    expect(frameBox!.height).toBeGreaterThanOrEqual(noteBox.client);
+    expect(noteBox.client).toBe(noteBox.shown);
+    const clipped = await frame.evaluate((element) => element.scrollHeight - element.clientHeight);
+    expect(clipped).toBeLessThanOrEqual(0);
+  } finally {
+    const restored = await page.evaluate(async (state) => {
+      const current = await (await fetch("/api/c/4567/config")).json() as { revision: number };
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: current.revision, alert_box: state.config.alert_box,
+          scene_bg: state.config.scene_bg ?? { kind: "checker" }, block_terms: state.config.block_terms }) });
+      return response.status;
+    }, baseline);
+    expect(restored, "restore of the shared test channel").toBe(200);
+  }
+});
+
 test("rule preview fits a 360 px wide window", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const seeded = await seedPreviewRules(page);
