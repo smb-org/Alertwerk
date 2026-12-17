@@ -102,6 +102,10 @@ a{color:var(--color-amber);text-decoration:none}
 .event-tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--color-line);scrollbar-width:thin}
 .event-tabs button{flex:0 0 auto;height:36px;min-height:36px;background:transparent;border:0;border-radius:0;color:var(--color-muted);padding:0 12px;white-space:nowrap}
 .event-tabs button[aria-selected=true]{color:var(--color-ink);font-weight:500;box-shadow:inset 0 -2px var(--color-amber)}
+/* Verlauf an den Rändern der Reiterleisten, gesetzt von useTabStrip. 24 px wie FADE in shell/tab-strip.ts. */
+[data-scroll-fade=start]{mask-image:linear-gradient(to right,transparent,var(--color-mask) 24px)}
+[data-scroll-fade=end]{mask-image:linear-gradient(to right,var(--color-mask) calc(100% - 24px),transparent)}
+[data-scroll-fade=both]{mask-image:linear-gradient(to right,transparent,var(--color-mask) 24px,var(--color-mask) calc(100% - 24px),transparent)}
 .event-tabs .mono{margin-left:6px;color:var(--color-muted);font-size:11px}
 .rules-list{padding:0;overflow:hidden}
 .rules-list .card-head{margin:0;padding:12px 16px;border-bottom:1px solid var(--color-line)}
@@ -496,7 +500,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 }
 @media(max-width:1279px){
   .app-shell{display:block}
-  .side-nav{position:sticky;top:0;width:100%;height:52px;padding:8px 12px;display:block;overflow-x:auto;background:var(--color-rail);border-right:0;border-bottom:1px solid var(--color-line)}
+  .side-nav{position:sticky;top:0;width:100%;height:52px;padding:0;display:block;background:var(--color-rail);border-right:0;border-bottom:1px solid var(--color-line)}
+  .side-nav-scroll{height:100%;padding:8px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+  .side-nav-scroll::-webkit-scrollbar{display:none}
   .side-nav [role=tablist]{display:flex;gap:4px;min-width:max-content}
   .side-nav button{width:auto;min-width:max-content;height:36px}
   .side-nav button[aria-selected=true]{box-shadow:inset 0 -2px var(--color-amber)}
@@ -857,8 +863,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .savebar [data-page-save],.savebar [data-page-discard]{height:44px;min-height:44px}
 .canvas-hint{font-size:12px}
 .canvas-tools [data-canvas-dimensions]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.event-tabs{flex-wrap:wrap;overflow:visible}
-.event-tabs button{flex:0 1 auto}
 .rule-layout{gap:16px}
 .rule-editor-head{margin-bottom:16px}
 .rule-editor-head [data-rule-revision]{font-size:12px;color:var(--color-muted)}
@@ -1138,7 +1142,6 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
   .login-card{padding:24px}
 }
 @media(max-width:599px){
-  .event-tabs{max-height:none}
   .box-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
   .box-settings .box-url{grid-column:1/-1}
 }

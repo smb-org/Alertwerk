@@ -496,3 +496,162 @@ test.describe("save bar on phones", () => {
     expect(edges.layout).toBeLessThanOrEqual(edges.bar + 1);
   });
 });
+
+test.describe("tab strips on narrow windows", () => {
+  type PageT = import("@playwright/test").Page;
+  const strips = { nav: ".side-nav-scroll", events: ".event-tabs" } as const;
+  const tabsOf = (page: PageT, strip: keyof typeof strips) => page.locator(`${strips[strip]} [role=tab]`);
+  const state = (page: PageT, strip: keyof typeof strips) => page.locator(strips[strip]).evaluate((element) => ({
+    fade: element.getAttribute("data-scroll-fade"),
+    left: element.scrollLeft,
+    max: element.scrollWidth - element.clientWidth,
+    mask: getComputedStyle(element).maskImage
+  }));
+  const scrollStrip = (page: PageT, strip: keyof typeof strips, to: "start" | "middle" | "end") =>
+    page.locator(strips[strip]).evaluate((element, target) => {
+      const max = element.scrollWidth - element.clientWidth;
+      element.scrollLeft = target === "start" ? 0 : target === "end" ? max : Math.round(max / 2);
+    }, to);
+  // The active tab lies in the strip and not under a fade that is shown.
+  const visibleActive = (page: PageT, strip: keyof typeof strips) => page.locator(strips[strip]).evaluate((element) => {
+    const target = element.querySelector<HTMLElement>('[role=tab][aria-selected="true"]')!;
+    const box = element.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    const fade = element.getAttribute("data-scroll-fade");
+    const inset = (side: "start" | "end") => fade === "both" || fade === side ? 24 : 0;
+    return rect.left >= box.left + inset("start") - 0.5 && rect.right <= box.right - inset("end") + 0.5;
+  });
+  const focusTab = (page: PageT, strip: keyof typeof strips, index: number) =>
+    tabsOf(page, strip).nth(index).evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+
+  for (const width of [360, 700]) {
+    test(`tab strips fade only where they continue at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      for (const strip of ["nav", "events"] as const) {
+        await scrollStrip(page, strip, "start");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("end");
+        await scrollStrip(page, strip, "middle");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("both");
+        await scrollStrip(page, strip, "end");
+        await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("start");
+        expect((await state(page, strip)).mask, strip).not.toBe("none");
+      }
+    });
+  }
+
+  test("tab strips fade only where they continue at 800 and 1440 px", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 740 });
+    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
+    await expect.poll(() => state(page, "events").then((s) => s.fade)).toBe("end");
+  });
+
+  for (const width of [360, 700]) {
+    test(`arrow keys wrap around both tab strips without moving the page at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const events = tabsOf(page, "events");
+      const count = await events.count();
+      // Start with the strip cut off at the top of the window: focusing a tab must not scroll the page.
+      await page.evaluate(() => {
+        const strip = document.querySelector(".event-tabs")!;
+        window.scrollTo(0, Math.max(0, strip.getBoundingClientRect().top + window.scrollY + 10));
+      });
+      const before = await page.evaluate(() => window.scrollY);
+      expect(before).toBeGreaterThan(0);
+      await focusTab(page, "events", 0);
+      await page.keyboard.press("ArrowLeft");
+      await expect(events.nth(count - 1)).toHaveAttribute("aria-selected", "true");
+      await expect(events.nth(count - 1)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "events")).toBe(true);
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+      await page.keyboard.press("ArrowRight");
+      await expect(events.nth(0)).toHaveAttribute("aria-selected", "true");
+      await expect(events.nth(0)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "events")).toBe(true);
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const nav = tabsOf(page, "nav");
+      const sections = await nav.count();
+      await focusTab(page, "nav", 0);
+      await page.keyboard.press("ArrowLeft");
+      await expect(nav.nth(sections - 1)).toHaveAttribute("aria-selected", "true");
+      await expect(nav.nth(sections - 1)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      await expect(nav.nth(0)).toHaveAttribute("aria-selected", "true");
+      await expect(nav.nth(0)).toBeFocused();
+      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+    });
+  }
+
+  test("leaving deeply scrolled rules only clamps the page", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-new-rule]").click();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const before = await page.evaluate(() => window.scrollY);
+    expect(before).toBeGreaterThan(200);
+    await focusTab(page, "nav", 0);
+    await page.keyboard.press("ArrowLeft");
+    const last = tabsOf(page, "nav").last();
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    const after = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }));
+    expect(after.y).toBe(Math.min(before, Math.max(0, after.max)));
+    await expect(last).toBeFocused();
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+
+  for (const strip of ["nav", "events"] as const) {
+    test(`tapping a partly visible ${strip === "nav" ? "section" : "event"} tab selects and reveals it`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await scrollStrip(page, strip, "start");
+      const cut = await page.locator(strips[strip]).evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
+        const index = tabs.findIndex((tab) => tab.getBoundingClientRect().right > box.right + 1);
+        const rect = tabs[index]!.getBoundingClientRect();
+        return { index, x: (rect.left + box.right) / 2, y: rect.top + rect.height / 2, visible: box.right - rect.left };
+      });
+      expect(cut.visible).toBeGreaterThan(4);
+      await page.mouse.click(cut.x, cut.y);
+      await expect(tabsOf(page, strip).nth(cut.index)).toHaveAttribute("aria-selected", "true");
+      await expect.poll(() => visibleActive(page, strip)).toBe(true);
+    });
+  }
+
+  test("the active event tab stays visible after returning to rules", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const events = tabsOf(page, "events");
+    await focusTab(page, "events", 0);
+    await page.keyboard.press("ArrowLeft");
+    await expect(events.last()).toHaveAttribute("aria-selected", "true");
+    await page.locator('[role=tab][data-section="lists"]').click();
+    await expect(page.locator('[role=tab][data-section="lists"]')).toHaveAttribute("aria-selected", "true");
+    await page.locator('[role=tab][data-section="rules"]').click();
+    await expect(page.locator('[role=tab][data-section="rules"]')).toHaveAttribute("aria-selected", "true");
+    await expect(events.last()).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => visibleActive(page, "events")).toBe(true);
+  });
+
+  test("section tabs stay opaque above scrolled content", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => window.scrollTo(0, 300));
+    const look = await page.locator(".side-nav").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { mask: style.maskImage, background: style.backgroundColor };
+    });
+    expect(look.mask).toBe("none");
+    expect(look.background).not.toMatch(/rgba\(.*, ?0\)$|transparent/);
+  });
+
+  test("the connection link of the overlay warning reveals its tab", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-overlay-warning]").click();
+    await page.locator("[data-overlay-popover]").getByRole("link", { name: "Verbindung und Status" }).click();
+    const tab = page.locator('[role=tab][data-section="connection"]');
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toBeFocused();
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+});
