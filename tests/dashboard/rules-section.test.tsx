@@ -1968,6 +1968,59 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
   });
 
+  describe("switching away from a new rule", () => {
+    function mountWithRule(confirm: ReturnType<typeof vi.fn>) {
+      vi.stubGlobal("confirm", confirm);
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "https://alertwerk.test");
+        if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+        return Response.json({ rules: [roundTripRule] });
+      });
+      return mountRules(fetchMock);
+    }
+    const nameInput = (window: Window) => window.document.getElementById("name") as HTMLInputElement;
+    const ruleInfo = (window: Window) => window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement;
+
+    it("asks once and keeps the draft when the user declines", async () => {
+      const confirm = vi.fn(() => false);
+      const window = mountWithRule(confirm);
+      await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+      fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+      fireEvent.change(nameInput(window), { target: { value: "Neuer Entwurf" } });
+      fireEvent.click(ruleInfo(window));
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?");
+      expect(nameInput(window).value).toBe("Neuer Entwurf");
+      expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
+      expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("");
+    });
+
+    it("switches after the user confirms", async () => {
+      const confirm = vi.fn(() => true);
+      const window = mountWithRule(confirm);
+      await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+      fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+      fireEvent.change(nameInput(window), { target: { value: "Neuer Entwurf" } });
+      fireEvent.click(ruleInfo(window));
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(nameInput(window).value).toBe(roundTripRule.name));
+      expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("77");
+    });
+
+    it("does not ask when the new rule has no input", async () => {
+      const confirm = vi.fn(() => false);
+      const window = mountWithRule(confirm);
+      await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+      fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+      fireEvent.click(ruleInfo(window));
+
+      expect(confirm).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect((window.document.querySelector("#rule-id") as HTMLInputElement).value).toBe("77"));
+    });
+  });
+
   it("keeps numeric list condition text intact until it is saved", async () => {
     let saved: Record<string, unknown> | undefined;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
