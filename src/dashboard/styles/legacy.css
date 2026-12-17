@@ -565,7 +565,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .connection-source-line{grid-template-columns:minmax(0,1fr)}
   .workspace-main{padding:12px 10px 100px}
   .global-brand span{display:none}
-  .global-status .status-chip{display:none}
+  .global-status .status-chip:not([data-overlay-warning]){display:none}
   .panel{gap:16px}
   .grid,.rule-fields{grid-template-columns:1fr}
   .rule-fields .name-field,.rule-fields .cooldown-pair{grid-column:1}
@@ -1122,4 +1122,13 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
   .event-tabs{max-height:none}
   .box-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
   .box-settings .box-url{grid-column:1/-1}
+}
+@media(max-width:480px){
+  .global-header:has([data-overlay-warning]) .global-brand{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .global-header:has([data-overlay-warning]) .global-status{margin-left:auto}
+}
+@media(max-width:340px){
+  .global-header{padding-left:10px;padding-right:10px}
+  .global-header .global-status{gap:4px}
+  .overlay-popover{right:10px}
 }
