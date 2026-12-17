@@ -5,7 +5,7 @@ import { LoginScreen } from "../../src/dashboard/shell/LoginScreen";
 import { NotFound } from "../../src/dashboard/shell/NotFound";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
-import { useDraft } from "../../src/dashboard/shell/drafts";
+import { registerDraft, useDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { toast } from "../../src/dashboard/shell/toast";
 import { renderDashboard } from "./test-utils";
@@ -259,6 +259,75 @@ describe("settings shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
     expect(screen.getByRole("textbox", { name: "alerts" })).toHaveValue("alert draft");
+  });
+});
+
+describe("save bar texts", () => {
+  const entry = (dirty: boolean, pending = false) => ({ dirty, pending, valid: true, save: async () => undefined, discard: () => undefined });
+  const mount = (activeSection: string, drafts: Record<string, ReturnType<typeof entry>>) => {
+    const stops = Object.entries(drafts).map(([section, draft]) => registerDraft(section, draft));
+    const view = renderDashboard(<SaveBar activeSection={activeSection} />);
+    return { ...view, stop: () => stops.forEach((stop) => stop()) };
+  };
+  const state = () => document.querySelector("[data-page-save-state]") as HTMLElement;
+  const short = () => document.querySelector("[data-page-save-short]") as HTMLElement | null;
+
+  it("pairs every save state with its short text", () => {
+    const cases: Array<[string, Record<string, ReturnType<typeof entry>>, string, string]> = [
+      ["lists", {}, "Alle Änderungen gespeichert", "Gespeichert"],
+      ["lists", { lists: entry(true) }, "Ungespeicherte Änderungen", "Ungespeichert"],
+      ["lists", { alerts: entry(true) }, "Ungespeicherte Änderungen in Alerts", "Ungespeichert"],
+      ["lists", { counters: entry(true) }, "Ungespeicherte Änderungen in einem anderen Bereich", "Ungespeichert"],
+      ["scene", { counters: entry(true) }, "Alle Änderungen gespeichert", "Gespeichert"]
+    ];
+    for (const [section, drafts, long, brief] of cases) {
+      const view = mount(section, drafts);
+      expect(state()).toHaveTextContent(new RegExp(`^${long}$`));
+      expect(short()).toHaveTextContent(new RegExp(`^${brief}$`));
+      view.stop();
+      view.unmount();
+    }
+  });
+
+  it("keeps the short text away from screen readers", () => {
+    const view = mount("lists", { lists: entry(true) });
+    expect(short()).toHaveAttribute("aria-hidden", "true");
+    expect(state()).not.toHaveAttribute("aria-hidden");
+    view.stop();
+  });
+
+  it("shows a single text while saving", () => {
+    const view = mount("alerts", { alerts: entry(true, true) });
+    expect(screen.getAllByText("Speichert …")).toHaveLength(1);
+    expect(short()).toBeNull();
+    view.stop();
+  });
+
+  it("marks unsaved changes of every other section", () => {
+    const view = mount("counters", { lists: entry(true) });
+    expect(document.querySelector("[data-page-save-state]")!.closest("[data-dirty]")).toHaveAttribute("data-dirty", "true");
+    view.stop();
+  });
+
+  it("publishes the measured height and removes it on unmount", () => {
+    let notify: ResizeObserverCallback = () => undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) { notify = callback; }
+      observe() { return undefined; }
+      disconnect() { return undefined; }
+      unobserve() { return undefined; }
+    });
+    const view = renderDashboard(<SaveBar activeSection="lists" />);
+    const report = (height: number) => act(() => notify([{ borderBoxSize: [{ blockSize: height, inlineSize: 300 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver));
+    const value = () => document.documentElement.style.getPropertyValue("--savebar-height");
+    report(107);
+    expect(value()).toBe("107px");
+    report(56);
+    expect(value()).toBe("56px");
+    report(0);
+    expect(value()).toBe("56px");
+    view.unmount();
+    expect(value()).toBe("");
   });
 });
 

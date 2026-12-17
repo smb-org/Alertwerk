@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useDraftRegistry } from "./drafts";
 
 const readonlySections = new Set(["connection", "event-log"]);
@@ -12,16 +13,39 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
   const editorDirty = drafts.get("alerts")?.dirty ?? false;
   const hasOtherDraft = [...drafts.entries()].some(([section, draft]) => draft.dirty && section !== activeSection);
   const readonly = readonlySections.has(activeSection);
+  const bar = useRef<HTMLElement>(null);
+
+  // The bar may grow with larger text; everything that sits above or below it follows the measured height.
+  useEffect(() => {
+    const element = bar.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const height = entry?.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height;
+      if (height > 0) root.style.setProperty("--savebar-height", `${height}px`);
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--savebar-height");
+    };
+  }, []);
 
   let label = "Alle Änderungen gespeichert";
-  if (pending) label = "Speichert …";
-  else if (activeDirty) label = "Ungespeicherte Änderungen";
-  else if (!sceneSection && activeSection !== "alerts" && editorDirty) label = "Ungespeicherte Änderungen in Alerts";
-  else if (!sceneSection && hasOtherDraft) label = "Ungespeicherte Änderungen in einem anderen Bereich";
+  let shortLabel: string | null = "Gespeichert";
+  if (pending) { label = "Speichert …"; shortLabel = null; }
+  else if (activeDirty) { label = "Ungespeicherte Änderungen"; shortLabel = "Ungespeichert"; }
+  else if (!sceneSection && activeSection !== "alerts" && editorDirty) { label = "Ungespeicherte Änderungen in Alerts"; shortLabel = "Ungespeichert"; }
+  else if (!sceneSection && hasOtherDraft) { label = "Ungespeicherte Änderungen in einem anderen Bereich"; shortLabel = "Ungespeichert"; }
+  const dirty = sceneSection ? activeDirty || pending : activeDirty || editorDirty || rulesDirty || pending || hasOtherDraft;
   const hideSceneActions = sceneSection && !activeDirty;
 
-  return <footer className="savebar" data-readonly={String(readonly)}>
-    <span data-page-save-state data-dirty={String(sceneSection ? activeDirty || pending : activeDirty || editorDirty || rulesDirty || pending)}>{label}</span>
+  return <footer ref={bar} className="savebar" data-readonly={String(readonly)}>
+    <span className="savebar-state" data-dirty={String(dirty)}>
+      {shortLabel !== null && <span data-page-save-short aria-hidden="true">{shortLabel}</span>}
+      <span data-page-save-state>{label}</span>
+    </span>
     <button type="button" data-page-discard hidden={hideSceneActions} disabled={!activeDirty || readonly}
       onClick={() => active?.discard()}>Verwerfen</button>
     <button type="button" className="btn-primary" data-page-save hidden={hideSceneActions} disabled={!activeDirty || !active?.valid || readonly}

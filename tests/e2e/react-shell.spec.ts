@@ -310,3 +310,189 @@ test.describe("rule card header on phones", () => {
     expect(result.menuHit).toBe(true);
   });
 });
+
+test.describe("save bar on phones", () => {
+  type PageT = import("@playwright/test").Page;
+  const longText = "Ungespeicherte Änderungen in einem anderen Bereich";
+  const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
+  const shown = async (locator: import("@playwright/test").Locator) => {
+    if (await locator.count() === 0) return false;
+    const rect = await locator.boundingBox();
+    return rect !== null && rect.width > 2 && rect.height > 2;
+  };
+  const openSection = async (page: PageT, section: string) => {
+    await page.locator(`[role="tab"][data-section="${section}"]`).click();
+    await expect(page.locator(`[role="tab"][data-section="${section}"]`)).toHaveAttribute("aria-selected", "true");
+  };
+  // A changed scene format makes a draft that is unsaved, but belongs to another section once Listen is open.
+  const sceneDraft = async (page: PageT) => {
+    await openSection(page, "scene");
+    const preset = page.locator("[data-box-preset]");
+    const current = await preset.inputValue();
+    const other = await preset.locator("option").evaluateAll((options, value) =>
+      (options as HTMLOptionElement[]).map((option) => option.value).find((option) => option !== value && option !== ""), current);
+    await preset.selectOption(other!);
+    await expect(page.locator("[data-page-save]")).toBeEnabled();
+  };
+  test.beforeEach(({ page }) => { page.on("dialog", (dialog) => { void dialog.accept(); }); });
+  const restoreConfig = (page: PageT, baseline: unknown) => page.evaluate(async (state) => {
+    const base = state as { config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
+    const current = await fetch("/api/c/4567/config").then((response) => response.json()) as { revision: number };
+    await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: current.revision, alert_box: base.config.alert_box,
+        scene_bg: base.config.scene_bg ?? { kind: "checker" }, block_terms: base.config.block_terms }) });
+  }, baseline);
+
+  for (const width of [360, 320]) {
+    test(`save bar is 56 px high on phones at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      await sceneDraft(page);
+      await openSection(page, "lists");
+      const bar = await box(page.locator(".savebar"));
+      expect(bar.height).toBe(56);
+      expect(bar.y + bar.height).toBe(740);
+      const discard = await box(page.locator("[data-page-discard]"));
+      const save = await box(page.locator("[data-page-save]"));
+      expect(discard.height).toBe(44);
+      expect(save.height).toBe(44);
+      const short = page.locator("[data-page-save-short]");
+      await expect(short).toHaveText("Ungespeichert");
+      const text = await box(short);
+      expect(text.height).toBeLessThanOrEqual(18);
+      expect(text.x + text.width).toBeLessThanOrEqual(discard.x);
+      const long = await box(page.locator("[data-page-save-state]"));
+      expect(long.width).toBeLessThanOrEqual(2);
+      const tree = await page.locator(".savebar").ariaSnapshot();
+      expect(tree).toContain(longText);
+      expect(tree).not.toMatch(/Ungespeichert$/m);
+    });
+  }
+
+  test("save bar keeps its long text above 600 px", async ({ page }) => {
+    await page.setViewportSize({ width: 601, height: 740 });
+    await sceneDraft(page);
+    await openSection(page, "lists");
+    const bar = await box(page.locator(".savebar"));
+    expect(bar.height).toBe(69);
+    const state = page.locator("[data-page-save-state]");
+    await expect(state).toHaveText(longText);
+    const rect = await box(state);
+    const discard = await box(page.locator("[data-page-discard]"));
+    // At 601 px the sentence may need a second line; it must stay whole and inside the 69 px bar.
+    expect(rect.height).toBeLessThanOrEqual(40);
+    expect(rect.y).toBeGreaterThanOrEqual(bar.y);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(bar.y + bar.height);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(discard.x);
+    expect(await shown(page.locator("[data-page-save-short]"))).toBe(false);
+  });
+
+  test("save bar switches texts at 600 px and shows one text while saving", async ({ page }) => {
+    await page.setViewportSize({ width: 600, height: 740 });
+    const baseline = await page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()));
+    await sceneDraft(page);
+    const short = page.locator("[data-page-save-short]");
+    const state = page.locator("[data-page-save-state]");
+    expect(await shown(short)).toBe(true);
+    expect(await shown(state)).toBe(false);
+    await page.setViewportSize({ width: 601, height: 740 });
+    expect(await shown(short)).toBe(false);
+    expect(await shown(state)).toBe(true);
+    await page.setViewportSize({ width: 600, height: 740 });
+    expect(await shown(short)).toBe(true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/c/4567/config", async (route) => {
+      if (route.request().method() !== "PUT") { await route.continue(); return; }
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.locator("[data-page-save]").click();
+      for (const width of [360, 601]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expect(state).toHaveText("Speichert …");
+        expect(await shown(state)).toBe(true);
+        expect(await shown(short)).toBe(false);
+        expect(await page.getByText("Speichert …").count()).toBe(1);
+        const tree = await page.locator(".savebar").ariaSnapshot();
+        expect(tree.split("Speichert …").length - 1).toBe(1);
+      }
+      await page.setViewportSize({ width: 360, height: 740 });
+      release();
+      await expect(short).toHaveText("Gespeichert");
+    } finally {
+      release();
+      await page.unroute("**/api/c/4567/config");
+      await restoreConfig(page, baseline);
+    }
+  });
+
+  test("save bar grows with larger text", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await sceneDraft(page);
+    await openSection(page, "lists");
+    const scale = (value: boolean) => page.evaluate((large) => {
+      for (const element of document.querySelectorAll<HTMLElement>(".savebar button, .savebar [data-page-save-state], .savebar [data-page-save-short]")) {
+        element.style.fontSize = large ? (element.tagName === "BUTTON" ? "28px" : "24px") : "";
+      }
+    }, value);
+    await scale(true);
+    await expect.poll(async () => (await box(page.locator(".savebar"))).height).toBeGreaterThan(56);
+    const bar = await box(page.locator(".savebar"));
+    const parts = [] as Array<{ x: number; y: number; width: number; height: number }>;
+    for (const locator of [page.locator("[data-page-save-short]"), page.locator("[data-page-discard]"), page.locator("[data-page-save]")]) {
+      const rect = await box(locator);
+      expect(rect.x).toBeGreaterThanOrEqual(bar.x);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5);
+      expect(rect.y).toBeGreaterThanOrEqual(bar.y);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+      parts.push(rect);
+    }
+    for (let a = 0; a < parts.length; a++) for (let b = a + 1; b < parts.length; b++) {
+      const one = parts[a]!, two = parts[b]!;
+      const apart = one.x + one.width <= two.x + 0.5 || two.x + two.width <= one.x + 0.5 ||
+        one.y + one.height <= two.y + 0.5 || two.y + two.height <= one.y + 0.5;
+      expect(apart, `parts ${a} and ${b} overlap`).toBe(true);
+    }
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const ends = await page.evaluate(() => {
+      const bottom = document.querySelector(".savebar")!.getBoundingClientRect().top;
+      const last = [...document.querySelectorAll(".workspace-main *")].filter((element) => element.checkVisibility() &&
+        getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
+      return bottom - last;
+    });
+    expect(ends).toBeGreaterThanOrEqual(20);
+    await scale(false);
+    await expect.poll(async () => (await box(page.locator(".savebar"))).height).toBe(56);
+  });
+
+  test("content ends above the lower save bar", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const gap = () => page.evaluate(async () => {
+      const main = document.querySelector<HTMLElement>(".workspace-main");
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      if (main) main.scrollTop = main.scrollHeight;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const top = document.querySelector(".savebar")!.getBoundingClientRect().top;
+      const last = [...document.querySelectorAll(".workspace-main *")].filter((element) => element.checkVisibility() &&
+        getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
+      return top - last;
+    });
+    for (const section of ["rules", "media"]) {
+      await openSection(page, section);
+      expect(await gap(), section).toBeGreaterThanOrEqual(20);
+    }
+    await openSection(page, "alerts");
+    await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
+    await expect(page.locator(".editor-layout")).toBeVisible();
+    const edges = await page.evaluate(() => ({
+      bar: document.querySelector(".savebar")!.getBoundingClientRect().top,
+      shell: document.querySelector(".app-shell")!.getBoundingClientRect().bottom,
+      layout: document.querySelector(".editor-layout")!.getBoundingClientRect().bottom
+    }));
+    expect(Math.abs(edges.shell - edges.bar)).toBeLessThanOrEqual(1);
+    expect(edges.layout).toBeLessThanOrEqual(edges.bar + 1);
+  });
+});
