@@ -66,12 +66,21 @@ describe("copyText", () => {
 
   it("returns the focus after the fallback copy", async () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
-    stubExecCommand(true);
+    const execCommand = stubExecCommand(true);
     const button = document.createElement("button");
     document.body.appendChild(button);
     button.focus();
+    let focusDuringCopy: Element | null = null;
+    execCommand.mockImplementation(() => {
+      // Wie im Browser: select() holt den Fokus ins Textfeld.
+      document.querySelector("textarea")?.focus();
+      focusDuringCopy = document.activeElement;
+      return true;
+    });
 
     await expect(copyText("x", messages)).resolves.toBe(true);
+
+    expect(focusDuringCopy).toBeInstanceOf(HTMLTextAreaElement);
 
     expect(document.activeElement).toBe(button);
     expect(document.querySelector("textarea")).toBeNull();

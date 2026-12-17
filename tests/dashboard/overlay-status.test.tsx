@@ -15,7 +15,7 @@ interface Call { path: string; signal: AbortSignal | null | undefined }
 
 let calls: Call[];
 let statusSocket: Socket;
-let statusMode: "ok" | "hang" | "fail";
+let statusMode: "ok" | "hang" | "fail" | "forbidden";
 let linksHang: boolean;
 let respondLinks: () => Response | Promise<Response>;
 let respondConfig: () => Response;
@@ -35,6 +35,7 @@ function stubFetch(): void {
     if (path.endsWith("/links")) return linksHang ? hang() : Promise.resolve(respondLinks());
     if (path.endsWith("/config")) return Promise.resolve(respondConfig());
     if (statusMode === "hang") return hang();
+    if (statusMode === "forbidden") return Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 }));
     if (statusMode === "fail" || !onlineManager.isOnline()) return Promise.reject(new TypeError("Failed to fetch"));
     return Promise.resolve(Response.json({ overlay_socket: statusSocket, live_since: null }));
   }));
@@ -53,6 +54,7 @@ function mount() {
 
 const sceneConfig = (w: number, h: number) =>
   Response.json({ config: { alert_box: { preset: "custom", w, h } }, block_terms: [], revision: 1 });
+const linkCalls = () => calls.filter((call) => call.path.endsWith("/links"));
 const statusCalls = () => calls.filter((call) => call.path.endsWith("/status"));
 const chip = () => document.querySelector("[data-shell-status]") as HTMLElement;
 async function advance(ms: number): Promise<void> {
@@ -177,13 +179,41 @@ describe("header overlay status", () => {
     expect(chip()).toHaveTextContent("Overlay-Status nicht verfügbar");
   });
 
-  it("applies the deadline to the status request only", async () => {
+  it("gives up on a hanging links request after one retry", async () => {
     linksHang = true;
     mount();
+    await advance(10_100);
+    expect(linkCalls()).toHaveLength(1);
+    expect(linkCalls()[0]?.signal?.aborted).toBe(true);
+    await advance(1_000 + 10_100);
+    expect(linkCalls()).toHaveLength(2);
+    expect(linkCalls().every((call) => call.signal?.aborted)).toBe(true);
     await advance(30_000);
-    const links = calls.filter((call) => call.path.endsWith("/links"));
-    expect(links).toHaveLength(1);
-    expect(links[0]?.signal?.aborted).toBe(false);
+    expect(linkCalls()).toHaveLength(2);
+  });
+
+  it("does not retry a refused status request", async () => {
+    statusMode = "forbidden";
+    mount();
+    await advance(5_000);
+    expect(statusCalls()).toHaveLength(1);
+  });
+
+  it("does not retry a refused links request", async () => {
+    respondLinks = () => Response.json({ error: "forbidden" }, { status: 403 });
+    mount();
+    await advance(5_000);
+    expect(linkCalls()).toHaveLength(1);
+  });
+
+  it("aborts a hanging status request when the last observer leaves", async () => {
+    statusMode = "hang";
+    const view = mount();
+    await advance(100);
+    expect(statusCalls()).toHaveLength(1);
+    expect(statusCalls()[0]?.signal?.aborted).toBe(false);
+    view.unmount();
+    expect(statusCalls()[0]?.signal?.aborted).toBe(true);
   });
 
   it("refreshes the status every 15 seconds while the tab is visible", async () => {
@@ -218,7 +248,6 @@ const popoverButton = (name: string) => {
 };
 const copyButton = () => popoverButton("Overlay-URL kopieren");
 const retryButton = () => popoverButton("Erneut versuchen");
-const linkCalls = () => calls.filter((call) => call.path.endsWith("/links"));
 
 describe("overlay popover", () => {
   let writeText: ReturnType<typeof vi.fn>;
@@ -308,10 +337,10 @@ describe("overlay popover", () => {
     respondConfig = () => sceneConfig(1080, 1920);
     const client = await mountDisconnected();
     await toggle();
-    expect(popover()).toHaveTextContent("In OBS als Browserquelle einfügen, Breite × Höhe: 1080 × 1920.");
+    expect(popover()).toHaveTextContent("In OBS als Browserquelle einfügen, Breite × Höhe: 1080 × 1920 px.");
     act(() => { client.setQueryData(keys.config("1234"), { config: { alert_box: { preset: "custom", w: 800, h: 300 } } }); });
     await advance(0);
-    expect(popover()).toHaveTextContent("Breite × Höhe: 800 × 300.");
+    expect(popover()).toHaveTextContent("Breite × Höhe: 800 × 300 px.");
   });
 
   it("points to the scene when the size is not loaded", async () => {
@@ -403,6 +432,34 @@ describe("overlay popover", () => {
     await toggle();
     expect(retryButton()).toBeEnabled();
     expect(popover()).not.toHaveTextContent("Twitch-Autorisierung");
+  });
+
+  it("offers a retry after a hanging links request within about 21 seconds", async () => {
+    linksHang = true;
+    await mountDisconnected();
+    await toggle();
+    expect(copyButton()).toBeDisabled();
+    await advance(20_500);
+    expect(retryButton()).toBeNull();
+    await advance(1_000);
+    expect(popover()).toHaveTextContent("Die Overlay-URL konnte nicht geladen werden.");
+    expect(retryButton()).toBeEnabled();
+    expect(linkCalls()).toHaveLength(2);
+  });
+
+  it("removes its listeners and the observer once the overlay is connected", async () => {
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class { observe = vi.fn(); disconnect = disconnect; unobserve = vi.fn(); });
+    const removed = vi.spyOn(document, "removeEventListener");
+    await mountDisconnected();
+    await toggle();
+    await connect();
+    expect(popover()).toBeNull();
+    const types = removed.mock.calls.map(([type]) => type);
+    expect(types).toContain("focusin");
+    expect(types).toContain("pointerdown");
+    expect(disconnect).toHaveBeenCalled();
+    removed.mockRestore();
   });
 
   it("closes on an outside press without moving the focus", async () => {
@@ -600,7 +657,7 @@ describe("overlay popover on the settings page", () => {
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     expect(document.querySelector("[data-obs-size]")).toHaveTextContent("1080 × 1920");
-    expect(await openPopover()).toHaveTextContent("Breite × Höhe: 1920 × 1080.");
+    expect(await openPopover()).toHaveTextContent("Breite × Höhe: 1920 × 1080 px.");
   });
 
   it("opens the connection section from the link", async () => {
