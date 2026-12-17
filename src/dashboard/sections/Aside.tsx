@@ -155,13 +155,14 @@ function ObsHelp({ channelId }: { channelId: string }) {
   const size = useSavedSceneSize(channelId);
   const links = useConnectionLinks(channelId);
   const hasUrl = typeof links.data?.links?.overlay === "string";
-  const settled = !links.isPending;
+  const failed = links.isError;
+  const settled = !links.isPending && !failed;
   const field = "Overlay-Browserquelle";
   return <section className="card aside-card" data-obs-help>
     <h2>OBS einrichten</h2>
     <ol className="obs-steps">
       <li>In OBS unter Quellen eine Browserquelle hinzufügen.</li>
-      <li>{settled && !hasUrl ? "Die URL erscheint hier nach der Freischaltung." : <>
+      <li>{failed ? "Die URL konnte nicht geladen werden." : settled && !hasUrl ? "Die URL erscheint hier nach der Freischaltung." : <>
         Die URL aus dem Feld <span className="no-break">„{hasUrl ? <button type="button" className="aside-link aside-link-button" data-obs-url-link
           onClick={() => document.querySelector<HTMLElement>("[data-copy-connection-overlay-url]")?.focus()}>{field}</button>
           : field}“</span> auf dieser Seite einfügen.</>}</li>

@@ -28,6 +28,7 @@ export async function setup(options: {
   topfiStatus?: Record<string, unknown>;
   subscriptions?: Record<string, unknown>;
   links?: Record<string, unknown>;
+  linksFailure?: boolean;
   topfi?: Record<string, unknown>;
   deferTopfi?: boolean;
   deferTopfiPut?: boolean;
@@ -137,6 +138,7 @@ export async function setup(options: {
     }
     if (url.pathname.endsWith("/status")) return Response.json(options.status ?? { configured: {}, unconfigured: [] });
     if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
+    if (url.pathname.endsWith("/links") && options.linksFailure) return Response.json({ error: "internal" }, { status: 500 });
     if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
     if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
     if (url.pathname.endsWith("/config") && options.deferConfig) {

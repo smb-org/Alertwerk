@@ -751,6 +751,13 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     expect(within(help()).queryByRole("button")).toBeNull();
   });
 
+  it("does not promise the URL when loading it failed", async () => {
+    await setup({ linksFailure: true });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die URL konnte nicht geladen werden."));
+    expect(help()).not.toHaveTextContent("nach der Freischaltung");
+  });
+
   it("shows the EventSub count only in the Twitch card", async () => {
     await setup({ subscriptions: { subscriptions: { ids: ["a", "b", "c"] } } });
     openConnection();
