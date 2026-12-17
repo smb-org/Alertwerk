@@ -448,7 +448,8 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   await overlay.goto(links.overlay);
   await overlay.waitForTimeout(200);
   await triggerRaid(page, links.ruleId);
-  await expect.poll(() => overlay.locator("#canvas .aw-layer").count(), { timeout: 15_000 }).toBeGreaterThan(0);
+  // Alerts still queued by earlier tests play first; only the raid carries the saved placement.
+  await expect(overlay.locator("#canvas")).toContainText("Scene Fixture", { timeout: 15_000 });
   const overlayPlacement = await overlay.locator("#canvas").evaluate((canvas) => {
     const root = document.querySelector<HTMLElement>("#root")!;
     const rootRect = root.getBoundingClientRect();
