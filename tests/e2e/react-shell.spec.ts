@@ -1244,5 +1244,32 @@ test.describe("long lists", () => {
       await editorInView("Neue Regel");
       await expect(page.locator("#name")).toHaveValue("Bot-Schutz");
     });
+
+    test(`adding members and blocked terms stays above a long member list at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 30);
+      await page.reload();
+      await page.locator("[role=tab][data-section=lists]").click();
+      await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
+      const boxes = await page.evaluate(() => ["[data-member-logins]", "[data-member-add]", "[data-block-term-input]", "[data-block-term-add]",
+        "[data-member-search]", "[data-member-next]", ".member-table"].map((selector) => {
+        const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();
+        return { selector, top, bottom, left, right };
+      }));
+      const table = boxes.pop()!;
+      const card = (await page.locator(".list-layout > .card").nth(1).locator(".card-head").boundingBox())!;
+      for (const control of boxes) {
+        expect(control.bottom, `${control.selector} über der Tabelle`).toBeLessThanOrEqual(table.top);
+        expect(control.left, control.selector).toBeGreaterThanOrEqual(card.x);
+        expect(control.right, control.selector).toBeLessThanOrEqual(card.x + card.width + 0.5);
+      }
+      await page.locator("[data-member-logins]").focus();
+      const order: string[] = [];
+      for (let step = 0; step < 4; step += 1) {
+        await page.keyboard.press("Tab");
+        order.push(await page.evaluate(() => Object.keys((document.activeElement as HTMLElement).dataset)[0] ?? document.activeElement!.textContent!));
+      }
+      expect(order).toEqual(["memberAdd", "blockTermInput", "blockTermAdd", "memberSearch"]);
+    });
   }
 });

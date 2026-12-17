@@ -306,44 +306,12 @@ export function ListsSection({ channelId }: { channelId: string }) {
       <section className="card">
         <div className="card-head">
           <h2 data-members-title>{activeList ? `Mitglieder von ${shownListName(activeList.name)}` : "Mitglieder"}</h2>
-          <div className="member-toolbar">
-            <label>Suche<input data-member-search placeholder="Login oder Anzeigename" value={searchInput}
-              onChange={(event) => { setSearchInput(event.currentTarget.value); setMemberCursor(0); }} /></label>
-            <span data-member-page>{membersQuery.isPlaceholderData ? "Mitglieder werden geladen …" :
-              `Seite ${String(Math.floor(memberCursor / 30) + 1)} · ${String(total)} Treffer`}</span>
-            <button type="button" aria-label="Vorherige Seite" data-member-previous disabled={memberCursor === 0}
-              onClick={() => setMemberCursor(Math.max(0, memberCursor - 30))}>‹</button>
-            <button type="button" aria-label="Nächste Seite" data-member-next disabled={!nextCursor}
-              onClick={() => { if (nextCursor !== null) setMemberCursor(Number(nextCursor)); }}>›</button>
+          <div className="toolbar member-add-row">
+            <label>Logins hinzufügen<input data-member-logins autoComplete="off" placeholder="Login oder Anzeigename"
+              value={memberLogins} onChange={(event) => setMemberLogins(event.currentTarget.value)} /></label>
+            <button type="button" data-member-add disabled={!activeList || memberMutationPending}
+              onClick={() => { void addMembers(); }}>Hinzufügen</button>
           </div>
-        </div>
-        <div className="member-table-scroll">
-          <table className="member-table" aria-label="Listenmitglieder">
-            <thead><tr><th>Mitglied</th><th>Aktion</th></tr></thead>
-            <tbody data-member-items aria-busy={membersQuery.isPlaceholderData}>
-              {!activeList
-                ? <tr><td className="member-empty" colSpan={2}>Wähle eine Liste aus.</td></tr>
-              : membersQuery.isPlaceholderData
-                ? Array.from({ length: placeholderMemberRows }, (_, index) => <tr className="member-row member-row-placeholder"
-                  key={`loading-${String(index)}`} aria-hidden={index > 0}>
-                  <td colSpan={2}>{index === 0 ? "Mitglieder werden geladen …" : "\u00a0"}</td>
-                </tr>)
-                : membersQuery.error
-                  ? <tr><td className="member-empty" colSpan={2}>Mitglieder konnten nicht geladen werden: {displayError(membersQuery.error)}</td></tr>
-                  : currentMembers.length === 0 && !membersQuery.isPending
-                    ? <tr><td className="member-empty" colSpan={2}>Keine passenden Mitglieder.</td></tr>
-                    : currentMembers.map((member) => <tr className="member-row" key={member.user_id}>
-                      <td>{member.display_name} · @{member.login}</td>
-                      <td><button type="button" disabled={memberMutationPending} onClick={() => { void removeMember(member); }}>Entfernen</button></td>
-                    </tr>)}
-            </tbody>
-          </table>
-        </div>
-        <div className="toolbar member-add-row">
-          <label>Logins hinzufügen<input data-member-logins autoComplete="off" placeholder="Login oder Anzeigename"
-            value={memberLogins} onChange={(event) => setMemberLogins(event.currentTarget.value)} /></label>
-          <button type="button" data-member-add disabled={!activeList || memberMutationPending}
-            onClick={() => { void addMembers(); }}>Hinzufügen</button>
         </div>
         <div className="block-term-group" data-block-terms-wrap hidden={activeList?.name.toLowerCase() !== "blocklist"}>
           <label>Sperrbegriffe
@@ -367,6 +335,38 @@ export function ListsSection({ channelId }: { channelId: string }) {
                   terms: event.currentTarget.value.split(/[\n,]/u).map((term) => term.trim()).filter(Boolean) });
               }} />
           </label>
+        </div>
+        <div className="member-toolbar">
+          <label>Suche<input data-member-search placeholder="Login oder Anzeigename" value={searchInput}
+            onChange={(event) => { setSearchInput(event.currentTarget.value); setMemberCursor(0); }} /></label>
+          <span data-member-page>{membersQuery.isPlaceholderData ? "Mitglieder werden geladen …" :
+            `Seite ${String(Math.floor(memberCursor / 30) + 1)} · ${String(total)} Treffer`}</span>
+          <button type="button" aria-label="Vorherige Seite" data-member-previous disabled={memberCursor === 0}
+            onClick={() => setMemberCursor(Math.max(0, memberCursor - 30))}>‹</button>
+          <button type="button" aria-label="Nächste Seite" data-member-next disabled={!nextCursor}
+            onClick={() => { if (nextCursor !== null) setMemberCursor(Number(nextCursor)); }}>›</button>
+        </div>
+        <div className="member-table-scroll">
+          <table className="member-table" aria-label="Listenmitglieder">
+            <thead><tr><th>Mitglied</th><th>Aktion</th></tr></thead>
+            <tbody data-member-items aria-busy={membersQuery.isPlaceholderData}>
+              {!activeList
+                ? <tr><td className="member-empty" colSpan={2}>Wähle eine Liste aus.</td></tr>
+              : membersQuery.isPlaceholderData
+                ? Array.from({ length: placeholderMemberRows }, (_, index) => <tr className="member-row member-row-placeholder"
+                  key={`loading-${String(index)}`} aria-hidden={index > 0}>
+                  <td colSpan={2}>{index === 0 ? "Mitglieder werden geladen …" : "\u00a0"}</td>
+                </tr>)
+                : membersQuery.error
+                  ? <tr><td className="member-empty" colSpan={2}>Mitglieder konnten nicht geladen werden: {displayError(membersQuery.error)}</td></tr>
+                  : currentMembers.length === 0 && !membersQuery.isPending
+                    ? <tr><td className="member-empty" colSpan={2}>Keine passenden Mitglieder.</td></tr>
+                    : currentMembers.map((member) => <tr className="member-row" key={member.user_id}>
+                      <td>{member.display_name} · @{member.login}</td>
+                      <td><button type="button" disabled={memberMutationPending} onClick={() => { void removeMember(member); }}>Entfernen</button></td>
+                    </tr>)}
+            </tbody>
+          </table>
         </div>
         <div className="section-state" data-member-state aria-live="polite" data-kind={memberState?.error ? "error" : "ok"} hidden>
           {memberState?.text ?? ""}
