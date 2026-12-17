@@ -374,8 +374,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   /** Returns false if the user keeps the unsaved draft. */
   function selectRule(rule: Rule): boolean {
     if (dirty && selectedRule?.id === rule.id) return true;
-    if (dirty && selectedRule && selectedRule.id !== rule.id &&
-        !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
+    if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
     if (dirty) discard();
     selectionGeneration.current += 1;
     setSelectedRuleState(rule);

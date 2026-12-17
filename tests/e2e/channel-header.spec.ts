@@ -141,7 +141,10 @@ const edges = (page: Page, ...selectors: string[]) => page.evaluate((list) => li
 for (const [width, height] of [[390, 844], [768, 900], [1024, 768], [1440, 900]] as const) {
   test(`a lasting conflict toast leaves channel, tabs and save bar free at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
+    // Speichern geht erst, wenn die Topfi-Einstellungen da sind.
+    const loaded = page.waitForResponse((response) => response.url().endsWith("/api/c/4567/topfi") && response.request().method() === "GET");
     await open(page, { foreign: true, name: LONG_NAME });
+    await (await loaded).finished();
     await page.route("**/api/c/4567/topfi", (route) => route.request().method() === "PUT"
       ? route.fulfill({ status: 409, json: { error: "revision_conflict" } }) : route.continue());
     await page.getByRole("tab", { name: "Topfi" }).click();
@@ -200,7 +203,7 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign, name: LONG_NAME });
       await page.getByRole("tab", { name: "Alerts" }).click();
-      await page.locator("[data-panel=alerts] .alert-tile button").first().click();
+      await page.locator("[data-panel=alerts] [data-alert-open]").first().click();
       await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
       await expect(page.getByText(foreign ? "Fremder Kanal" : "Dein Kanal", { exact: true })).toBeInViewport();
       expect(await onTop(page)).toBe(true);
