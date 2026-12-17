@@ -11,7 +11,7 @@ Diese Teile sind überholt oder nicht gebaut:
 
 | Abschnitt | Abweichung |
 |---|---|
-| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq` und `alert.media_last_id`/`alert.media_next_id`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
+| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id` und `rule.include_gifts`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
 | 3.2 | `stats`, `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
@@ -437,13 +437,15 @@ Migration 12 ist append-only; Migrationen 1–11 und die Schema-Statements bleib
 
 Migration 13 ist append-only und ergänzt `sub_message_reconcile.confirm_transition_at`. Die Spalte enthält nur dann `transition_at`, wenn das Resub-Signal beim Anlegen des Kandidaten bereits eine gültige Übergangsbasis bestätigt; `NULL` bedeutet, dass für diesen Kandidaten keine vorhandene Übergangsbasis sicher festgehalten wurde. Eine erfolgreiche Helix-Abstimmung verbraucht nur die exakt beobachtete, weiterhin vorhandene Übergangsbasis, wenn Helix Tier und bekannte Geschenk-Art des Kandidaten bestätigt und der Zustands-Update geschrieben wurde.
 
+Migration 15 ist append-only und ergänzt `rule.include_gifts INTEGER NOT NULL DEFAULT 0`: der Haken „Gilt auch für verschenkte Subs“ einer Sub-Regel. Erlaubt ist `1` nur bei `alertwerk.sub`, nicht bei der migrierten Verlängerungsregel (`is_legacy_fallback`); die API meldet sonst `400 validation_failed` mit `field:"include_gifts"` (`code:"include_gifts"`, bei einem Nicht-Boolean `code:"boolean"`). Migration 12 ruft die Abo-Abfrage auf, bevor die Spalte existiert; sie liest die Regeln deshalb mit `SELECT *`, und ein fehlender Wert gilt als aus. Ein älterer Stand startet nach Migration 15 nicht mehr, ein Rollback braucht eine neue Version.
+
 Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
 
 ### 3.2 `kv`-Schlüssel
 
 | Schlüssel | Wert (JSON) | Anmerkung |
 |---|---|---|
-| `schema_version` | `14` | Migrationsstand |
+| `schema_version` | `15` | Migrationsstand |
 | `channel_id` | Twitch-User-ID | beim Aktivieren im Channel-DO gespeichert; Name des DO muss derselben ID entsprechen |
 | `link_gen` | `{"overlay":0,"goal":0}` | Generation je signiertem Link-Token; Rotation erhöht nur die betroffene Generation; ein gespeicherter Wert einer früheren Rolle wird ignoriert |
 | `cleanup_next_at` | Unix-Millisekunden (`INTEGER`) | Nächster Lauf der stündlichen Aufräumarbeiten (`nextWake()`) |
@@ -912,6 +914,8 @@ function evaluate(ev: ParsedEvent, env: EvalEnv,
 
 `matchesLocal(conds, ev, snap, env)`: alle lokalen Bedingungen müssen wahr sein; Kontextfelder lesen aus dem Snapshot und `env` (Blocklist, Listen, Caches), nie aus dem Netzwerk. Es werden **zuerst alle lokalen** Bedingungen geprüft; nur wenn alle passen, wird `needs` zurückgegeben (kein `pending_eval` für Events, die lokal ohnehin nicht passen). Negative Operatoren über mehrwertige Felder (`nin`, `neq`, `not_in_list` auf `[*]`-Pfaden) bedeuten "**kein** Element passt" (4.1).
 
+**Reihenfolge bei verschenkten Subs:** Für `channel.subscription.gift` prüft `evaluate()` nicht nur die Geschenk-Regeln. Eine freie Funktion (`mergeGiftRules`, `src/shared/gift-rules.ts`, gemeinsam für Server und Dashboard) führt sie mit den Sub-Regeln zusammen, deren Haken `include_gifts` gesetzt ist, und vergibt dabei fortlaufende `position`-Werte an Kopien; in der Datenbank bleibt jede Position, wie sie ist. Die Reihenfolge ist: Geschenk-Regeln ohne „Sonst“, dann die Sub-Regeln mit Haken in ihrer Sub-Reihenfolge (auch ein „Sonst“ der Subs mit Haken, das damit das „Sonst“ der Geschenke verdeckt), zuletzt das „Sonst“ der Geschenke. Auswertung, Nachladen entfernter Felder und der Vergleich des Regelstands beim Abschluss einer wartenden Auswertung nutzen dieselbe Liste; Verwaltung und Umsortieren lesen weiter nur die eigenen Regeln eines Typs. Bei Geschenken treffen Bedingungen auf Felder, die es nur bei Subs gibt (Monate, Streak, Nachricht, Art, `is_gift`), nie zu, auch nicht verneint, und halten das Geschenk nicht als `pending_eval` auf. Der Cooldown einer Regel gilt für Sub und Geschenk gemeinsam; der Cooldown je Person nimmt bei einem Geschenk die schenkende Person. Beim Abschluss einer wartenden Auswertung wird er in derselben Transaktion noch einmal gelesen: hat inzwischen das andere Ereignis die Regel gesperrt, bleibt die Auswertung wartend und endet im nächsten Tick als `cooldown`. Ein persönlicher Alert (Regel mit Bedingung auf ID, Login oder Name) gilt beim Verschenken nur, wenn die persönliche Regel selbst den Haken hat; anonyme Geschenke treffen nie eine persönliche Regel.
+
 Ablauf `ingest(type, version, messageId, raw, opts)` im DO (synchron bis zum Commit):
 ```ts
 function ingest(type, version, messageId, raw,
@@ -992,7 +996,7 @@ Ein Gift-Bomb erzeugt ein `channel.subscription.gift` (`total = N`) und N `chann
 
 Zwei getrennte Werkzeuge:
 1. **Regel-Vorschau** (`POST /api/c/<id>/rules/:id/preview`, rein, ohne Nebenwirkung): wertet die **eine** Regel gegen ein synthetisches Payload aus (Bedingungen gegen Fixture, Ergebnis "trifft/trifft nicht" mit Begründung je Bedingung, erzeugter Plan und gerenderter Text). Es entsteht keine Event-Zeile.
-2. **Pipeline-Simulation** (`POST /api/c/<id>/test {event_type, fields?, force_choice?, force_rule_id?, run_fx?}`): erzeugt über `src/fixtures.ts` ein synthetisches Payload (Platzhalterwerte, überschreibbar durch `fields`), `message_id = 'test-<uuid>'`, **zufällige Fixture-`user_id`** je Test (kollidiert nie mit echten Nutzern oder `sub_merge`), `is_test=1`, und ruft dieselbe `ingest()`-Funktion. Die Optionen (`run_fx`, `force_choice`, `force_rule_id`) stehen in `event.opts` und überstehen damit den Tick. `force_rule_id` wertet genau diese Regel aus (Bedingungen übersprungen, Cooldown übersprungen).
+2. **Pipeline-Simulation** (`POST /api/c/<id>/test {event_type, fields?, force_choice?, force_rule_id?, run_fx?}`): erzeugt über `src/fixtures.ts` ein synthetisches Payload (Platzhalterwerte, überschreibbar durch `fields`), `message_id = 'test-<uuid>'`, **zufällige Fixture-`user_id`** je Test (kollidiert nie mit echten Nutzern oder `sub_merge`), `is_test=1`, und ruft dieselbe `ingest()`-Funktion. Die Optionen (`run_fx`, `force_choice`, `force_rule_id`) stehen in `event.opts` und überstehen damit den Tick. `force_rule_id` wertet genau diese Regel aus (Bedingungen übersprungen, Cooldown übersprungen). Bei `channel.subscription.gift` darf es auch eine Sub-Regel mit gesetztem Haken sein; jede andere Sub-Regel antwortet `400` mit `force_rule_id`, `event_type`.
 
    **Alert-Test:** `force_alert_id` (optional mit `force_media_id`) spielt genau diesen gespeicherten Alert, ohne Regel und ohne weitere Aktionen; die Spur nennt als Grund einen Alert-Test. `force_media_id` muss in der gespeicherten Medienliste (7.1) des Alerts stehen, sonst `400 validation_failed` (`force_media_id`, `not_in_list`); ein unbekannter Alert meldet `force_alert_id`, `not_found`. Alert-IDs werden nach dem Löschen neu vergeben; deshalb schickt der Editor mit `force_alert_record_id` die Datensatz-ID des angezeigten Alerts mit (nur zusammen mit `force_alert_id`, nicht leer, höchstens 64 Zeichen). Passt sie nicht zum gespeicherten Alert, gilt der Alert als unbekannt (`force_alert_id`, `not_found`); geprüft wird im selben Schritt, der den Test einreiht. Beide Felder gehen nicht zusammen mit `force_rule_id` oder `force_choice`. Ohne `force_media_id` wird wie bei einem echten Ereignis zufällig gewählt und „zuletzt gespielt“ fortgeschrieben; mit `force_media_id` bleiben `media_last_id` und `media_next_id` unverändert. Der Alert-Editor („Test senden“) nutzt diesen Weg und spielt die gespeicherte Fassung; das Regel-Testen im Regel-Editor bleibt bei `force_rule_id`. Umsetzung: `src/channel/alert-test.ts`.
 
@@ -1292,7 +1296,7 @@ Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempe
 - raid: "raidet mit {viewers} Zuschauern" (1: "Zuschauer")
 - follow: "folgt jetzt"
 - subscribe: "hat abonniert (Stufe n)"
-- gift: "verschenkt {amount} Subs" (1: "einen Sub")
+- gift: "verschenkt {amount} Abos" (1: "verschenkt 1 Abo"; dieselbe Einzahl steht in der Zusammenfassung des Event-Logs)
 - resub: "ist seit {months} Monaten dabei" (1: "seit einem Monat")
 - cheer: "schenkt {amount} Bits"
 - bits.use: "nutzt {amount} Bits" (Art power_up/custom_power_up: "nutzt Bits für ein Power-up")
@@ -1402,6 +1406,7 @@ Ack-Regeln: `started`/`done` zählen nur, wenn **Besitzer-Generation und `delive
 
 **Regeln**
 - Oben Tabs je Event-Typ (alle Typen aus 1.2, jeder Tab zeigt Anzahl aktiver Regeln). Je Tab eine Liste mit Ziehgriff (`<button aria-label="Verschieben">`, zusätzlich "nach oben/unten"-Buttons für Tastatur, Neuordnung per `POST /api/c/<id>/rules/reorder`), Ein/Aus-Schalter, Name, **generiertem deutschem Satz** und Zeilenkennzeichen (Priorität hoch, Cooldown, Topfi). Die "Sonst"-Regel steht fix am Ende, ohne Ziehgriff, ohne Löschen.
+- **Sub-Regeln für Geschenke:** Im Editor einer Sub-Regel steht der Haken „Gilt auch für verschenkte Subs“ (nicht bei „Alle Verlängerungen“). Gesetzt, erklärt ein Hinweis, dass `{event}` sich dem Ereignis anpasst und `{months}` leer ist; enthält die Regel eine Bedingung auf ein Feld, das es nur bei Subs gibt, warnt ein zweiter Hinweis, dass sie bei Geschenken nie zutrifft (Speichern bleibt möglich). Die Liste markiert solche Regeln mit „auch Geschenke“. Der Tab „Verschenkte Subs“ zeigt sie schreibgeschützt mit „aus Subs“ an der Stelle, an der ein Geschenk sie prüft (Reihenfolge nach 5.1, nicht sortierbar, „Öffnen →“ springt zur Sub-Regel); der Zähler am Tab zählt nur die eigenen Regeln. Persönliche Regeln tragen „Persönlich“; eine aktive Regel ohne Bedingungen darüber ergibt die Warnung „Wird nie erreicht, weil … darüber für alle gilt.“, im Tab „Verschenkte Subs“ ebenso für übernommene Regeln. Ein „Sonst“ der Geschenke, das ein „Sonst“ der Subs mit Haken verdeckt, trägt die Warnung „Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt.“ Beim Testen einer gespeicherten Sub-Regel mit Haken wählt „Testen als“ zwischen „Als Sub“ und „Als Geschenk“ (`as`, Abschnitt 9). Das Event-Log nummeriert die Schritte eines Geschenks nach dieser Prüfreihenfolge.
 - Generierter Satz (aus Bedingungen und Aktionen, `catalog.ts`-Labels): z. B. "Wenn ein Sub von Alice, Bob oder Carol kommt: Alert 'VIP-Sub'." oder "Wenn Stufe 3, dann 70 % Alert 'Standard', 20 % Alert 'Party', 10 % Alert 'Jackpot' + Chat-Antwort."
 - Neue Regel: Button "Regel hinzufügen" im festen Kopf der Liste; "Aus Vorlage" (Bot-Schutz, Stammraider, Erster Sub und "Topfi teilweise" für `channel.subscribe` mit 30 % Topfi und 70 % lokalem Alert).
 - **Follow-Welle** (Karte im Tab "Follow", nicht verschiebbar): Schwelle (Standard 10) und Fenster (Standard 60 s) einstellen; der Zusammenfassungs-Alert ist die Aktion der "Sonst"-Regel des Typs "Follow-Welle" (`alertwerk.follow_wave`, Standard-Alert "Follow-Welle" mit `{count} neue Follower`) und dort frei wählbar.
@@ -1502,6 +1507,8 @@ Vorgesehen, aber nicht gebaut sind unter `/admin/c/<id>` die Pfade `status` (Dia
 
 Die Regeln-API akzeptiert für `event_type` Werte aus `rule_event_types`, einschließlich `alertwerk.sub`; neue Regeln mit `channel.subscribe` oder `channel.subscription.message` werden mit `400 invalid_event_type` abgewiesen. Die eingehenden Twitch-Ereignisse behalten ihre EventSub-Typen.
 
+Regeln des Typs `alertwerk.sub` haben das Feld `include_gifts` (boolean, Vorgabe `false`): Beim Anlegen gilt `false`, wenn es fehlt, beim Ändern bleibt der gespeicherte Wert. `POST /rules/:id/preview` nimmt optional `as` an: `"sub"` (Vorgabe, wie ohne `as`) oder `"gift"`. `"gift"` prüft die gespeicherte Regel als `channel.subscription.gift` und lässt Felder weg, die es nur bei Subs gibt; es gilt nur für eine Sub-Regel, deren gespeicherter Haken gesetzt ist, sonst `400 validation_failed` mit `field:"as"` und `code:"include_gifts"`. Ein anderer Wert meldet `code:"enum"`.
+
 Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c/<id>` als Präfix:
 
 - `GET /catalog`, `GET/PUT /config`.
@@ -1542,7 +1549,7 @@ Jedes aktive Channel-DO verwaltet nur seine EventSub-Abos. Der Worker prüft nac
 | `channel.chat.message` (1) | `broadcaster_user_id`, `user_id` = autorisiertes Broadcaster-Konto | `user:read:chat` und `user:bot` |
 | `stream.online`, `stream.offline` (1) | `broadcaster_user_id` | keiner |
 
-Abos verwenden das App-Token und PUBLIC_BASE_URL/eventsub. `channel.subscription.end` und `channel.chat.notification` werden genau dann zusätzlich angelegt, wenn `channel.subscribe` nützlich ist. Nach Migration 10 stößt ein aktivierter, nicht gesperrter Bestandskanal den bestehenden EventSub-Abgleich für diese Typen an. Das Channel-DO reconciled Abos für seine Broadcaster-ID und entfernt ausschließlich IDs aus seinem eventsub_state. Revocation wird dem betroffenen Channel-DO gemeldet; widerrufene Benutzer-Autorisierung erhöht die Benutzer-Epoche im Directory und macht vorhandene Sessions ungültig. Das Chat-Abo bleibt standardmäßig aus und darf nach D15 nur auf zwei Kanälen aktiviert sein. Die Tabellenwerte und Zusatzscopes in 10.3 bestimmen die Abo- und Aktionsberechtigungen.
+Abos verwenden das App-Token und PUBLIC_BASE_URL/eventsub. `channel.subscription.gift` wird auch dann abonniert, wenn nur eine aktive Sub-Regel mit gesetztem Haken `include_gifts` Geschenke braucht; fällt sie weg und braucht keine Geschenk-Regel das Abo, wird es abbestellt. `channel.subscription.end` und `channel.chat.notification` werden genau dann zusätzlich angelegt, wenn `channel.subscribe` nützlich ist. Nach Migration 10 stößt ein aktivierter, nicht gesperrter Bestandskanal den bestehenden EventSub-Abgleich für diese Typen an. Das Channel-DO reconciled Abos für seine Broadcaster-ID und entfernt ausschließlich IDs aus seinem eventsub_state. Revocation wird dem betroffenen Channel-DO gemeldet; widerrufene Benutzer-Autorisierung erhöht die Benutzer-Epoche im Directory und macht vorhandene Sessions ungültig. Das Chat-Abo bleibt standardmäßig aus und darf nach D15 nur auf zwei Kanälen aktiviert sein. Die Tabellenwerte und Zusatzscopes in 10.3 bestimmen die Abo- und Aktionsberechtigungen.
 
 ---
 
