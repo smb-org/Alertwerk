@@ -120,7 +120,6 @@ body {
 .scene-list h2{margin:0;font-size:13px;font-weight:600}
 .scene-show-all{min-height:24px;padding:3px 7px;font-size:11px}
 .scene-show-all.is-empty{visibility:hidden}
-.scene-list-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .scene-list-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 0;border-top:1px solid var(--color-line);cursor:pointer}
 .scene-list-row.is-disabled{cursor:wait}
 .scene-list-row [data-scene-placement-controls]{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
@@ -237,11 +236,11 @@ body {
 .scene-placement-status{display:flex;align-items:center;gap:8px;min-height:20px;overflow:hidden;color:var(--color-muted);font-size:11px}
 .scene-placement-status:empty{visibility:hidden}
 .scene-view{min-height:0}
-.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:stretch;height:calc(100dvh - 360px)}
-.scene-stage-wrap{display:grid;place-items:center;height:100%;overflow:hidden}
+.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:stretch}
+/* Die Bühne behält ihre Höhe, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
+.scene-stage-wrap{display:grid;place-items:center;align-self:start;height:calc(100dvh - 360px);overflow:hidden}
 @media(min-width:900px){.scene-stage-wrap{container-type:size}}
 .scene-stage{width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%}
-.scene-list{height:100%;overflow:hidden}
 .scene-list-title-actions .scene-visibility-toggle{display:inline-flex;align-items:center;justify-content:center}
 .scene-visibility-toggle svg{display:block;width:16px;height:16px}
 .alert-tile{display:flex;flex-direction:column}
@@ -254,16 +253,16 @@ body {
 
 @media(max-width:1279px){
   .scene-overview{min-height:calc(100dvh - 230px)}
-  .scene-view-layout{height:calc(100dvh - 350px)}
+  .scene-stage-wrap{height:calc(100dvh - 350px)}
 }
 @media(max-width:899px){
   .scene-overview{grid-template-rows:auto auto 20px auto;min-height:0}
   .scene-toolbar{gap:8px}
   .scene-box-settings{flex:1 1 100%}
-  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;height:auto}
+  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
   .scene-stage-wrap{height:auto;min-height:0;padding:6px}
   .scene-stage{width:100%;height:auto}
-  .scene-list{height:auto;min-height:180px}
+  .scene-list{min-height:180px}
 }
 @media(max-width:480px){
   .scene-toolbar{align-items:flex-start}
@@ -289,11 +288,10 @@ body {
 }
 @media(max-height:559px){
   .scene-overview{grid-template-rows:auto auto 20px auto;min-height:0}
-  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;height:auto}
+  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
   .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0;overflow:visible}
   .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
-  .scene-list{height:auto;min-height:0;grid-template-rows:auto auto;overflow:visible}
-  .scene-list-scroll{min-height:0;overflow:visible}
+  .scene-list{min-height:0}
 }
 
 .counter-create-card,.counter-collection,.counter-empty-state,.counter-list-state,.counter-loading{margin-top:16px}

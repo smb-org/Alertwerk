@@ -356,7 +356,8 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
     const outsideStage = frames.filter((frame) => frame.width > 0 && frame.height > 0 &&
       (frame.left < stageBounds.left - 1 || frame.top < stageBounds.top - 1 ||
         frame.right > stageBounds.right + 1 || frame.bottom > stageBounds.bottom + 1)).map((frame) => frame.label);
-    return { stageBounds, wrapBounds, listBounds, savebarBounds: rect(savebar), overlap, outsideStage,
+    const restScroll = document.documentElement.scrollHeight - innerHeight - scrollY;
+    return { stageBounds, wrapBounds, listBounds, restScroll, savebarBounds: rect(savebar), overlap, outsideStage,
       boxSettingsHeight: rect(boxSettings).height, conflictSlotHeight: conflictSlot?.height ?? 0 };
   });
   expect(layout, `scene stage, list, and controls render at ${width}px`).not.toBeNull();
@@ -370,7 +371,7 @@ async function expectSceneContentUnclipped(page: Page, width: number): Promise<v
   expect(layout!.conflictSlotHeight, `hidden conflict space collapses at ${width}px`).toBeLessThanOrEqual(1);
   if (width >= 900) {
     expect(layout!.boxSettingsHeight, `Alert-Box card stays compact at ${width}px`).toBeLessThanOrEqual(100);
-    expect(layout!.listBounds.bottom, `scene placement panel fits above the save bar at ${width}px`)
+    expect(layout!.listBounds.bottom - layout!.restScroll, `scene placement panel ends above the save bar at the page end at ${width}px`)
       .toBeLessThanOrEqual(layout!.savebarBounds.top + 1);
   }
   expect(layout!.stageBounds.left, `scene stage stays inside its card at ${width}px`).toBeGreaterThanOrEqual(layout!.wrapBounds.left - 1);
@@ -902,7 +903,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await expect(capturePage.locator("[data-scene-topfi]")).toBeVisible();
     await capturePage.locator('[data-target-id="topfi"]').click();
     await expectTopfiPreviewLoaded(capturePage);
-    await capturePage.locator(".scene-list-scroll").evaluate((element) => { element.scrollTop = 0; });
+    await capturePage.evaluate(() => { window.scrollTo({ top: 0, behavior: "instant" }); });
     const sceneDimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     expect(sceneDimensions.scroll, `scene view at ${viewport.width}px`).toBeLessThanOrEqual(sceneDimensions.viewport);
     await expectSceneContentUnclipped(capturePage, viewport.width);
@@ -1044,7 +1045,6 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await expect(phonePage.locator("[data-scene-topfi]")).toBeVisible();
   await phonePage.locator('[data-target-id="topfi"]').click();
   await expectTopfiPreviewLoaded(phonePage);
-  await phonePage.locator(".scene-list-scroll").evaluate((element) => { element.scrollTop = 0; });
   const phoneSceneWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(phoneSceneWidth.scroll).toBeLessThanOrEqual(phoneSceneWidth.viewport);
   await expectSceneContentUnclipped(phonePage, 360);
