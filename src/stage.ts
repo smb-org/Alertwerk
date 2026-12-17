@@ -1336,20 +1336,29 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       },startAtMs+animation.delay_ms);
       if(entering)state.pendingEntranceTimer=delayed;
     };
-    const finish=(playing,reason)=>{
-      if(active!==playing)return;active=null;for(const timer of playing.timers)clearTimeout(timer);
+    const endWait=(playing)=>{
+      if(!playing.waiting)return false;playing.waiting=false;clearTimeout(playing.waitTimer);
+      for(const video of playing.media){video.removeEventListener('canplay',playing.onReady);video.removeEventListener('error',playing.onReady);}
+      canvas.style.visibility='';return true;
+    };
+    const teardown=(playing)=>{
+      active=null;endWait(playing);for(const timer of playing.timers)clearTimeout(timer);
       if(playing.effectFrame){cancelAnimationFrame(playing.effectFrame);playing.effectFrame=0;}
       playing.rendered.disposeEffects();
       for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
       try{playing.sound&&playing.sound.pause();playing.tts&&playing.tts.pause();}catch{}
-      canvas.replaceChildren();const done={t:'done',id:playing.id,delivery_id:playing.deliveryId,reason};
+      canvas.replaceChildren();
+    };
+    const finish=(playing,reason)=>{
+      if(active!==playing)return;teardown(playing);const done={t:'done',id:playing.id,delivery_id:playing.deliveryId,reason};
       if(!send(done))pendingDone=done;else pendingDone=null;
       attemptDeferredReload();
     };
+    const discard=(playing)=>{if(active!==playing)return;teardown(playing);attemptDeferredReload();};
     const maybeFinish=(playing)=>{if(overlayCanFinish(playing.visualComplete,playing.pendingAudio))finish(playing,'ok');};
-    const playAudio=(url,volume,onFinish)=>{
+    const playAudio=(url,volume,onFinish,limit)=>{
       const audio=new Audio(url);let settled=false;const complete=()=>{if(settled)return;settled=true;onFinish();};
-      audio.volume=Math.max(0,Math.min(1,volume));audio.preload='auto';audio.addEventListener('ended',complete,{once:true});audio.addEventListener('error',complete,{once:true});audio.play().catch(complete);return audio;
+      audio.volume=Math.max(0,Math.min(1,volume));audio.preload='auto';audio.addEventListener('ended',complete,{once:true});audio.addEventListener('error',complete,{once:true});audio.play().catch(complete);if(limit)limit(()=>{try{audio.pause();}catch{}complete();});return audio;
     };
     const seekEffects=(playing)=>{
       if(playing.rendered.seekEffects(0))return;
@@ -1366,32 +1375,46 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     };
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
-      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
-      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));playing.playbackStartedAt=performance.now();seekEffects(playing);
-      for(const layer of playing.layers)animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
-      for(const video of playing.media)if(!video.muted)video.play().catch(()=>{});
-      if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});
-      if(scene.tts&&scene.tts.url){
-        const start=Math.max(0,scene.tts.start_ms||0),end=start+Math.max(0,scene.tts.ms||0);
-        later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='visible';playing.tts=playAudio(scene.tts.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});},start);
-        later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},end);
-      }
-      send({t:'started',id:message.id,delivery_id:message.delivery_id});
+      const startWait=Number.isFinite(scene.start_wait_ms)?Math.max(0,Math.min(2000,scene.start_wait_ms)):null;
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h,autoplay:startWait===null},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));
       const visible=Number.isSafeInteger(scene.visible_ms)?Math.max(0,Math.min(60000,scene.visible_ms)):Math.max(0,scene.visual_ms||0);
-      const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
-      later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,timing.exitStartMs);},timing.exitStartMs);
-      later(playing,()=>{
-        for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
-        if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);
-      },timing.visibleMs);
       const deadline=Number.isSafeInteger(message.deadline_ms)?Math.max(0,Math.min(60000,message.deadline_ms)):visible;
-      later(playing,()=>finish(playing,'timeout'),deadline);
+      const begin=()=>{
+        playing.playbackStartedAt=performance.now();seekEffects(playing);
+        for(const layer of playing.layers)animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
+        for(const video of playing.media)if(startWait!==null||!video.muted)video.play().catch(()=>{});
+        if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);},
+          Number.isFinite(scene.sound.ms)?(stop)=>later(playing,stop,Math.max(0,Math.min(60000,scene.sound.ms))):null);
+        if(scene.tts&&scene.tts.url){
+          const start=Math.max(0,scene.tts.start_ms||0),end=start+Math.max(0,scene.tts.ms||0);
+          later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='visible';playing.tts=playAudio(scene.tts.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});},start);
+          later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},end);
+        }
+        const acknowledged=send({t:'started',id:message.id,delivery_id:message.delivery_id});
+        if(startWait!==null&&!acknowledged){discard(playing);return;}
+        const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
+        later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,timing.exitStartMs);},timing.exitStartMs);
+        later(playing,()=>{
+          for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
+          if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);
+        },timing.visibleMs);
+        if(startWait===null)later(playing,()=>finish(playing,'timeout'),deadline);
+      };
+      if(startWait===null){begin();return;}
+      const start=()=>{if(active===playing&&endWait(playing))begin();};
+      playing.waiting=true;canvas.style.visibility='hidden';
+      playing.timers.push(setTimeout(()=>finish(playing,'timeout'),deadline));
+      playing.onReady=()=>{if(playing.media.every(video=>video.error||video.readyState>=3))start();};
+      for(const video of playing.media){video.addEventListener('canplay',playing.onReady);video.addEventListener('error',playing.onReady);}
+      playing.waitTimer=setTimeout(start,startWait);playing.onReady();
     };
-    const prefetch=(items)=>{for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const media=document.createElement(kind);media.preload=kind==='video'?'metadata':'auto';media.src=parsed.href;}}catch{}}};
+    let heldPrefetch=[];
+    const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
         sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h});
-        if(active)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
+        if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },
       onMessage:(event)=>{
@@ -1404,6 +1427,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         else if(value.t==='stage_expect'){topfiExpectation={event_id:value.event_id,job_id:value.job_id??null,deadline_at:value.deadline_at};topfiExpectationDeadline.set(topfiExpectation);}
         else if(value.t==='stage_clear'){topfiExpectationDeadline.clear();topfiExpectation=null;overlayFlushTopfiConfig(topfiState);attemptDeferredReload();}
       },
+      onClose:()=>{if(active&&active.waiting)discard(active);},
       beforeReload:requestSafeReload
     });
   })();`;

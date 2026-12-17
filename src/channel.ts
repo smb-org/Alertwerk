@@ -68,6 +68,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
   addCandidate(candidates, work.retryAt);
   addCandidate(candidates, work.fxAt);
   addCandidate(candidates, work.cleanupAt);
+  addCandidate(candidates, work.prefetchAt);
   if (work.hasPendingEval) candidates.push(now);
   if (work.queued?.oldestReceivedAt != null) {
     if (work.queued.deliverable) candidates.push(now);
@@ -164,6 +165,8 @@ export class ChannelObject extends ChannelTestHooks {
     }
     const actionDeadlineAt = budget.deadlineAt;
     try {
+      // Before any network work, and before the tick can dispatch the alert the overlay should have loaded.
+      this.prefetchIfDue();
       await this.advanceDueTransitions(now, fetcher);
       await this.completeFollowWave(now);
       this.trimRows(Date.now());
@@ -182,7 +185,8 @@ export class ChannelObject extends ChannelTestHooks {
         this.writeKv("cleanup_next_at", String(cleanupAt));
       };
       await Promise.allSettled([
-        Promise.resolve().then(() => this.processPendingEvaluations(Date.now(), fetcher, budget)),
+        Promise.resolve().then(() => this.processPendingEvaluations(Date.now(), fetcher, budget))
+          .finally(() => this.prefetchIfDue()),
         Promise.resolve().then(() => this.processFx(Date.now(), actionDeadlineAt, fetcher, budget)),
         Promise.resolve().then(() => this.processQueuedAlert(Date.now(), actionDeadlineAt, fetcher)),
         Promise.resolve().then(() => this.processTopfi(Date.now(), fetcher)),
@@ -241,7 +245,11 @@ export class ChannelObject extends ChannelTestHooks {
     const previousOverlayOwner = attachment.role === "overlay" && !wasOwner ? this.getOwner("overlay") : null;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
     const persistedGeneration = Number(this.readKv(`${attachment.role}_owner_gen`)) || 0;
-    if (!wasOwner) attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
+    if (!wasOwner) {
+      attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
+      delete attachment.prefetchKey;
+      this.prefetchAttempted.delete(socket);
+    }
     this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
     socket.serializeAttachment(attachment);
     if (attachment.role === "overlay" && this.isOwner(socket, "overlay", false)) {
@@ -654,6 +662,14 @@ export class ChannelObject extends ChannelTestHooks {
     return bytes.byteLength;
   }
 
+  /** Wakes the scheduler for a new event. A running tick may hang on the network, so it does not wait for its end. */
+  protected async wakeForNewEvent(now: number): Promise<void> {
+    await this.nextWake(now);
+    if (!this.activeAlarmWork || !this.prefetchTarget(now)) return;
+    // Own task: the webhook is answered first.
+    this.trackBackgroundWork(new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => this.prefetchIfDue()));
+  }
+
   protected async nextWake(now = Date.now()): Promise<void> {
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
       await this.ctx.storage.deleteAlarm();
@@ -722,7 +738,8 @@ export class ChannelObject extends ChannelTestHooks {
       queued: queue,
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
-      cleanupAt
+      cleanupAt,
+      prefetchAt: this.prefetchTarget(now) ? now : null
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);

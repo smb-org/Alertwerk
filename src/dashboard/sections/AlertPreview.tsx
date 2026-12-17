@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AlertDocument, CanvasSize, Rule } from "../../shared/types";
 import { resolveScene } from "../../shared/compose";
+import { applyMediaChoice, defaultMediaChoice, exactVisualMs } from "../../shared/media-list";
 import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
@@ -110,10 +111,13 @@ function resolveAlertPreview(alert: AlertRow & { doc: AlertDocument }, media: Me
   const placeholders = examplePlaceholdersForType(type);
   const avatar = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\" fill=\"rgb(52 57 64)\"/><circle cx=\"50\" cy=\"36\" r=\"18\" fill=\"#a6a39b\"/><path d=\"M14 100c2-23 16-36 36-36s34 13 36 36\" fill=\"#a6a39b\"/></svg>";
   const soundUrl = alert.doc.sound_media_id === null ? null : media.find((item) => item.id === alert.doc.sound_media_id)?.url ?? null;
-  return resolveScene(alert.doc, "normal", {
+  const choice = defaultMediaChoice(alert.doc, new Map(media.map((item) => [item.id, item.kind])));
+  const visualMs = exactVisualMs(alert.doc, choice, "normal", mediaDurations);
+  return resolveScene(applyMediaChoice(alert.doc, choice), "normal", {
     type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatar)}`
   }, { canvas, mediaUrls, mediaDurations, soundUrl, aiText: placeholders.ai,
-    availableMediaIds: new Set(media.map((item) => item.id)) });
+    availableMediaIds: new Set(media.map((item) => item.id)),
+    ...(visualMs === undefined ? {} : { visualMs }) });
 }
 
 function positiveDimension(value: number | undefined, fallback: number): number {

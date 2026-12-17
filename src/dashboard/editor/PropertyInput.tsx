@@ -1,0 +1,74 @@
+import { useRef, useState } from "react";
+import type { ChangeEvent, FocusEvent, KeyboardEvent } from "react";
+import { toast } from "../shell/toast";
+
+export interface PropertyInputProps {
+  label: string;
+  name: string;
+  value: string | number | boolean;
+  type?: "text" | "number" | "checkbox";
+  step?: string | number;
+  min?: number;
+  max?: number;
+  unit?: string;
+  multiline?: boolean;
+  immediate?: boolean;
+  maxLength?: number;
+  placeholder?: string;
+  disabled?: boolean;
+  options?: readonly (readonly [string, string])[];
+  onCommit: (value: string | number | boolean) => void;
+}
+
+export function PropertyInput({ label, name, value, type = "text", step, min, max, unit, multiline, immediate, maxLength, options,
+  placeholder, disabled, onCommit }: PropertyInputProps) {
+  const [raw, setRaw] = useState(String(value));
+  const [editing, setEditing] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const skipBlurCommit = useRef(false);
+  const fieldClass = `property-field${unit ? " has-unit" : ""}`;
+  if (type === "checkbox") return <label className="property-check">
+    <input type="checkbox" data-property={name} checked={Boolean(value)} onChange={(event) => onCommit(event.currentTarget.checked)} />{label}
+  </label>;
+  if (options) return <label className={fieldClass} data-unit={unit}>{label}<select data-property={name} disabled={disabled} value={String(value)}
+    onChange={(event) => onCommit(event.currentTarget.value)}>{options.map(([option, text]) => <option value={option} key={option}>{text}</option>)}</select></label>;
+
+  const commit = (input: HTMLInputElement | HTMLTextAreaElement, finish = false): void => {
+    const inputValue = input.value;
+    if (type === "number") {
+      const number = inputValue === "" ? Number.NaN : Number(inputValue);
+      const lower = min ?? Number.NEGATIVE_INFINITY;
+      const upper = max ?? Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(number) || number < lower || number > upper) {
+        setInvalid(true);
+        const minimum = Number.isFinite(lower) ? String(lower).replace("-", "−") : "−∞";
+        const maximum = Number.isFinite(upper) ? String(upper) : "∞";
+        const percentage = ["x", "y", "w", "h", "opacity", "size_pct"].includes(name) ? " Prozent" : unit ? ` ${unit}` : "";
+        toast(`${name.includes(".") ? label : name.toUpperCase()} muss zwischen ${minimum} und ${maximum}${percentage} liegen.`, "error");
+        return;
+      }
+      setInvalid(false);
+      onCommit(number);
+    } else onCommit(inputValue);
+    if (finish) setEditing(false);
+  };
+
+  const props = { "data-property": name, "aria-invalid": invalid || undefined,
+    value: editing ? raw : String(value), onFocus: () => { setRaw(String(value)); }, onBlur: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (skipBlurCommit.current) { skipBlurCommit.current = false; setEditing(false); return; }
+    if (!immediate) commit(event.currentTarget, true);
+    setEditing(false);
+  }, onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    setEditing(true);
+    setRaw(event.currentTarget.value);
+    setInvalid(false);
+    if (immediate) onCommit(event.currentTarget.value);
+    else if (type === "number") commit(event.currentTarget);
+  }, onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !multiline) { event.preventDefault(); commit(event.currentTarget, true); }
+    if (event.key === "Escape") { setRaw(String(value)); setEditing(false); skipBlurCommit.current = true; event.currentTarget.blur(); }
+  } };
+
+  return <label className={fieldClass} data-unit={unit}>{label}{multiline ? <textarea {...props} maxLength={maxLength} placeholder={placeholder} /> : <input
+    {...props} type={type} step={step} min={min} max={max} maxLength={maxLength} />}</label>;
+}

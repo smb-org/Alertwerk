@@ -143,6 +143,9 @@ export interface IngestOptions {
   isTest?: boolean;
   forceChoice?: number;
   forceRuleId?: number;
+  forceAlertId?: number;
+  forceAlertRecordId?: string;
+  forceMediaId?: number;
   runFx?: boolean;
   fields?: Record<string, unknown>;
 }
@@ -180,12 +183,14 @@ export interface VideoLayer extends LayerBase {
   audio: boolean;
   loop: boolean;
   fit: LayerFit;
+  media_list?: { ids: number[] };
 }
 
 export interface ImageLayer extends LayerBase {
   type: "image";
   media_id: number;
   fit: LayerFit;
+  media_list?: { ids: number[] };
 }
 
 export interface TextLayer extends LayerBase {
@@ -237,7 +242,7 @@ export interface AlertDocument {
   ai: { enabled: boolean; prompt: string };
   tts: { enabled: boolean; provider: "google"; voice: string; read_user_text: boolean; text?: string | null };
   frame?: AlertFrame;
-  duration: { mode: "media" | "fixed"; min_ms: number; max_ms: number };
+  duration: { mode: "media" | "fixed"; min_ms: number; max_ms: number; exact?: true };
   layers: CompositionLayer[];
 }
 
@@ -305,7 +310,8 @@ export interface ResolvedScene {
   visual_ms: number;
   visible_ms: number;
   volume: number;
-  sound: { url: string } | null;
+  sound: { url: string; ms?: number } | null;
   tts: { url: string; start_ms: number; ms: number } | null;
   layers: ResolvedLayer[];
+  start_wait_ms?: number;
 }

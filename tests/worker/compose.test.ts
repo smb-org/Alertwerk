@@ -434,4 +434,111 @@ describe("alert composition", () => {
     expect(layers[0]?.media).toEqual({ url: "/media/image.png", kind: "image" });
     expect(layers[0]).not.toHaveProperty("media_id");
   });
+
+  it("keeps the scene shape without exact: no sound.ms, no start_wait_ms, 60 s limit", () => {
+    const plain = { ...doc, sound_media_id: 9, tts: { ...doc.tts, enabled: true } };
+    const scene = resolveScene(plain, "normal", { type: "channel.follow" }, {
+      soundUrl: "/media/chime.mp3", ttsUrl: "/media/voice.mp3", ttsMs: 70_000
+    });
+    expect(scene.visible_ms).toBe(60_000);
+    expect(scene.sound).toEqual({ url: "/media/chime.mp3" });
+    expect(scene).not.toHaveProperty("start_wait_ms");
+  });
+
+  describe("media list and exact duration", () => {
+    const kinds = new Map<number, string>([[1, "video"], [2, "image"], [3, "audio"], [4, "video"], [5, "image"]]);
+    const base = { x: 0, y: 0, w: 50, h: 50, z: 1, fit: "cover" as const, opacity: 1, enter: animation, exit: animation, states: ["normal" as const] };
+    const withLayers = (...layers: AlertDocument["layers"]): AlertDocument => ({ ...doc, layers: [...doc.layers, ...layers] });
+    const video = (ids: number[], extra: object = {}): AlertDocument["layers"][number] => ({
+      id: "clip", type: "video", name: "Clip", media_id: ids[0] ?? 1, audio: false, loop: false, ...base, media_list: { ids }, ...extra
+    } as AlertDocument["layers"][number]);
+    const codes = (document: unknown): string[] => validateComposition(document, kinds).errors.map((issue) => `${issue.path}:${issue.code}`);
+
+    it("nimmt gemischte Liste mit Video und GIF an", () => {
+      expect(validateComposition(withLayers(video([1, 2, 4])), kinds)).toEqual({ valid: true, errors: [] });
+      const images = { ...video([2, 5]), type: "image" as const, media_id: 2 };
+      delete (images as { audio?: boolean }).audio;
+      delete (images as { loop?: boolean }).loop;
+      expect(codes(withLayers(images as AlertDocument["layers"][number]))).toEqual([]);
+    });
+
+    it("Sound in der Liste meldet media_kind", () => {
+      expect(codes(withLayers(video([1, 3])))).toContain(`layers[${doc.layers.length}].media_list:media_kind`);
+      expect(codes(withLayers(video([1, 99])))).toContain(`layers[${doc.layers.length}].media_list:media_kind`);
+    });
+
+    it("lehnt leere Liste, Duplikate und 101 Einträge ab", () => {
+      const path = `layers[${doc.layers.length}].media_list:media_list`;
+      expect(codes(withLayers(video([1], { media_list: { ids: [] } })))).toContain(path);
+      expect(codes(withLayers(video([1, 1])))).toContain(path);
+      expect(codes(withLayers(video([1], { media_list: { ids: [1, 0] } })))).toContain(path);
+      expect(codes(withLayers(video([1], { media_list: [1] })))).toContain(path);
+      const many = Array.from({ length: 101 }, (_, index) => index + 1);
+      expect(validateComposition(withLayers(video(many))).errors.map((issue) => issue.code)).toContain("media_list");
+      const hundred = many.slice(0, 100);
+      expect(validateComposition(withLayers(video(hundred))).valid).toBe(true);
+    });
+
+    it("zweite Liste meldet multiple_media_lists", () => {
+      const second = { ...video([4]), id: "clip2" };
+      const index = doc.layers.length + 1;
+      expect(codes(withLayers(video([1]), second))).toContain(`layers[${index}].media_list:multiple_media_lists`);
+    });
+
+    it("Typ und media_id müssen zur Liste passen", () => {
+      const at = doc.layers.length;
+      expect(codes(withLayers(video([1, 2], { type: "image" })))).toContain(`layers[${at}].type:media_list_type`);
+      expect(codes(withLayers(video([2, 5])))).toContain(`layers[${at}].type:media_list_type`);
+      expect(codes(withLayers(video([2, 1], { media_id: 2 })))).toContain(`layers[${at}].media_id:media_list_primary`);
+      expect(codes(withLayers(video([2, 1], { media_id: 1 })))).toEqual([]);
+    });
+
+    it("media_list an Text-, Form- und Avatar-Ebenen meldet media_list_type", () => {
+      const at = doc.layers.length;
+      const extras = { id: "x", name: "X", ...base, media_list: { ids: [1] } };
+      const text = { ...doc.layers.find((layer) => layer.type === "text")!, ...extras };
+      const shape = { type: "shape", shape: "rect", ...extras };
+      const avatar = { ...doc.layers.find((layer) => layer.type === "avatar")!, ...extras };
+      for (const layer of [text, shape, avatar]) {
+        expect(codes(withLayers(layer as AlertDocument["layers"][number])), layer.type)
+          .toContain(`layers[${at}].media_list:media_list_type`);
+      }
+    });
+
+    it("ohne mediaKinds wird der Inhalt der Liste nicht geprüft", () => {
+      const unknownIds = video([77, 3, 99], { type: "image", media_id: 5 });
+      expect(validateComposition(withLayers(unknownIds)).errors).toEqual([]);
+      expect(codes(withLayers(unknownIds))).not.toEqual([]);
+    });
+
+    it("vorgemerktes Medium in der Liste wird abgelehnt", () => {
+      const live = new Map<number, string>([[1, "video"]]);
+      const result = validateComposition(withLayers(video([1, 2])), live);
+      expect(result.errors).toContainEqual({ path: `layers[${doc.layers.length}].media_list`, code: "media_kind" });
+    });
+
+    it("exact-Grenzen 999/1000/30000/30001 und max_ms ≠ 30000", () => {
+      const exact = (min: number, max: number, extra: object = {}): AlertDocument => ({
+        ...doc, duration: { mode: "media", min_ms: min, max_ms: max, exact: true, ...extra } as AlertDocument["duration"]
+      });
+      expect(validateComposition(exact(999, 30_000)).errors).toContainEqual({ path: "duration", code: "exact_duration" });
+      expect(validateComposition(exact(1_000, 30_000)).valid).toBe(true);
+      expect(validateComposition(exact(30_000, 30_000)).valid).toBe(true);
+      expect(validateComposition(exact(30_001, 30_000)).valid).toBe(false);
+      expect(validateComposition(exact(30_001, 30_001)).errors).toContainEqual({ path: "duration", code: "exact_duration" });
+      expect(validateComposition(exact(2_000, 20_000)).errors).toContainEqual({ path: "duration", code: "exact_duration" });
+      expect(validateComposition(exact(2_000, 30_000, { exact: false })).errors).toContainEqual({ path: "duration.exact", code: "exact_duration" });
+      const fixed = { ...doc, duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000, exact: true } } as AlertDocument;
+      expect(validateComposition(fixed).valid).toBe(true);
+    });
+
+    it("Dokument ohne neue Felder bleibt gültig und unverändert", () => {
+      const copy = structuredClone(doc);
+      expect(validateComposition(copy, kinds).valid).toBe(true);
+      expect(copy).toEqual(doc);
+      const plain = withLayers({ ...video([1]), media_list: undefined } as unknown as AlertDocument["layers"][number]);
+      delete (plain.layers[plain.layers.length - 1] as { media_list?: unknown }).media_list;
+      expect(validateComposition(plain, kinds).valid).toBe(true);
+    });
+  });
 });

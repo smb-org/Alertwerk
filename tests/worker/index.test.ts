@@ -10,6 +10,7 @@ import { getUserByLogin as lookupTwitchUser } from "../../src/twitch";
 import { OAUTH_REQUIRED_SCOPES } from "../../src/twitch";
 import { EVENT_TYPES } from "../../src/shared/types";
 import type { AlertDocument } from "../../src/shared/types";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
 import { uniqueTwitchId } from "./test-ids";
@@ -2367,6 +2368,63 @@ describe("multichannel Worker routes", () => {
     }), env);
     expect(mismatch.status).toBe(400);
     expect(await mismatch.json()).toMatchObject({ fields: [{ field: "force_rule_id", code: "event_type" }] });
+    const seededAlertList = await (await handleRequest(sessionRequest(`${firstPath}/alerts`, managerCookie), env)).json() as
+      { alerts?: Array<{ id: number }> } | Array<{ id: number }>;
+    const seededAlertId = (Array.isArray(seededAlertList) ? seededAlertList : seededAlertList.alerts!)[0]!.id;
+    const alertTest = async (body: Record<string, unknown>) => handleRequest(json(`${firstPath}/test`, managerCookie, {
+      type: "channel.follow", ...body }), env);
+    const accepted = await alertTest({ force_alert_id: seededAlertId });
+    expect(accepted.status).toBe(202);
+    const acceptedBody = await accepted.json() as { message_id: string };
+    expect(await channelObject.eventByMessageIdForTest(acceptedBody.message_id)).toMatchObject({
+      status: "queued", rule_id: null, is_test: 1 });
+    for (const body of [{ force_media_id: 1 }, { force_alert_id: seededAlertId, force_rule_id: forcedRule.id },
+      { force_alert_id: seededAlertId, force_choice: 0 }, { force_alert_id: 0 }, { force_alert_id: "1" },
+      { force_alert_id: seededAlertId, force_media_id: 0 }]) {
+      const rejected = await alertTest(body);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: "invalid_test_event" });
+    }
+    const unknownAlert = await alertTest({ force_alert_id: 999_999 });
+    expect(unknownAlert.status).toBe(400);
+    expect(await unknownAlert.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_alert_id", code: "not_found" }] });
+    const seededRecordId = (Array.isArray(seededAlertList) ? seededAlertList : seededAlertList.alerts!)[0]! as unknown as { record_id: string };
+    expect((await alertTest({ force_alert_id: seededAlertId, force_alert_record_id: seededRecordId.record_id })).status).toBe(202);
+    for (const body of [{ force_alert_record_id: seededRecordId.record_id }, { force_alert_id: seededAlertId, force_alert_record_id: "" },
+      { force_alert_id: seededAlertId, force_alert_record_id: 5 }, { force_alert_id: seededAlertId, force_alert_record_id: "x".repeat(65) }]) {
+      const rejected = await alertTest(body);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: "invalid_test_event" });
+    }
+    const replacedAlert = await alertTest({ force_alert_id: seededAlertId, force_alert_record_id: "replaced-record" });
+    expect(replacedAlert.status).toBe(400);
+    expect(await replacedAlert.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_alert_id", code: "not_found" }] });
+    const unknownMedia = await alertTest({ force_alert_id: seededAlertId, force_media_id: 999_999 });
+    expect(unknownMedia.status).toBe(400);
+    expect(await unknownMedia.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_media_id", code: "not_in_list" }] });
+    const mediaFixture = channelObject as unknown as { insertMediaForTest(kind: "video", name: string): Promise<number> };
+    const listIds = [await mediaFixture.insertMediaForTest("video", "http-a"), await mediaFixture.insertMediaForTest("video", "http-b")];
+    const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+    const standard = createStandardAlertDocument();
+    const listAlertResponse = await handleRequest(json(`${firstPath}/alerts`, managerCookie, {
+      name: "HTTP-Medienliste", expected_revision: 0, doc: { ...standard, layers: [...standard.layers, {
+        id: "clip", type: "video", name: "Clip", media_id: listIds[0], audio: false, loop: false, fit: "cover",
+        x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal", "neutral"],
+        media_list: { ids: listIds } }] }
+    }), env);
+    expect(listAlertResponse.status, await listAlertResponse.clone().text()).toBe(201);
+    const listAlertId = (await listAlertResponse.json() as { id: number }).id;
+    const forcedMedia = await alertTest({ force_alert_id: listAlertId, force_media_id: listIds[1] });
+    expect(forcedMedia.status).toBe(202);
+    const forcedMediaBody = await forcedMedia.json() as { accepted: boolean; message_id: string };
+    expect(forcedMediaBody.accepted).toBe(true);
+    const forcedRow = await channelObject.eventByMessageIdForTest(forcedMediaBody.message_id);
+    expect(forcedRow).toMatchObject({ status: "queued", rule_id: null, is_test: 1 });
+    expect(JSON.parse(String(forcedRow?.plan))).toMatchObject({ media_choice: {
+      alert_id: listAlertId, layer_id: "clip", media_id: listIds[1], forced: true } });
     const wrongOrigin = await handleRequest(sessionRequest(`${firstPath}/test`, managerCookie, {
       method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" },
       body: JSON.stringify({ type: "channel.follow" })

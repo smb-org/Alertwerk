@@ -11,11 +11,11 @@ Diese Teile sind überholt oder nicht gebaut:
 
 | Abschnitt | Abweichung |
 |---|---|
-| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id` und `arrival_seq`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
+| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq` und `alert.media_last_id`/`alert.media_next_id`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
 | 3.2 | `stats`, `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
-| 7.5, 7.6 | Vorgeladen werden nur die Medien des nächsten wartenden Alerts (höchstens 10), gesendet als `{t:"prefetch", media:[{url, kind}]}`. Animationen nutzen nicht die Web Animations API, sondern Timer, `requestAnimationFrame()` und CSS-Transitions. |
+| 7.5, 7.6 | Vorgeladen werden nur die Medien des nächsten wartenden Alerts (höchstens 10), gesendet als `{t:"prefetch", media:[{url, kind, full?}]}` (7.4, 7.5). Animationen nutzen nicht die Web Animations API, sondern Timer, `requestAnimationFrame()` und CSS-Transitions. |
 | 9 | Einige Admin-Routen wurden nicht gebaut; sie stehen dort unter der Tabelle. Damit entfallen auch Export und ADM-Import, die 3.2, 6.5, 10.1, 12 und 13.3 erwähnen. |
 | 11.3 | Den Tageszähler und seine Warnung gibt es nicht. |
 | 12 | Die Karten beschreiben die gewünschten Fälle, nicht den Testbestand. |
@@ -185,7 +185,7 @@ src/index.ts            Routing, Auth-Gates, API-Routen unter /api/c/<id>, Asset
 src/twitch.ts           EventSub-Verify, App-/User-Token (serialisierter Refresh), Helix-Wrapper, Subscribe, OAuth
 src/directory.ts        DirectoryObject: Kanäle, Mitglieder, Benutzer-Epochen und Kapazitätsprüfungen
 src/channel.ts          ChannelObject: Konstruktor, fetch, alarm, Scheduler/Tick, WS-Handler, Migration, Seeds
-src/channel/            Teilklassen von ChannelObject, eine Datei je Bereich: Basis, Topfi, Bühne/Queue/WS, EventSub, Auswertung, Sub-Upgrades, ingest, Verwaltung (CRUD mit Referenzintegrität), Test-Methoden; schema.ts mit Schema und Migrationen
+src/channel/            Teilklassen von ChannelObject, eine Datei je Bereich: Basis, Topfi, Bühne/Queue/WS, EventSub, Auswertung, Sub-Upgrades, ingest, Verwaltung (CRUD mit Referenzintegrität), Test-Methoden; als freie Funktionen media-choice.ts (Wahl aus der Medienliste), prefetch.ts (Vorladen) und alert-test.ts (Alert-Test); schema.ts mit Schema und Migrationen
 src/rules.ts            evaluate() rein (ohne I/O), Platzhalter-Render, Gewichtswahl
 src/events.ts           Parser je Event-Typ, Actor-Ermittlung, {event}-Phrasen
 src/media.ts            Upload-Stream (bekannte Länge), /media mit Range
@@ -198,6 +198,7 @@ src/crypto.ts           AES-GCM (Schlüsselbund), HMAC, timingSafeEqual
 src/shared/types.ts     Typen, WS-Protokoll, API-DTOs
 src/shared/catalog.ts   Vokabular (Abschnitt 4)
 src/shared/compose.ts   Kompositions-Schema (alert.doc v2), Validierung, Auflösung in eine Szene
+src/shared/media-list.ts   Medienliste: Wahl auf das Dokument anwenden, genaue Länge und Frist
 src/shared/{auth,effects,subscription,voice}.ts   weitere gemeinsame Typen und Hilfen
 src/stage.ts            gemeinsame Szenendarstellung, Overlay-/Goal-HTML, Topfi-Einbettung im Overlay
 src/fixtures.ts         Synthetische Payloads je Typ (Test-Knopf und Tests)
@@ -235,7 +236,9 @@ CREATE TABLE alert (
   id         INTEGER PRIMARY KEY,
   name       TEXT    NOT NULL UNIQUE,
   doc        TEXT    NOT NULL,                    -- JSON v2: Komposition, Abschnitt 7.1
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  media_last_id INTEGER,                          -- Medienliste (7.1): zuletzt gespielter Eintrag; Schreiben ändert weder revision noch updated_at
+  media_next_id INTEGER                           -- Medienliste (7.1): vorgeladener nächster Eintrag
 );
 
 -- Nutzerlisten
@@ -310,7 +313,7 @@ CREATE TABLE event (
   choice_index  INTEGER,                          -- gewählte Variante, NULL ohne choices
   blocked       INTEGER NOT NULL DEFAULT 0,
   is_test       INTEGER NOT NULL DEFAULT 0,
-  opts          TEXT,                             -- JSON: Test-Optionen {run_fx, force_choice, force_rule_id}
+  opts          TEXT,                             -- JSON: Test-Optionen {run_fx, force_choice, force_rule_id, force_alert_id, force_alert_record_id, force_media_id}
   priority      INTEGER NOT NULL DEFAULT 0,
   delivery_id   TEXT,                             -- UUID je Zustellung ans Overlay (vor dem Senden persistiert)
   owner_gen     INTEGER,                          -- Besitzer-Generation der Zustellung
@@ -440,7 +443,7 @@ Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending
 
 | Schlüssel | Wert (JSON) | Anmerkung |
 |---|---|---|
-| `schema_version` | `13` | Migrationsstand |
+| `schema_version` | `14` | Migrationsstand |
 | `channel_id` | Twitch-User-ID | beim Aktivieren im Channel-DO gespeichert; Name des DO muss derselben ID entsprechen |
 | `link_gen` | `{"overlay":0,"goal":0}` | Generation je signiertem Link-Token; Rotation erhöht nur die betroffene Generation; ein gespeicherter Wert einer früheren Rolle wird ignoriert |
 | `cleanup_next_at` | Unix-Millisekunden (`INTEGER`) | Nächster Lauf der stündlichen Aufräumarbeiten (`nextWake()`) |
@@ -991,6 +994,8 @@ Zwei getrennte Werkzeuge:
 1. **Regel-Vorschau** (`POST /api/c/<id>/rules/:id/preview`, rein, ohne Nebenwirkung): wertet die **eine** Regel gegen ein synthetisches Payload aus (Bedingungen gegen Fixture, Ergebnis "trifft/trifft nicht" mit Begründung je Bedingung, erzeugter Plan und gerenderter Text). Es entsteht keine Event-Zeile.
 2. **Pipeline-Simulation** (`POST /api/c/<id>/test {event_type, fields?, force_choice?, force_rule_id?, run_fx?}`): erzeugt über `src/fixtures.ts` ein synthetisches Payload (Platzhalterwerte, überschreibbar durch `fields`), `message_id = 'test-<uuid>'`, **zufällige Fixture-`user_id`** je Test (kollidiert nie mit echten Nutzern oder `sub_merge`), `is_test=1`, und ruft dieselbe `ingest()`-Funktion. Die Optionen (`run_fx`, `force_choice`, `force_rule_id`) stehen in `event.opts` und überstehen damit den Tick. `force_rule_id` wertet genau diese Regel aus (Bedingungen übersprungen, Cooldown übersprungen).
 
+   **Alert-Test:** `force_alert_id` (optional mit `force_media_id`) spielt genau diesen gespeicherten Alert, ohne Regel und ohne weitere Aktionen; die Spur nennt als Grund einen Alert-Test. `force_media_id` muss in der gespeicherten Medienliste (7.1) des Alerts stehen, sonst `400 validation_failed` (`force_media_id`, `not_in_list`); ein unbekannter Alert meldet `force_alert_id`, `not_found`. Alert-IDs werden nach dem Löschen neu vergeben; deshalb schickt der Editor mit `force_alert_record_id` die Datensatz-ID des angezeigten Alerts mit (nur zusammen mit `force_alert_id`, nicht leer, höchstens 64 Zeichen). Passt sie nicht zum gespeicherten Alert, gilt der Alert als unbekannt (`force_alert_id`, `not_found`); geprüft wird im selben Schritt, der den Test einreiht. Beide Felder gehen nicht zusammen mit `force_rule_id` oder `force_choice`. Ohne `force_media_id` wird wie bei einem echten Ereignis zufällig gewählt und „zuletzt gespielt“ fortgeschrieben; mit `force_media_id` bleiben `media_last_id` und `media_next_id` unverändert. Der Alert-Editor („Test senden“) nutzt diesen Weg und spielt die gespeicherte Fassung; das Regel-Testen im Regel-Editor bleibt bei `force_rule_id`. Umsetzung: `src/channel/alert-test.ts`.
+
 Unterschiede zur echten Pipeline: `isTest` überspringt Cooldowns, **Sub-Zusammenführung (g)** und alle Historie (`bumpStats`, `sub_seen`, `raider`, `stat`, `recent`), damit ein Test weder die Produktionshistorie verändert noch den nächsten echten Sub unterdrückt. Nebenwirkungs-Aktionen `chat_reply`, `webhook`, `counter`, `obs_scene` laufen im Test nur bei `run_fx=true` (Checkbox "Aktionen wirklich ausführen", Standard **aus**, damit ein Test nie ungewollt im Chat landet); sonst steht der Zustand `skipped` und `render.fx` `simulated`. Alerts laufen immer echt. Eine `topfi`-Aktion sendet im Test **nicht** an Topfi (Topfi spräche live im Stream); es läuft stattdessen der lokale Fallback-Alert mit `render.fx` `topfi: simulated`, außer `run_fx=true`: dann echter Versand mit synthetischem `channel.subscription.message`-Umschlag **über dieselbe Bühnenreservierung und denselben Wiederholungspfad** wie ein echtes Event (der Vertrag kennt kein `is_test`-Feld, daher bestätigt die UI vorher "Topfi spricht wirklich").
 
 ### 5.7 Systemfilter vor der Auswertung (Topfi-Pflichten d, e, g)
@@ -1231,8 +1236,9 @@ Ein Alert ist die **Komposition des Inhalts eines Alert-Rahmens**: eine Liste vo
 **Animation** `{"type":"none|fade|slide|scale","from":"left|right|top|bottom" (nur slide),"delay_ms":0,"duration_ms":400}`: `fade` blendet die Deckkraft, `slide` verschiebt von der gewählten Kante der Leinwand an die Zielposition (bzw. beim Ausgang dorthin), `scale` skaliert von 0,8 auf 1 (bzw. zurück) um die Ebenenmitte. `enter.delay_ms` zählt ab `started` (t = 0); der Ausgang beginnt für alle Ebenen im **Ausblendfenster**, das `exit_window = max(delay_ms + duration_ms)` über alle Ebenen vor dem Ende der sichtbaren Dauer beginnt (`t_exit = visible_ms - exit_window`); `exit.delay_ms` verschiebt die einzelne Ebene darin. `delay_ms + duration_ms <= 5000`.
 
 **Ebenentypen**:
-- `video`: `media_id` (kind `video`), `audio` (Video-Ton an/aus; höchstens eine Video-Ebene mit `audio:true`), `loop` (Wiederholung bis zum Ende der sichtbaren Dauer).
-- `image`: `media_id` (kind `image`). Beliebig viele Bild-Ebenen.
+- `video`: `media_id` (kind `video`), `audio` (Video-Ton an/aus; höchstens eine Video-Ebene mit `audio:true`), `loop` (Wiederholung bis zum Ende der sichtbaren Dauer), optional `media_list`.
+- `image`: `media_id` (kind `image`, auch GIF). Beliebig viele Bild-Ebenen. Optional `media_list`.
+- `media_list` (nur `video` und `image`): `{ "ids": [<media_id>, …] }`. Bei jedem Ereignis spielt der Alert zufällig einen Eintrag der Liste, nie zweimal direkt hintereinander denselben (Ausnahme: Zustellwiederholung und Replay spielen den Eintrag ihres Ereignisses). Gleichverteilt, ohne Gewichte. Regeln: 1 bis 100 verschiedene IDs; erlaubt sind Medien der Art `video` und `image`, jede andere meldet `media_kind`; alle müssen beim Speichern vorhanden und nicht zum Löschen vorgemerkt sein; höchstens eine Ebene je Alert hat eine Liste (`multiple_media_lists`). Enthält die Liste ein Video, ist die Ebene vom Typ `video`, sonst `image` (`media_list_type`). `media_id` bleibt Pflicht und ist der erste Eintrag, dessen Art zum Ebenentyp passt (`media_list_primary`); er dient Kachel und Standardvorschau und hält die Ebene gültig, wenn die Liste wegfällt. Ein Bild in einer Video-Ebene verliert `audio` und `loop`. Ohne `media_list` verhält sich das Dokument wie bisher. Die Liste zählt als Verweis der Mediathek (je Alert einmal) und schützt ihre Einträge vor dem Löschen (`409 in_use`). Auswahl und Persistenz: `src/channel/media-choice.ts`; Anwendung auf das Dokument und Länge: `src/shared/media-list.ts`.
 - `shape`: CSS-Fläche ohne Medium; `shape` (`rect|rounded|pill|circle`), `radius_pct` (nur bei `rounded`, 0..50 % der kleineren Seitenlänge), `fill` (`null`, `{color}` oder `{gradient:{from,to,angle}}`; Farben `#rrggbb` oder `#rrggbbaa`, `angle` ganzzahlig 0..359), `border` (`null` oder `{color,width_pct}`; Breite 0.1..10 % der Leinwandhöhe), `glow` (`null` oder `{color,blur_pct,spread_pct}`; Unschärfe 0..10 % und Ausbreitung 0..5 % der Leinwandhöhe). `fill`/`border`/`glow` sind immer angegeben, aber dürfen `null` sein. Die Darstellung nutzt CSS-Fläche, Verlauf, Rand und äußeren Schatten; keine Bildressource.
 - `text`: `text` (Platzhalter, 7.2; höchstens 200 Zeichen), `role` (`"main"` oder `null`; höchstens eine `main`-Ebene, nur mit `states` ∋ `normal`; sie ist Träger von Text-Override, KI und Sprechvorlage, s. u.), `font` (feste Liste selbst gehosteter Schriften), `weight`, `size_pct` (Schriftgröße in % der **Leinwandhöhe**, 1..50), `color` (`#rrggbb` oder `#rrggbbaa`), `stroke` (`{color,width_pct}` oder `null`), `shadow` (`{color,blur_pct,dx_pct,dy_pct}` oder `null`), `align` (`left|center|right`), `valign` (`top|middle|bottom`), `max_lines` (1..6, Rest mit Auslassungszeichen), `bg` (optionale Hinterlegung `{color,radius_pct,pad_pct}` oder `null`).
 - `avatar`: Profilbild des Actors (`shape`: `square|circle|rounded`); optional `ring` (`null` oder `{color,width_pct}`, Breite 0.1..5 % der Leinwandhöhe; fehlendes Feld entspricht `null` für Kompatibilität). Fehlt das Profilbild oder ist `blocked`/neutral, entfällt die Ebene.
@@ -1244,9 +1250,19 @@ Ein Alert ist die **Komposition des Inhalts eines Alert-Rahmens**: eine Liste vo
 - `tts.provider`: im Wedge nur `google`. `tts.read_user_text` und die Behandlung von Zuschauertext: 7.3. Die Einstellung kann je Regel überschrieben werden (`rule.tts_user_text`: NULL = Alert-Wert, `0`/`1` überschreibt).
 - `tts.text` (optional, null oder bis zu 200 Zeichen): eigener Sprechtext; leer/Whitespace verhält sich wie nicht gesetzt. Für das Sprechen gilt die Priorität aus 7.3. Der angezeigte Text und `last_greet` bleiben davon unberührt.
 - `duration.mode="media"`: sichtbare Dauer = `clamp(längste Video-Ebene media.duration_ms ?? min_ms, min_ms, max_ms)`. `mode="fixed"`: exakt `min_ms` (`max_ms = min_ms`).
+- `duration.exact: true` (optional, nur mit `mode:"media"` wirksam; dann `1000 ≤ min_ms ≤ 30000` und `max_ms = 30000`, sonst `exact_duration`) schaltet die genaue Länge ein; `min_ms` ist dann die Anzeigezeit für alles ohne eigene Länge („Bilder und GIFs zeigen“, im Editor vorbelegt mit 6 s). Die sichtbare Länge:
+
+  | Gespielt wird | Sichtbare Länge mit `exact` |
+  |---|---|
+  | Video | genau seine Länge, auch unter 4 s, höchstens 30 s |
+  | Bild oder GIF | `min_ms`; mit längerem festen Sound dessen Länge, höchstens 30 s |
+  | Medium ohne bekannte Länge, kein vorhandener Eintrag oder Listen-Ebene im Zustand nicht sichtbar | wie Bild |
+  | Alert ohne Liste | längstes sichtbares Video mit bekannter Länge, sonst wie Bild |
+
+  Mit Liste entscheidet allein der gewählte Eintrag; andere Video-Ebenen und nicht gewählte Einträge zählen nicht mit, auch nicht in `deadline_ms`. Nur TTS verlängert darüber hinaus (7.4); die sichtbare Länge ist dabei auf 56 s begrenzt, ohne `exact` auf 60 s. Ohne `exact` bleibt die Formel oben unverändert.
 - Anzeige-Priorität bleibt unverändert: die `main`-Ebene wird wie heute mit Regel-Override und KI gerendert. Die Sprechtext-Priorität ist separat: KI-Ausgabe, `rule.text_override`, `tts.text`, Text der `main`-Ebene, Ereignisphrase.
 
-**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 validation_failed` mit `fields[].field` und `fields[].code`): `v === 2`; höchstens 24 Ebenen einschließlich `shape`, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; Zahlenbereiche und Farben wie oben; `frame` mit genau fünf Feldern und den oben genannten Wertebereichen; `tts.text` fehlt, ist `null` oder ein String mit höchstens 200 Zeichen; `shape`-Eigenschaften samt Bedingungen für `radius_pct`, `fill`, `border` und `glow`; `avatar.ring`, wenn angegeben; `fx` nach dem geschlossenen Katalogschema; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt. Fehler zeigen den ersten ungültigen Pfad, zum Beispiel `layers[2].fx.period_ms`.
+**Validierung** (`src/shared/compose.ts`, von API und Editor gemeinsam genutzt; `400 validation_failed` mit `fields[].field` und `fields[].code`): `v === 2`; höchstens 24 Ebenen einschließlich `shape`, 4 Video-Ebenen, Dokument höchstens 64 KB; `id` eindeutig; Medien existieren und haben die passende `kind`; `media_list` und `duration.exact` wie oben; Zahlenbereiche und Farben wie oben; `frame` mit genau fünf Feldern und den oben genannten Wertebereichen; `tts.text` fehlt, ist `null` oder ein String mit höchstens 200 Zeichen; `shape`-Eigenschaften samt Bedingungen für `radius_pct`, `fill`, `border` und `glow`; `avatar.ring`, wenn angegeben; `fx` nach dem geschlossenen Katalogschema; Schrift aus der Liste; höchstens eine `main`-Ebene; höchstens eine Video-Ebene mit Ton. Eine Komposition, die im Zustand `neutral` keine einzige Ebene zeigt, ist erlaubt, aber der Editor warnt. Fehler zeigen den ersten ungültigen Pfad, zum Beispiel `layers[2].fx.period_ms`.
 
 ### 7.2 Platzhalter
 
@@ -1306,7 +1322,8 @@ Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempe
 - TTS startet nach dem Sound: `t_tts = min(sound_ms, 4000)`; ohne Sound `t_tts = 0`. Die Sprechanzeige-Ebene ist von `t_tts` bis `t_tts + tts_ms` aktiv.
 - Die sichtbare Dauer `visible_ms` ist `max(visual_ms, t_tts + tts_ms + 2000)`, wenn TTS vorhanden ist; sonst `visual_ms`. Der Ausgang (7.1) endet genau bei `visible_ms`.
 - `tts_ms` aus der R2-Objektgröße (MP3, 24 kHz, 32 kbps): `bytes * 8 / 32000 * 1000`.
-- Deadline je Alert: `deadline_ms = min(60000, max(visual_ms, media_ms) + tts_ms + 2000)`. Das Overlay zählt `deadline_ms` ab `started` und bricht Medien danach selbst ab; der Server hält den Halter bis `deadline_ms + 3 s` (5.2).
+- Deadline je Alert: `deadline_ms = min(60000, max(visual_ms, media_ms) + tts_ms + 2000)`. Bei `duration.exact` (7.1) ist `deadline_ms = min(60000, visible_ms + 4000)`: die sichtbare Länge einschließlich TTS-Vorlauf, 2 s Startreserve und 2 s wie sonst. Das Overlay zählt `deadline_ms` ab `started` und bricht Medien danach selbst ab; der Server hält den Halter bis `deadline_ms + 3 s` (5.2).
+- **Start und Sound-Ende bei `exact`:** Enthält die Szene ein Video (`scene.start_wait_ms`, 2000), wartet das Overlay hinter unsichtbarer Leinwand, bis alle Videos abspielbar sind oder fehlerhaft melden, höchstens `start_wait_ms`. Dann beginnen Uhr, Eingangsanimationen, Sound, Video und TTS gemeinsam, und erst jetzt meldet das Overlay `started`. Der Frist-Timer (`deadline_ms`) läuft schon ab Empfang. Beim Wiederverbinden meldet es `started` nur für bereits begonnene Wiedergaben; reißt die Verbindung in der Wartephase ab, verwirft das Overlay den Alert, und der Server stellt ihn mit derselben Wahl erneut zu. Ohne `start_wait_ms` startet das Overlay wie bisher beim Empfang. Der feste Sound hat bei `exact` die Abspiellänge `scene.sound.ms` (gleich `visible_ms`); sein Abschneiden zählt als normales Ende, nicht als Fehler.
 - Zustandsübergänge: Tabelle in 5.2 (`queued -> playing/prep -> playing/sent -> done | failed | expired`).
 
 ### 7.5 Alert-Box `/o/<token>`
@@ -1319,7 +1336,7 @@ Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempe
 - `config.scene_bg` ist nur für die Szene- und Rahmenvorschau im Editor bestimmt und wird nicht vom Live-Overlay gelesen oder über WebSocket übertragen. Fehlendes Feld bedeutet Schachbrett im Editor.
 - **Renderer** in `src/stage.ts` (reine DOM-Funktion `renderScene(canvasEl, scene, clock)`): wird von der Alert-Box **und** der Vorschau im Editor benutzt, damit Vorschau und Stream identisch sind. Video/Bild mit `object-fit`; Text ausschließlich über `textContent`; Avatar als `<img referrerpolicy="no-referrer">` nur von der erlaubten Twitch-CDN-Domain (serverseitig geprüft); Animationen über Timer, `requestAnimationFrame()` und CSS-Transitions mit `delay_ms` ab Wiedergabebeginn. Fehlende Medien lassen die Ebene aus, brechen den Alert nie ab.
 - Schriften: selbst gehostet unter `assets/fonts/`, erlaubt sind die Familien aus `src/shared/compose.ts`; die Schriftliste des Editors ist genau diese.
-- **Vorladen** (begrenzt): beim `hello` sendet der Server `{t:"prefetch", urls:[...]}` nur mit den Medien der Alerts, die von **aktivierten Regeln** referenziert werden, höchstens 10 Dateien und 40 MB zusammen (kleinste zuerst); die übrige Bibliothek wird nie vorab geladen. Das Overlay lädt in den HTTP-Cache (`fetch(..., {cache:"force-cache"})`; `Cache-Control: private, max-age=604800`). TTS-Clips werden nicht vorab geladen.
+- **Vorladen** (begrenzt): beim `hello` sendet der Server `{t:"prefetch", urls:[...]}` nur mit den Medien der Alerts, die von **aktivierten Regeln** referenziert werden, höchstens 10 Dateien und 40 MB zusammen (kleinste zuerst); die übrige Bibliothek wird nie vorab geladen. Das Overlay lädt in den HTTP-Cache (`fetch(..., {cache:"force-cache"})`; `Cache-Control: private, max-age=604800`). TTS-Clips werden nicht vorab geladen. Der Server sendet `{t:"prefetch", media:[{url, kind, full?}]}` für den nächsten wartenden Alert (`prefetchIfDue`, angestoßen vom Scheduler und nach dem Abschluss einer Wiedergabe, nie vom Webhook-Pfad): zuerst den Eintrag, den der Alert danach spielt (hat das Ereignis schon eine Wahl, dieser; sonst wird `media_next_id` festgelegt), dann übrige Ebenen und den festen Sound, nie die ganze Liste. `full: true` kennzeichnet ein Video, das ganz geladen wird statt nur seine Metadaten; das gilt für den gewählten Eintrag, solange Topfi das Ereignis nicht übernehmen kann. Je Stand der Warteschlange wird höchstens einmal vorgeladen, auch wenn der Versuch scheitert.
 - WebM ist das einzige Format mit Alpha-Kanal; die Medienbibliothek zeigt bei MP4 den Hinweis "Kein Alpha".
 - Reconnect: Backoff 750 ms bis 30000 ms (verdoppeln, plus Zufallsanteil); der Server stellt einen offenen `queued`-Alert beim `hello` zu (5.2).
 - Autoplay: OBS-CEF spielt Medien ohne Geste; E2E-Chromium mit `--autoplay-policy=no-user-gesture-required`. `speechSynthesis` wird nicht benutzt.
@@ -1332,7 +1349,7 @@ Overlay -> Server: `{t:"hello", v:1, w, h}`, `{t:"started", id, delivery_id}`, `
 Server -> Overlay: `{t:"alert", id, delivery_id, deadline_ms, scene}` mit
 ```
 scene = { canvas:{w,h}, place?:{scene:{w,h},x,y,sw}, state:"normal"|"neutral", visual_ms, visible_ms, volume,
-          sound:{url}|null, tts:{url, start_ms, ms}|null,
+          sound:{url, ms?}|null, tts:{url, start_ms, ms}|null, start_wait_ms?,
           layers:[ { id, type, x, y, w, h, z, fit, opacity, enter, exit,
                      media:{url,kind}|null,            // video/image
                      text?:string, style?:{font,weight,size_pct,color,stroke,shadow,align,valign,max_lines,bg},
@@ -1340,9 +1357,10 @@ scene = { canvas:{w,h}, place?:{scene:{w,h},x,y,sw}, state:"normal"|"neutral", v
                      avatar_url?:string, shape?:string, audio?:bool, loop?:bool,  // avatar/video
                      speaking?:{style,color} } ] }      // nur sichtbare Ebenen des Zustands, Platzhalter aufgelöst
 ```
+`sound.ms` (Abspiellänge des Sounds) und `start_wait_ms` (gemeinsamer Start nach Ladewartezeit, 7.4) stehen nur bei `duration.exact`; `start_wait_ms` zusätzlich nur, wenn die Szene ein Video enthält. Ältere Overlay-Seiten ignorieren beide Felder bis zum Neuladen der OBS-Quelle und spielen dann wie bisher. Die Szene enthält nie eine `media_list`: die Wahl ist bereits angewendet.
 `scene.canvas` ist bei `frame` dessen Pixelgröße, sonst die Szenengröße. `scene.place` enthält die unveränderte Szenengröße und `x`, `y`, `sw` aus `frame`; fehlt es, füllt der Alert die Szene und folgt dem bisherigen Overlay-Pfad.
 `fx` ist nur bei sichtbaren Text- und Formebenen vorhanden und wird nach Zustandsfilterung und Textauflösung angefügt. Neutrale Szenen können daher Aurora oder Partikel enthalten, ohne private Text- oder Avatar-Daten mitzusenden. Ältere Overlay-Seiten ignorieren `fx` und rendern die vorhandenen Text- und Formfelder.
-`{t:"stop", delivery_id}` (Abbruch: Medien anhalten, `done reason:"stopped"`), `{t:"mirror", ...}` (Nicht-Besitzer, gleiche Szene nur zur Anzeige), `{t:"obs", id, scene, return_scene, after_ms}`, `{t:"prefetch", urls}`.
+`{t:"stop", delivery_id}` (Abbruch: Medien anhalten, `done reason:"stopped"`), `{t:"mirror", ...}` (Nicht-Besitzer, gleiche Szene nur zur Anzeige), `{t:"obs", id, scene, return_scene, after_ms}`, `{t:"prefetch", media:[{url, kind, full?}]}`.
 Der aktuelle Besitzer erhält zusätzlich `{t:"topfi_config", version, src, scene:{w,h}}`: `src` ist die vollständige Topfi-Widget-URL samt Fragment, oder `null`, wenn kein iframe konfiguriert ist. Diese URL mit Widget-Schlüssel darf ausschließlich an den authentifizierten Overlay-Besitzer gesendet werden, niemals an Goal-Sockets oder das Dashboard. `version` steigt bei Credential-, Embed- oder Szenengrößen-Änderungen; ein neuer Besitzer erhält stets den aktuellen Stand. Bei jeder erneuten Besitzerwahl nach einer Änderung der Heartbeat-Frische sendet das DO ebenfalls den Zustand und die aktuelle Konfiguration an den neuen Besitzer. Das Overlay setzt `src` nur bei einer Änderung, aktualisiert die Szenegeometrie und den Relay-Origin gemeinsam. Ist die neue Origin nicht von der beim Rendern gesetzten `frame-src`-CSP erlaubt, lädt das Overlay erst neu, wenn lokale Wiedergabe, Topfi-Auftrag und OBS-`return_scene`-Aktion abgeschlossen sind; kehrt eine neuere Konfiguration davor zu einer erlaubten Origin zurück, wird nur dieser CSP-bedingte Reload aufgehoben.
 Server -> Goal: `{t:"counter", name, value, goal, label}` (beim `hello` sofort der Ist-Stand).
 Overlay -> Server: zusätzlich zum Alert-Protokoll ein validiertes `{t:"topfi_msg", type:"ready"|"offline"|"accepted"|"speaking"|"done"|"discarded", job_id?, event_id?, duration_ms?, latest_end_at?, reason?, sent_to_widget?}` (7.7). Server -> Overlay: `{t:"stage_expect", event_id:string, job_id:string|null, deadline_at:number}` (aktiver Topfi-Auftrag; `job_id` wird nach der validierten HTTP-Antwort nachgereicht, `deadline_at` ist die Reservierungsfrist in Unix-Millisekunden; **bei jedem `hello` und Reconnect erneut gesendet**). Das Overlay gibt den Erwartungszustand bei `stage_clear` oder Ablauf der Frist frei und versucht dann vorgemerkte Reloads erneut. Der Server sendet außerdem `{t:"stage_clear"}`. Derselbe Overlay-Besitzer-Socket trägt Alerts, Erwartungszustand und Topfi-Relais.
@@ -1489,7 +1507,7 @@ Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c
 - `GET /catalog`, `GET/PUT /config`.
 - `GET/POST /alerts`, `GET/PUT/DELETE /alerts/:id`; `GET /rules?event_type=`, `POST /rules`, `GET /rules/counts`, `PUT/DELETE /rules/:id`, `POST /rules/reorder`, `POST /rules/:id/preview`.
 - `GET/POST /lists`, `GET/PUT/DELETE /lists/:id`, `GET/POST /lists/:id/members`, `DELETE /lists/:id/members/:user_id`.
-- `GET/POST /media`, `PATCH/DELETE /media/:id`, `GET/PUT /voices`, `POST /voices/preview`, `GET /events`, `GET /events/:seq`, `POST /events/:seq/replay`, `POST /test`.
+- `GET/POST /media`, `PATCH/DELETE /media/:id`, `GET/PUT /voices`, `POST /voices/preview`, `GET /events`, `GET /events/:seq`, `POST /events/:seq/replay`, `POST /test` (auch `force_alert_id`, `force_alert_record_id` und `force_media_id`, 5.6).
 - `GET/PUT /topfi`, `PUT /topfi/secrets` (Besitzer, Manager, Super-Admin), `GET /topfi/status`, `POST /topfi/check`, `POST /topfi/test`, `GET /topfi/jobs/:event_id`; `GET/POST /webhook-targets`, `DELETE /webhook-targets/:id`.
 - `GET /counters`, `POST /counters` (Label anlegen, stabilen Slug `[a-z0-9_-]{1,32}` generieren), `PUT/PATCH /counters/:name` (Label ändern und/oder Ziel setzen), `DELETE /counters/:name` (409 mit referenzierenden Regelnamen, solange eine Regel den Zähler verwendet), `POST /counters/:name/reset`; `GET /subscriptions` und `POST /subscriptions/reconcile` (nur Owner und Super-Admin); `GET /status`; `GET/POST /members`, `DELETE /members/:user_id`.
 

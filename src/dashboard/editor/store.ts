@@ -28,7 +28,8 @@ export interface EditorSnapshot {
   box: EditorBoxState;
   boxDirty: boolean;
   zoom: string;
-  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string };
+  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
+    media: { layerId: string; mediaId: number } | null };
   canUndo: boolean;
   canRedo: boolean;
   hiddenLayers: ReadonlySet<string>;
@@ -138,7 +139,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     if (!result) return false;
     if (direction === "undo") { historyBack -= 1; historyForward += 1; }
     else { historyBack += 1; historyForward -= 1; }
-    state = { ...state, doc: result.doc, name: result.name,
+    state = { ...state, doc: result.doc, name: result.name, preview: previewFor(state.preview, result.doc),
       selectedLayerId: result.doc?.layers.find((layer) => layer.id === state.selectedLayerId)?.id ?? result.doc?.layers[0]?.id ?? null };
     state.dirty = isDirty(state);
     state.canUndo = historyBack > 0;
@@ -192,7 +193,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const before = JSON.stringify(doc);
       change(doc);
       if (before === JSON.stringify(doc)) return;
-      state = { ...state, doc };
+      state = { ...state, doc, preview: previewFor(state.preview, doc) };
       if (historyMode === "push") pushHistory(historyEntry(state));
       else if (historyMode === "debounced") {
         textHistoryTimer = setTimeout(() => {
@@ -244,7 +245,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const clonedDoc = doc ? clone(doc) : null;
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
-        hiddenLayers: new Set(), lockedLayers: new Set(),
+        hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
         savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
       history = new BoundedHistory(historyEntry(state));
@@ -381,13 +382,19 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
     box, boxDirty: false, zoom: "100",
-    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid" },
+    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
     configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
   };
   state.dirty = isDirty(state);
   state.boxDirty = isBoxDirty(box);
   return state;
+}
+
+/** The preview choice dies with its layer, so a new layer with the same ID never inherits it. */
+function previewFor(preview: EditorSnapshot["preview"], doc: AlertDocument | null): EditorSnapshot["preview"] {
+  const media = preview.media;
+  return media && !doc?.layers.some((layer) => layer.id === media.layerId) ? { ...preview, media: null } : preview;
 }
 
 function editorState(state: EditorSnapshot): string {

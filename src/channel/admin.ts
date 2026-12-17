@@ -36,6 +36,7 @@ import {
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { ChannelIngest } from "./ingest";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
@@ -338,7 +339,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
       user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
-      summary: eventLogSummary(row.event_type, row.event_version, row.payload), received_at: row.received_at, occurred_at: row.occurred_at,
+      summary: summaryWithMedia(eventLogSummary(row.event_type, row.event_version, row.payload), parseJson(row.render)),
+      received_at: row.received_at, occurred_at: row.occurred_at,
       status: row.status, phase: row.phase, rule_id: row.rule_id,
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
@@ -398,7 +400,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       scene: sanitizeSceneUrls(render.scene), ai_origin: render.ai_origin ?? "template",
       tts_text: blocked && typeof render.tts_text === "string" ? "[maskiert]" : render.tts_text ?? null,
       tts_voice: render.tts_voice ?? null, cache_hit: render.cache_hit ?? null,
-      deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id
+      deadline_ms: render.deadline_ms ?? null, delivery_id: row.delivery_id,
+      media_choice: playedMedia(render)
     };
     return apiJson({ event: {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
@@ -863,6 +866,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
+    // A saved edit may change the entry that is already loaded ahead; the scheduler decides whether to load again.
+    this.trackBackgroundWork(this.nextWake());
     return apiJson({ ...updated, doc: parseJson(updated.doc) });
   }
 
@@ -1225,6 +1230,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
       add(doc.sound_media_id, { ...base, layer: "sound" });
       if (Array.isArray(doc.layers)) for (const layer of doc.layers) {
         if (isRecord(layer)) add(layer.media_id, { ...base, ...(typeof layer.name === "string" ? { layer: layer.name } : {}) });
+      }
+      for (const id of listedMediaIds(doc)) {
+        if (!references.get(id)?.some((reference) => reference.kind === "alert" && reference.id === alert.id)) {
+          add(id, { ...base, layer: "Medienliste" });
+        }
       }
     }
     const config = parseJson(this.readKv("config"));

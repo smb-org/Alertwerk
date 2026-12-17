@@ -26,6 +26,7 @@ import {
   EVENT_VERSIONS, REMOTE_FETCH_CONCURRENCY, SUB_NOTICE_TTL_MS, PENDING_CHAT_EVAL_LIMIT, SUB_NOTICE_HOLD_MS,
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
+import { resolveAlertTest, type AlertTestError } from "./alert-test";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -63,7 +64,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     firstDeliveryTs: unknown,
     event: unknown,
     opts: unknown = {}
-  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
+  ): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed"> {
     if (type === "channel.subscription.end" || type === "channel.chat.notification") {
       return this.ingestSubSignal(type, version, messageId, firstDeliveryTs, event, opts);
     }
@@ -74,10 +75,18 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         (opts.runFx !== undefined && typeof opts.runFx !== "boolean") ||
         (opts.forceChoice !== undefined && (!Number.isInteger(opts.forceChoice) || (opts.forceChoice as number) < 0)) ||
         (opts.forceRuleId !== undefined && (!Number.isInteger(opts.forceRuleId) || (opts.forceRuleId as number) <= 0)) ||
+        (opts.forceAlertId !== undefined && (!Number.isInteger(opts.forceAlertId) || (opts.forceAlertId as number) <= 0)) ||
+        (opts.forceMediaId !== undefined && (!Number.isInteger(opts.forceMediaId) || (opts.forceMediaId as number) <= 0)) ||
+        (opts.forceMediaId !== undefined && opts.forceAlertId === undefined) ||
+        (opts.forceAlertRecordId !== undefined && (opts.forceAlertId === undefined ||
+          typeof opts.forceAlertRecordId !== "string" || opts.forceAlertRecordId.length === 0 ||
+          opts.forceAlertRecordId.length > 64)) ||
+        (opts.forceAlertId !== undefined && (opts.isTest !== true || opts.forceRuleId !== undefined ||
+          opts.forceChoice !== undefined)) ||
       (opts.fields !== undefined && !isRecord(opts.fields)) ||
       (opts.eventSub !== undefined && (!isRecord(opts.eventSub) || typeof opts.eventSub.subscriptionId !== "string" ||
         !isRecord(opts.eventSub.condition))) ||
-      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "runFx", "eventSub", "fields"].includes(key))) {
+      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
       return "invalid_input";
     }
     if (this.isSuspended()) return "suspended";
@@ -87,6 +96,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       ).toArray()[0];
       if (!forced || forced.event_type !== ruleEventTypeFor(type)) return "force_rule_mismatch";
     }
+    const resolveForcedAlert = () => typeof opts.forceAlertId === "number"
+      ? resolveAlertTest(this.ctx.storage.sql, opts.forceAlertId,
+        typeof opts.forceMediaId === "number" ? opts.forceMediaId : undefined,
+        typeof opts.forceAlertRecordId === "string" ? opts.forceAlertRecordId : undefined) : null;
+    let alertTest = resolveForcedAlert();
+    if (typeof alertTest === "string") return alertTest;
     const channelId = this.readKv("channel_id");
     const targetId = type === "channel.raid" ? event.to_broadcaster_user_id : event.broadcaster_user_id;
     if (opts.eventSub !== undefined) {
@@ -110,6 +125,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       runFx: opts.runFx === true,
       ...(typeof opts.forceChoice === "number" ? { forceChoice: opts.forceChoice } : {}),
       ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {}),
+      ...(typeof opts.forceAlertId === "number" ? { forceAlertId: opts.forceAlertId } : {}),
+      ...(typeof opts.forceAlertRecordId === "string" ? { forceAlertRecordId: opts.forceAlertRecordId } : {}),
+      ...(typeof opts.forceMediaId === "number" ? { forceMediaId: opts.forceMediaId } : {}),
       ...(isRecord(opts.fields) ? { fields: opts.fields } : {})
     };
     const actor = getEventActor(event, type);
@@ -190,6 +208,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         outcome = "duplicate";
         return;
       }
+      // The check above ran before the awaits; repeat it in the step that queues the event.
+      alertTest = resolveForcedAlert();
+      if (typeof alertTest === "string") {
+        outcome = alertTest;
+        return;
+      }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
       if (!isTest && isStreamStatus) this.recordStreamStatus(type, event, now, firstDeliveryTs as number);
       const followReason = !isTest && type === "channel.follow" ? this.recordFollowWave(now, actor.id) : null;
@@ -210,7 +234,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
           "SELECT last_insert_rowid() AS id"
         ).one().id;
       }
-      let decision = isStreamStatus || systemReason ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
+      let decision = isStreamStatus || systemReason || alertTest ? null : this.evaluateEvent(parsedEvent, actor, blocked, now, opts);
       if (!isTest && type === "channel.subscribe" && decision &&
           ["needs", "match", "cooldown"].includes(decision.kind)) {
         const stamp = isRecord(eventForParse.alertwerk_sub) ? eventForParse.alertwerk_sub : null;
@@ -352,7 +376,13 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       let fxPending = 0;
       let plan: Record<string, unknown> | null = null;
       let render: Record<string, unknown> | null = null;
-      if (isStreamStatus) {
+      if (alertTest) {
+        // An alert test plays one alert and skips the rules.
+        status = "queued";
+        trace = { ...trace, rules: [], reason: alertTest.reason };
+        plan = { ...alertTest.plan, ctx: this.captureContext(parsedEvent, actor, blocked, now, true, []),
+          opts: inputOptions };
+      } else if (isStreamStatus) {
         status = "done";
       } else if (systemReason) {
         render = { fx: [{ type: "system", reason: systemReason }] };
@@ -497,8 +527,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (error instanceof Error && error.message === "fixture_ingest_rollback") return "invalid_input";
       throw error;
     }
+    if (outcome === "force_alert_missing" || outcome === "force_media_mismatch") return outcome;
     if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
-    if (outcome !== "duplicate" && outcome !== "silent") await this.nextWake(now);
+    if (outcome !== "duplicate" && outcome !== "silent") await this.wakeForNewEvent(now);
     return outcome as "duplicate" | "accepted" | "silent";
   }
 

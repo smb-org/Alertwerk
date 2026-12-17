@@ -288,6 +288,7 @@ function EventDetail({ data }: { data: JsonRecord }) {
   const event = asRecord(data.event);
   const trace = asRecord(data.trace);
   const playback = asRecord(data.playback);
+  const mediaChoice = playback.media_choice ? asRecord(playback.media_choice) : null;
   const rules = asRecords(trace.rules);
   const history = asRecords(data.history);
   const actions = asRecords(data.actions);
@@ -310,7 +311,8 @@ function EventDetail({ data }: { data: JsonRecord }) {
       <EventJson value={event.payload} />
     </DetailSection>
     <DetailSection title="Routing">
-      <Pairs pairs={[["Grund", eventReasonLabel(trace.reason)], ["Ausgewählte Regel", ruleName], ["Variante", event.choice_index ?? null]]} />
+      <Pairs pairs={[["Grund", eventReasonLabel(trace.reason)], ...(trace.reason === "alert_test" ? [] : [["Ausgewählte Regel", ruleName] as [string, unknown]]),
+        ["Variante", event.choice_index ?? null]]} />
       {rules.length === 0 ? <p className="muted">Keine Regel geprüft.</p> : rules.map((rule, index) => {
         const position = Number.isSafeInteger(rule.position) ? Number(rule.position) + 1 : index + 1;
         const conditions = asRecords(rule.conditions);
@@ -332,6 +334,7 @@ function EventDetail({ data }: { data: JsonRecord }) {
     </DetailSection>
     <DetailSection title="Abspielen">
       <Pairs pairs={[["Status", `${eventStatusLabel(event.status)}${event.phase ? ` · ${eventPhaseLabel(event.phase)}` : ""}`],
+        ...(mediaChoice ? [["Medium", `${String(mediaChoice.name)} (${mediaChoice.kind === "video" ? "Video" : "Bild"})`] as [string, unknown]] : []),
         ["Abgespielt um", terminalHistory?.at ? eventTime(terminalHistory.at) : null], ["Abspiel-ID", playback.delivery_id],
         ["KI-Ursprung", ({ template: "Vorlage", claude: "Claude", cache: "Zwischenspeicher" } as Record<string, string>)[String(playback.ai_origin)] ?? "Automatisch"],
         ["TTS-Text", playback.tts_text], ["Stimme", playback.tts_voice],

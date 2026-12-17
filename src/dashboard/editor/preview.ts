@@ -1,6 +1,11 @@
 import { eventPhrase, renderTemplate, resolveScene } from "../../shared/compose";
+import {
+  applyMediaChoice, defaultMediaChoice, exactVisualMs, findMediaListLayer,
+  type MediaChoice, type MediaKind
+} from "../../shared/media-list";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
+import type { EditorSnapshot } from "./store";
 
 export interface EditorMedia {
   id: number;
@@ -85,9 +90,13 @@ export function examplePlaceholdersForType(type: string): Record<string, string>
   return placeholders;
 }
 
-/** Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft. */
+/**
+ * Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft.
+ * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
+ */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
-  type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set()): ResolvedScene {
+  type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
+  previewMedia?: EditorSnapshot["preview"]["media"]): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const placeholders = examplePlaceholdersForType(type);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
@@ -96,11 +105,35 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   const mediaDurations = new Map(media.filter((item) => item.duration_ms !== null)
     .map((item) => [item.id, item.duration_ms!]));
   const sound = media.find((item) => item.id === doc.sound_media_id && item.kind === "audio");
-  const visibleDoc = hiddenLayers.size ? { ...doc, layers: doc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : doc;
+  const kinds = new Map<number, MediaKind>(media.map((item) => [item.id, item.kind]));
+  const listLayer = findMediaListLayer(doc);
+  const wanted = previewChoice(doc, kinds, previewMedia);
+  // The preview choice replaces the list entry only on the list layer; on any other layer it applies on top of
+  // the default entry. The length always follows the list (or, without a list, the shown medium).
+  const listChoice = listLayer ? (wanted && wanted.layer_id === listLayer.id ? wanted : defaultMediaChoice(doc, kinds)) : null;
+  const otherChoice = wanted && wanted.layer_id !== listLayer?.id ? wanted : null;
+  // exactVisualMs ignores a choice on a layer without a list; there the length must follow the shown medium,
+  // so the choice is applied to a copy first.
+  const lengthDoc = !listLayer && otherChoice ? applyMediaChoice(doc, otherChoice) : doc;
+  const visualMs = exactVisualMs(lengthDoc, listChoice, state, mediaDurations);
+  let chosenDoc = listLayer ? applyMediaChoice(doc, listChoice) : doc;
+  if (otherChoice) chosenDoc = applyMediaChoice(chosenDoc, otherChoice);
+  const visibleDoc = hiddenLayers.size
+    ? { ...chosenDoc, layers: chosenDoc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : chosenDoc;
   return resolveScene(visibleDoc, state, event, {
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null,
-    availableMediaIds: new Set(media.map((item) => item.id))
+    availableMediaIds: new Set(media.map((item) => item.id)),
+    ...(visualMs === undefined ? {} : { visualMs })
   });
+}
+
+function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,
+  previewMedia: EditorSnapshot["preview"]["media"] | undefined): MediaChoice | null {
+  if (!previewMedia) return null;
+  const layer = doc.layers.find((item) => item.id === previewMedia.layerId);
+  const kind = kinds.get(previewMedia.mediaId);
+  if ((layer?.type !== "video" && layer?.type !== "image") || (kind !== "video" && kind !== "image")) return null;
+  return { layer_id: layer.id, media_id: previewMedia.mediaId, kind };
 }
 
 export function initialPreviewTypeForAlert(alert: Pick<EditorAlert, "id" | "doc">,

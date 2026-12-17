@@ -16,6 +16,9 @@ interface AlertEditorProps {
   media: readonly EditorMedia[];
   voices: readonly string[];
   onClose: () => void;
+  channelId?: string;
+  onOpenMedia?: () => void;
+  mediaStatus?: "ready" | "loading" | "error";
   onOpenScene: () => void;
   onPreviewTypeChange: () => void;
   onReloadAlert: () => void;
@@ -33,7 +36,7 @@ interface AlertEditorProps {
 
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function AlertEditor({ store, media, voices, onClose, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
+export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
   onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
@@ -41,6 +44,8 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
+  const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
+    JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
@@ -49,6 +54,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const soundRef = useRef<HTMLAudioElement | null>(null);
   const cycleTimerRef = useRef<number | undefined>(undefined);
+  const soundStopRef = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
 
   function onEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -63,9 +69,9 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
     const root = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
     const videos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
     const docWindow = root?.ownerDocument.defaultView;
-    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state).visible_ms : 0;
+    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media).visible_ms : 0;
     const sound = doc?.sound_media_id === null ? undefined : media.find((item) => item.id === doc?.sound_media_id && item.kind === "audio");
-    const playCycle = (): void => {
+    const playCycle = (remainingMs: number): void => {
       if (!preview.sound || !sound?.url || !docWindow) return;
       const audio = root?.ownerDocument.createElement("audio");
       if (!audio) return;
@@ -73,10 +79,15 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       audio.volume = doc?.volume ?? 0.8;
       soundRef.current = audio;
       void audio.play().catch(() => undefined);
+      // With `exact` the fixed sound ends with the visible end, like on the overlay.
+      if (doc?.duration.exact === true && doc.duration.mode === "media" && sceneDuration > 0) {
+        if (soundStopRef.current !== undefined) docWindow.clearTimeout(soundStopRef.current);
+        soundStopRef.current = docWindow.setTimeout(() => { audio.pause(); }, Math.max(1, remainingMs));
+      }
     };
     if (preview.playing) {
       for (const video of videos) void video.play().catch(() => undefined);
-      playCycle();
+      playCycle(sceneDuration - store.getTimeSnapshot());
       if (preview.loop && docWindow && sceneDuration > 0) {
         const repeat = (): void => {
           const currentVideos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
@@ -86,7 +97,7 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
           }
           if (preview.sound && sound?.url) {
             soundRef.current?.pause();
-            playCycle();
+            playCycle(sceneDuration);
           }
           store.actions.setPreviewTime(0);
           cycleTimerRef.current = docWindow.setTimeout(repeat, sceneDuration);
@@ -99,6 +110,8 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       soundRef.current = null;
       if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
       cycleTimerRef.current = undefined;
+      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
+      soundStopRef.current = undefined;
     }
     return () => {
       for (const video of videos) video.pause();
@@ -106,8 +119,10 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
       soundRef.current = null;
       if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
       cycleTimerRef.current = undefined;
+      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
+      soundStopRef.current = undefined;
     };
-  }, [doc, media, preview.loop, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
+  }, [doc, media, preview.loop, preview.media, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
 
   useEffect(() => {
     if (!configConflict) return;
@@ -135,7 +150,9 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
         {(["normal", "neutral"] as const).map((state) => <button type="button" key={state} data-preview-state={state}
           aria-pressed={preview.state === state} onClick={() => store.actions.setPreview({ state })}>{state === "normal" ? "Normal" : "Neutral"}</button>)}
       </div>
-      <span className="spacer" /><button type="button" className="btn-small" data-editor-test-send disabled={testSending}
+      <span className="spacer" />
+      <button type="button" className="btn-small" data-editor-test-send disabled={testSending || alertId === null}
+        aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
         onClick={() => onSendTest(preview.type)}>Test senden</button>
     </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>
@@ -169,9 +186,12 @@ export function AlertEditor({ store, media, voices, onClose, onOpenScene, onRelo
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
+        {alertId !== null && unsavedChanges && <span className="editor-test-hint" id="editor-test-hint" data-editor-test-hint role="status">
+          Gespielt wird die gespeicherte Fassung</span>}
         <p className="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p>
       </section>
-      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} />
+      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}
+        channelId={channelId} onOpenMedia={onOpenMedia} mediaStatus={mediaStatus} />
     </div>
     <Timeline store={store} media={media} savedSceneSize={savedSceneSize} />
     <span className="sr-only" data-editor-alert-id={alertId ?? "new"} />

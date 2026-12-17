@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../composition-editor-utils";
 import { validateComposition } from "../../shared/compose";
-import type { AlertDocument, AlertFrame, ScenePlace } from "../../shared/types";
+import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -58,7 +58,8 @@ const emptyMedia: EditorMedia[] = [];
 const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, selectedTarget, onOpenScene = () => undefined,
-  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, activeSection = "alerts" }: {
+  onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
+  activeSection = "alerts" }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
@@ -68,6 +69,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   onOpenAlerts?: () => void;
   canOpenAlerts?: () => boolean;
   onOpenTopfiSettings?: () => void;
+  onOpenMedia?: () => void;
+  /** True while the user is away in Medien on the editor's own link; the open draft then comes back on return. */
+  resumeDraft?: boolean;
+  onDraftResumed?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [store] = useState<EditorStore>(() => createEditorStore());
@@ -105,6 +110,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const openedPreview = useRef<{ alert: EditorAlert; rulesData: RulesResponse | undefined; manuallyChanged: boolean } | null>(null);
   const reopenKeptDraftOnAlerts = useRef(false);
   const reopenedKeptDraft = useRef(false);
+  const resumeAfterMedia = useRef(false);
   const savingToastRef = useRef<ToastSnapshot | null>(null);
   const clearEditorConflictToast = useCallback(() => {
     clearToastIf(editorConflictToastRef.current);
@@ -176,6 +182,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
   const media = mediaQuery.data?.media ?? emptyMedia;
+  const mediaStatus = mediaQuery.data ? "ready" as const : mediaQuery.isError ? "error" as const : "loading" as const;
   const ruleRows = rulesQuery.data?.rules ?? noRules;
   const topfiPreviewUrl = media.find((item) => item.id === topfiQuery.data?.preview_media_id && item.kind === "image")?.url;
   const voices = useMemo(() => {
@@ -225,10 +232,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     },
     onError: () => undefined
   });
-  const alertTestWrite = useWrite<{ type: string }, unknown>({
+  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number }, unknown>({
     channelId,
     resource: "alert-test",
-    fn: ({ type }) => request<unknown>(`${api}/test`, { method: "POST", body: { type } }),
+    fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId }) => request<unknown>(`${api}/test`, {
+      method: "POST",
+      body: { type, force_alert_id: forceAlertId, force_alert_record_id: forceAlertRecordId, ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}) }
+    }),
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
   });
   const duplicateWrite = useWrite<{ alert: EditorAlert; name: string }, EditorAlert>({
@@ -323,6 +333,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   useEffect(() => {
     if (editorActive) {
+      if (activeSection === "alerts" && resumeDraft && resumeAfterMedia.current) {
+        resumeAfterMedia.current = false;
+        onDraftResumed();
+        store.actions.setEditorOpen(true);
+        return;
+      }
       if (activeSection === "alerts" && reopenKeptDraftOnAlerts.current) {
         reopenKeptDraftOnAlerts.current = false;
         if (alertDraftDirty) {
@@ -335,7 +351,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (activeSection === "scene" && snapshot.editorOpen && alertDraftDirty) reopenKeptDraftOnAlerts.current = true;
     if (snapshot.preview.playing) store.actions.setPreview({ playing: false });
     if (snapshot.editorOpen) store.actions.setEditorOpen(false);
-  }, [activeSection, alertDraftDirty, editorActive, snapshot.editorOpen, snapshot.preview.playing, store]);
+  }, [activeSection, alertDraftDirty, editorActive, onDraftResumed, resumeDraft, snapshot.editorOpen, snapshot.preview.playing, store]);
+
+  /** The Inspector link to Medien keeps the open alert (new or saved) as a draft and brings it back on return. */
+  function openMedia(): void {
+    resumeAfterMedia.current = store.getSnapshot().editorOpen;
+    onOpenMedia();
+  }
 
   function confirm(message: string): boolean {
     return rootRef.current?.ownerDocument.defaultView?.confirm(message) ?? true;
@@ -388,12 +410,18 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       toast(`Ebene „${layer.name}“: ${field.toUpperCase()} muss zwischen ${field === "x" || field === "y" ? "−50" : "0,1"} und 150 Prozent liegen.`, "error");
       return;
     }
+    if (mediaStatus !== "ready" && submittedDoc.layers.some((layer) => layer.type === "image" || layer.type === "video")) {
+      toast(mediaStatus === "error"
+        ? "Die Medien konnten nicht geladen werden. Bitte die Seite neu laden und noch einmal speichern."
+        : "Die Medien werden noch geladen. Bitte gleich noch einmal speichern.", "error");
+      return;
+    }
     const ids = new Set<string>();
     for (const layer of submittedDoc.layers) {
-      const missingMedia = (layer.type === "image" || layer.type === "video") && !media.some((item) => item.id === layer.media_id && item.kind === layer.type);
-      if (missingMedia || ids.has(layer.id)) {
+      const mediaProblem = layerMediaProblem(layer, media);
+      if (mediaProblem || ids.has(layer.id)) {
         store.actions.setInvalidLayer(layer.id, true);
-        toast(missingMedia ? `Ebene „${layer.name}“: Bitte ein verfügbares ${layer.type === "image" ? "Bild" : "Video"} auswählen.` : "Ebenenkennungen müssen eindeutig sein.", "error");
+        toast(mediaProblem ? `Ebene „${layer.name}“: ${mediaProblem}` : "Ebenenkennungen müssen eindeutig sein.", "error");
         return;
       }
       ids.add(layer.id);
@@ -468,7 +496,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       } else toast(current?.message ?? displayError(error), "error");
       throw error;
     } finally { saveInFlight.current = false; setManualSavePending(false); }
-  }, [alertSaveWrite, channelId, media, queryClient, showEditorConflict, store]);
+  }, [alertSaveWrite, channelId, media, mediaStatus, queryClient, showEditorConflict, store]);
 
   const saveScene = useCallback(async (): Promise<void> => {
     if (sceneSaveInFlight.current) return;
@@ -823,8 +851,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   async function sendEditorTest(type: string): Promise<void> {
+    const current = store.getSnapshot();
+    const forceAlertId = current.alert.id;
+    if (forceAlertId === null) return;
+    const forceMediaId = savedListMediaId(current.savedSnapshot, current.preview.media);
     try {
-      const sent = await alertTestWrite.run({ type });
+      const sent = await alertTestWrite.run({ type, forceAlertId, forceAlertRecordId: current.alert.recordId, ...(forceMediaId !== undefined ? { forceMediaId } : {}) });
       if (sent !== undefined) toast("Test gesendet.");
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }
@@ -854,7 +886,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onBackgroundChange={(value) => { void changeBackground(value); }}
       onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
       onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
-      <AlertEditor store={store} media={media} voices={voices} onClose={close} onOpenScene={() => onOpenScene()}
+      <AlertEditor store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void reloadConfig(); }}
         alertReloading={alertReloading} configReloading={configReloading}
@@ -865,10 +897,38 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   </div>;
 }
 
+/** The preview's medium if the saved version of the alert still lists it, else undefined (the server then draws). */
+function savedListMediaId(savedSnapshot: string, previewMedia: { layerId: string; mediaId: number } | null): number | undefined {
+  if (!previewMedia) return undefined;
+  try {
+    const saved = (JSON.parse(savedSnapshot) as { doc?: { layers?: CompositionLayer[] } }).doc;
+    const layer = saved?.layers?.find((item) => item.id === previewMedia.layerId);
+    if ((layer?.type === "video" || layer?.type === "image") && layer.media_list?.ids.includes(previewMedia.mediaId)) {
+      return previewMedia.mediaId;
+    }
+  } catch { /* An unreadable snapshot means no saved list. */ }
+  return undefined;
+}
+
+/** Why the media of an image or video layer cannot be saved, or null. Lists are checked entry by entry. */
+function layerMediaProblem(layer: CompositionLayer, media: readonly EditorMedia[]): string | null {
+  if (layer.type !== "image" && layer.type !== "video") return null;
+  const byId = new Map(media.map((item) => [item.id, item]));
+  const ids = layer.media_list ? layer.media_list.ids : layer.media_id === 0 ? [] : [layer.media_id];
+  if (ids.length === 0) return "Mindestens ein Medium wählen.";
+  for (const id of ids) {
+    const item = byId.get(id);
+    if (!item) return "Medium fehlt.";
+    if (item.kind !== "image" && item.kind !== "video") return "Das gewählte Medium ist kein Bild oder Video.";
+    if (!layer.media_list && item.kind !== layer.type) return "Das gewählte Medium passt nicht zum Ebenentyp.";
+  }
+  return null;
+}
+
 function newAlertDocument(voice?: string): AlertDocument {
   return { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
     tts: { enabled: false, provider: "google", voice: voice ?? GOOGLE_TTS_VOICES[0] ?? "de-DE-Neural2-B", read_user_text: false },
-    duration: { mode: "media", min_ms: 4_000, max_ms: 15_000 }, layers: [] };
+    duration: { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true }, layers: [] };
 }
 
 function boxSignature(box: EditorBoxState): string {

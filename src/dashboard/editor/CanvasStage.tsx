@@ -71,7 +71,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       frame.dataset.zoom = current.zoom;
       stage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
       stage.style.setProperty("--canvas-height", String(canvasSize.h));
-      const scene = resolveEditorScene(current.doc, media, canvasSize, current.preview.type, current.preview.state);
+      const scene = resolveEditorScene(current.doc, media, canvasSize, current.preview.type, current.preview.state,
+        new Set(), current.preview.media);
       exitStartMs = overlayTiming(scene.visible_ms, scene.layers.map((layer) => layer.exit)).exitStartMs;
       rendered?.disposeEffects();
       rendered = renderScene(stage, scene, { canvasHeight: frame.offsetHeight || canvasSize.h,

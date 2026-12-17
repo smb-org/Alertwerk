@@ -6,6 +6,7 @@ import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
 import { toast } from "../shell/toast";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
+import { hasAudibleVideo, prepareLayerCopy } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 
@@ -59,7 +60,7 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
       fill: { color: "#17181bf0" }, border: { color: "#e9a23b", width_pct: 0.3 }, glow: null };
     else {
       const item = media.find((entry) => entry.kind === type);
-      layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: false, loop: false, fit: "cover" }
+      layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: !hasAudibleVideo(doc), loop: false, fit: "cover" }
         : { ...common, type, media_id: item?.id ?? 0, fit: "contain" };
     }
     store.actions.mutate((next) => { next.layers.push(layer); });
@@ -139,7 +140,7 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
 
   function duplicate(): void {
     if (!selected || !doc || doc.layers.length >= 24) return;
-    const duplicate = structuredClone(selected);
+    const duplicate = prepareLayerCopy(selected);
     let index = doc.layers.length + 1;
     let id = `layer_${String(index)}`;
     while (doc.layers.some((layer) => layer.id === id)) { index += 1; id = `layer_${String(index)}`; }

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,
@@ -311,7 +311,11 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
        WHERE key = 'topfi' AND json_valid(value)`
   ] },
   { version: 12, statements: [] },
-  { version: 13, statements: [] }
+  { version: 13, statements: [] },
+  { version: 14, statements: [
+    "ALTER TABLE alert ADD COLUMN media_last_id INTEGER",
+    "ALTER TABLE alert ADD COLUMN media_next_id INTEGER"
+  ] }
 ];
 
 export function runVersionedMigrations(

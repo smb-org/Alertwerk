@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page, type Route, type WebSocketRoute } from "@playwright/test";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
 import { renderOverlayHtml, topfiFrameSource } from "../../src/stage";
 
@@ -413,6 +413,451 @@ test("keeps letter effects pixel-identical to the text left after the effect", a
     expect(comparison.ink, `${font}: ${text}`).toBeGreaterThan(1000);
     expect(comparison.different, `${font}: ${text}`).toBe(0);
   }
+});
+
+interface StageMessage {
+  t: string;
+  id?: string;
+  delivery_id?: string;
+  reason?: string;
+}
+
+interface StageProbe {
+  /** Zeitpunkt des Aufbaus und Beginn jeder sichtbaren Phase der Szene, in ms seit Seitenstart. */
+  builtAt: number[];
+  shownAt: number[];
+  shown: boolean;
+  videoTime: number;
+  played: HTMLMediaElement[];
+}
+
+const stageBaseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
+const noStageMotion = { type: "none", delay_ms: 0, duration_ms: 0 };
+let recordedVideo: Promise<{ body: Buffer; durationMs: number }> | null = null;
+
+/** Nimmt einmal je Lauf ein kurzes WebM auf, damit keine Mediendatei im Repo liegt. */
+function stageVideo(page: Page): Promise<{ body: Buffer; durationMs: number }> {
+  recordedVideo ??= (async () => {
+    await page.goto(`${stageBaseURL}/health`);
+    const recorded = await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 90;
+      const context = canvas.getContext("2d")!;
+      const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: "video/webm;codecs=vp8" });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (event) => chunks.push(event.data);
+      const stopped = new Promise((done) => { recorder.onstop = done; });
+      recorder.start();
+      const startedAt = performance.now();
+      while (performance.now() - startedAt < 1500) {
+        context.fillStyle = `hsl(${String(Math.round(performance.now() / 5) % 360)} 80% 50%)`;
+        context.fillRect(0, 0, 160, 90);
+        await new Promise((done) => requestAnimationFrame(done));
+      }
+      recorder.stop();
+      await stopped;
+      const blob = new Blob(chunks, { type: "video/webm" });
+      const video = document.createElement("video");
+      video.src = URL.createObjectURL(blob);
+      await new Promise((done) => { video.onloadedmetadata = done; });
+      // MediaRecorder schreibt keine Länge; erst der Sprung ans Ende verrät sie.
+      video.currentTime = 1e5;
+      await new Promise((done) => { video.onseeked = done; });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      return { base64: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
+        durationMs: Math.round(video.currentTime * 1000) };
+    });
+    return { body: Buffer.from(recorded.base64, "base64"), durationMs: recorded.durationMs };
+  })();
+  return recordedVideo;
+}
+
+function silentWav(durationMs: number): Buffer {
+  const rate = 8000;
+  const samples = Math.round(rate * durationMs / 1000);
+  const wav = Buffer.alloc(44 + samples, 128);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + samples, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(samples, 40);
+  return wav;
+}
+
+function stageScene(visibleMs: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: visibleMs, visible_ms: visibleMs,
+    volume: 0.5, sound: null, tts: null,
+    layers: [{
+      id: "clip", type: "video", x: 0, y: 0, w: 50, h: 100, z: 0, opacity: 1, enter: noStageMotion, exit: noStageMotion,
+      media: { url: "/__stage-media/clip.webm", kind: "video" }, fit: "contain", audio: false, loop: false
+    }, {
+      id: "name", type: "text", x: 50, y: 10, w: 50, h: 20, z: 1, opacity: 1, enter: noStageMotion, exit: noStageMotion,
+      text: "Testname",
+      style: { font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null, shadow: null,
+        align: "left", valign: "middle", max_lines: 1, bg: null }
+    }],
+    ...extra
+  };
+}
+
+/** Öffnet das Overlay mit nachgestelltem Server; `onMedia` beantwortet jede Anfrage unter /__stage-media/. */
+async function openStage(page: Page, onMedia: (route: Route, requestIndex: number) => Promise<void>) {
+  const { body, contentSecurityPolicy } = renderOverlayHtml(`stage-${crypto.randomUUID()}`, stageBaseURL);
+  const sent: StageMessage[] = [];
+  const sockets: WebSocketRoute[] = [];
+  const stage = { sent, sockets, pageLoads: 0, hellos: 0, onHello: (): void => {} };
+  await page.addInitScript(() => {
+    const probe = { builtAt: [] as number[], shownAt: [] as number[], shown: false, videoTime: 0,
+      played: [] as HTMLMediaElement[] };
+    (window as unknown as { stageProbe: typeof probe }).stageProbe = probe;
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) { probe.played.push(this); return play.call(this); };
+    let built = false;
+    const sample = (): void => {
+      const layer = document.querySelector("#canvas .aw-layer");
+      if (layer && !built) probe.builtAt.push(performance.now());
+      built = layer !== null;
+      const shown = layer !== null && getComputedStyle(layer).visibility === "visible";
+      if (shown && !probe.shown) probe.shownAt.push(performance.now());
+      probe.shown = shown;
+      const video = document.querySelector<HTMLVideoElement>("#canvas video");
+      if (video) probe.videoTime = Math.max(probe.videoTime, video.currentTime);
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await page.routeWebSocket(/\/ws\?r=overlay(?:&|$)/u, (socket) => {
+    sockets.push(socket);
+    socket.onMessage((message) => {
+      if (typeof message !== "string" || message === "ping") return;
+      const value = JSON.parse(message) as StageMessage;
+      if (value.t !== "hello") { sent.push(value); return; }
+      stage.hellos += 1;
+      stage.onHello();
+    });
+  });
+  let requests = 0;
+  await page.route("**/__stage-media/*", (route) => onMedia(route, requests++));
+  await page.route("**/__overlay-stage-fixture", (route) => {
+    stage.pageLoads += 1;
+    return route.fulfill({ status: 200, contentType: "text/html", body,
+      headers: { "content-security-policy": contentSecurityPolicy, "cache-control": "no-store" } });
+  });
+  await page.goto(`${stageBaseURL}/__overlay-stage-fixture`);
+  await expect.poll(() => stage.hellos).toBe(1);
+  return Object.assign(stage, {
+    alert(scene: Record<string, unknown>, deadlineMs: number, deliveryId = "delivery-1"): void {
+      sockets.at(-1)!.send(JSON.stringify({ t: "alert", id: "alert-1", delivery_id: deliveryId, deadline_ms: deadlineMs, scene }));
+    },
+    probe: (): Promise<Pick<StageProbe, "builtAt" | "shownAt" | "videoTime">> => page.evaluate(() => {
+      const { builtAt, shownAt, videoTime } = (window as unknown as { stageProbe: StageProbe }).stageProbe;
+      return { builtAt, shownAt, videoTime };
+    }),
+    of: (type: string): StageMessage[] => sent.filter((message) => message.t === type)
+  });
+}
+
+/** Hält Medienanfragen fest, bis der Test sie freigibt. */
+function mediaGate(): { opened: Promise<void>; open: () => void } {
+  let open = (): void => {};
+  const opened = new Promise<void>((done) => { open = done; });
+  return { opened, open };
+}
+
+const webm = (body: Buffer) => ({ status: 200, contentType: "video/webm", body });
+
+test.describe("gemeinsamer Start", () => {
+  test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
+  test("verzögertes Video unter 2 s läuft vollständig", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, async (route) => {
+      await new Promise((done) => setTimeout(done, 1_000));
+      await route.fulfill(webm(video.body));
+    });
+    stage.alert(stageScene(video.durationMs, { start_wait_ms: 2_000 }), video.durationMs + 4_000);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const probe = await stage.probe();
+    expect(probe.shownAt).toHaveLength(1);
+    const waited = probe.shownAt[0]! - probe.builtAt[0]!;
+    expect(waited).toBeGreaterThan(900);
+    expect(waited).toBeLessThan(1_900);
+    expect(video.durationMs - probe.videoTime * 1_000).toBeLessThan(300);
+  });
+
+  test("nie ladendes Video: Text erscheint nach 2 s, Ende done", async ({ page }) => {
+    const gate = mediaGate();
+    const stage = await openStage(page, () => gate.opened);
+    // Mehr als zwei Sekunden lässt das Overlay nie zu, auch wenn die Szene es verlangt.
+    stage.alert(stageScene(800, { start_wait_ms: 9_000 }), 4_800);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const probe = await stage.probe();
+    expect(probe.shownAt).toHaveLength(1);
+    const waited = probe.shownAt[0]! - probe.builtAt[0]!;
+    expect(waited).toBeGreaterThan(1_900);
+    expect(waited).toBeLessThan(2_500);
+    expect(stage.of("started")).toHaveLength(1);
+  });
+
+  test("Ladefehler beendet das Warten sofort", async ({ page }) => {
+    const stage = await openStage(page, (route) => route.fulfill({ status: 404, body: "" }));
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 5_000);
+    await expect.poll(() => stage.of("done")).toMatchObject([{ reason: "ok" }]);
+    const probe = await stage.probe();
+    expect(probe.shownAt).toHaveLength(1);
+    expect(probe.shownAt[0]! - probe.builtAt[0]!).toBeLessThan(1_000);
+  });
+
+  test("started kommt erst beim Beginn", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route) => { await gate.opened; await route.fulfill(webm(video.body)); });
+    stage.alert(stageScene(video.durationMs, { start_wait_ms: 2_000 }), video.durationMs + 4_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    await page.waitForTimeout(400);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeHidden();
+    expect(await page.locator("#canvas video").evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    expect(stage.sent).toEqual([]);
+    gate.open();
+    await expect.poll(() => stage.of("started"), { timeout: 1_500 })
+      .toEqual([{ t: "started", id: "alert-1", delivery_id: "delivery-1" }]);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+    // Auch ein stummes Video startet erst jetzt, dann aber wirklich.
+    await expect.poll(async () => (await stage.probe()).videoTime).toBeGreaterThan(0.2);
+    await expect.poll(() => stage.of("done"), { timeout: 5_000 }).toHaveLength(1);
+    expect(stage.of("started")).toHaveLength(1);
+  });
+
+  test("Stopp in der Wartezeit lässt nichts erscheinen", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route) => { await gate.opened; await route.fulfill(webm(video.body)); });
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 5_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    stage.sockets[0]!.send(JSON.stringify({ t: "stop", delivery_id: "delivery-1" }));
+    await expect.poll(() => stage.of("done")).toMatchObject([{ delivery_id: "delivery-1", reason: "stopped" }]);
+    gate.open();
+    await page.waitForTimeout(2_300);
+    expect((await stage.probe()).shownAt).toEqual([]);
+    expect(stage.sent).toHaveLength(1);
+    await expect(page.locator("#canvas .aw-layer")).toHaveCount(0);
+
+    // Die Leinwand bleibt für den nächsten Alert nicht verborgen.
+    stage.alert(stageScene(500, { layers: [(stageScene(500).layers as unknown[])[1]] }), 2_500, "delivery-2");
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+    await expect.poll(() => stage.of("done")).toHaveLength(2);
+  });
+
+  test("neuer Alert in der Wartezeit ersetzt den wartenden", async ({ page }) => {
+    const gate = mediaGate();
+    const stage = await openStage(page, () => gate.opened);
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 5_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    stage.alert(stageScene(2_500), 4_500, "delivery-2");
+    await expect.poll(() => stage.of("done"), { timeout: 6_000 }).toMatchObject([
+      { delivery_id: "delivery-1", reason: "stopped" }, { delivery_id: "delivery-2", reason: "ok" }]);
+    expect(stage.of("started")).toMatchObject([{ delivery_id: "delivery-2" }]);
+    expect((await stage.probe()).shownAt).toHaveLength(1);
+  });
+
+  test("Frist zählt ab Empfang und greift auch in der Wartezeit", async ({ page }) => {
+    const gate = mediaGate();
+    const stage = await openStage(page, () => gate.opened);
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 500);
+    await expect.poll(() => stage.of("done")).toMatchObject([{ delivery_id: "delivery-1", reason: "timeout" }]);
+    await page.waitForTimeout(1_800);
+    expect((await stage.probe()).shownAt).toEqual([]);
+    expect(stage.of("started")).toEqual([]);
+
+    const before = Date.now();
+    stage.alert(stageScene(5_000, { start_wait_ms: 1_000 }), 2_000, "delivery-2");
+    await expect.poll(() => stage.of("done"), { timeout: 5_000, intervals: [50] }).toHaveLength(2);
+    expect(stage.of("done")[1]).toMatchObject({ delivery_id: "delivery-2", reason: "timeout" });
+    expect(stage.of("started")).toHaveLength(1);
+    expect(Date.now() - before).toBeLessThan(2_700);
+  });
+
+  test("Verbindungsabbruch in der Wartezeit: nach der Neuzustellung genau eine sichtbare Wiedergabe", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route, index) => {
+      if (index === 0) await gate.opened;
+      await route.fulfill(webm(video.body));
+    });
+    const scene = stageScene(video.durationMs, { start_wait_ms: 2_000 });
+    stage.onHello = () => stage.alert(scene, video.durationMs + 4_000, "delivery-2");
+    stage.alert(scene, video.durationMs + 4_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    await stage.sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
+    await expect(page.locator("#canvas .aw-layer")).toHaveCount(0);
+    gate.open();
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 }).toHaveLength(1);
+    await page.waitForTimeout(500);
+    expect(stage.sockets).toHaveLength(2);
+    expect(stage.sent).toEqual([
+      { t: "started", id: "alert-1", delivery_id: "delivery-2" },
+      { t: "done", id: "alert-1", delivery_id: "delivery-2", reason: "ok" }
+    ]);
+    expect((await stage.probe()).shownAt).toHaveLength(1);
+  });
+
+  for (const withWait of [true, false]) {
+    test(`Verbindungsabbruch nach dem Beginn${withWait ? "" : " (ohne start_wait_ms)"}: Wiedergabe läuft weiter, started wird wiederholt, genau ein done`, async ({ page }) => {
+      const video = await stageVideo(page);
+      const stage = await openStage(page, (route) => route.fulfill(webm(video.body)));
+      const visibleMs = 3_000;
+      stage.alert(stageScene(visibleMs, withWait ? { start_wait_ms: 2_000 } : {}), visibleMs + 4_000);
+      await expect.poll(() => stage.of("started"), { timeout: 4_000 })
+        .toEqual([{ t: "started", id: "alert-1", delivery_id: "delivery-1" }]);
+      await stage.sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
+      await expect.poll(() => stage.hellos, { timeout: 5_000 }).toBe(2);
+      // Die Szene bleibt stehen, nichts beginnt von vorn, und der Beginn wird nachgemeldet.
+      await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+      await expect.poll(() => stage.of("started"), { timeout: 2_000 }).toHaveLength(2);
+      expect(stage.of("started")[1]).toEqual({ t: "started", id: "alert-1", delivery_id: "delivery-1" });
+      await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+        .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+      await page.waitForTimeout(500);
+      expect(stage.of("done")).toHaveLength(1);
+      expect(stage.of("started")).toHaveLength(2);
+      expect((await stage.probe()).shownAt).toHaveLength(1);
+    });
+  }
+
+  test("zwei Videos und Sound: der Sound schweigt in der Wartezeit und beginnt mit den Videos", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route) => {
+      if (route.request().url().includes("sound.wav")) { await route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(4_000) }); return; }
+      await gate.opened;
+      await route.fulfill(webm(video.body));
+    });
+    await page.mouse.click(5, 5);
+    const [first, name] = stageScene(video.durationMs).layers as Array<Record<string, unknown>>;
+    const second = { ...first, id: "clip2", x: 50, media: { url: "/__stage-media/clip2.webm", kind: "video" } };
+    stage.alert(stageScene(video.durationMs, { layers: [first, second, name], start_wait_ms: 2_000,
+      sound: { url: "/__stage-media/sound.wav", ms: video.durationMs } }), video.durationMs + 6_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    await page.waitForTimeout(600);
+    const waiting = await page.evaluate(() => (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+      .map((element) => element.tagName));
+    expect(waiting.filter((tag) => tag === "AUDIO")).toEqual([]);
+    expect(stage.of("started")).toEqual([]);
+
+    gate.open();
+    await expect.poll(() => stage.of("started"), { timeout: 2_500 }).toHaveLength(1);
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+      .filter((element) => element.tagName === "AUDIO").length)).toBe(1);
+    const times = await page.evaluate(() => {
+      const played = (window as unknown as { stageProbe: StageProbe }).stageProbe.played;
+      return { audio: played.find((element) => element.tagName === "AUDIO")!.currentTime,
+        videos: [...document.querySelectorAll<HTMLVideoElement>("#canvas video")].map((element) => element.currentTime) };
+    });
+    expect(times.videos).toHaveLength(2);
+    // Beide Videos und der Sound laufen erst jetzt, im Gleichschritt.
+    for (const time of times.videos) expect(Math.abs(time - times.audio)).toBeLessThan(0.5);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 }).toMatchObject([{ reason: "ok" }]);
+  });
+
+  test("Beginn ohne sendefähige Verbindung verwirft den Alert statt doppelt zu spielen", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route) => { await gate.opened; await route.fulfill(webm(video.body)); });
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 5_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    // Die Verbindung schließt gerade, das close-Ereignis steht noch aus: Senden schlägt fehl.
+    await page.evaluate(() => {
+      const prototype = WebSocket.prototype as { send: unknown; original?: unknown };
+      prototype.original = prototype.send;
+      prototype.send = () => { throw new Error("closing"); };
+    });
+    gate.open();
+    await expect(page.locator("#canvas .aw-layer")).toHaveCount(0);
+    await page.evaluate(() => {
+      const prototype = WebSocket.prototype as { send: unknown; original?: unknown };
+      prototype.send = prototype.original;
+    });
+    await stage.sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
+    await expect.poll(() => stage.hellos, { timeout: 5_000 }).toBe(2);
+    await page.waitForTimeout(300);
+    expect(stage.sent).toEqual([]);
+    expect((await stage.probe()).shownAt).toEqual([]);
+  });
+
+  test("Neuladen wartet auch auf einen Alert in der Wartezeit", async ({ page }) => {
+    const gate = mediaGate();
+    const stage = await openStage(page, () => gate.opened);
+    stage.alert(stageScene(1_000, { start_wait_ms: 2_000 }), 5_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    stage.sockets[0]!.send(JSON.stringify({ t: "topfi_config", version: 1, scene: { w: 1920, h: 1080 },
+      src: "https://topfi.example/widget" }));
+    await page.waitForTimeout(400);
+    expect(stage.pageLoads).toBe(1);
+    stage.sockets[0]!.send(JSON.stringify({ t: "stop", delivery_id: "delivery-1" }));
+    await expect.poll(() => stage.pageLoads).toBe(2);
+    expect(stage.of("done")).toMatchObject([{ reason: "stopped" }]);
+  });
+
+  test("Sound länger als ms endet mit done statt timeout", async ({ page }) => {
+    const stage = await openStage(page, (route) => route.fulfill({ status: 200, contentType: "audio/wav",
+      body: silentWav(4_000) }));
+    await page.mouse.click(5, 5);
+    const layers = [(stageScene(1_000).layers as unknown[])[1]];
+    stage.alert(stageScene(1_000, { layers, sound: { url: "/__stage-media/sound.wav", ms: 1_000 } }), 3_000);
+    await expect.poll(() => stage.of("done"), { timeout: 5_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const sound = await page.evaluate(() => {
+      const [element, ...others] = (window as unknown as { stageProbe: StageProbe }).stageProbe.played;
+      return { others: others.length, paused: element!.paused, time: element!.currentTime };
+    });
+    expect(sound.others).toBe(0);
+    expect(sound.paused).toBe(true);
+    // Er lief wirklich und wurde abgeschnitten, nicht schon beim Start verworfen.
+    expect(sound.time).toBeGreaterThan(0.5);
+    expect(sound.time).toBeLessThan(1.5);
+  });
+
+  test("ohne neue Felder startet die Szene sofort", async ({ page }) => {
+    const gate = mediaGate();
+    const stage = await openStage(page, () => gate.opened);
+    stage.alert(stageScene(1_000), 3_000);
+    await expect.poll(() => stage.of("done")).toMatchObject([{ reason: "ok" }]);
+    expect(stage.of("started")).toHaveLength(1);
+    const probe = await stage.probe();
+    expect(probe.shownAt).toHaveLength(1);
+    expect(probe.shownAt[0]! - probe.builtAt[0]!).toBeLessThan(50);
+  });
+
+  test("Vorladen mit full lädt das Video ganz", async ({ page }) => {
+    const stage = await openStage(page, (route) => route.fulfill({ status: 404, body: "" }));
+    const preloads = await page.evaluateHandle(() => {
+      const created: HTMLMediaElement[] = [];
+      const create = document.createElement.bind(document);
+      document.createElement = ((name: string) => {
+        const element = create(name);
+        if (element instanceof HTMLMediaElement) created.push(element);
+        return element;
+      }) as typeof document.createElement;
+      return created;
+    });
+    stage.sockets[0]!.send(JSON.stringify({ t: "prefetch", media: [
+      { url: "/__stage-media/next.webm", kind: "video", full: true },
+      { url: "/__stage-media/other.webm", kind: "video" },
+      { url: "/__stage-media/sound.wav", kind: "audio" }] }));
+    await expect.poll(() => preloads.evaluate((created) => created.map((element) => element.preload)))
+      .toEqual(["auto", "metadata", "auto"]);
+  });
 });
 
 test("captures a Topfi rule variant and the write-only secrets panel at desktop and phone sizes", async ({ page }) => {

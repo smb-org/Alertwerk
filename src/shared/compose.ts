@@ -7,6 +7,8 @@ import type {
   ResolvedScene,
   TextLayer
 } from "./types";
+import { EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
+import type { MediaKind } from "./media-list";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -78,6 +80,13 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   if (isRecord(value.duration) && value.duration.mode === "fixed" && value.duration.min_ms !== value.duration.max_ms) {
     add("duration.max_ms", "fixed_duration");
   }
+  if (isRecord(value.duration) && hasOwn(value.duration, "exact")) {
+    const duration = value.duration;
+    if (duration.exact !== true) add("duration.exact", "exact_duration");
+    else if (duration.mode === "media" && (!Number.isSafeInteger(duration.min_ms) ||
+        (duration.min_ms as number) < EXACT_MIN_MS || (duration.min_ms as number) > EXACT_MAX_MS ||
+        duration.max_ms !== EXACT_MAX_MS)) add("duration", "exact_duration");
+  }
   if (!Array.isArray(value.layers)) {
     add("layers", "array_required");
     return { valid: false, errors };
@@ -88,6 +97,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
   let videoCount = 0;
   let audibleVideoCount = 0;
   let mainCount = 0;
+  let listCount = 0;
   for (const [index, candidate] of value.layers.entries()) {
     const path = `layers[${index}]`;
     if (!isRecord(candidate)) {
@@ -139,6 +149,14 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
         if (mediaKinds.get(candidate.media_id as number) !== candidate.type) add(`${path}.media_id`, "media_kind");
       }
       if (!isStringMember(candidate.fit, FITS)) add(`${path}.fit`, "fit");
+      if (candidate.type !== "avatar" && hasOwn(candidate, "media_list")) {
+        listCount += 1;
+        if (listCount > 1) add(`${path}.media_list`, "multiple_media_lists");
+        validateMediaList(candidate, path, mediaKinds, add);
+      }
+    }
+    if (candidate.type !== "video" && candidate.type !== "image" && hasOwn(candidate, "media_list")) {
+      add(`${path}.media_list`, "media_list_type");
     }
     if (candidate.type === "shape") validateShape(candidate, path, add);
     if (candidate.type === "text") {
@@ -207,7 +225,8 @@ export function resolveScene(
   const tts = doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
     ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
     : null;
-  const visibleMs = Math.min(60_000, tts
+  const exact = doc.duration.exact === true && doc.duration.mode === "media";
+  const visibleMs = Math.min(exact ? EXACT_VISIBLE_MAX_MS : 60_000, tts
     ? Math.max(visualMs, tts.start_ms + tts.ms + 2_000)
     : visualMs);
   const hasViewerText = state === "neutral";
@@ -273,6 +292,7 @@ export function resolveScene(
   }
   layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
+  const resolvedLayers = layers.map(({ layer }) => layer);
   return {
     canvas: { ...canvas },
     ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
@@ -280,9 +300,12 @@ export function resolveScene(
     visual_ms: visualMs,
     visible_ms: visibleMs,
     volume: doc.volume,
-    sound: doc.sound_media_id !== null && options.soundUrl ? { url: options.soundUrl } : null,
+    sound: doc.sound_media_id !== null && options.soundUrl
+      ? { url: options.soundUrl, ...(exact ? { ms: visibleMs } : {}) }
+      : null,
     tts,
-    layers: layers.map(({ layer }) => layer)
+    layers: resolvedLayers,
+    ...(exact && resolvedLayers.some((layer) => layer.type === "video") ? { start_wait_ms: EXACT_START_WAIT_MS } : {})
   };
 }
 
@@ -348,12 +371,6 @@ export function eventPhrase(type: string, values: Record<string, string>): strin
     case "alertwerk.follow_wave": return "{count} neue Follower";
     default: return "";
   }
-}
-
-/** Browser source for the exact scene resolver used by the overlay worker. */
-export function resolveSceneClientSource(): string {
-  return `${textStyle.toString()};${renderTemplate.toString()};${resolveDuration.toString()};${eventPhrase.toString()};` +
-    `${squareBoundsOnCanvas.toString()};${resolveScene.toString()};`;
 }
 
 function validateAnimation(value: unknown, path: string, add: (path: string, code: string) => void): void {
@@ -433,6 +450,36 @@ function isStringMember(value: unknown, values: ReadonlySet<string>): value is s
 
 function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function validateMediaList(
+  layer: Record<string, unknown>,
+  path: string,
+  mediaKinds: ReadonlyMap<number, string> | undefined,
+  add: (path: string, code: string) => void
+): void {
+  const list = layer.media_list;
+  const listPath = `${path}.media_list`;
+  if (!isRecord(list) || Object.keys(list).length !== 1 || !Array.isArray(list.ids) ||
+      list.ids.length < 1 || list.ids.length > MEDIA_LIST_MAX ||
+      list.ids.some((id) => !positiveInteger(id)) || new Set(list.ids).size !== list.ids.length) {
+    add(listPath, "media_list");
+    return;
+  }
+  if (!mediaKinds) return;
+  const ids = list.ids as number[];
+  if (ids.some((id) => {
+    const kind = mediaKinds.get(id);
+    return kind !== "video" && kind !== "image";
+  })) {
+    add(listPath, "media_kind");
+    return;
+  }
+  const expected = ids.some((id) => mediaKinds.get(id) === "video") ? "video" : "image";
+  if (layer.type !== expected) add(`${path}.type`, "media_list_type");
+  if (layer.media_id !== primaryMediaId(ids, mediaKinds as ReadonlyMap<number, MediaKind>)) {
+    add(`${path}.media_id`, "media_list_primary");
+  }
 }
 
 function positiveInteger(value: unknown): value is number {

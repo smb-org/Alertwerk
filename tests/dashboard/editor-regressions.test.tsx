@@ -597,7 +597,7 @@ describe("composition editor regression behavior", () => {
     changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
     query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
     await vi.waitFor(() => expect(calls.some((call) => call.path === "/api/c/1234/test" && call.method === "POST")).toBe(true));
-    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow" });
+    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow", force_alert_id: 1, force_alert_record_id: "fixture-record" });
     expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test gesendet.");
     expect(query<HTMLButtonElement>(window.document, "[data-editor-play]")!.textContent).toBe("Abspielen");
 
@@ -1092,6 +1092,42 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("ends the fixed sound with the visible length under exact, in the first pass and in every loop", async () => {
+    const alert = fixtureAlert();
+    alert.doc.sound_media_id = 4;
+    alert.doc.duration = { mode: "media", min_ms: 4_000, max_ms: 30_000, exact: true };
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+    const timers: Array<{ callback: TimerHandler; delay: number }> = [];
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: (callback: TimerHandler, delay = 0) => {
+      timers.push({ callback, delay }); return timers.length;
+    } });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: vi.fn() });
+    const playAudio = vi.fn(() => Promise.resolve());
+    const pauseAudio = vi.fn();
+    Object.defineProperty(window.HTMLAudioElement.prototype, "play", { value: playAudio, configurable: true });
+    Object.defineProperty(window.HTMLAudioElement.prototype, "pause", { value: pauseAudio, configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "play", { value: () => Promise.resolve(), configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
+    act(() => { query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click(); });
+    query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
+    query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+    expect(playAudio).toHaveBeenCalledTimes(1);
+    // The clip is 10 s long and the sound 1 s: under exact the sound still runs until the visible end.
+    // Order: the stop timer of the first pass, then the loop timer.
+    expect(timers.slice(0, 2).map((timer) => timer.delay)).toEqual([10_000, 10_000]);
+    const pausesBefore = pauseAudio.mock.calls.length;
+    (timers[0]!.callback as () => void)();
+    expect(pauseAudio.mock.calls.length).toBe(pausesBefore + 1);
+
+    (timers[1]!.callback as () => void)();
+    expect(playAudio).toHaveBeenCalledTimes(2);
+    expect(timers.slice(2).map((timer) => timer.delay)).toContain(10_000);
+    const pausesAtLoop = pauseAudio.mock.calls.length;
+    (timers.slice(2).find((timer) => timer.delay === 10_000)!.callback as () => void)();
+    expect(pauseAudio.mock.calls.length).toBe(pausesAtLoop + 1);
+    await window.happyDOM.abort();
+  });
+
   it("restarts preview videos at each loop boundary with sound disabled", async () => {
     const { window } = await initializeEditor();
     const timers: Array<{ callback: TimerHandler; delay: number }> = [];
@@ -1210,7 +1246,7 @@ describe("composition editor regression behavior", () => {
       ] });
       return waitForAbortableGate(request === 2 ? oldMedia : newMedia, signal);
     });
-    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Clip"));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent).toBe("Clip"));
     const oldRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" });
     await vi.waitFor(() => expect(mediaReads).toBe(2));
     const newRefresh = client.refetchQueries({ queryKey: keys.media("1234"), type: "active" }, { cancelRefetch: true });
@@ -1218,14 +1254,14 @@ describe("composition editor regression behavior", () => {
       { id: 3, kind: "video", name: "Newest Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/new", used_by: [] }
     ] }));
     await newRefresh;
-    await vi.waitFor(() => expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent)
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent)
       .toBe("Newest Clip"));
     finishOld(Response.json({ media: [
       { id: 3, kind: "video", name: "Old Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/old", used_by: [] }
     ] }));
     await oldRefresh;
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(query<HTMLSelectElement>(window.document, '[data-property="media_id"]')?.selectedOptions[0]?.textContent).toBe("Newest Clip");
+    expect(query<HTMLElement>(window.document, '[data-media-option="3"]')?.closest("label")?.textContent).toBe("Newest Clip");
     await window.happyDOM.abort();
   });
 
@@ -1711,6 +1747,193 @@ describe("composition editor regression behavior", () => {
     expect(window.document.querySelector('[data-panel="scene"] [data-overlay-url]')).toBeNull();
     copy.click();
     await vi.waitFor(() => expect(copied).toEqual(["https://overlay.example/o/demo"]), { timeout: 500 });
+    await window.happyDOM.abort();
+  });
+
+  it("blocks saving a layer without a medium and names the problem", async () => {
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    });
+    await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="3"]')).not.toBeNull());
+    expect(query<HTMLInputElement>(window.document, '[data-media-option="3"]')!.checked).toBe(true);
+    act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="3"]')!); });
+    expect(query<HTMLElement>(window.document, "[data-media-required]")?.textContent).toBe("Mindestens ein Medium wählen");
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Mindestens ein Medium wählen"));
+    expect(saveRequests).toEqual([]);
+    expect(query<HTMLElement>(window.document, '.layer-row[data-layer-id="clip"]')).not.toBeNull();
+    await window.happyDOM.abort();
+  });
+
+  it("keeps a deleted list entry as 'Medium fehlt', blocks saving and lets it be unticked", async () => {
+    const alert = fixtureAlert();
+    const layer = alert.doc.layers[0] as AlertDocument["layers"][number] & { media_list?: { ids: number[] } };
+    layer.media_list = { ids: [3, 9] };
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [alert]);
+    await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="9"]')).not.toBeNull());
+    expect(query<HTMLElement>(window.document, '[data-media-option="9"]')!.closest("li")?.textContent).toContain("Medium fehlt");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Medium fehlt"));
+    expect(saveRequests).toEqual([]);
+    act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="9"]')!); });
+    expect(window.document.querySelector('[data-media-option="9"]')).toBeNull();
+    expect(query<HTMLElement>(window.document, "[data-media-count]")?.textContent).toBe("1 gewählt");
+    await window.happyDOM.abort();
+  });
+
+  it("starts new alerts with an exact duration and leaves an existing alert's duration alone", async () => {
+    const { window } = await initializeEditor();
+    expect(query<HTMLInputElement>(window.document, '[data-property="duration.min_ms"]')!.value).toBe("4000");
+    expect(window.document.querySelector('[data-property="duration.still_s"]')).toBeNull();
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+    query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-name]")).not.toBeNull());
+    const mode = query<HTMLSelectElement>(window.document, '[data-property="duration.mode"]')!;
+    expect(mode.value).toBe("media");
+    expect(window.document.querySelector('[data-property="duration.min_ms"]')).toBeNull();
+    expect(query<HTMLInputElement>(window.document, '[data-property="duration.still_s"]')!.value).toBe("6");
+    await window.happyDOM.abort();
+  });
+  describe("Test senden mit Alert und Medium", () => {
+    const twoVideos = (request: number) => Response.json({ media: [
+      { id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000, url: "/media/clip", used_by: [] },
+      { id: 5, kind: "video", name: "Zweiter", mime: "video/mp4", bytes: 1, duration_ms: 5_000, url: "/media/zweiter", used_by: [] }
+    ], request });
+    const listAlert = () => {
+      const alert = fixtureAlert();
+      (alert.doc.layers[0] as { media_list?: { ids: number[] } }).media_list = { ids: [3, 9] };
+      return alert;
+    };
+    const testBodies = () => {
+      const bodies: Array<Record<string, unknown>> = [];
+      const respond = (path: string, method: string, body?: string) => {
+        if (path === "/api/c/1234/test" && method === "POST") bodies.push(JSON.parse(body ?? "{}") as Record<string, unknown>);
+        return Response.json({});
+      };
+      return { bodies, respond };
+    };
+
+    it("sends the alert and the chosen medium", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor(respond, undefined, [listAlert()], twoVideos);
+      await vi.waitFor(() => expect(window.document.querySelector('[data-media-preview="3"]')).not.toBeNull());
+      query<HTMLButtonElement>(window.document, '[data-media-preview="3"]')!.click();
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_alert_record_id: "fixture-record", force_media_id: 3 });
+      await window.happyDOM.abort();
+    });
+
+    it("explains a test of an alert that was deleted or replaced meanwhile", async () => {
+      const { window } = await initializeEditor((path, method) => path === "/api/c/1234/test" && method === "POST"
+        ? Response.json({ error: "validation_failed", fields: [{ field: "force_alert_id", code: "not_found" }] }, { status: 400 })
+        : Response.json({}), undefined, [listAlert()], twoVideos);
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gelöscht oder ersetzt"));
+      await window.happyDOM.abort();
+    });
+
+    it("omits force_media_id when the preview choice is not in the saved list", async () => {
+      const { bodies, respond } = testBodies();
+      const { window } = await initializeEditor(respond, undefined, [listAlert()], twoVideos);
+      await vi.waitFor(() => expect(window.document.querySelector('[data-media-option="5"]')).not.toBeNull());
+      act(() => { fireEvent.click(query<HTMLInputElement>(window.document, '[data-media-option="5"]')!); });
+      query<HTMLButtonElement>(window.document, '[data-media-preview="5"]')!.click();
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_alert_record_id: "fixture-record" });
+      await window.happyDOM.abort();
+    });
+
+    it("blocks the test button for a new, unsaved alert", async () => {
+      const { window } = await initializeEditor();
+      query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+      query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-alert-name]")).not.toBeNull());
+      expect(query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.disabled).toBe(true);
+      await window.happyDOM.abort();
+    });
+
+    it("shows the hint for unsaved changes and links it to the button", async () => {
+      const { window } = await initializeEditor();
+      const button = query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!;
+      expect(window.document.querySelector("[data-editor-test-hint]")).toBeNull();
+      expect(button.hasAttribute("aria-describedby")).toBe(false);
+      changeValue<HTMLInputElement>(window, "[data-alert-name]", "Geändert").blur();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-editor-test-hint]")).not.toBeNull());
+      const hint = query<HTMLElement>(window.document, "[data-editor-test-hint]")!;
+      expect(hint.textContent).toBe("Gespielt wird die gespeicherte Fassung");
+      expect(button.getAttribute("aria-describedby")).toBe(hint.id);
+      await window.happyDOM.abort();
+    });
+
+    it("explains a server refusal in German", async () => {
+      const { window } = await initializeEditor((path, method) => path === "/api/c/1234/test" && method === "POST"
+        ? Response.json({ error: "validation_failed", fields: [{ field: "force_media_id", code: "not_in_list" }] }, { status: 400 })
+        : Response.json({}));
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent)
+        .toContain("steht nicht in der gespeicherten Liste"));
+      await window.happyDOM.abort();
+    });
+  });
+
+  it("names a single medium of the wrong kind and blocks saving while the media are not loaded", async () => {
+    const alert = fixtureAlert();
+    (alert.doc.layers[0] as { media_id: number }).media_id = 4;
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [alert]);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-media-option]")).not.toBeNull());
+    expect(query<HTMLElement>(window.document, '[data-media-option="4"]')!.closest("li")?.textContent).toContain("kein Bild oder Video");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("kein Bild oder Video"));
+    expect(saveRequests).toEqual([]);
+    await window.happyDOM.abort();
+  });
+
+  it("says so when the media list failed to load instead of claiming it is still loading", async () => {
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [fixtureAlert()], () => Response.json({ error: "internal" }, { status: 500 }));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-media-loading]")).toBeNull());
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent)
+      .toContain("konnten nicht geladen werden"));
+    expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).not.toContain("werden noch geladen");
+    expect(saveRequests).toEqual([]);
+    await window.happyDOM.abort();
+  });
+
+  it("does not save while the media list is still loading", async () => {
+    const saveRequests: string[] = [];
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { release = resolve; });
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [fixtureAlert()], (request, signal) => request === 1 ? waitForAbortableGate(gate, signal) : Response.json({ media: [] }));
+    expect(query<HTMLElement>(window.document, "[data-media-loading]")).not.toBeNull();
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).toContain("Medien werden noch geladen"));
+    expect(saveRequests).toEqual([]);
+    release(Response.json({ media: [] }));
     await window.happyDOM.abort();
   });
 });

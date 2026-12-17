@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import type { ChangeEvent, FocusEvent, KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
 import { validateComposition } from "../../shared/compose";
 import { defaultLayerFx } from "../../shared/effects";
@@ -10,12 +9,18 @@ import { useEditor } from "./hooks";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
+import { MediaChecklist, StillSecondsField } from "./MediaChecklist";
+import { hasAudibleVideo, setDurationMode } from "./media-selection";
+import { PropertyInput } from "./PropertyInput";
 
 interface InspectorProps {
   store: EditorStore;
   media: readonly EditorMedia[];
   voices?: readonly string[];
   savedSceneSize: CanvasSize;
+  channelId?: string;
+  onOpenMedia?: () => void;
+  mediaStatus?: "ready" | "loading" | "error";
 }
 
 function effectIssueCopy(issue: { path: string; code: string }): string {
@@ -27,7 +32,7 @@ function effectIssueCopy(issue: { path: string; code: string }): string {
   return `Bitte ${label} des Effekts prüfen.`;
 }
 
-export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize }: InspectorProps) {
+export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
@@ -48,6 +53,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
       if (key === "sound_media_id") next.sound_media_id = value === "" || value === null ? null : Number(value);
+      else if (key === "duration.mode") setDurationMode(next, value === "fixed" ? "fixed" : "media");
       else if (key.startsWith("duration.")) assign(next.duration, key.slice(9), value);
       else if (key.startsWith("ai.")) assign(next.ai, key.slice(3), value);
       else if (key === "tts.text") {
@@ -151,6 +157,9 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   </section>;
 
   const documentValue = doc;
+  const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
+  const stillInChecklist = exactMedia && (selected?.type === "image" || selected?.type === "video");
+  const stillHere = exactMedia && !stillInChecklist;
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
   const effectValidationIssue = validateComposition(doc).errors.find((issue) => issue.path.includes(".fx"));
@@ -207,7 +216,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     store.actions.setSelectedLayer(id);
   }
 
-  return <section ref={rootRef} className="editor-column editor-properties">
+  return <section ref={rootRef} className="editor-column editor-properties"
+    {...(selected && (selected.type === "image" || selected.type === "video") ? { "data-has-checklist": "" } : {})}>
     <h3 className="editor-properties-head" data-property-heading>Eigenschaften{selected ? ` · ${selected.name}` : ""}</h3>
     <div className="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften">
       {selected && <>
@@ -308,10 +318,9 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             </>}
           </div>
         </div>
-        {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <h4 className="property-group-title">Medium</h4>}
-        {(selected.type === "image" || selected.type === "video") && <PropertyInput label="Medium" name="media_id" value={String(selected.media_id)}
-          options={[["0", "Medium wählen"], ...media.filter((item) => item.kind === selected.type).map((item) => [String(item.id), item.name] as [string, string])]}
-          onCommit={(value) => update("media_id", value)} />}
+        {selected.type === "avatar" && <h4 className="property-group-title">Medium</h4>}
+        {(selected.type === "image" || selected.type === "video") && <MediaChecklist store={store} media={media} layer={selected}
+          channelId={channelId} onOpenMedia={onOpenMedia} status={mediaStatus} />}
         {selected.type === "video" && <>
           <PropertyInput label="Ton aktivieren" name="audio" type="checkbox" value={selected.audio} onCommit={(value) => update("audio", value)} />
           <PropertyInput label="Video wiederholen" name="loop" type="checkbox" value={selected.loop} onCommit={(value) => update("loop", value)} />
@@ -445,12 +454,16 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             onCommit={(value) => update("sound_media_id", value)} />
           <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode}
             options={[["media", "Wie Medium"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
-          <PropertyInput label="Mindestdauer ms" name="duration.min_ms" value={doc.duration.min_ms} type="number" step="50" min={500} max={60000}
-            onCommit={(value) => update("duration.min_ms", value)} />
-          <PropertyInput label="Höchstdauer ms" name="duration.max_ms" value={doc.duration.max_ms} type="number" step="50" min={500} max={60000}
-            onCommit={(value) => update("duration.max_ms", value)} />
+          {stillInChecklist ? null : stillHere ? <StillSecondsField store={store} /> : <>
+            <PropertyInput label="Mindestdauer ms" name="duration.min_ms" value={doc.duration.min_ms} type="number" step="50" min={500} max={60000}
+              onCommit={(value) => update("duration.min_ms", value)} />
+            <PropertyInput label="Höchstdauer ms" name="duration.max_ms" value={doc.duration.max_ms} type="number" step="50" min={500} max={60000}
+              onCommit={(value) => update("duration.max_ms", value)} />
+          </>}
           <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
             onCommit={(value) => update("tts.enabled", value)} />
+          {doc.tts.enabled && hasAudibleVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
+            Die Stimme spricht über den Ton des Videos.</p>}
           {doc.tts.enabled && <>
             <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}
               options={voices.map((voice) => [voice, voiceLabels[voice] ?? voice] as [string, string])}
@@ -486,77 +499,6 @@ function PlaceholderChips({ type, onInsert, dataAttribute }: { type: string; onI
   return <div className="placeholder-chips" aria-label="Platzhalter" {...(dataAttribute ? { [dataAttribute]: "true" } : {})}>
     {placeholderNames(type).map((name) => <button type="button" key={name} aria-label={`{${name}}`} onClick={() => onInsert(`{${name}}`)}>{`{${name}}`}</button>)}
   </div>;
-}
-
-interface PropertyInputProps {
-  label: string;
-  name: string;
-  value: string | number | boolean;
-  type?: "text" | "number" | "checkbox";
-  step?: string | number;
-  min?: number;
-  max?: number;
-  unit?: string;
-  multiline?: boolean;
-  immediate?: boolean;
-  maxLength?: number;
-  placeholder?: string;
-  disabled?: boolean;
-  options?: readonly (readonly [string, string])[];
-  onCommit: (value: string | number | boolean) => void;
-}
-
-function PropertyInput({ label, name, value, type = "text", step, min, max, unit, multiline, immediate, maxLength, options,
-  placeholder, disabled, onCommit }: PropertyInputProps) {
-  const [raw, setRaw] = useState(String(value));
-  const [editing, setEditing] = useState(false);
-  const [invalid, setInvalid] = useState(false);
-  const skipBlurCommit = useRef(false);
-  const fieldClass = `property-field${unit ? " has-unit" : ""}`;
-  if (type === "checkbox") return <label className="property-check">
-    <input type="checkbox" data-property={name} checked={Boolean(value)} onChange={(event) => onCommit(event.currentTarget.checked)} />{label}
-  </label>;
-  if (options) return <label className={fieldClass} data-unit={unit}>{label}<select data-property={name} disabled={disabled} value={String(value)}
-    onChange={(event) => onCommit(event.currentTarget.value)}>{options.map(([option, text]) => <option value={option} key={option}>{text}</option>)}</select></label>;
-
-  const commit = (input: HTMLInputElement | HTMLTextAreaElement, finish = false): void => {
-    const inputValue = input.value;
-    if (type === "number") {
-      const number = inputValue === "" ? Number.NaN : Number(inputValue);
-      const lower = min ?? Number.NEGATIVE_INFINITY;
-      const upper = max ?? Number.POSITIVE_INFINITY;
-      if (!Number.isFinite(number) || number < lower || number > upper) {
-        setInvalid(true);
-        const minimum = Number.isFinite(lower) ? String(lower).replace("-", "−") : "−∞";
-        const maximum = Number.isFinite(upper) ? String(upper) : "∞";
-        const percentage = ["x", "y", "w", "h", "opacity", "size_pct"].includes(name) ? " Prozent" : "";
-        toast(`${name.toUpperCase()} muss zwischen ${minimum} und ${maximum}${percentage} liegen.`, "error");
-        return;
-      }
-      setInvalid(false);
-      onCommit(number);
-    } else onCommit(inputValue);
-    if (finish) setEditing(false);
-  };
-
-  const props = { "data-property": name, "aria-invalid": invalid || undefined,
-    value: editing ? raw : String(value), onFocus: () => { setRaw(String(value)); }, onBlur: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (skipBlurCommit.current) { skipBlurCommit.current = false; setEditing(false); return; }
-    if (!immediate) commit(event.currentTarget, true);
-    setEditing(false);
-  }, onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    setEditing(true);
-    setRaw(event.currentTarget.value);
-    setInvalid(false);
-    if (immediate) onCommit(event.currentTarget.value);
-    else if (type === "number") commit(event.currentTarget);
-  }, onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !multiline) { event.preventDefault(); commit(event.currentTarget, true); }
-    if (event.key === "Escape") { setRaw(String(value)); setEditing(false); skipBlurCommit.current = true; event.currentTarget.blur(); }
-  } };
-
-  return <label className={fieldClass} data-unit={unit}>{label}{multiline ? <textarea {...props} maxLength={maxLength} placeholder={placeholder} /> : <input
-    {...props} type={type} step={step} min={min} max={max} maxLength={maxLength} />}</label>;
 }
 
 function assign(target: object, path: string, value: unknown): void {

@@ -314,7 +314,7 @@ const AlertTile = memo(function AlertTile({ alert, media, savedSceneSize, pendin
   </article>;
 });
 
-export function Icon({ name }: { name: "duplicate" | "remove" | "up" | "down" | "eye" | "eyeOff" | "lock" | "unlock" }) {
+export function Icon({ name }: { name: "duplicate" | "remove" | "up" | "down" | "eye" | "eyeOff" | "lock" | "unlock" | "play" }) {
   const shapes: Record<typeof name, Array<{ tag: "path" | "rect" | "circle"; value: string }>> = {
     eye: [{ tag: "path", value: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" },
       { tag: "circle", value: "cx=12 cy=12 r=2.5" }],
@@ -325,6 +325,7 @@ export function Icon({ name }: { name: "duplicate" | "remove" | "up" | "down" | 
     up: [{ tag: "path", value: "M12 19V5" }, { tag: "path", value: "m6 11 6-6 6 6" }],
     down: [{ tag: "path", value: "M12 5v14" }, { tag: "path", value: "m6 13 6 6 6-6" }],
     duplicate: [{ tag: "rect", value: "x=8 y=8 width=13 height=13 rx=2" }, { tag: "path", value: "M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" }],
+    play: [{ tag: "path", value: "M8 5v14l11-7Z" }],
     remove: [{ tag: "path", value: "M3 6h18" }, { tag: "path", value: "M8 6V4h8v2" }, { tag: "path", value: "m6 6 1 15h10l1-15" },
       { tag: "path", value: "M10 10v7M14 10v7" }]
   };

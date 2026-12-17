@@ -48,6 +48,7 @@ const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
 
 export function SettingsPage({ channelId }: { channelId: string }) {
   const [activeSection, setActiveSection] = useState("rules");
+  const [mediaDetour, setMediaDetour] = useState(false);
   const [selectedSceneTarget, setSelectedSceneTarget] = useState<SceneTarget | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
@@ -169,7 +170,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                   selectSection("scene");
                 }} canOpenAlerts={() => canLeaveActiveSection("alerts")}
                 onOpenAlerts={() => setActiveSection("alerts")}
-                onOpenTopfiSettings={() => selectSection("topfi")} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
+                onOpenTopfiSettings={() => selectSection("topfi")}
+                onOpenMedia={() => { setMediaDetour(true); setActiveSection("media"); }}
+                resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} /> : name === "scene" ? null : name === "event-log" ? <EventLogSection
                   key={name} channelId={channelId} active={activeSection === name}
                 /> : <section
                   key={name}
