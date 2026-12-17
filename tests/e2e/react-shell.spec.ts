@@ -772,3 +772,28 @@ for (const width of [320, 360, 430]) {
     }
   });
 }
+
+for (const width of [900, 1024, 1280, 1440]) {
+  test(`list names stay inside their buttons at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByRole("tab", { name: "Listen" }).click();
+    const row = page.locator("[data-list-items] .list-row", { hasText: "Sperrliste" });
+    await expect(row).toBeVisible();
+    const fit = await row.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return [...element.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return {
+          name: child.textContent,
+          // Text breiter als sein Knopf ragt über den Rand hinaus.
+          overflow: child.scrollWidth - child.clientWidth,
+          outside: Math.max(bounds.left - box.left, box.right - bounds.right, 0)
+        };
+      });
+    });
+    for (const child of fit) {
+      expect(child.overflow, `${child.name ?? ""} ragt aus seinem Feld`).toBeLessThanOrEqual(0);
+      expect(child.outside, `${child.name ?? ""} ragt aus der Zeile`).toBeLessThanOrEqual(0.5);
+    }
+  });
+}

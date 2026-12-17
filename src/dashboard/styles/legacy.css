@@ -894,6 +894,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .member-empty{padding:8px!important;color:var(--color-muted);font-size:13px;font-weight:400}
 .member-table-scroll:has(.member-empty){border:0}
 .member-row,.list-row{min-height:36px}
+/* Knöpfe haben min-width:0 und schrumpften neben der Systemliste-Marke unter ihre Schrift. Reicht der Platz nicht, bricht die Marke in die nächste Zeile. */
+.list-row{flex-wrap:wrap;row-gap:4px;padding-block:2px}
+.list-row>button:first-child{max-width:100%;overflow-wrap:anywhere;text-align:left}
 .list-layout>.card .section-state:empty,.manager-card .section-state:empty,.media-content .section-state:empty,.voice-content .section-state:empty{display:none}
 .list-layout>.card:first-child [data-list-items]:empty{display:none}
 .list-layout>.card:first-child [data-list-items]{max-height:none;overflow:visible}
