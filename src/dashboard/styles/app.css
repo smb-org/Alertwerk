@@ -235,9 +235,9 @@ body {
 .scene-placement-status{display:flex;align-items:center;gap:8px;min-height:20px;overflow:hidden;color:var(--color-muted);font-size:11px}
 .scene-placement-status:empty{visibility:hidden}
 .scene-view{min-height:0}
-.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:stretch}
-/* Die Bühne behält ihre Höhe, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
-.scene-stage-wrap{display:grid;place-items:center;align-self:start;height:calc(100dvh - 360px);overflow:hidden}
+.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:start}
+/* Die Höhe der Bühne folgt dem Fenster, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
+.scene-stage-wrap{display:grid;place-items:center;height:calc(100dvh - 360px);overflow:hidden}
 @media(min-width:900px){.scene-stage-wrap{container-type:size}}
 .scene-stage{width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%}
 .scene-list-title-actions .scene-visibility-toggle{display:inline-flex;align-items:center;justify-content:center}

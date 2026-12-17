@@ -936,6 +936,29 @@ test("keeps scene placement controls reachable by page scrolling in a short wind
   expect(Math.max(scroll.mainTop, scroll.pageTop)).toBeGreaterThan(0);
 });
 
+test("a short placement list ends with its last entry and leaves the stage height alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await page.route("**/api/c/4567/alerts", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const data = await response.json() as { alerts: SceneApiAlert[] };
+    await route.fulfill({ response, json: { ...data, alerts: data.alerts.slice(0, 1) } });
+  });
+  await startSession(page);
+  sceneStateByPage.delete(page);
+  await page.locator('[role="tab"][data-section="scene"]').click();
+  await waitForSceneLayout(page);
+  await expect(page.locator(".scene-list-row")).toHaveCount(2);
+  const layout = await page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    return { list: box(".scene-list"), wrap: box(".scene-stage-wrap"),
+      lastRow: [...document.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom };
+  });
+  expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
+  expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
+  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 360, 0);
+});
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
   test(`the placement list scrolls with the page at ${String(viewport.width)} x ${String(viewport.height)}`, async ({ page }) => {
     await page.setViewportSize(viewport);
