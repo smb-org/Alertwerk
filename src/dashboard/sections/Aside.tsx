@@ -4,7 +4,8 @@ import { displayError, request } from "../data/api";
 import { eventLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
-import { useConnectionStatus, useSubscriptions } from "./connection-data";
+import { useSavedSceneSize } from "../data/scene-size";
+import { useConnectionLinks, useConnectionStatus } from "./connection-data";
 import { AlertPreview } from "./AlertPreview";
 
 const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
@@ -56,7 +57,7 @@ export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTest
     <details ref={detailsRef} onToggle={onToggle}>
       <summary {...summaryProps}>{section && columns[section].summary}</summary>
       <div className="aside-content" ref={contentRef} tabIndex={-1}>
-        <section className="card aside-card" hidden={section !== "rules" && section !== "connection"}>
+        <section className="card aside-card" hidden={section !== "rules"}>
           <h2>Vorschau</h2>
           <AlertPreview channelId={channelId} caption={section === "rules" ? rulePreviewCaption : null} />
         </section>
@@ -66,6 +67,7 @@ export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTest
         </section>
         <div className="contents" data-aside-slot="topfi" hidden={section !== "topfi"} ref={onTopfiMount} />
         <div className="contents" data-aside-slot="voice" hidden={section !== "voice"} ref={onVoiceMount} />
+        {section === "connection" && <ObsHelp channelId={channelId} />}
         <section className="card aside-card" data-generic-test hidden={section !== "connection"}>
           <h2>Testen</h2>
           <label>Ereignis<select data-test-type value={eventType} onChange={(event) => setEventType(event.currentTarget.value)}>
@@ -144,9 +146,28 @@ function useColumnState(section: AsideSection | null) {
   return { detailsRef, contentRef, summaryProps, onToggle };
 }
 
+/** Die URL steht nicht hier, sondern im Feld auf der Seite. Der Feldname führt dorthin. */
+function ObsHelp({ channelId }: { channelId: string }) {
+  const size = useSavedSceneSize(channelId);
+  const links = useConnectionLinks(channelId);
+  const hasUrl = typeof links.data?.links?.overlay === "string";
+  const settled = !links.isPending;
+  const field = "Overlay-Browserquelle";
+  return <section className="card aside-card" data-obs-help>
+    <h2>OBS einrichten</h2>
+    <ol className="obs-steps">
+      <li>In OBS unter Quellen eine Browserquelle hinzufügen.</li>
+      <li>{settled && !hasUrl ? "Die URL erscheint hier nach der Freischaltung." : <>
+        Die URL aus dem Feld <span className="no-break">„{hasUrl ? <button type="button" className="aside-link aside-link-button" data-obs-url-link
+          onClick={() => document.querySelector<HTMLElement>("[data-copy-connection-overlay-url]")?.focus()}>{field}</button>
+          : field}“</span> auf dieser Seite einfügen.</>}</li>
+      <li>{size ? `Breite ${String(size.w)} und Höhe ${String(size.h)} eintragen.` : "Die Größe steht in der Szene."}</li>
+    </ol>
+  </section>;
+}
+
 function StatusCard({ channelId }: { channelId: string }) {
   const status = useConnectionStatus(channelId);
-  const subscriptions = useSubscriptions(channelId);
   const queueSize = status.data?.queue_size;
   const lastAlert = status.data?.last_alert;
   let lastAlertText = "—";
@@ -160,9 +181,6 @@ function StatusCard({ channelId }: { channelId: string }) {
   return <section className="card aside-card">
     <h2>Status</h2>
     <div className="status-list">
-      <div className="status-line"><span>EventSub-Abos</span>
-        <span className="mono" data-aside-eventsub>{subscriptions.data?.subscriptions?.ids?.length ?? "—"}</span>
-      </div>
       <div className="status-line"><span>Warteschlange</span>
         <span className="mono" data-aside-queue>{Number.isFinite(queueSize) ? queueSize : "—"}</span>
       </div>

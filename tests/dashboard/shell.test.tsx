@@ -314,7 +314,7 @@ describe("settings column", () => {
       .map((heading) => heading.textContent);
     expect(cards()).toEqual(["Vorschau", "Testen"]);
     view.rerender(aside("connection"));
-    expect(cards()).toEqual(["Vorschau", "Testen", "Status"]);
+    expect(cards()).toEqual(["OBS einrichten", "Testen", "Status"]);
     for (const section of ["topfi", "voice"]) {
       view.rerender(aside(section));
       expect(cards()).toEqual([]);

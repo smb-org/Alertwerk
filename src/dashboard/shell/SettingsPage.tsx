@@ -55,6 +55,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
   const [topfiMount, setTopfiMount] = useState<HTMLDivElement | null>(null);
+  const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
   const [rulePreviewCaption, setRulePreviewCaption] = useState<string | null>(null);
   const sectionTabs = useTabStrip(activeSection);
   const updateRulePreviewCaption = useCallback((caption: string | null) => setRulePreviewCaption(caption), []);
@@ -119,7 +120,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   const panelContent = {
-    voice: <VoiceSection channelId={channelId} />,
+    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"} asideMount={topfiMount}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
     connection: <ConnectionSection channelId={channelId} />,
@@ -200,7 +201,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 >{panelContent[name as keyof typeof panelContent] ?? <h1 className="panel-title" data-panel-heading={name}>{label}</h1>}</section>)}
             </div>
             <Aside channelId={channelId} activeSection={activeSection} rulePreviewCaption={rulePreviewCaption}
-              onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} />
+              onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} onVoiceMount={setVoiceMount} />
           </div>
         </main>
       </div>

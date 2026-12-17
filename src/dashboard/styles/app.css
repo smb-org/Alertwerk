@@ -555,3 +555,11 @@ body {
   body[data-editor-open=true] .editor-layout>.editor-properties[data-has-checklist]{height:480px;min-height:480px}
   .media-checklist-list{max-height:none;overflow:visible}
 }
+.obs-steps{display:grid;gap:8px;margin:0;padding-left:20px;font-size:13px}
+.aside-link-button{display:inline;min-height:0;padding:0;border:0;background:transparent;font:inherit;cursor:pointer}
+.aside-link-button:hover:not(:disabled){border:0}
+.voice-preview-row{display:flex;align-items:center;gap:12px}
+.voice-preview-row .aside-note{min-width:0}
+.obs-steps .no-break{white-space:nowrap}
+.aside-card[data-voice-test] input{width:100%;max-width:520px}
+[data-copy-connection-overlay-url]{scroll-margin-top:136px;scroll-margin-bottom:96px}

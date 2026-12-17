@@ -39,6 +39,8 @@ export async function setup(options: {
   deferTopfiCheck?: boolean;
   deferConfig?: boolean;
   deferTopfiStatus?: boolean;
+  deferVoicePreview?: boolean;
+  voicePreviewFailure?: string;
   config?: Record<string, unknown>;
   members?: Array<{ userId: string; login: string; role: string }>;
   me?: Record<string, unknown>;
@@ -53,6 +55,7 @@ export async function setup(options: {
     configured: true, enabled: false, ready: true, checking: false,
     last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
   };
+  let latestVoice = "de-DE-Neural2-B";
   let topfiStatusFailure = options.topfiStatusFailure === true;
   let topfiNotConfigured = options.topfiNotConfigured === true;
   let topfiSecretsFailure = options.topfiSecretsFailure;
@@ -60,6 +63,7 @@ export async function setup(options: {
   const releaseTopfiCheck: Array<() => void> = [];
   const releaseTopfiLoad: Array<() => void> = [];
   const releaseTopfiPut: Array<() => void> = [];
+  const releaseVoicePreview: Array<() => void> = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     const method = init.method ?? "GET";
@@ -73,8 +77,15 @@ export async function setup(options: {
     if (url.pathname === "/auth/me") return Response.json(options.me ?? { channels: [
       { channel_id: "1234", login: "fixture_channel", oauth: { status: "authorized", scopes: ["channel:read:subscriptions"] } }
     ] });
-    if (url.pathname.endsWith("/voices")) return method === "PUT"
-      ? Response.json({ voice: call.body?.voice }) : Response.json({ voice: "de-DE-Neural2-B" });
+    if (url.pathname.endsWith("/voices/preview")) {
+      if (options.voicePreviewFailure) return Response.json({ error: options.voicePreviewFailure }, { status: 400 });
+      const sample = () => Response.json({ url: "/audio/sample.mp3" });
+      return options.deferVoicePreview ? holdTopfiResponse(releaseVoicePreview, sample, init.signal) : sample();
+    }
+    if (url.pathname.endsWith("/voices")) {
+      if (method === "PUT") latestVoice = String(call.body?.voice);
+      return Response.json({ voice: latestVoice });
+    }
     if (url.pathname.endsWith("/topfi/status")) {
       if (options.deferTopfiStatus) return holdTopfiResponse([], () => Response.json(latestTopfiStatus), init.signal);
       if (topfiStatusFailure) throw new Error("offline");
@@ -163,6 +174,8 @@ export async function setup(options: {
     },
     remoteMoveTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
     finishTopfiLoad() { for (const release of releaseTopfiLoad.splice(0)) release(); },
+    /** Beantwortet die älteste wartende Vorhör-Anfrage. */
+    finishVoicePreview() { releaseVoicePreview.shift()?.(); },
     finishTopfiPut() { for (const release of releaseTopfiPut.splice(0)) release(); },
     failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
     failTopfiSecrets(value: string | undefined) { topfiSecretsFailure = value; },

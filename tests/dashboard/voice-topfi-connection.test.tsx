@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
 import { keys } from "../../src/dashboard/data/keys";
 import { releasePendingSettingsResponses, setup } from "./settings-test-utils";
+import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { stubMatchMedia } from "./test-utils";
 
 let clipboardDescriptor: PropertyDescriptor | undefined;
@@ -13,6 +14,7 @@ afterEach(() => {
   cleanup();
   releasePendingSettingsResponses();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   else Reflect.deleteProperty(navigator, "clipboard");
   clipboardDescriptor = undefined;
@@ -478,5 +480,293 @@ describe("Stimme, Topfi und Verbindung", () => {
       if (execCommandDescriptor) Object.defineProperty(document, "execCommand", execCommandDescriptor);
       else Reflect.deleteProperty(document, "execCommand");
     }
+  });
+});
+
+describe("Stimme: Vorhören in der Spalte", () => {
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+  const preview = () => find("[data-voice-preview]") as HTMLButtonElement;
+  const sentence = () => find("[data-voice-text]") as HTMLInputElement;
+  const audio = () => find("[data-voice-audio]") as HTMLAudioElement;
+  const openVoice = () => fireEvent.click(screen.getByRole("tab", { name: "Stimme" }));
+  const chooseVoice = (voice: string) => fireEvent.change(screen.getByLabelText("Standardstimme"), { target: { value: voice } });
+  const previewCalls = (app: { calls: Array<{ path: string }> }) => app.calls.filter((call) => call.path.endsWith("/voices/preview"));
+  const toastHidden = () => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
+  let play: ReturnType<typeof vi.spyOn>;
+  let pause: ReturnType<typeof vi.spyOn>;
+  let finishPlay: (error?: Error) => void;
+
+  beforeEach(() => {
+    play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => undefined);
+    pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    finishPlay = () => undefined;
+  });
+
+  /** `play()` bleibt offen, bis der Test es beendet, wie bei einer Quelle, die noch lädt. */
+  const holdPlay = () => play.mockImplementation(() => new Promise<void>((resolve, reject) => {
+    finishPlay = (error) => { if (error) reject(error); else resolve(); };
+  }));
+
+  it("keeps the test sentence and the play button only in the column", async () => {
+    await setup();
+    openVoice();
+    expect(find("[data-panel=voice] [data-voice-text]")).toBeNull();
+    expect(find("[data-panel=voice] [data-voice-preview]")).toBeNull();
+    expect(find("[data-aside-slot=voice] [data-voice-text]")).toBe(sentence());
+    expect(preview()).toHaveTextContent("Vorhören");
+  });
+
+  it("plays the unsaved voice from the column", async () => {
+    const app = await setup();
+    openVoice();
+    const select = await screen.findByLabelText("Standardstimme");
+    await waitFor(() => expect(select).toHaveValue("de-DE-Neural2-B"));
+    expect(find("[data-voice-unsaved]")).toBeNull();
+    chooseVoice("de-DE-Neural2-A");
+    expect(find("[data-voice-unsaved]")).toHaveTextContent("Ungespeicherte Stimme");
+    fireEvent.change(sentence(), { target: { value: "Ein anderer Satz." } });
+    fireEvent.click(preview());
+
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(previewCalls(app)).toHaveLength(1);
+    expect(previewCalls(app)[0]).toMatchObject({ method: "POST", body: { text: "Ein anderer Satz.", voice: "de-DE-Neural2-A" } });
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(audio().getAttribute("src")).toBe("/audio/sample.mp3");
+  });
+
+  it("does not mark the draft dirty when the sentence changes", async () => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    fireEvent.change(sentence(), { target: { value: "Noch ein Satz." } });
+    expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false);
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  });
+
+  it("disables the play button for an empty sentence", async () => {
+    await setup();
+    openVoice();
+    fireEvent.change(sentence(), { target: { value: "  " } });
+    expect(preview()).toBeDisabled();
+    fireEvent.change(sentence(), { target: { value: "Hallo" } });
+    expect(preview()).toBeEnabled();
+  });
+
+  it("keeps the sentence and stops the sample on discard", async () => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.change(sentence(), { target: { value: "Mein Satz." } });
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+
+    expect(screen.getByLabelText("Standardstimme")).toHaveValue("de-DE-Neural2-B");
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(sentence()).toHaveValue("Mein Satz.");
+  });
+
+  it("leaves a running sample alone when saving", async () => {
+    const app = await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    pause.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(app.calls.some((call) => call.path.endsWith("/voices") && call.method === "PUT")).toBe(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled());
+
+    expect(pause).not.toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Anhalten");
+  });
+
+  it.each([
+    ["a changed voice", () => chooseVoice("de-DE-Neural2-C")],
+    ["a discard", () => fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }))],
+    ["leaving the section", () => fireEvent.click(screen.getByRole("tab", { name: "Regeln" }))]
+  ])("drops a late sample after %s", async (_name, act) => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+
+    act();
+    openVoice();
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    app.finishVoicePreview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(play).not.toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    toastHidden();
+  });
+
+  it.each([
+    ["finishes", () => finishPlay()],
+    ["is aborted", () => finishPlay(new DOMException("The play() request was interrupted", "AbortError"))]
+  ])("stops a sample that was invalidated while play was pending and play() %s", async (_name, end) => {
+    await setup();
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    holdPlay();
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+
+    chooseVoice("de-DE-Neural2-B");
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+
+    await act(async () => { end(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByRole("alert")).toBeNull();
+    toastHidden();
+  });
+
+  it("does not let an old sample reset a new one", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    await screen.findByLabelText("Standardstimme");
+    chooseVoice("de-DE-Neural2-A");
+    fireEvent.click(preview());
+    await waitFor(() => expect(previewCalls(app)).toHaveLength(1));
+    chooseVoice("de-DE-Neural2-C");
+    fireEvent.click(preview());
+    await waitFor(() => expect(previewCalls(app)).toHaveLength(2));
+    expect(preview()).toHaveAttribute("aria-busy", "true");
+
+    app.finishVoicePreview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(preview()).toHaveAttribute("aria-busy", "true");
+    expect(play).not.toHaveBeenCalled();
+
+    app.finishVoicePreview();
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a second click while a sample loads", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    expect(preview()).toHaveAttribute("aria-disabled", "true");
+    expect(preview()).not.toBeDisabled();
+    fireEvent.click(preview());
+    expect(previewCalls(app)).toHaveLength(1);
+  });
+
+  it("keeps focus on the play button", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    expect(preview()).toHaveFocus();
+    app.finishVoicePreview();
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    expect(preview()).toHaveFocus();
+    fireEvent(audio(), new Event("ended"));
+    await waitFor(() => expect(preview()).toHaveTextContent("Vorhören"));
+    expect(preview()).toHaveFocus();
+  });
+
+  it("keeps focus on the play button after an error", async () => {
+    await setup({ voicePreviewFailure: "voice_policy_rejected" });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Der Testsatz wurde von der Text-Richtlinie abgelehnt.");
+    expect(preview()).toHaveFocus();
+    expect(preview()).toHaveAttribute("aria-busy", "false");
+  });
+
+  it("stops the sample when leaving the section", async () => {
+    await setup();
+    openVoice();
+    fireEvent.change(sentence(), { target: { value: "Bleibt stehen." } });
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Regeln" }));
+    expect(pause).toHaveBeenCalled();
+    openVoice();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(sentence()).toHaveValue("Bleibt stehen.");
+  });
+});
+
+describe("Verbindung: OBS-Hilfe und Status", () => {
+  const openConnection = () => fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+  const help = () => document.querySelector<HTMLElement>("[data-obs-help]")!;
+  const config = (box: Record<string, unknown>) => ({ config: { alert_box: box }, block_terms: [], revision: 1 });
+
+  it.each([
+    ["a 16:9 scene", { preset: "16:9", w: 1920, h: 1080 }, "Breite 1920 und Höhe 1080 eintragen."],
+    ["a portrait scene", { preset: "9:16", w: 1080, h: 1920 }, "Breite 1080 und Höhe 1920 eintragen."],
+    ["a custom size", { preset: "custom", w: 1000, h: 500 }, "Breite 1000 und Höhe 500 eintragen."]
+  ])("shows the OBS size for %s", async (_name, box, text) => {
+    await setup({ config: config(box) });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent(text));
+    expect(help()).toHaveTextContent("In OBS unter Quellen eine Browserquelle hinzufügen.");
+  });
+
+  it("points to the scene when the size is not known", async () => {
+    await setup({ config: { config: {}, block_terms: [], revision: 1 } });
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die Größe steht in der Szene."));
+  });
+
+  it("points to the URL field instead of repeating it", async () => {
+    const url = "https://alertwerk.test/o?signed=o";
+    await setup({ links: { links: { overlay: url, goal: "https://alertwerk.test/goal?signed=g" } } });
+    openConnection();
+    await screen.findByLabelText("Overlay-Browserquellen-URL");
+    expect(screen.getAllByDisplayValue(url)).toHaveLength(1);
+    expect(document.body.textContent).not.toContain(url);
+    expect(help().querySelector("input")).toBeNull();
+
+    const link = await within(help()).findByRole("button", { name: "Overlay-Browserquelle" });
+    expect(help()).toHaveTextContent("Die URL aus dem Feld „Overlay-Browserquelle“ auf dieser Seite einfügen.");
+    fireEvent.click(link);
+    expect(document.querySelector("[data-copy-connection-overlay-url]")).toHaveFocus();
+  });
+
+  it("explains the missing URL of invited channels", async () => {
+    await setup();
+    openConnection();
+    await waitFor(() => expect(help()).toHaveTextContent("Die URL erscheint hier nach der Freischaltung."));
+    expect(within(help()).queryByRole("button")).toBeNull();
+  });
+
+  it("shows the EventSub count only in the Twitch card", async () => {
+    await setup({ subscriptions: { subscriptions: { ids: ["a", "b", "c"] } } });
+    openConnection();
+    const details = await screen.findByText("EventSub-Abos");
+    expect(details.parentElement).toHaveTextContent(/3 \/ \d+/u);
+    const column = document.querySelector<HTMLElement>("[data-settings-aside]")!;
+    expect(column).not.toHaveTextContent("EventSub");
+    expect(document.querySelector("[data-aside-eventsub]")).toBeNull();
+    expect(screen.getAllByText(/^3 \/ \d+$/u)).toHaveLength(1);
+  });
+
+  it("keeps the preview out of the connection column", async () => {
+    await setup();
+    openConnection();
+    const headings = [...document.querySelectorAll("[data-settings-aside] h2")].filter((heading) => !heading.closest("[hidden]"))
+      .map((heading) => heading.textContent);
+    expect(headings).toEqual(["OBS einrichten", "Testen", "Status"]);
   });
 });
