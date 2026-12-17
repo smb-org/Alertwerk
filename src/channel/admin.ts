@@ -38,7 +38,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { ChannelIngest } from "./ingest";
-import { giftPreviewFields, resolvePreviewAs } from "./rule-preview";
+import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
 
@@ -713,6 +713,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let rawEvent = isRecord(value.event) ? value.event : mergeFixtureFields(fixtureFor(incomingType, {
       broadcasterId: channelId, actorId: "preview-user", message: "Preview"
     }), previewFields);
+    if (previewAs === "gift") rawEvent = normalizeGiftPayload(rawEvent);
     if (incomingType === "channel.subscribe") {
       rawEvent = { ...rawEvent, alertwerk_sub: subscriptionUpgradeTestStamp(
         isRecord(value.fields) ? value.fields : {}) };

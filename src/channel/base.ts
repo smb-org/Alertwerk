@@ -16,7 +16,7 @@ import {
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
-import { mergeGiftRules } from "../shared/gift-rules";
+import { rulesForEvaluation } from "../shared/gift-rules";
 
 export interface StageHolderRow {
   [key: string]: string | number | null;
@@ -103,8 +103,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
 
   /** Rules in checking order. Gifts also check flagged sub rules; the merged positions never go back to the database. */
   protected evaluationRules(type: EventType | RuleEventType | null): Rule[] {
-    return type === "channel.subscription.gift"
-      ? mergeGiftRules(this.readRules(type), this.readRules("alertwerk.sub")) : this.readRules(type);
+    return rulesForEvaluation(type, (ruleType) => this.readRules(ruleType as EventType | RuleEventType | null));
   }
 
   protected ruleFromRow(row: RuleSqlRow): Rule {

@@ -526,6 +526,28 @@ describe("rule preview as a gift", () => {
     expect(await unknown.json()).toMatchObject({ fields: [{ field: "as", code: "enum" }] });
   });
 
+  it("leaves sub-only fields out of a gift preview that brings its own event", async () => {
+    const { instance, channelId } = await setup("preview-gift-event");
+    const rule = await addRule(instance, "alertwerk.sub", "Mit Haken", { include_gifts: true, text_override: "{months}x" });
+    const event = { ...fixtureFor(GIFT, { broadcasterId: channelId, actorId: "7981" }), cumulative_months: 9 };
+    const body = await (await preview(instance, rule.id, { as: "gift", event })).json() as { text: string | null };
+    expect(body.text).toBe("x");
+  });
+
+  it("treats an anonymous gift preview as a gift without a person, on both paths", async () => {
+    const { instance, channelId } = await setup("preview-gift-anon");
+    const rule = await addRule(instance, "alertwerk.sub", "Persoenlich", { include_gifts: true,
+      conditions: { v: 1, all: [{ field: "twitch.user_login", op: "eq", value: "fixture_viewer" }] } });
+    const viaFields = await (await preview(instance, rule.id, { as: "gift", fields: { is_anonymous: true } })).json() as
+      { matched: boolean };
+    expect(viaFields.matched).toBe(false);
+    const event = { ...fixtureFor(GIFT, { broadcasterId: channelId, actorId: "7982" }), is_anonymous: true };
+    const viaEvent = await (await preview(instance, rule.id, { as: "gift", event })).json() as { matched: boolean };
+    expect(viaEvent.matched).toBe(false);
+    const named = await (await preview(instance, rule.id, { as: "gift" })).json() as { matched: boolean };
+    expect(named.matched).toBe(true);
+  });
+
   it("keeps the preview without as and with as sub unchanged", async () => {
     const { instance } = await setup("preview-sub-same");
     const rule = await addRule(instance, "alertwerk.sub", "Mit Haken", { include_gifts: true });

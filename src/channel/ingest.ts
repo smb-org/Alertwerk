@@ -9,7 +9,7 @@ import {
   boundDecisionTrace, remoteFieldsForEvaluation, type Decision, type DecisionTrace, type EvalEnv
 } from "../rules";
 import { topfiEventId } from "../topfi";
-import { mergeGiftRules } from "../shared/gift-rules";
+import { rulesForEvaluation } from "../shared/gift-rules";
 import {
   eventSubConditionMatches, getUsers, getChannels, getModerators, getVips, getSubscriptions,
   getChannelFollowers
@@ -1393,9 +1393,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     ).toArray();
     const rows = (type: string) => read(type).map((row) => ({ ...row, is_fallback: row.is_fallback === 1,
       include_gifts: row.include_gifts === 1 }));
-    const current = eventType === "channel.subscription.gift"
-      ? mergeGiftRules(rows(eventType), rows("alertwerk.sub"))
-      : read(ruleEventType);
+    const current = rulesForEvaluation(ruleEventType, (type) => rows(type!));
     return current.length === rules.length && current.every((row, index) => {
       const rule = rules[index];
       return rule !== undefined && row.id === rule.id && row.record_id === rule.record_id &&

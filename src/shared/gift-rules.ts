@@ -17,3 +17,13 @@ export function mergeGiftRules<T extends GiftMergeRule>(giftRules: readonly T[],
     ...giftRules.filter((rule) => rule.is_fallback)
   ].map((rule, position) => ({ ...rule, position }));
 }
+
+/**
+ * The rule list an event of this type is checked against. Gifts take the merged list, every other
+ * type its own. `read` returns the rules of one rule type in their own order; it decides where they come from.
+ */
+export function rulesForEvaluation<T extends GiftMergeRule>(
+  type: string | null, read: (ruleType: string | null) => readonly T[]
+): T[] {
+  return type === "channel.subscription.gift" ? mergeGiftRules(read(type), read("alertwerk.sub")) : [...read(type)];
+}

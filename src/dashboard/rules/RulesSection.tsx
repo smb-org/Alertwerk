@@ -280,6 +280,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   if (seenTestAsKey !== testAsKey) {
     setSeenTestAsKey(testAsKey);
     setTestAs("sub");
+    clearPreview();
   }
   const forceChoices = selectedSaved?.choices ?? draft.choices;
   const forcedChoiceIndex = Number(forceChoice);
@@ -938,9 +939,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
               includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}
               warning={rowWarning(own, listedRules)}
               onSelect={() => selectRule(own)}
-              onToggle={() => { void toggleRule(own); }}
-              onDelete={() => { void deleteRule(own); }}
-              onMove={(offset) => { void moveRule(own, offset); }}
+              onToggle={() => { toggleRule(own).catch(ignoreRejectedWrite); }}
+              onDelete={() => { deleteRule(own).catch(ignoreRejectedWrite); }}
+              onMove={(offset) => { moveRule(own, offset).catch(ignoreRejectedWrite); }}
             />;
           })}
           {showList && rules.length === 0 && !rulesQuery.isError &&
@@ -2116,6 +2117,9 @@ function isoToLocalDateTime(value: unknown): string {
   return String(date.getFullYear()) + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
     "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
 }
+
+// Der Fehler-Toast kommt schon aus useWrite.onError; hier bleibt nichts zu tun.
+function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
 function jumpToEditorSection(target: "when" | "what" | "extra" | "pause"): void {
   const id = target === "when" ? "wann" : target === "what" ? "was" : target;

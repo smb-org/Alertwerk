@@ -295,6 +295,31 @@ describe("testing a sub rule as a gift", () => {
     expect(asChoice("sub")!.checked).toBe(true);
   });
 
+  it("clears a shown gift preview when the choice falls back to Als Sub by itself", async () => {
+    let flagRemovedElsewhere = false;
+    mountSub([giftRule(), makeRule({ id: 8, name: "Zweite" })], (url, init) => {
+      if (url.pathname.endsWith("/preview")) {
+        return Response.json({ matched: true, conditions: [{ field: "twitch.tier", matched: true }], text: "SHOWN-GIFT" });
+      }
+      if (init.method === "PUT") { flagRemovedElsewhere = true; return undefined; }
+      if (flagRemovedElsewhere && /\/rules$/u.test(url.pathname) && url.searchParams.get("event_type") === "alertwerk.sub") {
+        return Response.json({ rules: [giftRule(), makeRule({ id: 8, name: "Zweite", enabled: false, revision: 2 })]
+          .map((rule) => rule.id === 7 ? { ...rule, include_gifts: false } : rule) });
+      }
+      return undefined;
+    });
+    await openSubRule(7);
+    await vi.waitFor(() => expect(asChoice("gift")).not.toBeNull());
+    fireEvent.click(asChoice("gift")!);
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Regel passt auf das Testereignis."));
+    expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(1);
+    fireEvent.click(document.querySelector("#rules [data-rule-id='8'] .rule-toggle") as HTMLButtonElement);
+    await vi.waitFor(() => expect(asChoice("gift")).toBeNull());
+    expect(document.getElementById("status")?.textContent).toBe("");
+    expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
+  });
+
   it("does not offer a gift test while only the draft has the flag", async () => {
     const requests = mountSub([makeRule({ id: 7, include_gifts: true })], (url) => {
       if (url.pathname.endsWith("/preview")) return Response.json({ matched: true, conditions: [], text: "x" });

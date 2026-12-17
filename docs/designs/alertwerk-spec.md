@@ -1507,7 +1507,7 @@ Vorgesehen, aber nicht gebaut sind unter `/admin/c/<id>` die Pfade `status` (Dia
 
 Die Regeln-API akzeptiert für `event_type` Werte aus `rule_event_types`, einschließlich `alertwerk.sub`; neue Regeln mit `channel.subscribe` oder `channel.subscription.message` werden mit `400 invalid_event_type` abgewiesen. Die eingehenden Twitch-Ereignisse behalten ihre EventSub-Typen.
 
-Regeln des Typs `alertwerk.sub` haben das Feld `include_gifts` (boolean, Vorgabe `false`): Beim Anlegen gilt `false`, wenn es fehlt, beim Ändern bleibt der gespeicherte Wert. `POST /rules/:id/preview` nimmt optional `as` an: `"sub"` (Vorgabe, wie ohne `as`) oder `"gift"`. `"gift"` prüft die gespeicherte Regel als `channel.subscription.gift` und lässt Felder weg, die es nur bei Subs gibt; es gilt nur für eine Sub-Regel, deren gespeicherter Haken gesetzt ist, sonst `400 validation_failed` mit `field:"as"` und `code:"include_gifts"`. Ein anderer Wert meldet `code:"enum"`.
+Regeln des Typs `alertwerk.sub` haben das Feld `include_gifts` (boolean, Vorgabe `false`): Beim Anlegen gilt `false`, wenn es fehlt, beim Ändern bleibt der gespeicherte Wert. `POST /rules/:id/preview` nimmt optional `as` an: `"sub"` (Vorgabe, wie ohne `as`) oder `"gift"`. `"gift"` prüft die gespeicherte Regel als `channel.subscription.gift` und lässt Felder weg, die es nur bei Subs gibt, in `fields` wie in `event`; bei `is_anonymous: true` hat das Geschenk keine Person. Es gilt nur für eine Sub-Regel, deren gespeicherter Haken gesetzt ist, sonst `400 validation_failed` mit `field:"as"` und `code:"include_gifts"`. Ein anderer Wert meldet `code:"enum"`.
 
 Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c/<id>` als Präfix:
 
