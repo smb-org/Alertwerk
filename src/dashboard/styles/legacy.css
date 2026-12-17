@@ -418,8 +418,6 @@ body[data-editor-open=true] .section-aside{display:none}
 .property-secondary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .property-animation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .provider-value{min-height:32px;display:flex;align-items:center;color:var(--color-ink);font-size:13px}
-.voice-test-row{align-items:end}
-.voice-test-row label{flex:1 1 auto}
 .member-toolbar button{width:32px;padding:0}
 .manager-card .toolbar label{min-width:160px;flex:1 1 240px}
 .list-name-field{flex:1 1 160px}
