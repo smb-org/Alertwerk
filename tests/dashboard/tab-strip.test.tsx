@@ -3,12 +3,14 @@ import { useCallback } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTabStrip } from "../../src/dashboard/shell/tab-strip";
 
-// happy-dom hat kein Layout. Die Maße werden vorgegeben: sechs Reiter à 100 px mit 4 px Abstand und 12 px
-// Innenabstand, die Leiste ist `width` breit. Die Lage eines Reiters folgt `scrollLeft` der Leiste.
+// happy-dom hat kein Layout. Die Maße werden vorgegeben: sechs Reiter (Standard 100 px) mit 4 px Abstand und
+// 12 px Innenabstand, die Leiste ist `width` breit. Die Lage eines Reiters folgt `scrollLeft` der Leiste.
+// `rounded` rundet `scrollLeft` wie der Browser auf ganze Pixel ab, die Reiterbreiten dürfen Bruchzahlen sein.
 const TAB = 100;
 const GAP = 4;
 const PAD = 12;
-const left = (index: number) => PAD + index * (TAB + GAP);
+const tabOf = (strip: HTMLElement) => Number(strip.dataset.tab ?? TAB);
+const left = (index: number, tab = TAB) => PAD + index * (tab + GAP);
 
 let observers: FakeResizeObserver[];
 class FakeResizeObserver {
@@ -18,9 +20,10 @@ class FakeResizeObserver {
   observe(target: Element): void { this.observed.add(target); }
   unobserve(target: Element): void { this.observed.delete(target); }
   fire(): void { this.callback([], this as unknown as ResizeObserver); }
+  fireFor(target: Element): void { if (this.observed.has(target)) this.fire(); }
 }
 
-interface HarnessProps { active: number; count?: number; shown?: boolean; width: number }
+interface HarnessProps { active: number; count?: number; shown?: boolean; width: number; tab?: number; rounded?: boolean }
 
 // Die Maße liest der Ersatz bei jedem Zugriff aus den Attributen der Leiste, sie behält über Renderings dieselbe Ref.
 const rect = (x: number, width: number) => ({ left: x, right: x + width, top: 0, bottom: 36, width, height: 36, x, y: 0, toJSON() {} });
@@ -28,12 +31,15 @@ const rect = (x: number, width: number) => ({ left: x, right: x + width, top: 0,
 function installLayout(strip: HTMLElement): void {
   let position = 0;
   const width = () => Number(strip.dataset.width);
-  const contentWidth = () => left(Number(strip.dataset.count) - 1) + TAB + PAD;
+  const contentWidth = () => left(Number(strip.dataset.count) - 1, tabOf(strip)) + tabOf(strip) + PAD;
   Object.defineProperty(strip, "clientWidth", { configurable: true, get: width });
   Object.defineProperty(strip, "scrollWidth", { configurable: true, get: contentWidth });
   Object.defineProperty(strip, "scrollLeft", {
     configurable: true,
-    get: () => Math.max(0, Math.min(position, contentWidth() - width())),
+    get: () => {
+      const value = Math.max(0, Math.min(position, contentWidth() - width()));
+      return strip.dataset.rounded === "true" ? Math.floor(value) : value;
+    },
     set: (value: number) => { position = value; }
   });
   strip.getBoundingClientRect = () => rect(0, width()) as DOMRect;
@@ -44,18 +50,18 @@ beforeEach(() => {
     const index = this.getAttribute("data-index");
     if (this.getAttribute("role") !== "tab" || index === null) return rect(0, 0) as DOMRect;
     const strip = this.closest<HTMLElement>('[data-testid="strip"]')!;
-    return rect(left(Number(index)) - strip.scrollLeft, TAB) as DOMRect;
+    return rect(left(Number(index), tabOf(strip)) - strip.scrollLeft, tabOf(strip)) as DOMRect;
   });
 });
 
-function Harness({ active, count = 6, shown = true, width }: HarnessProps) {
+function Harness({ active, count = 6, shown = true, width, tab = TAB, rounded = false }: HarnessProps) {
   const hookRef = useTabStrip(String(active));
   const ref = useCallback((element: HTMLElement | null) => {
     if (element) installLayout(element);
     return hookRef(element);
   }, [hookRef]);
   if (!shown) return <div data-testid="empty" />;
-  return <div data-testid="strip" data-width={width} data-count={count} ref={ref}>
+  return <div data-testid="strip" data-width={width} data-count={count} data-tab={tab} data-rounded={rounded} ref={ref}>
     <div role="tablist">
       {Array.from({ length: count }, (_, index) => <button key={index} role="tab" aria-selected={index === active}
         data-index={index}>Reiter {index}</button>)}
@@ -134,6 +140,43 @@ describe("useTabStrip", () => {
     rerender(<Harness active={3} width={300} />);
     fireResize();
     expect(strip(container).scrollLeft).toBe(148);
+  });
+
+  it("keeps the active tab visible when tabs grow", () => {
+    const { container, rerender } = render(<Harness active={3} width={300} />);
+    expect(strip(container).scrollLeft).toBe(148);
+    rerender(<Harness active={3} width={300} tab={130} />);
+    // Nur die Reiter melden die neue Größe, die Leiste selbst bleibt gleich breit.
+    act(() => { for (const observer of observers) for (const tab of container.querySelectorAll('[role="tab"]')) observer.fireFor(tab); });
+    expect(strip(container).scrollLeft).toBe(268);
+  });
+
+  it("keeps the active tab visible with fractional widths and a rounded scroll position", () => {
+    const { container, rerender } = render(<Harness active={3} width={300} tab={100.3} rounded />);
+    // Der Browser rundet scrollLeft ab (149 statt 149,2): der Reiter fehlt um 0,2 px und gilt trotzdem als sichtbar.
+    expect(strip(container).scrollLeft).toBe(149);
+    rerender(<Harness active={3} width={280} tab={100.3} rounded />);
+    fireResize();
+    expect(strip(container).scrollLeft).toBe(169);
+  });
+
+  it("does not pull back a tab that was scrolled away by hand, even by a fraction of a pixel", () => {
+    const { container, rerender } = render(<Harness active={3} width={300} tab={100.3} rounded />);
+    scrollTo(container, 150);
+    scrollTo(container, 300);
+    rerender(<Harness active={3} width={280} tab={100.3} rounded />);
+    fireResize();
+    expect(strip(container).scrollLeft).toBe(300);
+  });
+
+  it("ignores the late scroll event of its own reveal when the strip shrinks right after", () => {
+    const { container, rerender } = render(<Harness active={3} width={300} />);
+    expect(strip(container).scrollLeft).toBe(148);
+    // Der Browser meldet das eigene Scrollen erst im nächsten Frame, die Leiste ist inzwischen schmaler.
+    rerender(<Harness active={3} width={280} />);
+    fireEvent.scroll(strip(container));
+    fireResize();
+    expect(strip(container).scrollLeft).toBe(168);
   });
 
   it("reveals the active tab when a hidden section is shown", () => {
