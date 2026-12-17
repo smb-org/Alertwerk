@@ -645,6 +645,38 @@ test.describe("tab strips on narrow windows", () => {
     expect(look.background).not.toMatch(/rgba\(.*, ?0\)$|transparent/);
   });
 
+  for (const strip of ["nav", "events"] as const) {
+    test(`focus ring of the first and last ${strip} tab is not clipped by its strip`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      const tabs = tabsOf(page, strip);
+      const count = await tabs.count();
+      for (const [index, end] of [[0, "start"], [count - 1, "end"]] as const) {
+        await scrollStrip(page, strip, end);
+        // A key press first, so that :focus-visible applies to the scripted focus.
+        await page.keyboard.press("Shift");
+        await focusTab(page, strip, index);
+        const room = await tabs.nth(index).evaluate((element, selector) => {
+          const style = getComputedStyle(element);
+          const grow = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+          const box = element.getBoundingClientRect();
+          const clip = document.querySelector(selector)!;
+          const bounds = clip.getBoundingClientRect();
+          return {
+            style: style.outlineStyle,
+            top: box.top - grow - bounds.top,
+            left: box.left - grow - bounds.left,
+            right: bounds.left + clip.clientWidth - (box.right + grow),
+            bottom: bounds.top + clip.clientHeight - (box.bottom + grow)
+          };
+        }, strips[strip]);
+        expect(room.style, `${strip} ${index}`).toBe("solid");
+        for (const side of ["top", "bottom"] as const) expect(room[side], `${strip} ${index} ${side}`).toBeGreaterThanOrEqual(-0.5);
+        // The side towards the cut-off end is the one that is clipped; the fade covers the other.
+        expect(room[end === "start" ? "left" : "right"], `${strip} ${index} ${end}`).toBeGreaterThanOrEqual(-0.5);
+      }
+    });
+  }
+
   test("the connection link of the overlay warning reveals its tab", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("[data-overlay-warning]").click();
