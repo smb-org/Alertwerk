@@ -25,6 +25,7 @@ export abstract class ChannelStage extends ChannelTopfi {
   protected throwNextFxActionForTest = false;
   protected throwCounterActionAfterValueForTest = false;
   protected mediaRandom: () => number = () => Math.random();
+  protected readonly prefetchAttempted = new WeakMap<WebSocket, string>();
 
   protected abstract readWebhookTarget(id: string): Promise<WebhookTargetInput | null>;
   protected abstract counterNameIsReserved(name: string): boolean;
@@ -823,11 +824,18 @@ export abstract class ChannelStage extends ChannelTopfi {
     const key = nextPrefetchKey(this.ctx.storage.sql);
     if (key === null) return null;
     const owner = this.getOwner("overlay");
-    return owner && readAttachment(owner).prefetchKey !== key ? owner : null;
+    if (!owner) return null;
+    return readAttachment(owner).prefetchKey !== key && this.prefetchAttempted.get(owner) !== key ? owner : null;
   }
 
   /** Sends the media of the next alert ahead, at most once per state of the queue. */
   protected prefetchIfDue(): void {
+    try {
+      this.prefetchOnce();
+    } catch { /* Prefetch must never abort the tick or the webhook that wakes it. */ }
+  }
+
+  private prefetchOnce(): void {
     const owner = this.prefetchTarget(Date.now());
     if (!owner) return;
     try {
@@ -843,8 +851,9 @@ export abstract class ChannelStage extends ChannelTopfi {
     } catch { /* Prefetch must never delay the current alert. */ }
     finally {
       // Read anew, because the attempt may have reserved an entry. Failed attempts count too: otherwise the attempt
-      // stays due and the alarm fires without end.
+      // stays due and the alarm fires without end. The in-memory note holds even if the attachment cannot be written.
       const key = nextPrefetchKey(this.ctx.storage.sql);
+      if (key !== null) this.prefetchAttempted.set(owner, key);
       owner.serializeAttachment({ ...readAttachment(owner), ...(key === null ? {} : { prefetchKey: key }) });
     }
   }

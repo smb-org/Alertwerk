@@ -11,6 +11,7 @@ import {
   SEEN_ID_TTL_MS, ROLE_CACHE_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEventSub } from "./eventsub";
+import type { AlertTestError } from "./alert-test";
 
 const PENDING_CHAT_WORK_WINDOW_MS = 60_000;
 
@@ -30,7 +31,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
   private chatSilentSessionId: number | null = null;
   private chatSilentCount = 0;
 
-  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | "force_alert_missing" | "force_media_mismatch" | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
+  abstract ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown, event: unknown, opts?: unknown): Promise<"invalid_input" | "force_choice_range" | "force_rule_mismatch" | AlertTestError | "suspended" | "duplicate" | "accepted" | "silent" | "unsubscribed">;
 
   protected cacheAccountAgeUsers(userIds: string[], users: unknown[], now: number): void {
     const records = asRecords(users);

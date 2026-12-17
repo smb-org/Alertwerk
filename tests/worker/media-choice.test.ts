@@ -734,6 +734,32 @@ describe("prefetching the next entry", () => {
     await expectSingleAttempt(test, 2);
   });
 
+  it("survives a failing prefetch without aborting the tick and counts the attempt", async () => {
+    const test = await setupPrefetch();
+    await listAlert(test);
+    await test.enqueue("playing");
+    await test.deliver();
+    await test.enqueue("next");
+    // The attachment of the overlay cannot be written: the failure happens after the send, outside the guarded part.
+    await runInDurableObject(test.stub, (instance) => {
+      const target = instance as unknown as { getOwner(role: "overlay"): WebSocket };
+      const getOwner = target.getOwner.bind(target);
+      target.getOwner = (role) => {
+        const owner = getOwner(role);
+        if (owner) owner.serializeAttachment = () => { throw new Error("attachment unavailable"); };
+        return owner;
+      };
+    });
+    expect(await wakeDelay(test)).toBe(0);
+    await expect(test.instance.runAlarmForTest()).resolves.toBeUndefined();
+    expect(prefetches(test.overlay)).toHaveLength(1);
+    for (let round = 0; round < 3; round += 1) {
+      expect(await wakeDelay(test)).toBeGreaterThan(1_000);
+      await test.instance.runAlarmForTest();
+    }
+    expect(prefetches(test.overlay)).toHaveLength(1);
+  });
+
   /** Lets the next tick hang on the account lookup of a raid. */
   async function holdTick(test: Fixture, actions: unknown[]) {
     const raiderId = uniqueTwitchId();

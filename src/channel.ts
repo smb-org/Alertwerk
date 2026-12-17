@@ -248,6 +248,7 @@ export class ChannelObject extends ChannelTestHooks {
     if (!wasOwner) {
       attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
       delete attachment.prefetchKey;
+      this.prefetchAttempted.delete(socket);
     }
     this.writeKv(`${attachment.role}_owner_gen`, String(attachment.ownerGen));
     socket.serializeAttachment(attachment);
