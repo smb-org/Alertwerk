@@ -176,7 +176,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   /** A write cancels every rules query; the gift tab's sub rules are loaded again afterwards, also when the write failed. */
   const runWrite = useCallback(async (variables: MutationVariables): Promise<MutationResult | undefined> => {
     try { return await write.run(variables); }
-    finally { void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") }); }
+    finally {
+      // Writes on the sub tab already reload this key (writes.tsx); a second load would keep the test buttons locked longer.
+      if (variables.event_type !== "alertwerk.sub") void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") });
+    }
   }, [write, queryClient, channelId]);
 
   const firstAlertId = alerts[0]?.id ?? 0;

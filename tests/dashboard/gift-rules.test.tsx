@@ -66,7 +66,7 @@ describe("gift rule helpers", () => {
   });
 });
 
-interface Recorded { path: string; method: string; body?: Record<string, unknown> }
+interface Recorded { path: string; method: string; query?: string; body?: Record<string, unknown> }
 
 function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: Record<string, unknown>) => Response | undefined | Promise<Response | undefined> = () => undefined) {
   const requests: Recorded[] = [];
@@ -74,7 +74,7 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "https://alertwerk.test");
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ path: url.pathname, method: init.method ?? "GET", ...(body ? { body } : {}) });
+    requests.push({ path: url.pathname, query: url.search.slice(1), method: init.method ?? "GET", ...(body ? { body } : {}) });
     const custom = await extra(url, init, body);
     if (custom) return custom;
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
@@ -621,5 +621,34 @@ describe("inherited rules on the gift tab", () => {
     expect(text).toContain("auch Geschenke");
     expect(text).toContain("Wird nie erreicht");
     expect((row(21).querySelector(".rule-info") as HTMLElement).hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("does not load the sub rules an extra time after saving a sub rule", async () => {
+    const requests = mountSub([makeRule({ id: 11, name: "Elf" })]);
+    await openSubRule(11);
+    await vi.waitFor(() => expect(giftBox()).not.toBeNull());
+    fireEvent.click(giftBox()!);
+    fireEvent.click(document.querySelector("[data-page-save]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.querySelector("[data-toast]")?.textContent).toContain("Regel gespeichert"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const subLoads = () => requests.filter((item) => item.method === "GET" && item.path.endsWith("/rules") && item.query === "event_type=alertwerk.sub");
+    // first load, the list read inside the write, and the invalidation of the write itself
+    expect(subLoads().length).toBeLessThanOrEqual(3);
+  });
+
+  it("still shows the inherited rows when a write on the gift tab fails while they load", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    mountSub([gift({ id: 1 }), makeRule({ id: 11, include_gifts: true })], async (url, init) => {
+      if (url.searchParams.get("event_type") === "alertwerk.sub" && ++calls === 1) { await gate; return Response.json({ rules: [] }); }
+      if (init.method === "PUT") return Response.json({ error: "boom" }, { status: 500 });
+      return undefined;
+    });
+    fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="channel.subscription.gift"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.querySelector("#rules [data-rule-id='1']")).not.toBeNull());
+    fireEvent.click(row(1).querySelector("[role='switch']") as HTMLButtonElement);
+    await vi.waitFor(() => expect(row(11)).not.toBeNull());
+    release();
   });
 });
