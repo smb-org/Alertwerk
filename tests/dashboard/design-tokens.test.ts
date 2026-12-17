@@ -369,14 +369,11 @@ function readAll(dir: string): SourceFile[] {
     .map((name) => ({ path: relative(dir, join(dir, name)).replace(/\\/gu, "/"), text: readFileSync(join(dir, name), "utf8") }));
 }
 
-// Radien und Schriftgrößen werden erst mit Task 2 des Plans scharf geprüft.
-const SCALE_RULES = false;
-
 describe("Design-Tokens im Dashboard", () => {
   it("hält Farben, Radien und Schriftgrößen im Token-Satz", () => {
     const files = readAll(ROOT);
     expect(files.length).toBeGreaterThan(40);
-    expect(evaluate(files, undefined, SCALE_RULES)).toEqual([]);
+    expect(evaluate(files)).toEqual([]);
   });
 });
 
