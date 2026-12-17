@@ -599,9 +599,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .rule-fields .name-field,.rule-fields .cooldown-pair{grid-column:1}
   .rule-fields .cooldown-pair{grid-template-columns:1fr 1fr}
   .rule-row{grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px}
-  .rules-reserved{min-height:min(480px,52vh)}
+  .rules-reserved{min-height:480px}
   .rules-empty-message{min-height:inherit}
-  .rules-skeleton-row{height:max(95px,calc(min(480px,52vh) / 3));grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px;align-content:space-between}
+  .rules-skeleton-row{height:160px;grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px;align-content:space-between}
   .rules-skeleton-marker{width:24px;height:24px}
   .rules-skeleton-copy{grid-column:1/-1;width:80%;}
   .rules-skeleton-actions{display:block;grid-column:1/-1;justify-self:end;width:min(220px,72%);height:24px;border-radius:4px;

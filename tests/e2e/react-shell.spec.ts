@@ -1135,6 +1135,31 @@ test.describe("long lists", () => {
     });
   }
 
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
+    test(`three rules load into their reserved space at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const response = await route.fetch();
+        const { rules } = await response.json() as { rules: object[] };
+        await gate;
+        await route.fulfill({ response, json: { rules: [0, 1, 2].map((index) => ({ ...rules.at(-1), id: 9001 + index,
+          record_id: `copy-${String(index)}`, position: index, name: `Kopie ${String(index + 1)}`, is_fallback: false,
+          is_legacy_fallback: false, conditions: { v: 1, all: [] }, choices: [], cooldown_s: 0, priority: 0,
+          always_actions: [{ type: "ignore", count_as: null }] })) } });
+      });
+      await page.reload();
+      await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
+      const editorTop = () => page.locator(".rule-editor").evaluate((element) => element.getBoundingClientRect().top);
+      const before = await editorTop();
+      release();
+      await expect(page.locator("#rules [data-rule-id]")).toHaveCount(3);
+      expect(Math.abs(await editorTop() - before), "der Editor bleibt stehen").toBeLessThanOrEqual(2);
+    });
+  }
+
   test("focusing the sticky header and navigation does not move the page on narrow screens", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await mockManyEntries(page, 12);
@@ -1153,4 +1178,71 @@ test.describe("long lists", () => {
     await expect(page.locator(".global-header :focus")).toHaveCount(1);
     expect(await page.evaluate(() => scrollY), "Tab in den Kopf").toBe(400);
   });
+
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
+    test(`the rule editor comes into view below a long list at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 15);
+      await page.reload();
+      const row = page.locator('#rules [data-rule-id="9002"]');
+      await expect(row).toBeVisible();
+      const scrollY = () => page.evaluate(() => window.scrollY);
+      const toList = () => page.evaluate(() => { window.scrollTo(0, 120); });
+      const editorInView = async (title: string) => {
+        // Ohne Animation: gleich nach dem Klick an Ort und Stelle.
+        const area = await freeArea(page);
+        const editor = await page.evaluate(() => {
+          const head = document.querySelector(".satz-head")!.getBoundingClientRect();
+          return { top: head.top, bottom: head.bottom, when: document.querySelector("#wann-heading")!.getBoundingClientRect().bottom,
+            title: document.querySelector("[data-rule-editor-title]")!.textContent,
+            focus: document.activeElement?.getAttribute("aria-label") };
+        });
+        expect(editor.title).toBe(title);
+        expect(editor.top, title).toBeGreaterThanOrEqual(area.top);
+        expect(editor.when, title).toBeLessThanOrEqual(area.bottom);
+        expect(editor.focus, "Fokus steht am Kopf des Editors").toBe(title);
+      };
+
+      await toList();
+      await row.locator(".rule-info").click();
+      await expect(page.locator("[data-rule-editor-title]")).toHaveText("Regel „Kopie 2“");
+      expect(await scrollY(), "Auswählen einer Zeile scrollt nicht").toBe(120);
+
+      await page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await editorInView("Regel „Kopie 3“");
+      await page.keyboard.press("Tab");
+      await expect(page.locator("#name"), "weiter geht es beim Namen").toBeFocused();
+      const shown = await scrollY();
+
+      // Der Kopf ist schon sichtbar: kein Sprung.
+      await page.locator("[data-new-rule]").evaluate((element) => { (element as HTMLElement).click(); });
+      await expect(page.locator("[data-rule-editor-title]")).toHaveText("Neue Regel");
+      expect(await scrollY(), "sichtbarer Editor springt nicht").toBe(shown);
+
+      await toList();
+      await page.locator("[data-new-rule]").click();
+      await editorInView("Neue Regel");
+
+      // Ungespeicherte Änderungen: Wer den Wechsel abbricht, bleibt an seiner Stelle.
+      await row.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+      await page.locator("#name").fill("Entwurf");
+      const answers: ("accept" | "dismiss")[] = ["dismiss", "dismiss", "accept"];
+      page.on("dialog", (dialog) => { void dialog[answers.shift()!](); });
+      for (const control of [page.locator('#rules [data-rule-id="9003"]').getByRole("button", { name: "Bearbeiten", exact: true }),
+        page.locator("[data-new-rule]")]) {
+        await toList();
+        await control.scrollIntoViewIfNeeded();
+        const before = await scrollY();
+        await control.click();
+        expect(await scrollY(), "Abbruch scrollt nicht").toBe(before);
+        await expect(page.locator("#name")).toHaveValue("Entwurf");
+      }
+
+      await page.locator("[data-rule-template]").click();
+      await page.locator("[data-template-kind='Bot-Schutz']").click();
+      expect(answers, "jeder Wechsel hat nachgefragt").toEqual([]);
+      await editorInView("Neue Regel");
+      await expect(page.locator("#name")).toHaveValue("Bot-Schutz");
+    });
+  }
 });
