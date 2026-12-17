@@ -41,6 +41,9 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [applied, setApplied] = useState<FilterSnapshot>(() => buildFilters({ period: "today" }));
   const [queryEnabled, setQueryEnabled] = useState(active);
+  /** Kennung der angeforderten Anzeige, deren Überschrift noch ins Bild gehört. */
+  const [revealId, setRevealId] = useState<number | undefined>(undefined);
+  const revealedId = useRef<number | undefined>(undefined);
 
   const listKey = keys.events(channelId, applied.params);
   const eventList = useInfiniteQuery({
@@ -86,6 +89,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     const requested = eventRequest && eventRequest.id !== usedRequestId.current ? eventRequest : null;
     if (requested) usedRequestId.current = requested.id;
     if (activated || requested) setSelectedSeq(requested?.seq ?? null);
+    if (requested) setRevealId(requested.id);
     if (!activated) return;
     const next = refreshRelativeRange(applied);
     startTransition(() => {
@@ -104,8 +108,15 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   }, [eventList.error]);
 
   useEffect(() => {
-    if (selectedSeq !== null && active) detailHeadingRef.current?.focus({ preventScroll: true });
-  }, [selectedSeq, active]);
+    if (selectedSeq === null || !active) return;
+    detailHeadingRef.current?.focus({ preventScroll: true });
+    // Nur beim angeforderten Sprung: Die Seite des Herkunftsbereichs kann weit unten stehen, dann läge die
+    // Überschrift hinter Kopf und Reiterleiste. Normales Auswählen verschiebt nichts.
+    if (revealId !== revealedId.current) {
+      revealedId.current = revealId;
+      window.scrollTo({ top: 0 });
+    }
+  }, [selectedSeq, active, revealId]);
 
   useEffect(() => {
     if (!active || selectedSeq === null) return;
