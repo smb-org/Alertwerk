@@ -38,6 +38,8 @@ colors:
   share-2: "#8fa3ff"
   share-3: "#d98fd0"
   share-4: "#c9b27a"
+  foreign: "#8fa3ff"
+  foreign-bg: "#28305f"
 typography:
   display:
     fontFamily: "Schibsted Grotesk, Arial, sans-serif"
@@ -165,7 +167,7 @@ Die Dichte entspricht einem Werkzeug: 13-px-Bedienelemente, 8-px-Raster, Karten 
 Das Overlay selbst gehört nicht zum Pult. Es ist eine transparente Bühne, die die Gestaltung jedes Kanals aus dem Szenen-Editor abspielt. Das Dashboard zeigt es nur in Vorschauen auf einem Schachbrett-Hintergrund.
 
 **Key Characteristics:**
-- dunkel, warm-neutral, ein Akzent (Bernstein)
+- dunkel, warm-neutral, ein Akzent (Bernstein); Blau nur im Kopf eines fremden Kanals
 - flach, Tiefe über Flächenstufen und 1-px-Linien
 - dichte 13/14-px-Typografie, Mono für alles Messbare
 - feste Ränder: Seitenleiste, Kopfzeile, Speichern-Leiste, Toast-Bereich
@@ -190,6 +192,7 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 - **Signalgrün** (`ok`): verbunden, gültig.
 - **Warnrot** (`danger`): getrennt, nicht autorisiert, Fehler, Löschen.
 - **Konflikt-Bernstein** (`conflict-bg` mit `conflict-line`): Hinweisflächen bei Revisionskonflikten und Box-Konflikten.
+- **Fremdkanal-Blau** (`foreign-bg` mit `foreign`): der Kopf, solange man im Kanal eines anderen arbeitet. `foreign-bg` ist die Fläche, `foreign` die Unterkante, der Kreis mit dem Anfangsbuchstaben und der Rahmen von „Zu deinem Kanal“.
 
 ### Weitere Tokens
 Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`). Sie sind nach Zweck gruppiert:
@@ -202,6 +205,8 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 
 ### Named Rules
 **Die Ein-Signal-Regel.** Bernstein bedeutet „an, gewählt oder gleich live“. Für Dekoration, Überschriften oder Links ohne Zustand wird es nie verwendet. Pro Ansicht gibt es höchstens eine gefüllte Bernstein-Schaltfläche.
+
+**Die Fremdkanal-Regel.** Blau heißt „nicht dein Kanal“ und sonst nichts. Es gilt nur für den Kopf, nie für Knöpfe, Hinweise oder Links im Inhalt. Ob der Kanal der eigene ist, entscheidet das angemeldete Konto, nicht die Rolle: Auch für Super-Admins und Manager ist jeder andere Kanal fremd. Die Farbe steht nie allein, daneben steht immer „Fremder Kanal“. Ist das Konto nicht bekannt, bleibt der Kopf neutral und behauptet nichts. Status-Chips liegen dort auf `bg`, damit Grün und Rot ihren Kontrast behalten.
 
 **Die Status-Chip-Regel.** Verbindungs- und Dienstzustände sind Pillen mit Punkt und Text in der Statusfarbe, etwa „Overlay getrennt“ oder „Teilweise verfügbar“. Farbe allein trägt nie die Bedeutung. Ist das Overlay getrennt, ist der Chip ein 32 px hoher Knopf, der ein Popover mit Overlay-URL und OBS-Maßen öffnet, in allen anderen Zuständen bleibt er reiner Text. Bis 600 px bleibt nur dieser Knopf sichtbar.
 
@@ -229,15 +234,17 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 
 ## Layout
 
-- **Desktop (ab 1280 px):** Seitenleiste von 200 px, Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Regeln, Topfi, Stimme und Verbindung und Status haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px. Alerts, Szene, Event-Log sowie Listen, Zähler und Medien haben keine Seitenspalte und nutzen die volle Breite.
+- **Desktop (ab 1280 px):** Seitenleiste von 200 px, klebende Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Regeln, Topfi, Stimme und Verbindung und Status haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px. Alerts, Szene, Event-Log sowie Listen, Zähler und Medien haben keine Seitenspalte und nutzen die volle Breite.
 - **Seitenspalte je Bereich:** Jeder Bereich füllt sie mit dem, was zu ihm gehört, und sonst nichts. Regeln: Vorschau und Test. Topfi: die Szene mit dem Widget und „In der Szene platzieren“, „Verbindung prüfen“ mit letztem Verbindungsstatus und die letzte Delegation. Stimme: Vorhören. Verbindung und Status: OBS-Hilfe, Test, Warteschlange und letzter Alert. Was schon auf der Seite steht, steht nicht noch einmal in der Spalte. Dringendes steht nie allein dort, denn die Spalte kann zugeklappt sein: Der Topfi-Zustand bleibt neben dem Schalter, die Overlay-Warnung im Kopf.
-- **Spalte beim Scrollen:** Ab 1280 px klebt sie unter dem Kopf (`top: 88px`), endet über der Speichern-Leiste und scrollt bei Platzmangel in sich.
+- **Spalte beim Scrollen:** Ab 1280 px klebt sie 24 px unter dem Kopf, endet über der Speichern-Leiste und scrollt bei Platzmangel in sich.
 - **Volle Breite mit Grenzen:** In Bereichen ohne Spalte füllen Karten, Tabellen und Medienraster die Breite. Eingabefelder wachsen nicht mit: Textfelder höchstens 520 px, Zahlenfelder höchstens 160 px, Fließtext höchstens 57ch (rund 78 Zeichen). Ein Knopf steht direkt neben seinem Feld, nicht am Kartenrand.
-- **Editor offen:** Die Seite wird zur Arbeitsfläche ohne Seiten-Scroll. Links liegen die Ebenen, in der Mitte die Leinwand, rechts die Eigenschaften und darunter die Zeitleiste.
+- **Klebender Rand oben:** Der Kopf bleibt in jeder Breite beim Scrollen stehen. Seine Höhe steht in `--header-height`, zusammen mit der Reiterleiste in `--shell-top`. Was darunter klebt, rechnet mit diesen Werten. Sprungziele und Fokus hält `scroll-padding-top` frei.
+- **Editor offen:** Die Seite wird zur Arbeitsfläche ohne Seiten-Scroll. Links liegen die Ebenen, in der Mitte die Leinwand, rechts die Eigenschaften und darunter die Zeitleiste. Unter 1280 px schrumpft der Kopf auf ein Band von 32 px, das nur den Kanal nennt.
 - **Unter 1280 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich. Die Seitenspalte steht unter dem Inhalt und klappt als `details` zusammen, mit einer Aufklappzeile je Bereich („Vorschau und Test“, „Vorschau, Verbindung und letzte Delegation“, „Vorhören“, „OBS-Hilfe, Test und Status“). Zu Beginn ist nur die Spalte der Stimme offen, weil Vorhören dort die einzige Aktion ist. Jeder Bereich merkt sich bis zum Neuladen, ob der Nutzer sie geöffnet hat. Umgeschaltet wird nur beim Überschreiten von 1280 px, nicht bei jeder Größenänderung, denn auf dem Handy löst schon die Bildschirmtastatur eine aus.
-- **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte. Die Speichern-Leiste ist nur noch mindestens 56 px hoch, und in der Regelkarte stehen die Aktionen unter dem Titel.
+- **Fremder Kanal unter 1100 px:** Der Kopf ist 84 px hoch: oben der Kanal über die ganze Breite, darunter die Knöpfe. So verdrängt nichts Namen und Rolle, auch wenn alle Chips sichtbar sind. „Live seit“ entfällt in jedem Kanal bis 760 px.
+- **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte. Die Speichern-Leiste ist nur noch mindestens 56 px hoch, und in der Regelkarte stehen die Aktionen unter dem Titel. Im Kopf entfällt „Abmelden“, der Weg führt über „Kanäle“.
 - **Rhythmus:** 8 px ist der Grundschritt, 4/12/16/24 px sind Zwischenwerte. Abstände in Gruppen betragen 8 px, zwischen Karten 16–24 px.
-- **Feste Ränder:** Die Speichern-Leiste (mindestens 69 px, bis 600 px mindestens 56 px) liegt fest am unteren Rand. Ihre gemessene Höhe steht in `--savebar-height`, und Seiten haben darunter einen Abstand von Leistenhöhe plus 27 px (96 px am Desktop). Toasts liegen fest oben rechts in einem 52 px hohen reservierten Bereich und schieben nichts.
+- **Feste Ränder:** Die Speichern-Leiste (mindestens 69 px, bis 600 px mindestens 56 px) liegt fest am unteren Rand. Ihre gemessene Höhe steht in `--savebar-height`, und Seiten haben darunter einen Abstand von Leistenhöhe plus 27 px (96 px am Desktop). Toasts liegen fest oben rechts in einem mindestens 52 px hohen reservierten Bereich und schieben nichts. Unter 1280 px stehen sie unter Kopf und Reiterleiste, weil sie sonst den Kanalnamen verdecken. Im offenen Editor liegen sie dort unter dem Band auf den Reitern, bei offenem Overlay-Popover über der Speichern-Leiste.
 
 ## Elevation & Depth
 
@@ -286,6 +293,9 @@ Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestr
 - **Style:** 32 px hoch, Grund `bg`, Rahmen `line`, 4 px Radius, 13 px Schrift. Zahlenfelder in Mono.
 - **Label:** über dem Feld, `muted`, 12–13 px. Einheiten (`ms`) stehen klein im Feld.
 - **Focus:** Bernstein-Umriss. Native Kontrollen erben `accent-color: amber`.
+
+### Kanal im Kopf
+Links über dem Inhalt stehen ein Kreis mit dem Anfangsbuchstaben, „Dein Kanal“ und der Name. In einem fremden Kanal steht dort „Fremder Kanal · du bist Manager“, der Name ist größer, und „Zu deinem Kanal“ führt zurück. Der Knopf fehlt, wenn es keinen eigenen Kanal gibt, der sich öffnen lässt. Ab 1280 px erscheinen rechts im Kopf die Toasts, deshalb steht der Kanal nie dort. Der Browsertab nennt den Kanal ebenfalls („Fremd: Beispielkanal · Alertwerk“). Was in einem fremden Kanal sofort gespeichert wird, nennt ihn am Knopf und in der Rückmeldung („Zugangsdaten für Beispielkanal speichern“).
 
 ### Navigation
 - **Seitenleiste:** Einträge von 36 px, `muted`. Der aktive Eintrag hat den Grund `surface-raised`, Text `ink` und ist halbfett. Mobil wird daraus eine Reiterleiste mit Bernstein-Unterstrich.

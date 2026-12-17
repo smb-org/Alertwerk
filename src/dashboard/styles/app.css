@@ -42,12 +42,92 @@
   --color-share-2: #8fa3ff;
   --color-share-3: #d98fd0;
   --color-share-4: #c9b27a;
+  --color-foreign: #8fa3ff;
+  --color-foreign-bg: #28305f;
   --font-sans: "Schibsted Grotesk", Arial, sans-serif;
   --font-mono: "Commit Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
   color-scheme: dark;
+}
+
+/* Höhe der Kopfzeile und der klebende Rand oben. Alles, was darunter klebt oder angesprungen wird, rechnet damit. */
+:root{--header-height:64px;--shell-top:var(--header-height)}
+:root:has(.app-shell){scroll-padding-top:calc(var(--shell-top) + 12px)}
+@media(max-width:1279px){
+  :root{--shell-top:calc(var(--header-height) + 52px)}
+  :root:has(body[data-editor-open=true]){--header-height:32px}
+}
+@media(max-width:1099px){
+  :root:has(body:not([data-editor-open=true]) .app-shell[data-foreign]){--header-height:84px}
+}
+
+/* Kopfzeile mit dem Kanal. Sie klebt über dem Inhalt, nur Toast und Beschneide-Warnung liegen höher. */
+.channel-header{position:sticky;top:0;z-index:22;height:var(--header-height);min-height:0;justify-content:flex-start;background:var(--color-bg)}
+.channel-header:has(.overlay-popover){z-index:70}
+.channel-header-brand{flex:none;width:184px;font-size:20px;letter-spacing:-.02em}
+.channel-identity{display:flex;align-items:center;gap:12px;min-width:0}
+.channel-identity-text{display:grid;min-width:0;line-height:1.2}
+.channel-identity-name{overflow:hidden;font-size:16px;text-overflow:ellipsis;white-space:nowrap}
+.channel-ownership{overflow:hidden;color:var(--color-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.channel-initial{display:grid;flex:none;place-items:center;width:32px;height:32px;border:1px solid var(--color-line-strong);border-radius:50%;background:var(--color-surface-raised);font-size:14px;font-weight:700;line-height:1}
+.channel-header .channel-back{flex:none;gap:6px;border-color:var(--color-foreign);background:var(--color-bg)}
+.channel-back svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
+.channel-back-short{display:none}
+.channel-header .global-status{flex:none;margin-left:auto}
+[data-foreign] .channel-header{border-bottom:2px solid var(--color-foreign);background:var(--color-foreign-bg)}
+[data-foreign] .channel-ownership{color:var(--color-ink)}
+[data-foreign] .channel-identity-name{font-size:20px}
+[data-foreign] .channel-initial{width:36px;height:36px;border-color:var(--color-foreign);background:var(--color-foreign);color:var(--color-amber-ink);font-size:16px}
+[data-foreign] .channel-header .status-chip{background:var(--color-bg)}
+@media(max-width:1279px){
+  .channel-header-brand{display:none}
+  /* Im offenen Editor zählt jede Zeile: Vom Kopf bleibt ein Band, das nur den Kanal nennt. */
+  body[data-editor-open=true] .channel-header{padding-block:0}
+  body[data-editor-open=true] .channel-header :is(.channel-back,.global-status,.channel-role){display:none}
+  body[data-editor-open=true] .channel-identity{gap:8px}
+  body[data-editor-open=true] .channel-identity-text{display:flex;align-items:baseline;gap:8px}
+  body[data-editor-open=true] .channel-identity-name{font-size:14px}
+  body[data-editor-open=true] .channel-initial{width:20px;height:20px;font-size:11px}
+}
+@media(max-width:1099px){
+  /* Ein fremder Kanal bekommt eine eigene Zeile, sonst verdrängen die Knöpfe seinen Namen. */
+  body:not([data-editor-open=true]) [data-foreign] .channel-header{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;gap:6px 8px;padding-block:8px}
+  [data-foreign] .channel-identity{grid-column:1/-1;gap:8px}
+  [data-foreign] .channel-identity-text{display:flex;align-items:baseline;gap:8px}
+  [data-foreign] .channel-identity-name{font-size:14px}
+  [data-foreign] .channel-initial{width:24px;height:24px;font-size:12px}
+  .channel-header .channel-back{padding:0 8px}
+  .channel-back svg{display:none}
+  [data-foreign] .global-status{grid-column:2;justify-self:end}
+  [data-foreign] .global-status .btn-small{padding:0 8px}
+}
+@media(max-width:760px){
+  .channel-header [data-live-status]{display:none}
+}
+@media(max-width:600px){
+  .channel-header :is([data-logout],.channel-role){display:none}
+  .channel-identity{gap:8px}
+  .channel-identity-name{font-size:14px}
+  .channel-initial{width:28px;height:28px;font-size:13px}
+}
+@media(max-width:380px){
+  .channel-header{padding-inline:10px}
+  .channel-header .overlay-popover{right:10px}
+}
+@media(max-width:340px){
+  .channel-back-long{display:none}
+  .channel-back-short{display:inline}
+}
+
+/* Unter 1280 px reicht der Toast bis über den Kanalnamen, deshalb steht er dort unter Kopf und Reitern. */
+@media(max-width:1279px){
+  .toast-region:not([data-channel-toast]){top:calc(var(--shell-top) + 8px)}
+  /* Im Editor liegt er auf den Reitern statt auf der Werkzeugleiste. */
+  body[data-editor-open=true] .toast-region{top:calc(var(--header-height) + 2px)}
+  /* Das offene Overlay-Popover belegt diesen Platz, und „kopiert“ darf die Größe für OBS nicht verdecken. */
+  body:has(.overlay-popover) .toast-region{top:auto;bottom:calc(var(--savebar-height) + 8px)}
 }
 
 body {
@@ -106,7 +186,7 @@ body {
 .topfi-secret-fields{display:grid;justify-items:start;gap:10px}
 .topfi-secret-fields p{margin:0;font-size:13px}
 .topfi-secret-fields label{display:grid;gap:6px;width:100%;max-width:520px}
-.topfi-secrets-title{scroll-margin-top:136px}
+.topfi-secret-fields [data-topfi-save-secrets]{max-width:100%;height:auto;padding-block:6px;overflow-wrap:anywhere}
 .topfi-action-status{display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;inline-size:168px;min-block-size:32px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .scene-resize-handle{position:absolute;z-index:12;width:12px;height:12px;min-height:0;padding:0;border:1px solid var(--color-amber);border-radius:50%;background:var(--color-bg);touch-action:none}
 .scene-resize-handle.resize-nw{top:-5px;left:-5px;cursor:nwse-resize}
@@ -273,7 +353,6 @@ body {
   .scene-toolbar-background-row .scene-bg-control label{flex:1 1 0;min-width:0;height:auto;grid-template-columns:minmax(0,1fr)}
   .scene-bg-control select{width:100%}
   .scene-toolbar [data-copy-overlay-url]{flex:1 1 auto}
-  .scene-stage{scroll-margin-top:64px}
 }
 @media(max-width:1279px){
   .scene-toolbar{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px}
@@ -562,4 +641,4 @@ body {
 .voice-preview-row .aside-note{min-width:0}
 .obs-steps .no-break{white-space:nowrap}
 .aside-card[data-voice-test] input{width:100%;max-width:520px}
-[data-copy-connection-overlay-url]{scroll-margin-top:136px;scroll-margin-bottom:96px}
+[data-copy-connection-overlay-url]{scroll-margin-bottom:96px}

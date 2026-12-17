@@ -46,6 +46,8 @@ export async function setup(options: {
   members?: Array<{ userId: string; login: string; role: string }>;
   me?: Record<string, unknown>;
   role?: string;
+  /** Das angemeldete Konto; ohne Angabe ist offen, ob der Kanal der eigene ist. */
+  userId?: string;
 } = {}) {
   const calls: Call[] = [];
   let latestTopfi = options.topfi ?? {
@@ -71,7 +73,7 @@ export async function setup(options: {
     const call: Call = { path: url.pathname, method,
       ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) };
     calls.push(call);
-    if (url.pathname === "/api/channels") return Response.json({ channels: [
+    if (url.pathname === "/api/channels") return Response.json({ user_id: options.userId, channels: [
       { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active",
         role: options.role ?? "owner" }
     ] });

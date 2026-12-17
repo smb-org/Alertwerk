@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { roleLabels } from "../labels";
 import { LoginScreen } from "../shell/LoginScreen";
 import { LogoutButton } from "../shell/LogoutButton";
 import { Toasts } from "../shell/Toasts";
@@ -23,10 +24,6 @@ const addErrors: Record<string, string> = {
   helix_unavailable: "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
   invalid_helix_response: "Twitch ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
   unauthorized: "Dafür fehlt die Berechtigung."
-};
-
-const roleLabels: Record<Channel["role"], string> = {
-  owner: "Besitzer", manager: "Manager", admin: "Super-Admin"
 };
 
 const USE_REACT_SETTINGS = true;

@@ -113,21 +113,20 @@ test.describe("overlay warning", () => {
           popover: rect(document.querySelector("[data-overlay-popover]")),
           chip: rect(document.querySelector("[data-overlay-warning]")),
           channels: rect(links.find((element) => element.textContent === "Kanäle") ?? null),
-          logout: rect(links.find((element) => element.textContent === "Abmelden") ?? null),
           scrollWidth: document.documentElement.scrollWidth,
           viewport: innerWidth
         };
       });
-      for (const key of ["popover", "chip", "channels", "logout"] as const) {
+      for (const key of ["popover", "chip", "channels"] as const) {
         const box = boxes[key]!;
         expect(box, key).toBeTruthy();
         expect(box.left, `${key} left at ${String(width)}`).toBeGreaterThanOrEqual(0);
         expect(box.right, `${key} right at ${String(width)}`).toBeLessThanOrEqual(width);
       }
       expect(boxes.scrollWidth).toBeLessThanOrEqual(boxes.viewport);
-      // Keine Überlappung im Kopf: Chip, "Kanäle", "Abmelden" nebeneinander.
+      // Keine Überlappung im Kopf: Chip und "Kanäle" nebeneinander. "Abmelden" steht am Handy nur in der Kanalliste.
       expect(boxes.chip!.right).toBeLessThanOrEqual(boxes.channels!.left);
-      expect(boxes.channels!.right).toBeLessThanOrEqual(boxes.logout!.left);
+      await expect(page.getByRole("button", { name: "Abmelden" })).toBeHidden();
       await page.keyboard.press("Escape");
     }
   });
