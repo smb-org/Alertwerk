@@ -712,6 +712,64 @@ test.describe("gemeinsamer Start", () => {
     expect((await stage.probe()).shownAt).toHaveLength(1);
   });
 
+  for (const withWait of [true, false]) {
+    test(`Verbindungsabbruch nach dem Beginn${withWait ? "" : " (ohne start_wait_ms)"}: Wiedergabe läuft weiter, started wird wiederholt, genau ein done`, async ({ page }) => {
+      const video = await stageVideo(page);
+      const stage = await openStage(page, (route) => route.fulfill(webm(video.body)));
+      const visibleMs = 3_000;
+      stage.alert(stageScene(visibleMs, withWait ? { start_wait_ms: 2_000 } : {}), visibleMs + 4_000);
+      await expect.poll(() => stage.of("started"), { timeout: 4_000 })
+        .toEqual([{ t: "started", id: "alert-1", delivery_id: "delivery-1" }]);
+      await stage.sockets[0]!.close({ code: 4000, reason: "fixture reconnect" });
+      await expect.poll(() => stage.hellos, { timeout: 5_000 }).toBe(2);
+      // Die Szene bleibt stehen, nichts beginnt von vorn, und der Beginn wird nachgemeldet.
+      await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+      await expect.poll(() => stage.of("started"), { timeout: 2_000 }).toHaveLength(2);
+      expect(stage.of("started")[1]).toEqual({ t: "started", id: "alert-1", delivery_id: "delivery-1" });
+      await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+        .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+      await page.waitForTimeout(500);
+      expect(stage.of("done")).toHaveLength(1);
+      expect(stage.of("started")).toHaveLength(2);
+      expect((await stage.probe()).shownAt).toHaveLength(1);
+    });
+  }
+
+  test("zwei Videos und Sound: der Sound schweigt in der Wartezeit und beginnt mit den Videos", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, async (route) => {
+      if (route.request().url().includes("sound.wav")) { await route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(4_000) }); return; }
+      await gate.opened;
+      await route.fulfill(webm(video.body));
+    });
+    await page.mouse.click(5, 5);
+    const [first, name] = stageScene(video.durationMs).layers as Array<Record<string, unknown>>;
+    const second = { ...first, id: "clip2", x: 50, media: { url: "/__stage-media/clip2.webm", kind: "video" } };
+    stage.alert(stageScene(video.durationMs, { layers: [first, second, name], start_wait_ms: 2_000,
+      sound: { url: "/__stage-media/sound.wav", ms: video.durationMs } }), video.durationMs + 6_000);
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeAttached();
+    await page.waitForTimeout(600);
+    const waiting = await page.evaluate(() => (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+      .map((element) => element.tagName));
+    expect(waiting.filter((tag) => tag === "AUDIO")).toEqual([]);
+    expect(stage.of("started")).toEqual([]);
+
+    gate.open();
+    await expect.poll(() => stage.of("started"), { timeout: 2_500 }).toHaveLength(1);
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+      .filter((element) => element.tagName === "AUDIO").length)).toBe(1);
+    const times = await page.evaluate(() => {
+      const played = (window as unknown as { stageProbe: StageProbe }).stageProbe.played;
+      return { audio: played.find((element) => element.tagName === "AUDIO")!.currentTime,
+        videos: [...document.querySelectorAll<HTMLVideoElement>("#canvas video")].map((element) => element.currentTime) };
+    });
+    expect(times.videos).toHaveLength(2);
+    // Beide Videos und der Sound laufen erst jetzt, im Gleichschritt.
+    for (const time of times.videos) expect(Math.abs(time - times.audio)).toBeLessThan(0.5);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 }).toMatchObject([{ reason: "ok" }]);
+  });
+
   test("Beginn ohne sendefähige Verbindung verwirft den Alert statt doppelt zu spielen", async ({ page }) => {
     const video = await stageVideo(page);
     const gate = mediaGate();
