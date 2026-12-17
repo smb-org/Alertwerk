@@ -3040,7 +3040,7 @@ describe("ChannelObject schema and seed", () => {
       .resolves.toMatchObject({ attempts: 2, delivery_attempts: 1 });
   });
 
-  it("migrates to version 14 from empty, 8, 9, 10, 11 and 13 and keeps alerts with empty media columns", async () => {
+  it("migrates the alert media columns from empty, 8, 9, 10, 11 and 13 up to the current version and keeps alerts", async () => {
     const fixtureRows = [{ event_type: "channel.subscribe", position: 1, name: "Fixture", conditions: {},
       always_actions: [], choices: [] }];
     const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
@@ -3081,7 +3081,7 @@ describe("ChannelObject schema and seed", () => {
     }
   });
 
-  it("migrates to version 15 from empty, 11 and 14 and keeps rules with the gift flag off", async () => {
+  it("adds the rule include_gifts column from empty, 11 and 14 and keeps rules with the flag off", async () => {
     const fixtureRows = [{ event_type: "channel.subscribe", position: 1, name: "Fixture", conditions: {},
       always_actions: [], choices: [] }];
     const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
@@ -3111,13 +3111,26 @@ describe("ChannelObject schema and seed", () => {
   it("computes eventSubTypes without the include_gifts column and treats the flag as off", async () => {
     const instance = channel("event-sub-types-without-gift-column");
     await instance.activate(syntheticTwitchId());
+    for (const type of ["channel.subscription.gift", "alertwerk.sub"]) {
+      await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, type),
+        [{ type: "ignore", count_as: null }], []);
+    }
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Geschenken", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
+        include_gifts: true, expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
     await instance.prepareSchema14ForTest();
     expect((await instance.inspectSchema()).ruleColumns).not.toContain("include_gifts");
     const types = await instance.eventSubTypes();
     expect(types).toContain("channel.subscribe");
-    expect(types).toContain("channel.subscription.gift");
+    expect(types).not.toContain("channel.subscription.gift");
     await instance.runMigrationsForTest(false);
-    expect(await instance.eventSubTypes()).toEqual(types);
+    expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
   });
 
   describe("include_gifts on sub rules", () => {
@@ -3133,6 +3146,10 @@ describe("ChannelObject schema and seed", () => {
     const ruleList = async (instance: ChannelTestStub): Promise<Array<Record<string, unknown>>> =>
       (await (await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub")))
         .json() as { rules: Array<Record<string, unknown>> }).rules;
+    const retryGeneration = async (instance: ChannelTestStub): Promise<number> => {
+      const retry = await instance.eventSubRetryForTest();
+      return typeof retry?.generation === "number" ? retry.generation : 0;
+    };
     async function silenceGiftAndSubFallbacks(instance: ChannelTestStub): Promise<void> {
       for (const type of ["channel.subscription.gift", "alertwerk.sub"]) {
         const id = await fallbackRuleId(instance, type);
@@ -3154,12 +3171,66 @@ describe("ChannelObject schema and seed", () => {
       expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
       expect(await instance.eventSubRetryForTest()).not.toEqual(beforeCreate);
 
-      const beforeOff = await instance.eventSubRetryForTest();
+      const beforeOff = await retryGeneration(instance);
       const off = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: false,
         expected_revision: rule.revision, expected_record_id: rule.record_id }));
       expect(off.status).toBe(200);
       expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
-      expect(await instance.eventSubRetryForTest()).not.toEqual(beforeOff);
+      expect(await instance.eventSubRetryForTest()).toMatchObject({ reason: "rules" });
+      expect(await retryGeneration(instance)).toBeGreaterThan(beforeOff);
+    });
+
+    it("unsubscribes and resubscribes gifts when a ticked rule is disabled and enabled again", async () => {
+      const instance = channel("include-gifts-disable-enable");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+
+      const before = await retryGeneration(instance);
+      const disabled = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: true,
+        enabled: false, expected_revision: rule.revision, expected_record_id: rule.record_id }));
+      expect(disabled.status).toBe(200);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBeGreaterThan(before);
+
+      const afterDisable = await retryGeneration(instance);
+      const enabled = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: true,
+        enabled: true, expected_revision: rule.revision + 1, expected_record_id: rule.record_id }));
+      expect(enabled.status).toBe(200);
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBeGreaterThan(afterDisable);
+    });
+
+    it("triggers the reconcile when deleting a ticked rule", async () => {
+      const instance = channel("include-gifts-delete-reconcile");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      const before = await retryGeneration(instance);
+      const removed = await send(instance, "DELETE", `/rules/${rule.id}`,
+        { expected_revision: rule.revision, expected_record_id: rule.record_id });
+      expect(removed.status).toBe(204);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      expect(await instance.eventSubRetryForTest()).toMatchObject({ reason: "rules" });
+      expect(await retryGeneration(instance)).toBeGreaterThan(before);
+    });
+
+    it("keeps the gift type and does not reconcile when the flag is removed next to a firing gift rule", async () => {
+      const instance = channel("include-gifts-with-gift-rule");
+      await instance.activate(syntheticTwitchId());
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      const before = await retryGeneration(instance);
+      const off = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: false,
+        expected_revision: rule.revision, expected_record_id: rule.record_id }));
+      expect(off.status).toBe(200);
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBe(before);
     });
 
     it("does not subscribe to gifts for a disabled ticked rule, after deleting it, or when it cannot fire", async () => {
