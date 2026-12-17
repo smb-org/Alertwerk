@@ -588,7 +588,11 @@ describe("inherited rules on the gift tab", () => {
     async function openSub(rules: Rule[], ids: number[]): Promise<void> {
       mountSub(rules);
       await openTab("alertwerk.sub", ids);
-      await vi.waitFor(() => expect(warnings(ids[ids.length - 1]!).length).toBeGreaterThanOrEqual(0));
+      // The gift rules come with the list of all rules; wait until that request has been answered.
+      await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => {
+        const url = new URL(String(input), "https://alertwerk.test");
+        return url.pathname.endsWith("/rules") && !url.searchParams.has("event_type");
+      })).toBe(true));
     }
 
     it("says the rule still works for gifts when nothing without conditions hides it there", async () => {
