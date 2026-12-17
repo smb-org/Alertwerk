@@ -733,6 +733,8 @@ test("Alt-dragging an unselected scene frame selects and moves it without snappi
   const frame = page.locator(`[data-scene-stage] [data-scene-alert="${String(targetId)}"]`);
   await expect(row).toBeVisible();
   await expect(row).not.toHaveAttribute("aria-current", "true");
+  // Bis Alerts, Konfiguration und Topfi geladen sind („Lädt …“), sind die Rahmen gesperrt und ein Zug bewegt nichts.
+  await expect(frame).toHaveAttribute("aria-disabled", "false");
   const stageBounds = await page.locator("[data-scene-stage]").boundingBox();
   const frameBounds = await frame.boundingBox();
   expect(stageBounds).not.toBeNull();

@@ -492,8 +492,25 @@ test.describe("save bar on phones", () => {
         getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
       return top - last;
     });
-    for (const section of ["rules", "media"]) {
+    // Gemessen wird erst der fertig geladene Bereich. Kommen Regeln oder Alerts erst nach dem Scrollen an, wächst die Seite
+    // unter die Leiste weiter, und gemessen würde eine veraltete Scrollstellung statt des Seitenendes.
+    const loaded = {
+      rules: async () => {
+        await expect(page.locator("[data-rule-revision]")).toHaveText(/Revision/);
+        // Die Vorschau steckt bei 360 px im zugeklappten Bereich und ändert die Seitenhöhe nicht. Gewartet wird auf den
+        // Regel-Editor mit geladener Alert-Auswahl, nicht auf die Szenenkonfiguration.
+        const alert = page.locator("[data-action-alert]").first();
+        await expect(alert).toBeVisible();
+        await expect(alert).not.toContainText(/Unbekannter Alert|Alert wählen/);
+      },
+      media: async () => {
+        // Der Fehlerzustand rendert ebenfalls .media-empty, hat aber den Knopf „Erneut laden“.
+        await expect(page.locator("[data-media-list] :is(.media-card, .media-empty:not(:has(button)))").first()).toBeVisible();
+      }
+    };
+    for (const section of ["rules", "media"] as const) {
       await openSection(page, section);
+      await loaded[section]();
       expect(await gap(), section).toBeGreaterThanOrEqual(20);
     }
     await openSection(page, "alerts");
