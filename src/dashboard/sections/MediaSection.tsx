@@ -4,6 +4,7 @@ import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
+import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import type { MediaUsage as Usage } from "../../shared/media-limits";
 import { MediaUsage } from "./MediaUsage";
@@ -36,6 +37,8 @@ interface UploadVariables {
   onProgress: (value: number) => void;
 }
 
+type NameState = "edited" | "saving";
+
 interface MediaFeedback {
   text: string;
   kind: "ok" | "error";
@@ -61,6 +64,24 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
     queryFn: ({ signal }) => request<MediaResponse>(channelApi(channelId, "/media"), { signal })
   });
   const refetchMedia = mediaQuery.refetch;
+
+  // The cards report their open names; the save bar sees one entry for all of them.
+  const [openNames, setOpenNames] = useState<ReadonlyMap<number, NameState>>(new Map());
+  const reportName = useCallback((id: number, state: NameState | null) => {
+    setOpenNames((previous) => {
+      if (previous.get(id) === state || (state === null && !previous.has(id))) return previous;
+      const next = new Map(previous);
+      if (state === null) next.delete(id); else next.set(id, state);
+      return next;
+    });
+  }, []);
+  const namesOpen = openNames.size > 0;
+  const namesSaving = [...openNames.values()].some((state) => state === "saving");
+  useEffect(() => {
+    if (!namesOpen) return;
+    // Each name has its own buttons; the bar only reports them, so there is nothing for it to save or discard.
+    return registerDraft("media", { dirty: true, pending: namesSaving, valid: true, save: () => Promise.resolve(), discard: () => undefined });
+  }, [namesOpen, namesSaving]);
 
   useEffect(() => {
     if (active) void refetchMedia();
@@ -179,7 +200,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           : feedback?.text ?? ""}
       </div>
       <div className="media-grid" data-media-list>
-        {media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId}
+        {media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId} onNameState={reportName}
           onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
         {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>}
         {mediaQuery.isError && !mediaQuery.data && <p className="media-empty">Medien konnten nicht geladen werden. {" "}
@@ -189,9 +210,10 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
   </>;
 }
 
-function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
+function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
   item: MediaItem;
   channelId: string;
+  onNameState: (id: number, state: NameState | null) => void;
   onDeletePending: () => void;
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
   onDeleteSuccess: () => void;
@@ -234,7 +256,7 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
         ? <VideoPreview url={item.url} />
         : <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
       : <AudioPreview url={item.url} />}
-    <MediaNameForm item={item} channelId={channelId}>
+    <MediaNameForm item={item} channelId={channelId} onNameState={onNameState}>
       <p className="media-meta muted">
         <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
         <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
@@ -249,7 +271,12 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
 }
 
 /** The buttons cover the details in `children` while a name is being edited, so the card keeps its height. */
-function MediaNameForm({ item, channelId, children }: { item: MediaItem; channelId: string; children: ReactNode }) {
+function MediaNameForm({ item, channelId, onNameState, children }: {
+  item: MediaItem;
+  channelId: string;
+  onNameState: (id: number, state: NameState | null) => void;
+  children: ReactNode;
+}) {
   const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
   /** `null` while the field shows the stored name, which may then change underneath. */
@@ -273,15 +300,13 @@ function MediaNameForm({ item, channelId, children }: { item: MediaItem; channel
   const editing = saving || draft !== null;
   const name = (draft ?? item.name).trim();
 
+  const id = item.id;
   useEffect(() => {
     if (!editing) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [editing]);
+    onNameState(id, saving ? "saving" : "edited");
+    // A card that is deleted or no longer listed takes its name with it.
+    return () => onNameState(id, null);
+  }, [editing, id, onNameState, saving]);
 
   function cancel(): void {
     if (saving) return;

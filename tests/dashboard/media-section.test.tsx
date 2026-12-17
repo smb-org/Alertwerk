@@ -5,6 +5,8 @@ import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { keys } from "../../src/dashboard/data/keys";
 import type { MediaUsage } from "../../src/shared/media-limits";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
 import { renderDashboard } from "./test-utils";
 
 const KB = 1024;
@@ -269,7 +271,8 @@ describe("Medien rename", () => {
   const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };
   const save = () => screen.queryByRole<HTMLButtonElement>("button", { name: /^Speichern/u });
   const cancel = () => screen.queryByRole("button", { name: /^Abbrechen/u });
-  const leaveWarning = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  // SettingsPage warns before leaving the page for every dirty entry in the registry.
+  const leaveWarning = () => hasDirtyDrafts(getDraftSnapshot());
 
   it("neither saves nor discards a typed name when the field loses focus", async () => {
     const { field } = await open();
@@ -412,5 +415,61 @@ describe("Medien previews", () => {
     notify(true);
     expect(video).toHaveAttribute("src", "/clip");
     expect(video).toHaveAttribute("preload", "metadata");
+  });
+});
+
+describe("Medien names in the save bar", () => {
+  const entry = () => getDraftSnapshot().get("media");
+  const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };
+
+  async function open(section = "media") {
+    let name = "Clip.mp4";
+    stubApi((method, _path, body) => {
+      if (method === "PATCH") name = (body as { name: string }).name;
+      return method === "PATCH" ? Response.json({ id: 14, name }) : Response.json({ media: [clip({ name })], usage: usage() });
+    });
+    const view = renderDashboard(<><MediaSection channelId="fixture" active /><Toasts /><SaveBar activeSection={section} /></>);
+    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name von Clip.mp4" });
+    return { ...view, field };
+  }
+
+  it("registers one entry while a name is open and drops it after cancel", async () => {
+    const { field } = await open();
+    expect(entry()).toBeUndefined();
+    type(field, "Jubel.mp4");
+    expect(entry()).toMatchObject({ dirty: true, pending: false, valid: true });
+    fireEvent.click(screen.getByRole("button", { name: /^Abbrechen/u }));
+    expect(entry()).toBeUndefined();
+  });
+
+  it("drops the entry after saving", async () => {
+    const { field } = await open();
+    type(field, "Jubel.mp4");
+    fireEvent.submit(field.form!);
+    await waitFor(() => expect(entry()).toBeUndefined());
+    expect(field).toHaveValue("Jubel.mp4");
+  });
+
+  it("drops the entry when the card with an open name disappears", async () => {
+    const { field, client } = await open();
+    type(field, "Jubel.mp4");
+    expect(entry()?.dirty).toBe(true);
+    client.setQueryData(keys.media("fixture"), { media: [], usage: usage() });
+    await waitFor(() => expect(entry()).toBeUndefined());
+  });
+
+  it("tells the bar about an open name and keeps its own buttons disabled", async () => {
+    const { field } = await open();
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
+    type(field, "Jubel.mp4");
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Ungespeicherte Änderungen");
+    expect(document.querySelector(".savebar")).toHaveAttribute("data-readonly", "true");
+    expect(document.querySelector("[data-page-save]")).toBeDisabled();
+  });
+
+  it("tells another section about an open name", async () => {
+    const { field } = await open("rules");
+    type(field, "Jubel.mp4");
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Ungespeicherte Änderungen in einem anderen Bereich");
   });
 });
