@@ -907,6 +907,20 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .term-entry-row input{flex:1;max-width:520px}
 .media-content,.voice-content{display:grid;align-content:start;gap:12px}
 .media-content .upload-drop{margin-bottom:0}
+.media-usage{display:grid;gap:8px}
+.media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.media-usage-text>span{white-space:pre}
+.media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk",Arial,sans-serif}
+.media-usage-bar{height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
+.media-usage-bar>span{display:block;height:100%;background:var(--color-muted)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-bar>span{background:var(--color-amber)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-hint{color:var(--color-amber)}
+@media(max-width:600px){
+  .media-usage-text{align-content:start;min-height:38px}
+  .media-usage-text>span{flex:1 0 100%}
+  .media-usage-dot{display:none}
+  .media-usage-text>.media-usage-hint{margin-left:0}
+}
 .upload-select-button{display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid var(--color-line);border-radius:4px;background:var(--color-surface-raised);color:var(--color-ink);font-size:13px;font-weight:400}
 .upload-progress-slot{height:0;margin:0}
 .upload-progress-slot:has(progress:not([hidden])){height:8px;margin:0}

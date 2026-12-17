@@ -5,6 +5,8 @@ import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
+import type { MediaUsage as Usage } from "../../shared/media-limits";
+import { MediaUsage } from "./MediaUsage";
 
 interface MediaItem {
   id: number;
@@ -19,6 +21,7 @@ interface MediaItem {
 
 interface MediaResponse {
   media: MediaItem[];
+  usage?: Usage;
 }
 
 interface DeleteVariables {
@@ -101,7 +104,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       if (result.ok) {
         reservedFeedback("Medium hochgeladen.", false);
       } else {
-        reservedFeedback(uploadErrorMessage(result.error), true);
+        reservedFeedback(uploadErrorMessage(result.error, file.name), true);
       }
     }).finally(() => {
       uploadRunning.current = false;
@@ -158,8 +161,9 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           onChange={(event) => { enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
         <span>Dateien hierher ziehen oder auswählen</span>
         <span className="btn-small upload-select-button">Dateien auswählen</span>
-        <small>Bis zu 50 MB je Datei · 100 Medien · 500 MB je Kanal</small>
+        <small>Bis zu 50 MB je Datei</small>
       </label>
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} />
       <div className="upload-progress-slot">
         <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       </div>
@@ -170,10 +174,11 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           : feedback?.text ?? ""}
       </div>
       <div className="media-grid" data-media-list>
-        {media.length === 0 && !mediaQuery.isPending
-          ? <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>
-          : media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId}
-            onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+        {media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId}
+          onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+        {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>}
+        {mediaQuery.isError && !mediaQuery.data && <p className="media-empty">Medien konnten nicht geladen werden. {" "}
+          <button type="button" className="btn-small" onClick={() => { void refetchMedia(); }}>Erneut laden</button></p>}
       </div>
     </div>
   </>;
@@ -321,14 +326,14 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
-function uploadErrorMessage(error: unknown): string {
+function uploadErrorMessage(error: unknown, fileName: string): string {
   const code = error instanceof Error ? error.message : "upload_failed";
   const messages: Record<string, string> = {
     too_large: "Datei ist größer als 50 MB.",
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
-    media_limit: "Der Medienspeicher dieses Kanals ist voll.",
+    media_limit: `${fileName} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };

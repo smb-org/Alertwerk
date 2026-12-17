@@ -301,6 +301,9 @@ Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen.
 ### Szenen-Editor (Signatur)
 Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bernstein-Umriss mit Maßfahne („Panel · 76,0 × 26,0 %“). Die Zeitleiste zeigt Ein- und Ausgänge als Bernstein-Balken und die Sprachausgabe als grüne Spur.
 
+### Belegung
+Eine Zeile in Mono nennt Belegtes, Grenze und Freies mit Einheit, darunter liegt ein Balken von 6 px auf `line`. Er ist `muted` gefüllt. Ab 90 % wird er Bernstein, und ein Hinweis sagt dasselbe in Worten.
+
 ### Toggle
 Ein Schalter von 36 × 20 px. Aus heißt `line`-Grund mit hellem Knopf, an heißt Bernstein-Grund mit dunklem Knopf. Der Knopf gleitet in 150 ms.
 
