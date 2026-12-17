@@ -959,5 +959,12 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     } else await secrets.scrollIntoViewIfNeeded();
     const settingsPath = resolve(output, `topfi-settings-secrets-${viewport.width}x${viewport.height}.png`);
     if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: settingsPath });
+    if (viewport.width < 1440) {
+      // Das Bild oben zeigt die Karte „Topfi“ mit Schalter und Hinweis, die das untere nicht erfasst.
+      await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+        document.querySelector(".workspace-main")?.scrollTo(0, 0); });
+      const topPath = resolve(output, `topfi-settings-top-${viewport.width}x${viewport.height}.png`);
+      if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: topPath });
+    }
   }
 });
