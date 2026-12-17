@@ -154,3 +154,66 @@ for (const selected of [false, true]) {
     }
   });
 }
+
+const mockRules = async (page: Page, withHint: boolean) => {
+  await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const { rules } = await response.json() as { rules: object[] };
+    // Eine Regel ohne Bedingung vorn macht die folgenden unerreichbar und gibt ihnen den langen Hinweis.
+    await route.fulfill({ response, json: { rules: [...[0, 1, 2].map((index) => ({ ...rules.at(-1), id: 9001 + index,
+      record_id: `copy-${String(index)}`, position: index, name: `Kopie ${String(index + 1)}`, is_fallback: false,
+      is_legacy_fallback: false, choices: [], cooldown_s: 0, priority: 0, always_actions: [{ type: "ignore", count_as: null }],
+      conditions: withHint && index === 0 ? { v: 1, all: [] } : { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 30 - index }] } })),
+      ...rules] } });
+  });
+};
+
+for (const { width, height } of viewports) {
+  for (const withHint of [false, true]) {
+    test(`the switch sits beside the rule name${withHint ? " even with a multi-line hint" : ""} at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockRules(page, withHint);
+      await page.reload();
+      const rows = page.locator("#rules [data-rule-id]:not(.fallback-row)");
+      await expect(rows).toHaveCount(3);
+      if (withHint) await expect(page.locator("[data-rule-warning]").first()).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const geometry = await rows.evaluateAll((elements) => elements.map((row) => {
+        const rect = (selector: string) => row.querySelector(selector)!.getBoundingClientRect();
+        const hint = row.querySelector("[data-rule-warning]")?.getBoundingClientRect();
+        return { name: rect(".rule-title strong"), toggle: rect(".rule-toggle"), handle: rect(".rule-edit"), hint: hint?.height ?? 0 };
+      }));
+      if (withHint) expect(Math.max(...geometry.map((row) => row.hint)), "mehrzeiliger Hinweis").toBeGreaterThan(30 * (width < 600 ? 1 : 0));
+      for (const { name, toggle, handle } of geometry) {
+        const middle = (box: { top: number; height: number }) => box.top + box.height / 2;
+        const slack = 2; // Die Mitte einer einzeiligen Zeile darf um Subpixel neben der Namenszeile liegen.
+        expect(middle(toggle), "Schalter neben dem Namen").toBeGreaterThanOrEqual(name.top - slack);
+        expect(middle(toggle), "Schalter neben dem Namen").toBeLessThanOrEqual(name.top + name.height + slack);
+        expect(middle(handle), "Griff neben dem Namen").toBeGreaterThanOrEqual(name.top - slack);
+        expect(middle(handle), "Griff neben dem Namen").toBeLessThanOrEqual(name.top + name.height + slack);
+      }
+    });
+  }
+}
+
+test("the rule list placeholders are as tall as the rows and reserve exactly their space on the phone", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockRules(page, false);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => { await gate; await route.fallback(); });
+  await page.reload();
+  await expect(page.locator(".rules-skeleton-row")).toHaveCount(3);
+  await page.evaluate(() => document.fonts.ready);
+  const heights = (selector: string) => page.locator(selector).evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
+  const placeholder = await heights(".rules-skeleton-row");
+  const reserve = await page.locator(".rules-reserved").evaluate((element) => parseFloat(getComputedStyle(element).minHeight));
+  release();
+  await expect(page.locator("#rules [data-rule-id]")).toHaveCount(4);
+  const rows = await heights("#rules [data-rule-id]");
+  const list = await page.locator(".rules-reserved").evaluate((element) => element.getBoundingClientRect().height);
+  for (const [index, height] of placeholder.entries()) expect(Math.abs(height - rows[index]!), "Platzhalter wie Zeile").toBeLessThanOrEqual(1);
+  expect(list, "die Liste füllt die Reserve genau").toBeLessThanOrEqual(reserve + 1);
+  expect(reserve, "keine leere Reserve übrig").toBeLessThanOrEqual(rows.reduce((sum, height) => sum + height, 0) + 1);
+});

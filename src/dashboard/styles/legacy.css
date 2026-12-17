@@ -123,6 +123,8 @@ a{color:var(--color-amber);text-decoration:none}
 .rule-row{min-height:56px;display:grid;grid-template-columns:32px 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--color-line)}
 .rule-row.is-selected{background:var(--color-surface-raised);box-shadow:inset 3px 0 var(--color-amber)}
 .rule-info{min-width:0}
+.rule-row:has([data-rule-warning])>.rule-edit:first-child{align-self:start;margin-top:-7px}
+.rule-row:has([data-rule-warning])>.rule-toggle{align-self:start;margin-top:-1px}
 .rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 .rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
 .rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -585,7 +587,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .rule-fields .name-field,.rule-fields .cooldown-pair{grid-column:1}
   .rule-fields .cooldown-pair{grid-template-columns:1fr 1fr}
   .rule-row{grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px}
-  .rules-reserved{min-height:480px}
+  .rules-reserved{min-height:334px}
+  .rule-row>.rule-edit:first-child{align-self:start;margin-top:-7px}
+  .rule-row>.rule-toggle{align-self:start;margin-top:-1px}
   .rules-empty-message{min-height:inherit}
   .rules-skeleton-row{height:92px;grid-template-columns:24px 36px minmax(0,1fr);gap:8px;padding:10px;align-content:space-between}
   .rules-skeleton-marker{width:24px;height:24px}
