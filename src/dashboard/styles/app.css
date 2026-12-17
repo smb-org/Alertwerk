@@ -151,7 +151,7 @@ body {
   .scene-list-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:7px 4px}
   .scene-list-row [data-scene-placement-controls]{gap:5px}
   .scene-number{font-size:10px}
-  body[data-editor-open=true] .editor-layout{grid-template-rows:minmax(216px,2fr) minmax(74px,.8fr) minmax(150px,1.2fr)}
+  body[data-editor-open=true] .editor-layout{grid-template-rows:minmax(320px,2fr) minmax(180px,.8fr) minmax(150px,1.2fr)}
   .scene-view-controls{grid-template-columns:minmax(0,1fr);gap:8px}
   .scene-bg-control{width:100%;box-sizing:border-box}
   .overview-head{align-items:flex-start;flex-wrap:wrap}
@@ -513,7 +513,7 @@ body {
 @media(max-width:899px){
   body[data-editor-open=true] .editor-layout{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-content:start}
   body[data-editor-open=true] .editor-layout:has(>.editor-properties[data-has-checklist]){
-    grid-template-rows:minmax(216px,2fr) minmax(74px,.8fr) 480px}
+    grid-template-rows:minmax(320px,2fr) minmax(180px,.8fr) 480px}
   body[data-editor-open=true] .editor-layout>.editor-properties[data-has-checklist]{height:480px;min-height:480px}
   .media-checklist-list{max-height:none;overflow:visible}
 }

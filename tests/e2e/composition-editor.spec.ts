@@ -1146,6 +1146,50 @@ test("the link to Medien keeps a new unsaved alert; the uploaded file shows up w
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 });
 
+test("the draft survives the way from Medien over other sections back to Alerts", async ({ page }) => {
+  const name = uniqueName("Umweg lang");
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(name);
+  await addLayer(page, "image");
+  page.on("dialog", (dialog) => { void dialog.dismiss(); });
+  await page.locator("[data-media-open]").click();
+  await expect(page.locator("[data-panel=media]")).toBeVisible();
+  await page.getByRole("tab", { name: "Regeln" }).click();
+  await page.getByRole("tab", { name: "Alerts" }).click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  await expect(page.locator("[data-alert-name]")).toHaveValue(name);
+
+  await page.locator("[data-media-open]").click();
+  await expect(page.locator("[data-panel=media]")).toBeVisible();
+  await page.getByRole("tab", { name: "Medien" }).focus();
+  // Left over Zähler, Listen and Szene to Alerts: every tab is activated at once.
+  for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  await expect(page.locator("[data-alert-name]")).toHaveValue(name);
+  await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(1);
+});
+
+for (const size of [{ width: 360, height: 740 }, { width: 768, height: 1024 }]) {
+  test(`"+ Ebene" can be hit at ${String(size.width)} x ${String(size.height)} with a checklist layer selected`, async ({ page }) => {
+    await uploadListFixtures(page);
+    await reopenEditor(page);
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await addLayer(page, "video");
+    await expect(page.locator("[data-properties] [data-media-checklist]")).toBeVisible();
+    const target = page.locator(".layer-add-menu summary");
+    await target.scrollIntoViewIfNeeded();
+    const box = (await target.boundingBox())!;
+    const hit = await page.evaluate(({ x, y }) => {
+      const element = document.elementFromPoint(x, y);
+      return element?.closest("summary") !== null && element?.closest(".layer-add-menu") !== null;
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(hit).toBe(true);
+    await page.screenshot({ path: `/home/dev/projects/worktrees/alertwerk-medienliste/.superpowers/sdd/alertwerk-117-plan/shots/add-layer-${String(size.width)}x${String(size.height)}.png` });
+  });
+}
+
 test("other sections still close the editor", async ({ page }) => {
   await createAlert(page);
   await addLayer(page, "image");

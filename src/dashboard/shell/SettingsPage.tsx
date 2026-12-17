@@ -100,7 +100,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   function selectSection(name: string, focus = false): void {
     if (!canLeaveActiveSection(name)) return;
-    if (name !== "alerts" && name !== "media") setMediaDetour(false);
     setActiveSection(name);
     if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
   }
