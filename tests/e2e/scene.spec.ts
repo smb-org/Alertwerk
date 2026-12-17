@@ -942,12 +942,85 @@ test("keeps scene placement controls reachable by page scrolling in a short wind
   const scroll = await page.evaluate(() => ({
     mainTop: document.querySelector<HTMLElement>(".workspace-main")!.scrollTop,
     pageTop: document.scrollingElement?.scrollTop ?? 0,
-    listOverflow: document.querySelector<HTMLElement>(".scene-list-scroll")!.scrollHeight -
-      document.querySelector<HTMLElement>(".scene-list-scroll")!.clientHeight
+    listOverflow: document.querySelector<HTMLElement>(".scene-list")!.scrollHeight -
+      document.querySelector<HTMLElement>(".scene-list")!.clientHeight
   }));
   expect(scroll.listOverflow).toBeLessThanOrEqual(1);
   expect(Math.max(scroll.mainTop, scroll.pageTop)).toBeGreaterThan(0);
 });
+
+test("a short placement list ends with its last entry and leaves the stage height alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await page.route("**/api/c/4567/alerts", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const data = await response.json() as { alerts: SceneApiAlert[] };
+    await route.fulfill({ response, json: { ...data, alerts: data.alerts.slice(0, 1) } });
+  });
+  await startSession(page);
+  sceneStateByPage.delete(page);
+  await page.locator('[role="tab"][data-section="scene"]').click();
+  await waitForSceneLayout(page);
+  await expect(page.locator(".scene-list-row")).toHaveCount(2);
+  const layout = await page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    return { list: box(".scene-list"), wrap: box(".scene-stage-wrap"),
+      lastRow: [...document.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom };
+  });
+  expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
+  expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
+  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 360, 0);
+});
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
+  test(`the placement list scrolls with the page at ${String(viewport.width)} x ${String(viewport.height)}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    // Viele Platzierungen nur in der Antwort, damit im gemeinsamen Testkanal nichts zurückbleibt.
+    await page.route("**/api/c/4567/alerts", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json() as { alerts: SceneApiAlert[] };
+      const copies = Array.from({ length: 12 }, (_, index) => ({ ...data.alerts[0]!, id: 9001 + index,
+        record_id: `copy-${String(index)}`, name: `Kopie ${String(index + 1)}` }));
+      await route.fulfill({ response, json: { ...data, alerts: [...data.alerts, ...copies] } });
+    });
+    await startSession(page);
+    // Die Kopien gibt es auf dem Server nicht, zurückzusetzen ist hier nichts.
+    sceneStateByPage.delete(page);
+    await page.locator('[role="tab"][data-section="scene"]').click();
+    await waitForSceneLayout(page);
+    await expect(page.locator(".scene-list-row").filter({ hasText: "Kopie 12" })).toBeVisible();
+    const layout = () => page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const list = document.querySelector<HTMLElement>(".scene-list")!;
+      const stage = box("[data-scene-stage]");
+      return { scrollY, savebar: box(".savebar").top, stage: { top: stage.top, width: stage.width, height: stage.height },
+        wrapHeight: box(".scene-stage-wrap").height, list: { top: box(".scene-list").top, bottom: box(".scene-list").bottom },
+        lastRow: [...list.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom,
+        scrollers: [list, ...list.querySelectorAll("*")].filter((element) =>
+          /auto|scroll|hidden/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1).length };
+    });
+    const start = await layout();
+    expect(start.scrollers, "kein eigener Scrollbereich").toBe(0);
+    expect(start.lastRow).toBeLessThanOrEqual(start.list.bottom);
+    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 360, 0);
+    expect(start.stage.width / start.stage.height).toBeCloseTo(16 / 9, 2);
+
+    await page.evaluate(() => { window.scrollTo(0, 200); });
+    const scrolled = await layout();
+    expect(scrolled.scrollY).toBe(200);
+    expect(start.list.top - scrolled.list.top).toBeCloseTo(200, 0);
+    expect(start.stage.top - scrolled.stage.top).toBeCloseTo(200, 0);
+
+    await page.locator("[data-scene-stage]").click({ position: { x: start.stage.width / 2, y: start.stage.height * 0.8 } });
+    await expect(page.locator(".scene-list-row.is-selected")).toHaveCount(1);
+    expect((await layout()).scrollY, "Auswahl in der Bühne scrollt nicht").toBe(200);
+
+    await page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); });
+    const end = await layout();
+    expect(end.lastRow, "letzte Platzierung über der Leiste").toBeLessThan(end.savebar);
+  });
+}
 
 test("keeps scene toolbar controls clear of each other and the section tabs at 360 pixels", async ({ page }) => {
   await startSession(page);

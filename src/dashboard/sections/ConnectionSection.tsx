@@ -107,48 +107,50 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
   });
 
   return <>
-    <div>
+    <div className="panel-head">
       <h1 className="panel-title" data-panel-heading="connection">Verbindung und Status</h1>
       <p className="panel-intro">Twitch-Verbindung, EventSub-Abos und Manager.</p>
     </div>
-    <section className="card">
-      <div className="card-head">
-        <h2>Twitch</h2>
-        <div className="toolbar">
-          <a className="btn-small" href={`/auth/authorize?c=${encodeURIComponent(channelId)}`}>Neu autorisieren</a>
-          <button type="button" data-refresh-connection onClick={() => { void refreshConnection(); }}>Aktualisieren</button>
+    <div className="panel-body">
+      <section className="card">
+        <div className="card-head">
+          <h2>Twitch</h2>
+          <div className="toolbar">
+            <a className="btn-small" href={`/auth/authorize?c=${encodeURIComponent(channelId)}`}>Neu autorisieren</a>
+            <button type="button" data-refresh-connection onClick={() => { void refreshConnection(); }}>Aktualisieren</button>
+          </div>
         </div>
-      </div>
-      <div className="connection-links" data-connection-details>
-        {detailLines.map((line) => <div className="status-line" key={line.title}>
-          <span>{line.title}</span>
-          <span className={line.title.includes("Abos") ? "mono" : line.state ? "status-chip" : undefined}
-            data-state={line.state}>{line.detail}</span>
-        </div>)}
-        {urlRows}
-      </div>
-    </section>
-    <section className="card manager-card">
-      <div className="card-head">
-        <h2>Manager</h2>
-        <div className="toolbar">
-          <label>Login einladen<input data-manager-login autoComplete="off" value={login}
-            onChange={(event) => setLogin(event.currentTarget.value)} /></label>
-          <button type="button" data-manager-add disabled={membersWrite.isPending}
-            onClick={() => { void inviteManager(); }}>Einladen</button>
+        <div className="connection-links" data-connection-details>
+          {detailLines.map((line) => <div className="status-line" key={line.title}>
+            <span>{line.title}</span>
+            <span className={line.title.includes("Abos") ? "mono" : line.state ? "status-chip" : undefined}
+              data-state={line.state}>{line.detail}</span>
+          </div>)}
+          {urlRows}
         </div>
-      </div>
-      <div className="section-state" data-manager-state role="status" aria-live="polite" hidden
-        data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</div>
-      <div data-manager-list>
-        {members.data?.members?.map((member) => <div className="member-row" key={member.userId ?? member.user_id ?? member.login}>
-          <span className="member-login">@{member.login}</span>
-          <span className="chip">{member.role === "owner" ? "Besitzer" : "Manager"}</span>
-          {member.role === "manager" && <button type="button" disabled={membersWrite.isPending}
-            onClick={() => { void removeManager(member); }}>Entfernen</button>}
-        </div>)}
-      </div>
-    </section>
+      </section>
+      <section className="card manager-card">
+        <div className="card-head">
+          <h2>Manager</h2>
+          <div className="toolbar">
+            <label>Login einladen<input data-manager-login autoComplete="off" value={login}
+              onChange={(event) => setLogin(event.currentTarget.value)} /></label>
+            <button type="button" data-manager-add disabled={membersWrite.isPending}
+              onClick={() => { void inviteManager(); }}>Einladen</button>
+          </div>
+        </div>
+        <div className="section-state" data-manager-state role="status" aria-live="polite" hidden
+          data-kind={feedback?.error ? "error" : "ok"}>{feedback?.text}</div>
+        <div data-manager-list>
+          {members.data?.members?.map((member) => <div className="member-row" key={member.userId ?? member.user_id ?? member.login}>
+            <span className="member-login">@{member.login}</span>
+            <span className="chip">{member.role === "owner" ? "Besitzer" : "Manager"}</span>
+            {member.role === "manager" && <button type="button" disabled={membersWrite.isPending}
+              onClick={() => { void removeManager(member); }}>Entfernen</button>}
+          </div>)}
+        </div>
+      </section>
+    </div>
   </>;
 }
 

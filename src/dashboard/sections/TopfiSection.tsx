@@ -209,69 +209,71 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   </>;
 
   return <>
-    <div>
+    <div className="panel-head">
       <h1 className="panel-title" data-panel-heading="topfi">Topfi</h1>
       <p className="panel-intro">Delegation an Topfi einrichten. Platziert wird das Widget in der Szene.</p>
     </div>
-    <div className="card topfi-settings">
-      <div className="card-head">
-        <h2>Topfi</h2>
-        <span className="status-chip" data-topfi-status
-          data-state={topfiStatusState(status, statusQuery.loading, statusQuery.failed, check.checking)}>
-          {check.checking ? "Verbindung wird geprüft …" : topfiStatusLabel(status, statusQuery.loading, statusQuery.failed)}
-        </span>
-      </div>
-      <label className="property-check topfi-switch">
-        <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
-          disabled={settingsLocked || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}
-          checked={settings.enabled}
-          onChange={(event) => setDraft("enabled", { ...settings, enabled: event.currentTarget.checked })} />
-        <span>Delegation aktiv</span>
-        <small className="topfi-stable-hint" data-reserve={HINT_READY}>
-          <span data-topfi-hint>{delegationHint(status, statusQuery.failed)}</span>
-        </small>
-      </label>
-      <label className="property-check topfi-switch">
-        <input type="checkbox" data-topfi-subtitles disabled={settingsLocked} checked={settings.subtitles}
-          onChange={(event) => setDraft("subtitles", { ...settings, subtitles: event.currentTarget.checked })} />
-        <span>Untertitel</span>
-      </label>
-      <label className="topfi-preview-image-setting">Vorschaubild für die Szene
-        <select data-topfi-preview-image value={settings.preview_media_id ?? ""} disabled={mediaQuery.isPending || settingsLocked}
-          onChange={(event) => setDraft("preview_media_id", { ...settings, preview_media_id: event.currentTarget.value
-            ? Number(event.currentTarget.value) : null })}>
-          <option value="">Kein Bild ausgewählt</option>
-          {previewImages.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-        <small>Das Bild erscheint als Vorschau des Topfi-Widgets im Szeneneditor und in der Seitenspalte.</small>
-      </label>
-    </div>
-    <section className="card" aria-labelledby="topfi-secrets-title" data-topfi-secrets>
-      <div className="card-head"><h2 id="topfi-secrets-title" className="topfi-secrets-title" ref={secretHeading} tabIndex={-1}>Zugangsdaten</h2></div>
-      <div className="topfi-secret-fields">
-        <p className="muted">Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.</p>
-        <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}
-          disabled={secretAction !== null} value={secretDraft.overlay_url}
-          onChange={(event) => setSecretDraft({ ...secretDraft, overlay_url: event.currentTarget.value })} /></label>
-        <label>API-URL<input type="url" autoComplete="off" data-topfi-api-url placeholder={secretPlaceholder}
-          disabled={secretAction !== null} value={secretDraft.api_url}
-          onChange={(event) => setSecretDraft({ ...secretDraft, api_url: event.currentTarget.value })} /></label>
-        <label>API-Key<input type="password" autoComplete="new-password" data-topfi-api-key placeholder={secretPlaceholder}
-          disabled={secretAction !== null} value={secretDraft.api_key}
-          onChange={(event) => setSecretDraft({ ...secretDraft, api_key: event.currentTarget.value })} /></label>
-        <div className="topfi-secret-actions">
-          <button type="button" ref={secretButton} data-topfi-save-secrets disabled={secretAction !== null ||
-            !secretDraft.overlay_url.trim() || !secretDraft.api_url.trim() || !secretDraft.api_key}
-            onClick={() => { void saveSecrets(); }}>
-            {secretAction === "save" ? "Wird gespeichert …" : `${secretsLabel} speichern`}
-          </button>
-          {status?.configured && <button type="button" ref={removeButton} className="danger" data-topfi-remove-secrets
-            disabled={secretAction !== null || topfiWrite.isPending} onClick={() => { void removeSecrets(); }}>
-            {secretAction === "remove" ? "Wird entfernt …" : `${secretsLabel} entfernen`}
-          </button>}
+    <div className="panel-body">
+      <div className="card topfi-settings">
+        <div className="card-head">
+          <h2>Topfi</h2>
+          <span className="status-chip" data-topfi-status
+            data-state={topfiStatusState(status, statusQuery.loading, statusQuery.failed, check.checking)}>
+            {check.checking ? "Verbindung wird geprüft …" : topfiStatusLabel(status, statusQuery.loading, statusQuery.failed)}
+          </span>
         </div>
+        <label className="property-check topfi-switch">
+          <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
+            disabled={settingsLocked || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}
+            checked={settings.enabled}
+            onChange={(event) => setDraft("enabled", { ...settings, enabled: event.currentTarget.checked })} />
+          <span>Delegation aktiv</span>
+          <small className="topfi-stable-hint" data-reserve={HINT_READY}>
+            <span data-topfi-hint>{delegationHint(status, statusQuery.failed)}</span>
+          </small>
+        </label>
+        <label className="property-check topfi-switch">
+          <input type="checkbox" data-topfi-subtitles disabled={settingsLocked} checked={settings.subtitles}
+            onChange={(event) => setDraft("subtitles", { ...settings, subtitles: event.currentTarget.checked })} />
+          <span>Untertitel</span>
+        </label>
+        <label className="topfi-preview-image-setting">Vorschaubild für die Szene
+          <select data-topfi-preview-image value={settings.preview_media_id ?? ""} disabled={mediaQuery.isPending || settingsLocked}
+            onChange={(event) => setDraft("preview_media_id", { ...settings, preview_media_id: event.currentTarget.value
+              ? Number(event.currentTarget.value) : null })}>
+            <option value="">Kein Bild ausgewählt</option>
+            {previewImages.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <small>Das Bild erscheint als Vorschau des Topfi-Widgets im Szeneneditor und in der Seitenspalte.</small>
+        </label>
       </div>
-    </section>
+      <section className="card" aria-labelledby="topfi-secrets-title" data-topfi-secrets>
+        <div className="card-head"><h2 id="topfi-secrets-title" ref={secretHeading} tabIndex={-1}>Zugangsdaten</h2></div>
+        <div className="topfi-secret-fields">
+          <p className="muted">Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.</p>
+          <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}
+            disabled={secretAction !== null} value={secretDraft.overlay_url}
+            onChange={(event) => setSecretDraft({ ...secretDraft, overlay_url: event.currentTarget.value })} /></label>
+          <label>API-URL<input type="url" autoComplete="off" data-topfi-api-url placeholder={secretPlaceholder}
+            disabled={secretAction !== null} value={secretDraft.api_url}
+            onChange={(event) => setSecretDraft({ ...secretDraft, api_url: event.currentTarget.value })} /></label>
+          <label>API-Key<input type="password" autoComplete="new-password" data-topfi-api-key placeholder={secretPlaceholder}
+            disabled={secretAction !== null} value={secretDraft.api_key}
+            onChange={(event) => setSecretDraft({ ...secretDraft, api_key: event.currentTarget.value })} /></label>
+          <div className="topfi-secret-actions">
+            <button type="button" ref={secretButton} data-topfi-save-secrets disabled={secretAction !== null ||
+              !secretDraft.overlay_url.trim() || !secretDraft.api_url.trim() || !secretDraft.api_key}
+              onClick={() => { void saveSecrets(); }}>
+              {secretAction === "save" ? "Wird gespeichert …" : `${secretsLabel} speichern`}
+            </button>
+            {status?.configured && <button type="button" ref={removeButton} className="danger" data-topfi-remove-secrets
+              disabled={secretAction !== null || topfiWrite.isPending} onClick={() => { void removeSecrets(); }}>
+              {secretAction === "remove" ? "Wird entfernt …" : `${secretsLabel} entfernen`}
+            </button>}
+          </div>
+        </div>
+      </section>
+    </div>
     {active && asideMount && createPortal(aside, asideMount)}
   </>;
 }
