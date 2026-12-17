@@ -219,7 +219,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
       <div className="event-log-toolbar">
         <button
           type="button"
-          className="btn-small btn-quiet"
+          className="btn-small"
           data-log-reset
           onClick={() => {
             formRef.current?.reset();
