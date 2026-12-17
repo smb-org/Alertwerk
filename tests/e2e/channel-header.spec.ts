@@ -141,7 +141,10 @@ const edges = (page: Page, ...selectors: string[]) => page.evaluate((list) => li
 for (const [width, height] of [[390, 844], [768, 900], [1024, 768], [1440, 900]] as const) {
   test(`a lasting conflict toast leaves channel, tabs and save bar free at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
+    // Speichern geht erst, wenn die Topfi-Einstellungen da sind.
+    const loaded = page.waitForResponse((response) => response.url().endsWith("/api/c/4567/topfi") && response.request().method() === "GET");
     await open(page, { foreign: true, name: LONG_NAME });
+    await (await loaded).finished();
     await page.route("**/api/c/4567/topfi", (route) => route.request().method() === "PUT"
       ? route.fulfill({ status: 409, json: { error: "revision_conflict" } }) : route.continue());
     await page.getByRole("tab", { name: "Topfi" }).click();
