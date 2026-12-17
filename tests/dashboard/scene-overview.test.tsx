@@ -1705,6 +1705,37 @@ describe("Topfi-Platzierung ohne Alert-Liste", () => {
     expect(app.calls.some((call) => call.url.includes("/alerts/") && call.method === "PUT")).toBe(false);
   });
 
+  it("keeps alert frames locked after a later reload of the list failed, while Topfi stays movable", async () => {
+    const app = renderSceneSection();
+    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await waitFor(() => expect(screen.getByLabelText("Raid X %")).toBeEnabled());
+    const alertPuts = () => app.calls.filter((call) => call.url.includes("/alerts/") && call.method === "PUT");
+    // Der Alert ist schon gewählt, sonst bliebe jede Geste auch ohne Sperre wirkungslos.
+    const alertRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="41"]')!;
+    fireEvent.click(alertRow);
+    expect(alertRow).toHaveAttribute("aria-current", "true");
+
+    app.failNextAlerts();
+    act(() => { void app.client.refetchQueries({ queryKey: ["c", "scene-channel", "alerts"] }); });
+    await waitFor(() => expect(document.querySelector(".scene-placement-status")).toHaveTextContent(
+      "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."));
+    expect(screen.getByLabelText("Raid X %")).toBeDisabled();
+
+    fireEvent.keyDown(alertRow, { key: "ArrowRight" });
+    const stage = prepareStage();
+    const frame = document.querySelector<HTMLElement>('.scene-frame[data-scene-id="41"]')!;
+    act(() => { pointer("pointerdown", frame, 100); pointer("pointermove", stage, 150); });
+    act(() => { pointer("pointerup", stage, 150); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(alertPuts()).toHaveLength(0);
+
+    const topfiRow = document.querySelector<HTMLElement>('.scene-list-row[data-target-id="topfi"]')!;
+    fireEvent.focus(topfiRow);
+    fireEvent.keyDown(topfiRow, { key: "ArrowRight" });
+    await waitFor(() => expect(topfiPuts(app)).toHaveLength(1));
+    expect(alertPuts()).toHaveLength(0);
+  });
+
   it("keeps Topfi locked without scene size or Topfi data", async () => {
     const framed = sceneAlert();
     const withoutSize = renderSceneSection({ ...framed, doc: { ...framed.doc, frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } } });

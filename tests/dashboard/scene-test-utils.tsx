@@ -371,6 +371,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     deferAlertDetailRead(id: number) { deferredAlertDetailId = id; },
     finishAlertDetailRead() { releaseAll(releaseAlertDetailRead); },
     get detailReadAborted() { return detailReadAborted; },
+    failNextAlerts() { alertsFailureCount = 1; },
     recoverAlerts() { alertsFailureCount = 0; client.setQueryData(keys.alerts("scene-channel"), { alerts: latestAlerts }); },
     remoteUpdateTopfi(value: Record<string, unknown>) { latestTopfi = structuredClone(value); },
     remoteUpdateConfig(value: Record<string, unknown>) {
