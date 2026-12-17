@@ -493,6 +493,24 @@ describe("alert composition", () => {
       expect(codes(withLayers(video([2, 1], { media_id: 1 })))).toEqual([]);
     });
 
+    it("media_list an Text-, Form- und Avatar-Ebenen meldet media_list_type", () => {
+      const at = doc.layers.length;
+      const extras = { id: "x", name: "X", ...base, media_list: { ids: [1] } };
+      const text = { ...doc.layers.find((layer) => layer.type === "text")!, ...extras };
+      const shape = { type: "shape", shape: "rect", ...extras };
+      const avatar = { ...doc.layers.find((layer) => layer.type === "avatar")!, ...extras };
+      for (const layer of [text, shape, avatar]) {
+        expect(codes(withLayers(layer as AlertDocument["layers"][number])), layer.type)
+          .toContain(`layers[${at}].media_list:media_list_type`);
+      }
+    });
+
+    it("ohne mediaKinds wird der Inhalt der Liste nicht geprüft", () => {
+      const unknownIds = video([77, 3, 99], { type: "image", media_id: 5 });
+      expect(validateComposition(withLayers(unknownIds)).errors).toEqual([]);
+      expect(codes(withLayers(unknownIds))).not.toEqual([]);
+    });
+
     it("vorgemerktes Medium in der Liste wird abgelehnt", () => {
       const live = new Map<number, string>([[1, "video"]]);
       const result = validateComposition(withLayers(video([1, 2])), live);

@@ -155,6 +155,9 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
         validateMediaList(candidate, path, mediaKinds, add);
       }
     }
+    if (candidate.type !== "video" && candidate.type !== "image" && hasOwn(candidate, "media_list")) {
+      add(`${path}.media_list`, "media_list_type");
+    }
     if (candidate.type === "shape") validateShape(candidate, path, add);
     if (candidate.type === "text") {
       if (typeof candidate.text !== "string" || candidate.text.length > 200) add(`${path}.text`, "text_length");
