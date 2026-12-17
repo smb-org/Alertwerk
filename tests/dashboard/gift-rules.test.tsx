@@ -9,6 +9,7 @@ import { isPersonalRule, subOnlyConditionLabels, unreachableBecause } from "../.
 import { mergeGiftRules } from "../../src/shared/gift-rules";
 import type { Rule, RuleCondition } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
+import { sceneAlert } from "./scene-test-utils";
 
 function makeRule(patch: Omit<Partial<Rule>, "conditions"> & { conditions?: RuleCondition[] } = {}): Rule {
   const { conditions, ...rest } = patch;
@@ -78,6 +79,7 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
     const custom = await extra(url, init, body);
     if (custom) return custom;
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+    if (url.pathname.endsWith("/media")) return Response.json({ media: [] });
     if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
     const put = /\/rules\/(\d+)$/.exec(url.pathname);
     if (put && init.method === "PUT") {
@@ -93,14 +95,15 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
   vi.stubGlobal("fetch", fetchMock);
   function Fixture() {
     const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
+    const [previewMount, setPreviewMount] = useState<HTMLDivElement | null>(null);
     return <>
       <div className="section-layout" data-active-panel="rules">
         <div className="sections">
           <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
-            <RulesSection channelId="1234" active asideMount={asideMount} />
+            <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" onRuleTestMount={setAsideMount} />
+        <Aside channelId="1234" activeSection="rules" onRulePreviewMount={setPreviewMount} onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
       <Toasts />
@@ -109,6 +112,18 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
   renderDashboard(<Fixture />);
   return requests;
 }
+
+/** Alerts with a document and a scene size, so that the preview can draw them. */
+function previewData(url: URL): Response | undefined {
+  if (url.pathname.endsWith("/alerts")) {
+    return Response.json({ alerts: [3, 4, 5].map((id) => sceneAlert({ id, name: `Alert ${String(id)}` })) });
+  }
+  if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+  return undefined;
+}
+const alertChoice = (id: number, weight_pct = 100): Rule["choices"][number] =>
+  ({ weight_pct, actions: [{ type: "alert", alert_id: id }] });
+const previewCaption = () => document.querySelector("[data-rule-preview-mount] [data-sidebar-caption]")?.textContent;
 
 async function openSubRule(id: number): Promise<void> {
   fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
@@ -427,6 +442,48 @@ describe("testing a sub rule as a gift", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(document.getElementById("status")?.textContent).toBe("");
     expect(document.querySelector("[data-rule-check]")).toBeEnabled();
+  });
+});
+
+describe("rule preview with the gift flag", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it("keeps inherited sub rules out of the preview", async () => {
+    const inherited = makeRule({ id: 11, include_gifts: true, position: 0, choices: [alertChoice(3)] });
+    const gift = makeRule({ id: 1, event_type: "channel.subscription.gift", position: 1, choices: [alertChoice(4)] });
+    const fallback = makeRule({ id: 2, event_type: "channel.subscription.gift", position: 2, is_fallback: true, choices: [alertChoice(5)] });
+    const openGifts = async () => {
+      fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="channel.subscription.gift"]') as HTMLButtonElement);
+      await vi.waitFor(() => expect(document.querySelector("#rules [data-rule-id='11'][data-inherited]")).not.toBeNull());
+    };
+    mountSub([inherited, gift, fallback], previewData);
+    await openGifts();
+    await vi.waitFor(() => expect(previewCaption()).toBe("Alert 4 · Vorschau mit Beispielwerten"));
+    cleanup();
+
+    mountSub([inherited, fallback], previewData);
+    await openGifts();
+    await vi.waitFor(() => expect(previewCaption()).toBe("Alert 5 · Vorschau mit Beispielwerten"));
+  });
+
+  it("keeps the test selection next to the new preview", async () => {
+    const requests = mountSub([makeRule({ id: 7, include_gifts: true, choices: [alertChoice(3, 60), alertChoice(4, 40)] })],
+      (url, init) => url.pathname.endsWith("/test") && init.method === "POST" ? Response.json({ ok: true })
+        : url.pathname.endsWith("/rules/7/preview") ? Response.json({ matched: true, conditions: [], text: "x" }) : previewData(url));
+    await openSubRule(7);
+    await vi.waitFor(() => expect(previewCaption()).toBe("Alert 3 · Vorschau mit Beispielwerten"));
+    fireEvent.click(asChoice("gift")!);
+    expect(previewCaption()).toBe("Alert 3 · Vorschau mit Beispielwerten");
+    fireEvent.change(document.querySelector("[data-force-choice]")!, { target: { value: "1" } });
+    expect(asChoice("gift")!.checked).toBe(true);
+    expect(previewCaption()).toBe("Alert 4 · Vorschau mit Beispielwerten");
+    await vi.waitFor(() => expect(document.querySelector("[data-rule-check]")).toBeEnabled());
+    fireEvent.click(document.querySelector("[data-rule-check]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.find((item) => item.path.endsWith("/preview"))?.body)
+      .toMatchObject({ as: "gift", force_choice: 1 }));
+    fireEvent.click(document.querySelector("[data-rule-test-send]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(requests.find((item) => item.path.endsWith("/test"))?.body)
+      .toMatchObject({ type: "channel.subscription.gift", force_choice: 1 }));
   });
 });
 

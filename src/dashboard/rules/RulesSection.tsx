@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactNode, SelectHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RULE_EVENT_TYPES, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
+import { RULE_EVENT_TYPES, type AlertDocument, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
   type RuleCondition } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import type { FieldDescriptor } from "../../shared/catalog";
@@ -17,11 +17,13 @@ import { useDraft } from "../shell/drafts";
 import { useTabStrip } from "../shell/tab-strip";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
+import { RulePreview, type PreviewSource } from "./RulePreview";
+import { isPlaybackAction } from "./rule-preview";
 import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
-interface AlertChoice { id: number; name: string }
+interface AlertChoice { id: number; name: string; doc?: AlertDocument }
 interface RuleList { rules: Rule[] }
 interface RuleCounts { counts: Record<string, number> }
 interface RuleListItem { id: number; name: string }
@@ -41,8 +43,8 @@ type MutationVariables =
       expectedRecordIds: Record<string, string | undefined> };
 interface MutationResult { saved?: Rule; rules?: Rule[] }
 
-export function RulesSection({ channelId, active = true, asideMount = null, onPreviewCaption, showInternalEvents = false }: {
-  channelId: string; active?: boolean; asideMount?: HTMLElement | null; onPreviewCaption?: (caption: string | null) => void;
+export function RulesSection({ channelId, active = true, asideMount = null, previewMount = null, showInternalEvents = false }: {
+  channelId: string; active?: boolean; asideMount?: HTMLElement | null; previewMount?: HTMLElement | null;
   showInternalEvents?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -83,7 +85,6 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const visibleEventTypes: readonly RuleEventType[] = showInternalEvents ? eventTypes
     : eventTypes.filter((type) => type !== "alertwerk.test");
 
-  useEffect(() => { onPreviewCaption?.(preview?.text ?? null); }, [onPreviewCaption, preview?.text]);
   useEffect(() => {
     if (!templateOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -284,6 +285,15 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setTestAs("sub");
     clearPreview();
   }
+  // Ein Prüfergebnis gilt nur für den Stand der Regel, der geprüft wurde. Schalter, Löschen und Änderungen
+  // von anderswo laufen nicht über den Entwurf, deshalb zählt hier die gespeicherte Regel.
+  const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision]);
+  const [seenCheckedRuleKey, setSeenCheckedRuleKey] = useState(checkedRuleKey);
+  if (seenCheckedRuleKey !== checkedRuleKey) {
+    setSeenCheckedRuleKey(checkedRuleKey);
+    clearPreview();
+  }
+  useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
   const forceChoices = selectedSaved?.choices ?? draft.choices;
   const forcedChoiceIndex = Number(forceChoice);
   const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
@@ -1301,7 +1311,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       })}
     </div>
     <label>Variante erzwingen<select data-force-choice value={forceChoiceIsValid ? forceChoice : ""}
-      onChange={(event) => setForceChoice(event.currentTarget.value)}>
+      onChange={(event) => { setForceChoice(event.currentTarget.value); ruleCheckGeneration.current += 1; clearPreview(); }}>
       <option value="">Zufällig wählen</option>
       {forceChoices.map((choice, index) => <option key={index} value={index}>
         {"Variante " + String(index + 1) + " (" + String(choice.weight_pct) + " %)"}
@@ -1330,7 +1340,18 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     </div>
   </>;
 
-  return <>{form}{active && asideMount ? createPortal(ruleAside, asideMount) : null}</>;
+  // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
+  const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
+  const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
+  const rulePreview = <RulePreview channelId={channelId} rule={draft} ruleSource={ruleSource}
+    forcedIndex={forceChoiceIsValid ? forcedChoiceIndex : null} alerts={alerts} alertSource={alertSource}
+    checkedText={preview?.text ?? null} />;
+
+  return <>
+    {form}
+    {active && previewMount ? createPortal(rulePreview, previewMount) : null}
+    {active && asideMount ? createPortal(ruleAside, asideMount) : null}
+  </>;
 }
 
 /** The one-line description of a rule in the list. */
@@ -2169,10 +2190,6 @@ function makeSideEffect(type: string, counters: CounterItem[], targets: WebhookT
   if (type === "obs_scene") return { type, scene: sceneNames[0] ?? "" };
   if (type === "ignore") return { type, count_as: null };
   return { type: "webhook", target_id: targets[0]?.target_id ?? "", template: "" };
-}
-
-function isPlaybackAction(action: { type: string }): boolean {
-  return action.type === "alert" || action.type === "topfi";
 }
 
 function isNoopIgnore(action: RuleAction): boolean {

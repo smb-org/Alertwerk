@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { useState } from "react";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
@@ -12,6 +12,7 @@ import { Aside } from "../../src/dashboard/sections/Aside";
 import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
+import { sceneAlert } from "./scene-test-utils";
 
 const roundTripRule = {
   id: 77, record_id: "rule-record-77", event_type: "channel.raid", position: 0, enabled: false,
@@ -32,6 +33,10 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   const queryFetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const response = await fetchMock(input, init) as Response;
     const url = new URL(String(input), "https://alertwerk.test");
+    if (url.pathname.endsWith("/media") && response.ok) {
+      const { media = [] } = await response.clone().json() as { media?: unknown[] };
+      return Response.json({ media });
+    }
     if (!url.pathname.endsWith("/rules/counts")) return response;
     const data = await response.clone().json() as { counts?: Record<string, number>; rules?: Array<{ event_type?: string; enabled?: boolean }> };
     if (data.counts) return response;
@@ -44,7 +49,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
   vi.stubGlobal("fetch", queryFetch);
   function RulesFixture() {
     const [asideMount, setAsideMount] = useState<HTMLDivElement | null>(null);
-    const [previewCaption, setPreviewCaption] = useState<string | null>(null);
+    const [previewMount, setPreviewMount] = useState<HTMLDivElement | null>(null);
     return <>
       <header className="global-status">
         <HeaderOverlayStatus channelId="1234" invited={false} onOpenConnection={() => true} />
@@ -53,10 +58,10 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
       <div className="section-layout" data-active-panel="rules">
         <div className="sections">
           <section className="panel" id="panel-rules" role="tabpanel" data-panel="rules">
-          <RulesSection channelId="1234" active asideMount={asideMount} onPreviewCaption={setPreviewCaption} />
+          <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" rulePreviewCaption={previewCaption}
+        <Aside channelId="1234" activeSection="rules" onRulePreviewMount={setPreviewMount}
           onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
@@ -3409,5 +3414,316 @@ describe("rules page editor", () => {
     const template = window.document.querySelector("[data-action-text]") as HTMLInputElement;
     fireEvent.change(template, { target: { value: "{MESSAGE} {AMOUNT}" } });
     expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke 100");
+  });
+});
+
+describe("rule preview in the side column", () => {
+  const FALLBACK = { ...roundTripRule, id: 99, record_id: "rule-record-99", name: "Sonst", is_fallback: true, position: 9,
+    conditions: { v: 1, all: [] as unknown[] }, text_override: null as string | null, always_actions: [] as unknown[],
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 4 }] }] as unknown[] };
+  const ONE = { ...FALLBACK, id: 77, record_id: "rule-record-77", name: "Eins", is_fallback: false, position: 0, enabled: true,
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] as unknown[] };
+  const alertNamed = (id: number, name: string, text: string) => {
+    const alert = sceneAlert({ id, name });
+    const main = alert.doc.layers[0]!;
+    if (main.type !== "text") throw new Error("Fixture must contain a text layer.");
+    main.text = text;
+    return alert;
+  };
+  const ALERTS = [alertNamed(3, "Alert drei", "DREI {name} {event}"), alertNamed(4, "Alert vier", "VIER {name} {event}")];
+  const sizes = ["clientWidth", "clientHeight"] as const;
+  const original = sizes.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+
+  beforeEach(() => {
+    for (const [name, value] of [["clientWidth", 320], ["clientHeight", 180]] as const) {
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) {
+        return this.matches("[data-sidebar-preview]") ? value : 0;
+      } });
+    }
+  });
+  afterEach(() => {
+    cleanup();
+    for (const [index, name] of sizes.entries()) {
+      if (original[index]) Object.defineProperty(HTMLElement.prototype, name, original[index]);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    }
+    releasePendingAbortableGates();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  type Answer = (url: URL, init: RequestInit) => Response | Promise<Response> | undefined;
+  function mountPreview(rules: unknown[], { alerts = ALERTS as unknown[], media = [] as unknown[], scene = { w: 1920, h: 1080 }, answer }:
+    { alerts?: unknown[]; media?: unknown[]; scene?: { w: number; h: number }; answer?: Answer } = {}) {
+    let list = rules as Array<typeof ONE>;
+    mountRules(vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const custom = await answer?.(url, init);
+      if (custom) return custom;
+      const path = url.pathname;
+      if (path.endsWith("/alerts")) return Response.json({ alerts });
+      if (path.endsWith("/media")) return Response.json({ media });
+      if (path.endsWith("/config")) return Response.json({ config: { alert_box: scene } });
+      if (path.endsWith("/topfi")) return Response.json({ preview_media_id: null, embed: { subtitles: true },
+        scene_place: { x: 60, y: 30, sw: 25 } });
+      const single = /\/rules\/(\d+)$/u.exec(path);
+      if (single && init.method === "DELETE") {
+        list = list.filter((rule) => rule.id !== Number(single[1]));
+        return Response.json({});
+      }
+      if (single && init.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as object;
+        list = list.map((rule) => rule.id === Number(single[1]) ? { ...rule, ...body, revision: rule.revision + 1 } : rule);
+        return Response.json(list.find((rule) => rule.id === Number(single[1])));
+      }
+      const type = url.searchParams.get("event_type");
+      return Response.json({ rules: type ? list.filter((rule) => rule.event_type === type) : list });
+    }));
+  }
+
+  const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector);
+  const card = () => find("[data-rule-preview-mount]")!;
+  const drawn = () => card().querySelector("[data-sidebar-preview-canvas] [data-layer-id=main] span")?.textContent ?? null;
+  const caption = () => card().querySelector("[data-sidebar-caption]")?.textContent ?? null;
+  const variant = () => card().querySelector("[data-rule-preview-variant]")?.textContent ?? null;
+  const force = (value: string) => fireEvent.change(find("[data-force-choice]")!, { target: { value } });
+  const select = (id: number) => fireEvent.click(find(`#rules [data-rule-id='${String(id)}'] .rule-info`)!);
+  const openType = (type: string) => fireEvent.click(find(`[data-rule-tabs] [data-event="${type}"]`)!);
+  const rename = (name: string) => fireEvent.change(document.getElementById("name")!, { target: { value: name } });
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const checkButton = () => find<HTMLButtonElement>("[data-rule-check]")!;
+
+  it("previews the first rule, then the fallback rule", async () => {
+    const cheer = { ...FALLBACK, id: 98, event_type: "channel.cheer" };
+    mountPreview([ONE, { ...ONE, id: 78, name: "Zwei", choices: FALLBACK.choices }, FALLBACK, cheer]);
+    await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+    expect(caption()).toBe("Alert drei · Vorschau mit Beispielwerten");
+    expect(variant()).toBeNull();
+
+    select(78);
+    expect(drawn()).toContain("VIER");
+    expect(caption()).toBe("Alert vier · Vorschau mit Beispielwerten");
+    openType("channel.cheer");
+    await vi.waitFor(() => expect(drawn()).toBe("VIER Mara schenkt 100 Bits"));
+  });
+
+  it("follows unsaved changes", async () => {
+    const choices = [{ weight_pct: 70, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 30, actions: [{ type: "alert", alert_id: 4 }] }];
+    mountPreview([{ ...ONE, choices }, FALLBACK]);
+    await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+    expect(variant()).toBe("Variante 1 von 2 · 70 %");
+
+    fireEvent.change(find("[data-choice-weight]")!, { target: { value: "55" } });
+    expect(variant()).toBe("Variante 1 von 2 · 55 %");
+    fireEvent.change(find("[data-choice-weight]")!, { target: { value: "0" } });
+    expect(variant()).toBe("Variante 2 von 2 · 100 %");
+    expect(drawn()).toContain("VIER");
+    fireEvent.change(find("[data-choice-weight]")!, { target: { value: "50" } });
+    fireEvent.change(find("[data-action-alert]")!, { target: { value: "4" } });
+    expect(variant()).toBe("Variante 1 von 2 · 50 %");
+    expect(drawn()).toContain("VIER");
+    fireEvent.change(find(".satz-own-text input, .satz-own-text textarea")!, { target: { value: "Eigen {name}" } });
+    expect(drawn()).toBe("Eigen Raider42");
+
+    discardRules();
+    expect(drawn()).toContain("DREI");
+    expect(variant()).toBe("Variante 1 von 2 · 70 %");
+  });
+
+  it("shows the forced variant, also one that plays nothing", async () => {
+    const choices = [{ weight_pct: 75, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 0, actions: [{ type: "alert", alert_id: 4 }] },
+      { weight_pct: 25, actions: [{ type: "ignore", count_as: null }] }];
+    mountPreview([{ ...ONE, choices }]);
+    await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+    force("1");
+    expect(drawn()).toContain("VIER");
+    expect(variant()).toBe("Variante 2 von 3 · 0 %");
+    force("2");
+    expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert.");
+    expect(variant()).toBe("Variante 3 von 3 · 25 %");
+    expect(drawn()).toBeNull();
+    force("");
+    expect(drawn()).toContain("DREI");
+  });
+
+  it("shows nothing for 0 % alert and 100 % nothing", async () => {
+    mountPreview([{ ...ONE, choices: [{ weight_pct: 0, actions: [{ type: "alert", alert_id: 3 }] },
+      { weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }]);
+    await vi.waitFor(() => expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert."));
+    expect(variant()).toBe("Variante 2 von 2 · 100 %");
+  });
+
+  it("previews the draft of a new rule", async () => {
+    mountPreview([{ ...ONE, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }]);
+    await vi.waitFor(() => expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert."));
+    fireEvent.click(find("[data-new-rule]")!);
+    await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+    fireEvent.change(find("[data-action-alert]")!, { target: { value: "4" } });
+    expect(drawn()).toContain("VIER");
+  });
+
+  it("shows the Topfi preview for a delegated variant", async () => {
+    mountPreview([{ ...ONE, event_type: "channel.cheer", choices: [{ weight_pct: 100,
+      actions: [{ type: "topfi", fallback_alert_id: 3, after_busy: "fallback" }] }] }]);
+    openType("channel.cheer");
+    await vi.waitFor(() => expect(card().querySelector("[data-topfi-scene-box]")).not.toBeNull());
+    expect(caption()).toBe("Topfi spielt diesen Alert.");
+    expect(card()).not.toHaveTextContent("Alert drei");
+    expect(card().querySelector("[data-sidebar-preview]")).toBeNull();
+  });
+
+  it("uses example values of the rule's event type", async () => {
+    const sub = (id: number, kind: string) => ({ ...ONE, id, event_type: "alertwerk.sub",
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: kind }] } });
+    mountPreview([{ ...ONE, event_type: "channel.cheer" }, sub(80, "new"), sub(81, "renewal")]);
+    openType("channel.cheer");
+    await vi.waitFor(() => expect(drawn()).toBe("DREI Mara schenkt 100 Bits"));
+    openType("alertwerk.sub");
+    await vi.waitFor(() => expect(drawn()).toBe("DREI Mara hat abonniert (Stufe 1)"));
+    select(81);
+    expect(drawn()).toBe("DREI Mara ist seit 6 Monaten dabei");
+  });
+
+  it.each([["rules", "alerts"], ["alerts", "rules"]])("does not preview a blank rule while loading, %s before %s", async (...order) => {
+    const finish: Record<string, () => void> = {};
+    const gates = Object.fromEntries(order.map((name) => [name, new Promise<void>((resolve) => { finish[name] = resolve; })]));
+    mountPreview([{ ...ONE, choices: FALLBACK.choices }], { answer: async (url) => {
+      await gates[url.pathname.split("/").at(-1)!];
+      return undefined as unknown as Response;
+    } });
+    await settle();
+    expect(card()).toHaveTextContent("Vorschau wird geladen …");
+    // Ohne Regeln stünde hier der erste Alert der leeren Regel, ohne Alerts ein angeblich fehlender.
+    finish[order[0]!]!();
+    await settle();
+    expect(card()).toHaveTextContent("Vorschau wird geladen …");
+    expect(drawn()).toBeNull();
+    finish[order[1]!]!();
+    await vi.waitFor(() => expect(drawn()).toContain("VIER"));
+    expect(card()).not.toHaveTextContent("Vorschau wird geladen …");
+  });
+
+  it.each(["rules", "alerts", "media", "config"])("says so when %s cannot be loaded", async (resource) => {
+    mountPreview([ONE], { answer: (url) => url.pathname.endsWith(`/${resource}`)
+      ? Response.json({ error: "network_error" }, { status: 500 }) : undefined });
+    await vi.waitFor(() => expect(card()).toHaveTextContent("Die Vorschau ist nicht verfügbar."));
+    expect(drawn()).toBeNull();
+  });
+
+  it("reports a deleted alert", async () => {
+    mountPreview([{ ...ONE, choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 12 }] }] }]);
+    await vi.waitFor(() => expect(card()).toHaveTextContent("Der Alert dieser Regel fehlt."));
+    expect(drawn()).toBeNull();
+    expect(card()).not.toHaveTextContent("Alert drei");
+  });
+
+  it("shows the frame in the ratio of the scene", async () => {
+    mountPreview([ONE], { scene: { w: 1080, h: 1920 } });
+    await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+    expect(find("[data-sidebar-preview]")!.style.aspectRatio).toBe("1080 / 1920");
+  });
+
+  it("does not draw the alert again while typing in other fields", async () => {
+    const alert = alertNamed(3, "Alert drei", "DREI");
+    const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+    alert.doc.layers = [{ id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1,
+      enter: none, exit: none, states: ["normal"], media_id: 5, audio: false, loop: false, fit: "cover" }];
+    mountPreview([ONE], { alerts: [alert], media: [{ id: 5, kind: "video", url: "/m/5", duration_ms: 1_000 }] });
+    const video = () => card().querySelector("video");
+    await vi.waitFor(() => expect(video()).not.toBeNull());
+    const before = video();
+    rename("Neuer Name");
+    fireEvent.click(document.getElementById("add-condition")!);
+    // Der Alert hat keinen Haupttext, der eigene Text ändert die Szene also nicht.
+    fireEvent.change(find(".satz-own-text input, .satz-own-text textarea")!, { target: { value: "Eigener Text" } });
+    expect(video()).toBe(before);
+  });
+
+  describe("after „Regel prüfen“", () => {
+    const CHOICES = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
+    const checked = { matched: true, conditions: [{ field: "twitch.viewers", matched: true }], text: "GEPRÜFT" };
+    const gone = () => {
+      expect(card()).not.toHaveTextContent("GEPRÜFT");
+      expect(document.querySelectorAll("[data-rule-results] .condition-result")).toHaveLength(0);
+      expect(document.getElementById("status")?.textContent).toBe("");
+    };
+
+    it("drops the checked text after a change", async () => {
+      vi.stubGlobal("confirm", () => true);
+      mountPreview([{ ...ONE, choices: CHOICES }, { ...ONE, id: 78, name: "Zwei" }, FALLBACK],
+        { answer: (url) => url.pathname.endsWith("/preview") ? Response.json(checked) : undefined });
+      const check = async () => {
+        await vi.waitFor(() => expect(checkButton()).toBeEnabled());
+        fireEvent.click(checkButton());
+        await vi.waitFor(() => expect(caption()).toBe("GEPRÜFT"));
+        expect(document.getElementById("status")).toHaveTextContent("Regel passt auf das Testereignis.");
+      };
+      await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+      await check();
+      force("1");
+      gone();
+      await check();
+      rename("Anders");
+      gone();
+      discardRules();
+      await check();
+      select(78);
+      gone();
+      await check();
+      // Auch ohne Klick in den Editor: Schalter in der Liste, dann Löschen der gewählten Regel.
+      fireEvent.click(find("#rules [data-rule-id='78'] .rule-toggle")!);
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='78'] .rule-toggle")).toHaveAttribute("aria-checked", "false"));
+      gone();
+      await check();
+      fireEvent.click(find("#rules [data-rule-id='78'] [aria-label='Regel löschen']")!);
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='78']")).toBeNull());
+      gone();
+    });
+
+    function lateCheck(first: () => Response) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let calls = 0;
+      mountPreview([{ ...ONE, choices: CHOICES }], { answer: async (url) => {
+        if (!url.pathname.endsWith("/preview")) return undefined as unknown as Response;
+        calls += 1;
+        if (calls > 1) return Response.json({ ...checked, text: "NEU GEPRÜFT" });
+        await gate;
+        return first();
+      } });
+      return { release: () => release(), calls: () => calls };
+    }
+    async function switchDuringCheck({ release, calls }: ReturnType<typeof lateCheck>) {
+      await vi.waitFor(() => expect(drawn()).toContain("DREI"));
+      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
+      fireEvent.click(checkButton());
+      await vi.waitFor(() => expect(calls()).toBe(1));
+      force("1");
+      release();
+      await settle();
+      gone();
+      fireEvent.click(checkButton());
+      await vi.waitFor(() => expect(caption()).toBe("NEU GEPRÜFT"));
+    }
+
+    it("ignores a late check result after switching the variant", async () => {
+      await switchDuringCheck(lateCheck(() => Response.json(checked)));
+    });
+
+    it("ignores a late check error after switching the variant", async () => {
+      await switchDuringCheck(lateCheck(() => Response.json({ error: "boom" }, { status: 500 })));
+    });
+
+    it("ignores a late check result after the rule was switched off", async () => {
+      const late = lateCheck(() => Response.json(checked));
+      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
+      fireEvent.click(checkButton());
+      await vi.waitFor(() => expect(late.calls()).toBe(1));
+      fireEvent.click(find("#rules [data-rule-id='77'] .rule-toggle")!);
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='77'] .rule-toggle")).toHaveAttribute("aria-checked", "false"));
+      late.release();
+      await settle();
+      gone();
+    });
   });
 });

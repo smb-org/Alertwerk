@@ -6,7 +6,6 @@ import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { useSavedSceneSize } from "../data/scene-size";
 import { useConnectionLinks, useConnectionStatus } from "./connection-data";
-import { AlertPreview } from "./AlertPreview";
 
 const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
@@ -33,9 +32,9 @@ const columns: Record<AsideSection, { summary: string; open: boolean }> = {
  * Rahmen der Seitenspalte. Bereiche füllen ihren Platz per Portal, `on…Mount` reicht das Element dafür
  * hinaus. Topfi und Stimme haben nur dann eine Spalte, wenn jemand ihren Platz abnimmt.
  */
-export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTestMount, onTopfiMount, onVoiceMount }: {
-  channelId: string; activeSection: string; rulePreviewCaption?: string | null;
-  onRuleTestMount?: MountRef; onTopfiMount?: MountRef; onVoiceMount?: MountRef;
+export function Aside({ channelId, activeSection, onRulePreviewMount, onRuleTestMount, onTopfiMount, onVoiceMount }: {
+  channelId: string; activeSection: string;
+  onRulePreviewMount?: MountRef; onRuleTestMount?: MountRef; onTopfiMount?: MountRef; onVoiceMount?: MountRef;
 }) {
   const filled = activeSection === "topfi" ? onTopfiMount !== undefined
     : activeSection === "voice" ? onVoiceMount !== undefined : Object.hasOwn(columns, activeSection);
@@ -63,7 +62,7 @@ export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTest
       <div className="aside-content" ref={contentRef} tabIndex={-1}>
         <section className="card aside-card" hidden={section !== "rules"}>
           <h2>Vorschau</h2>
-          <AlertPreview channelId={channelId} caption={section === "rules" ? rulePreviewCaption : null} />
+          <div className="contents" data-rule-preview-mount ref={onRulePreviewMount} />
         </section>
         <section className="card aside-card" data-rule-test hidden={section !== "rules"}>
           <h2>Testen</h2>
