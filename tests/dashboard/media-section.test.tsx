@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeMediaUsage } from "../../src/dashboard/sections/MediaUsage";
 import { MediaSection } from "../../src/dashboard/sections/MediaSection";
@@ -309,5 +309,28 @@ describe("Medien rename", () => {
     expect(leaveWarning()).toBe(true);
     fireEvent.click(cancel()!);
     expect(leaveWarning()).toBe(false);
+  });
+});
+
+describe("Medien previews", () => {
+  it("loads images lazily and a video only when its card comes near the view", async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element): void { observed.set(element, this.callback); }
+      disconnect(): void {}
+    });
+    stubApi(() => Response.json({ media: [clip(), clip({ id: 15, name: "Bild.png", kind: "image", url: "/bild" })], usage: usage() }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    expect(await screen.findByRole("img", { name: "Bild.png" })).toHaveAttribute("loading", "lazy");
+    const video = document.querySelector("video")!;
+    expect(video).not.toHaveAttribute("src");
+    const notify = (isIntersecting: boolean) => act(() => observed.get(video)!(
+      [{ target: video, isIntersecting } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
+    notify(false);
+    expect(video).not.toHaveAttribute("src");
+    notify(true);
+    expect(video).toHaveAttribute("src", "/clip");
+    expect(video).toHaveAttribute("preload", "metadata");
   });
 });

@@ -226,8 +226,8 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
   return <article className="media-card" data-kind={item.kind}>
     {item.kind === "image" || item.kind === "video"
       ? item.kind === "video"
-        ? <video src={item.url} className="media-preview" muted playsInline controls />
-        : <img src={item.url} className="media-preview" alt={item.name} />
+        ? <VideoPreview url={item.url} />
+        : <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
       : <AudioPreview url={item.url} />}
     <MediaNameForm item={item} channelId={channelId}>
       <p className="media-meta muted">
@@ -311,6 +311,24 @@ function MediaNameForm({ item, channelId, children }: { item: MediaItem; channel
       </div>}
     </div>
   </form>;
+}
+
+/** Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. */
+function VideoPreview({ url }: { url: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (near || !video) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { rootMargin: "300px" });
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [near]);
+
+  return <video ref={videoRef} src={near ? url : undefined} className="media-preview" muted playsInline controls preload="metadata" />;
 }
 
 function AudioPreview({ url }: { url: string }) {

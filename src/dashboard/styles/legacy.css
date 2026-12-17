@@ -366,7 +366,7 @@ body[data-editor-open=true] .section-aside{display:none}
 .timeline-visible{background:var(--color-line)}
 .timeline-tts{background:transparent;border-left:1px dashed var(--color-ok)}
 .timeline-playhead{z-index:3;top:-6px;bottom:-6px;width:2px;min-height:0;padding:0;border:0;border-radius:0;background:var(--color-ink);cursor:ew-resize}
-.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;max-height:640px;overflow:auto}
+.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
 .media-card{position:relative;min-width:0;padding:12px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:8px}
 .media-preview{display:block;width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;background:var(--color-surface);border-radius:4px}
 .media-card p{margin:6px 0;font-size:12px}
@@ -905,7 +905,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .term-entry-row{display:flex;gap:8px;align-items:end}
 .term-entry-row input{flex:1;max-width:520px}
 .media-content,.voice-content{display:grid;align-content:start;gap:12px}
-.media-content .upload-drop{margin-bottom:0}
+.media-content .upload-drop{min-height:108px;margin-bottom:0;padding-block:12px}
 .media-usage{display:grid;gap:8px}
 .media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
 .media-usage-text>span{white-space:pre}

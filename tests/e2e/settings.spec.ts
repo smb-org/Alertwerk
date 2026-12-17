@@ -502,6 +502,9 @@ async function openMedia(page: Page): Promise<void> {
 
 test("a media name is saved only with the button or Enter", async ({ page }) => {
   await openMedia(page);
+  const usage = page.locator("[data-media-usage]");
+  await expect(usage).toContainText(/\d+ von 100 eigenen Medien/u);
+  const count = Number.parseInt((await usage.textContent())!, 10);
   // Das Aufräumen nach jedem Test löscht alle Medien, die es vorher nicht gab.
   await page.locator("[data-media-upload]").setInputFiles({
     name: "umbenennen.png", mimeType: "image/png",
@@ -518,6 +521,7 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   const save = page.getByRole("button", { name: "Speichern: Name von" });
   const cancel = page.getByRole("button", { name: "Abbrechen: Name von" });
   await expect(field).toHaveValue("umbenennen.png");
+  await expect(usage).toContainText(`${String(count + 1)} von 100 eigenen Medien`);
   const height = (await card.boundingBox())!.height;
 
   await field.fill("verlassen.png");
@@ -554,4 +558,58 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   await expect(page.getByRole("textbox", { name: "Name von mit-enter.png" })).toHaveValue("mit-enter.png");
   expect(await storedName()).toBe("mit-enter.png");
   expect(patches).toHaveLength(2);
+});
+
+test.describe("media library length", () => {
+  // Läuft vor dem allgemeinen Aufräumen, das die echte Medienliste braucht.
+  test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
+  const limits = { deleting: 0, max_count: 100, max_bytes: 500 * 1024 * 1024 };
+  const item = (id: number, kind: "video" | "image" | "audio", url: string) => ({
+    id, name: `medium-${String(id)}`, kind, mime: { video: "video/mp4", image: "image/png", audio: "audio/mpeg" }[kind],
+    bytes: 1024, duration_ms: null, url, used_by: []
+  });
+
+  // Nur die Seite scrollt: 1519 × 739 ist ein 4K-Fernseher bei 250 % Skalierung.
+  for (const [width, height] of [[1519, 739], [1440, 900], [360, 740]] as const) {
+    test(`100 media scroll with the page and load late at ${String(width)} × ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const requested = new Set<string>();
+      await page.route("**/__library/*", async (route) => {
+        requested.add(new URL(route.request().url()).pathname);
+        await route.fulfill({ status: 404 });
+      });
+      const media = Array.from({ length: 100 }, (_, index) => item(index + 1, "video", `/__library/${String(index + 1)}`));
+      await page.route("**/api/c/4567/media", (route) =>
+        route.fulfill({ json: { media, usage: { count: 100, bytes: 100 * 1024, ...limits } } }));
+      await page.reload();
+      await expect(page.locator(".media-card")).toHaveCount(100);
+      expect(requested.size, "Ein geschlossener Bereich lädt keine Videos").toBe(0);
+
+      await openMedia(page);
+      await expect.poll(() => requested.has("/__library/1")).toBe(true);
+      expect(requested.size).toBeLessThan(60);
+      expect(await page.evaluate(() => {
+        const panel = document.querySelector("[data-panel=media]")!;
+        const inner = [panel.closest(".workspace-main")!, panel, ...panel.querySelectorAll("*")].filter((element) =>
+          /auto|scroll/u.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1);
+        return { inner: inner.map((element) => element.className), page: document.documentElement.scrollHeight > 2 * innerHeight,
+          sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      })).toEqual({ inner: [], page: true, sideways: 0 });
+
+      await page.locator(".media-card").last().scrollIntoViewIfNeeded();
+      await expect.poll(() => requested.has("/__library/100")).toBe(true);
+    });
+  }
+
+  test("an almost empty library fits 1519 × 739 without a page scrollbar", async ({ page }) => {
+    await page.setViewportSize({ width: 1519, height: 739 });
+    const used = { used_by: [{ name: "Standard" }, { name: "Raid mit vielen Zuschauern" }, { name: "Follow" }] };
+    const media = [{ ...item(1, "image", "/media/default%2Fstandard.png"), ...used }, item(2, "audio", "/media/default%2Fstandard.mp3")];
+    await page.route("**/api/c/4567/media", (route) => route.fulfill({ json: { media, usage: { count: 0, bytes: 0, ...limits } } }));
+    await page.reload();
+    await openMedia(page);
+    await expect(page.locator(".media-card")).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(739);
+  });
 });
