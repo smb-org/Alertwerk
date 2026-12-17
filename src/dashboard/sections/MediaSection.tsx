@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
@@ -191,14 +191,6 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
   onDeleteSuccess: () => void;
 }) {
-  const renameWrite = useWrite<{ id: number; name: string }, MediaItem>({
-    channelId,
-    resource: "media",
-    fn: ({ id, name: nextName }) => request<MediaItem>(channelApi(channelId, `/media/${String(id)}`), {
-      method: "PATCH", body: { name: nextName }
-    }),
-    onSaved: () => toast("Medienname gespeichert.")
-  });
   const deleteWrite = useWrite<DeleteVariables, DeleteResult>({
     channelId,
     resource: "media",
@@ -237,25 +229,88 @@ function MediaCard({ item, channelId, onDeletePending, onDeleteFailure, onDelete
         ? <video src={item.url} className="media-preview" muted playsInline controls />
         : <img src={item.url} className="media-preview" alt={item.name} />
       : <AudioPreview url={item.url} />}
-    <input className="media-card-name" defaultValue={item.name} aria-label={`Name von ${item.name}`}
-      onBlur={(event) => {
-        const input = event.currentTarget;
-        const name = input.value;
-        if (name === item.name) return;
-        void renameWrite.run({ id: item.id, name }).then((saved) => {
-          if (!saved) input.value = item.name;
-        });
-      }} />
-    <p className="media-meta muted">
-      <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
-      <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
-    </p>
+    <MediaNameForm item={item} channelId={channelId}>
+      <p className="media-meta muted">
+        <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
+        <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
+      </p>
+    </MediaNameForm>
     <p className="muted">{item.used_by?.length
       ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
       : "Nicht verwendet"}</p>
     <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
       aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>
   </article>;
+}
+
+/** The buttons cover the details in `children` while a name is being edited, so the card keeps its height. */
+function MediaNameForm({ item, channelId, children }: { item: MediaItem; channelId: string; children: ReactNode }) {
+  const queryClient = useQueryClient();
+  const inputRef = useRef<HTMLInputElement>(null);
+  /** `null` while the field shows the stored name, which may then change underneath. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const renameWrite = useWrite<{ id: number; name: string }, { name: string }>({
+    channelId,
+    resource: "media",
+    fn: async ({ id, name }) => {
+      const saved = await request<{ name: string }>(channelApi(channelId, `/media/${String(id)}`), {
+        method: "PATCH", body: { name }
+      });
+      // The field shows the saved name even if the list cannot be reloaded afterwards.
+      queryClient.setQueryData<MediaResponse>(keys.media(channelId), (current) => current && {
+        ...current, media: current.media.map((entry) => entry.id === id ? { ...entry, name: saved.name } : entry)
+      });
+      return saved;
+    },
+    onSaved: () => toast("Medienname gespeichert.")
+  });
+  const saving = renameWrite.isPending;
+  const editing = saving || draft !== null;
+  const name = (draft ?? item.name).trim();
+
+  useEffect(() => {
+    if (!editing) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [editing]);
+
+  function cancel(): void {
+    if (saving) return;
+    setDraft(null);
+    inputRef.current?.focus();
+  }
+
+  async function save(): Promise<void> {
+    if (!editing || saving || !name) return;
+    // Before the button disappears, so the focus never falls back to the page.
+    inputRef.current?.focus();
+    try { if (await renameWrite.run({ id: item.id, name })) setDraft(null); }
+    catch { /* useWrite has reported the error, the typed name stays. */ }
+  }
+
+  return <form className="media-name-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving}
+      data-editing={editing} placeholder="Name eingeben" aria-label={`Name von ${item.name}`} aria-invalid={editing && !name}
+      onChange={(event) => {
+        const value = withoutControlCharacters(event.currentTarget.value);
+        setDraft(value === item.name ? null : value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && editing && !event.nativeEvent.isComposing) cancel();
+      }} />
+    <div className="media-name-line" data-editing={editing}>
+      {children}
+      {editing && <div className="media-name-actions">
+        <button type="submit" disabled={saving || !name} aria-label={`${saving ? "Speichert …" : "Speichern"}: Name von ${item.name}`}>
+          {saving ? "Speichert …" : "Speichern"}</button>
+        <button type="button" disabled={saving} aria-label={`Abbrechen: Name von ${item.name}`} onClick={cancel}>Abbrechen</button>
+      </div>}
+    </div>
+  </form>;
 }
 
 function AudioPreview({ url }: { url: string }) {
@@ -338,6 +393,11 @@ function uploadErrorMessage(error: unknown, fileName: string): string {
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };
   return messages[code] ?? "Upload fehlgeschlagen. Bitte Dateityp und Verbindung prüfen.";
+}
+
+/** The server rejects control characters in names; a name pasted from elsewhere may contain some. */
+function withoutControlCharacters(value: string): string {
+  return Array.from(value).filter((character) => character > "\u001f" && character !== "\u007f").join("");
 }
 
 function channelApi(channelId: string, path: string): string {

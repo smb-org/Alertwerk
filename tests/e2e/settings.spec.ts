@@ -494,3 +494,64 @@ test("event log filters a test event, opens its trace, and replays its stored sc
   await expect(page.locator("[data-event-log-detail]")).toContainText("Wiederholung von");
   await overlay.close();
 });
+
+async function openMedia(page: Page): Promise<void> {
+  await page.getByRole("tab", { name: "Medien" }).click();
+  await expect(page.locator("[data-panel=media]")).toBeVisible();
+}
+
+test("a media name is saved only with the button or Enter", async ({ page }) => {
+  await openMedia(page);
+  // Das Aufräumen nach jedem Test löscht alle Medien, die es vorher nicht gab.
+  await page.locator("[data-media-upload]").setInputFiles({
+    name: "umbenennen.png", mimeType: "image/png",
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  });
+  const card = page.locator(".media-card").filter({ has: page.getByRole("button", { name: "Medium umbenennen.png löschen" }) });
+  const id = await page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.name === "umbenennen.png")!.id);
+  const storedName = () => page.evaluate(async (id) => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.id === id)?.name, id);
+  const patches: string[] = [];
+  page.on("request", (request) => { if (request.method() === "PATCH") patches.push(request.postData() ?? ""); });
+  const field = page.getByRole("textbox", { name: "Name von umbenennen.png" });
+  const save = page.getByRole("button", { name: "Speichern: Name von" });
+  const cancel = page.getByRole("button", { name: "Abbrechen: Name von" });
+  await expect(field).toHaveValue("umbenennen.png");
+  const height = (await card.boundingBox())!.height;
+
+  await field.fill("verlassen.png");
+  await expect(save).toBeVisible();
+  expect((await card.boundingBox())!.height, "Die Karte springt nicht").toBe(height);
+  await page.locator("[data-panel-heading=media]").click();
+  await expect(field).not.toBeFocused();
+  await page.getByRole("tab", { name: "Listen" }).click();
+  await openMedia(page);
+  await expect(field).toHaveValue("verlassen.png");
+  expect(await storedName()).toBe("umbenennen.png");
+
+  await field.press("Escape");
+  await expect(field).toHaveValue("umbenennen.png");
+  await expect(save).toHaveCount(0);
+  await field.fill("abgebrochen.png");
+  await cancel.click();
+  await expect(field).toHaveValue("umbenennen.png");
+  await expect(field).toBeFocused();
+  await field.press("Enter");
+  expect(patches).toEqual([]);
+
+  await field.fill("mit-knopf.png");
+  await save.click();
+  await expect(page.locator("[data-toast]")).toContainText("Medienname gespeichert.");
+  const renamed = page.getByRole("textbox", { name: "Name von mit-knopf.png" });
+  await expect(renamed).toHaveValue("mit-knopf.png");
+  await expect(renamed).toBeFocused();
+  await expect(save).toHaveCount(0);
+  expect(await storedName()).toBe("mit-knopf.png");
+
+  await renamed.fill("mit-enter.png");
+  await renamed.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Name von mit-enter.png" })).toHaveValue("mit-enter.png");
+  expect(await storedName()).toBe("mit-enter.png");
+  expect(patches).toHaveLength(2);
+});
