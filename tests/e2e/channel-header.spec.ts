@@ -68,6 +68,8 @@ for (const width of [1440, 390]) {
     await page.getByRole("tab", { name: "Topfi" }).click();
     await page.setViewportSize({ width, height: 500 });
     for (const target of [page.getByLabel("Untertitel"), page.getByLabel("Overlay-URL", { exact: true })]) {
+      // Ein gesperrtes Feld nimmt keinen Fokus an, „Untertitel“ ist es bis zum Laden der Einstellungen.
+      await expect(target).toBeEnabled();
       // Das Feld liegt zuerst oben im Fenster, also hinter dem klebenden Rand.
       await target.evaluate((element) => scrollTo({ top: element.getBoundingClientRect().top + scrollY - 10, behavior: "instant" }));
       await target.focus();
@@ -200,7 +202,7 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign, name: LONG_NAME });
       await page.getByRole("tab", { name: "Alerts" }).click();
-      await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
+      await page.locator("[data-panel=alerts] [data-alert-open]").first().click();
       await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
       await expect(page.getByText(foreign ? "Fremder Kanal" : "Dein Kanal", { exact: true })).toBeInViewport();
       expect(await onTop(page)).toBe(true);
