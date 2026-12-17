@@ -491,7 +491,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiValidation([{ field: "event_type", code: "event_type" }]);
     }
     const eventType = value.event_type as RuleEventType;
-    const draft: Record<string, unknown> = { ...value, is_fallback: false };
+    const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
     const errors = validateRule(draft, eventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -511,14 +511,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
         eventType, fallbackPosition);
       this.ctx.storage.sql.exec(
         `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
-           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id,
+           include_gifts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
         eventType, fallbackPosition, value.enabled === false ? 0 : 1, String(value.name).trim(),
         JSON.stringify(conditions), typeof value.text_override === "string" ? value.text_override : null,
         value.cooldown_s, value.cooldown_scope, value.priority,
         JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(eventType, conditions) ? 1 : 0,
-        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID()
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
+        value.include_gifts === true ? 1 : 0
       );
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
     });
@@ -542,7 +544,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (row.is_fallback === 1 && (!isRecord(value.conditions) || !Array.isArray(value.conditions.all) ||
         value.conditions.all.length !== 0)) return apiError("fallback_conditions_empty", 400);
     if (value.event_type !== row.event_type) return apiValidation([{ field: "event_type", code: "immutable" }]);
-    const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1 };
+    const draft: Record<string, unknown> = { ...value, is_fallback: row.is_fallback === 1,
+      is_legacy_fallback: row.is_legacy_fallback === 1 };
     const errors = validateRule(draft, row.event_type as RuleEventType);
     if (errors.length > 0) return apiValidation(errors);
     const conditions = draft.conditions as RuleConditions;
@@ -554,13 +557,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
     this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
-           revision = ?
+           revision = ?, include_gifts = ?
          WHERE id = ? AND revision = ? AND record_id = ?`,
         row.is_fallback === 1 ? 1 : value.enabled === false ? 0 : 1, String(value.name).trim(), JSON.stringify(conditions),
         typeof value.text_override === "string" ? value.text_override : null, value.cooldown_s, value.cooldown_scope,
         value.priority, JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(row.event_type as RuleEventType, conditions) ? 1 : 0,
         value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
+        typeof value.include_gifts === "boolean" ? (value.include_gifts ? 1 : 0) : row.include_gifts,
         id, row.revision, row.record_id
       ));
     this.invalidateRuleCache();

@@ -106,6 +106,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
       text_override: row.text_override,
       cooldown_s: row.cooldown_s, cooldown_scope: row.cooldown_scope, priority: row.priority as 0 | 1,
       is_fallback: row.is_fallback === 1, is_legacy_fallback: row.is_legacy_fallback === 1,
+      include_gifts: row.include_gifts === 1,
       always_actions: parseJson(row.always_actions) as RuleAction[],
       choices: parseJson(row.choices) as RuleChoice[], needs_remote: row.needs_remote === 1,
       tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,

@@ -364,10 +364,25 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     }
   }
 
+  private dropRuleIncludeGiftsForTest(): void {
+    const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray()
+      .map((column) => column.name);
+    if (columns.includes("include_gifts")) this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN include_gifts");
+  }
+
+  async prepareSchema14ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.dropRuleIncludeGiftsForTest();
+      this.writeKv("schema_version", "14");
+    });
+  }
+
   async prepareSchema13ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
+      this.dropRuleIncludeGiftsForTest();
       this.writeKv("schema_version", "13");
     });
   }
@@ -415,6 +430,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
+      this.dropRuleIncludeGiftsForTest();
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
@@ -434,6 +450,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
+      this.dropRuleIncludeGiftsForTest();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
@@ -450,6 +467,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
+      this.dropRuleIncludeGiftsForTest();
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "10");
     });
@@ -781,6 +799,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
         !Array.isArray(row.always_actions) || !Array.isArray(row.choices))) throw new TypeError("invalid_rule_migration_fixture");
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
+      this.dropRuleIncludeGiftsForTest();
       const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
       if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
         this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");

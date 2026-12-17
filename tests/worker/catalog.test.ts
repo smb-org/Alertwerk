@@ -69,7 +69,7 @@ function uncovered(type: EventType, path: string): boolean {
 function snapshotRule(type: EventType, field: string, op: "eq" | "gte", value: unknown): Rule {
   return { id: 1, event_type: ruleEventTypeFor(type) ?? (type as unknown as RuleEventType), position: 0, enabled: true, name: "Catalog fixture",
     conditions: { v: 1, all: [{ field, op, value }] }, text_override: null, cooldown_s: 0,
-    cooldown_scope: "rule", priority: 0, is_fallback: false,
+    cooldown_scope: "rule", priority: 0, is_fallback: false, include_gifts: false,
     always_actions: [{ type: "ignore", count_as: null }], choices: [], needs_remote: false,
     tts_user_text: null, updated_at: 0, revision: 1 };
 }

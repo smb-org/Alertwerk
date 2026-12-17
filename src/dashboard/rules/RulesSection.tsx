@@ -1706,7 +1706,7 @@ function makeBlankRule(eventType: RuleEventType, alertId: number): Rule {
   return {
     id: 0, event_type: eventType, position: 0, enabled: true, name: "",
     conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule", priority: 0,
-    is_fallback: false, always_actions: [],
+    is_fallback: false, include_gifts: false, always_actions: [],
     choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
     needs_remote: false, tts_user_text: null, updated_at: 0, revision: 0
   };
@@ -1731,6 +1731,7 @@ function rulePayload(rule: Rule, original?: Rule): Record<string, unknown> {
     event_type: rule.event_type, name: rule.name.trim(), enabled: rule.enabled, priority: rule.priority,
     conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
     cooldown_scope: rule.cooldown_scope, tts_user_text: rule.tts_user_text,
+    ...(rule.event_type === "alertwerk.sub" ? { include_gifts: rule.include_gifts } : {}),
     always_actions: rule.always_actions,
     choices: preserveOriginalChoices ? original.choices : rule.choices,
     expected_revision: rule.id > 0 ? rule.revision : 0,
