@@ -8,7 +8,6 @@ Stand 2026-12-16. Grundlage sind die Screenshot-Baselines aller Bereiche (360 ×
 |---|---|---|---|
 | #97 | **Topfi-Seite:** Platzierung nur in der Szene, Zugangsdaten klar getrennt | Dieselbe Position steht an zwei Stellen in zwei Einheiten (Pixel ohne Einheit und Prozent). Auf derselben Seite speichern zwei Knöpfe unterschiedlich. | etwa 2 Std. |
 | #98 | **Seitenspalte je Bereich** statt überall Standard-Vorschau, Testen und Status | Auf „Verbindung“ doppelt die Spalte den Status, auf „Topfi“ zeigt sie einen fremden Alert. Der Platz von 360 px kann zeigen, was zum Bereich gehört. | etwa 3 Std. |
-| #100 | **Mobil kompakter:** Kartenköpfe, Reiter-Scrollhinweis, Speichern-Leiste | Bei 360 px bricht der Kartentitel um, die Reiter sind ohne Hinweis abgeschnitten, und die Speichern-Leiste frisst fast 10 % der Höhe. | etwa 2 Std. |
 
 ## Ohne Issue (kleiner, bei Gelegenheit)
 

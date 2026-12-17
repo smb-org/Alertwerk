@@ -145,7 +145,7 @@ components:
   savebar:
     backgroundColor: "{colors.surface}"
     padding: "12px 28px"
-    height: "69px"
+    height: "69px" # Mindesthöhe; bis 600 px 56 px, Innenabstand dort 5px 10px
   toast:
     backgroundColor: "{colors.surface-raised}"
     rounded: "{rounded.md}"
@@ -232,10 +232,11 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 - **Desktop (ab 1280 px):** Seitenleiste von 200 px, Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Die meisten Bereiche haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px mit Vorschau, Testen und Status, die beim Scrollen stehen bleibt (`top: 88px`). Alerts (Editor) und Event-Log nutzen die volle Breite.
 - **Editor offen:** Die Seite wird zur Arbeitsfläche ohne Seiten-Scroll. Links liegen die Ebenen, in der Mitte die Leinwand, rechts die Eigenschaften und darunter die Zeitleiste.
 - **900–1279 px:** Die Seitenspalte wandert unter den Inhalt.
-- **Unter 900 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich. Die Seitenspalte klappt als `details` zusammen.
-- **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte.
+- **Unter 1280 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich.
+- **Unter 900 px:** Die Seitenspalte klappt als `details` zusammen.
+- **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte. Die Speichern-Leiste ist nur noch mindestens 56 px hoch, und in der Regelkarte stehen die Aktionen unter dem Titel.
 - **Rhythmus:** 8 px ist der Grundschritt, 4/12/16/24 px sind Zwischenwerte. Abstände in Gruppen betragen 8 px, zwischen Karten 16–24 px.
-- **Feste Ränder:** Die Speichern-Leiste (69 px) liegt fest am unteren Rand, deshalb haben Seiten 96 px Abstand nach unten. Toasts liegen fest oben rechts in einem 52 px hohen reservierten Bereich und schieben nichts.
+- **Feste Ränder:** Die Speichern-Leiste (mindestens 69 px, bis 600 px mindestens 56 px) liegt fest am unteren Rand. Ihre gemessene Höhe steht in `--savebar-height`, und Seiten haben darunter einen Abstand von Leistenhöhe plus 27 px (96 px am Desktop). Toasts liegen fest oben rechts in einem 52 px hohen reservierten Bereich und schieben nichts.
 
 ## Elevation & Depth
 
@@ -278,7 +279,7 @@ Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestr
 ### Cards / Containers
 - **Corner Style:** 8 px.
 - **Background:** `surface`, Rahmen 1 px `line`, Innenabstand 16 px.
-- **Kopf:** mindestens 44 px, Titel links und Aktionen rechts, darunter eine Trennlinie mit 12 px Abstand.
+- **Kopf:** mindestens 44 px, Titel links und Aktionen rechts, darunter eine Trennlinie mit 12 px Abstand. In der Regelkarte stehen die Aktionen bis 600 px unter dem Titel.
 
 ### Inputs / Fields
 - **Style:** 32 px hoch, Grund `bg`, Rahmen `line`, 4 px Radius, 13 px Schrift. Zahlenfelder in Mono.
@@ -288,9 +289,10 @@ Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestr
 ### Navigation
 - **Seitenleiste:** Einträge von 36 px, `muted`. Der aktive Eintrag hat den Grund `surface-raised`, Text `ink` und ist halbfett. Mobil wird daraus eine Reiterleiste mit Bernstein-Unterstrich.
 - **Ereignis-Reiter (Regeln):** Text mit Zähler in Mono, der aktive Reiter ist mit Bernstein unterstrichen.
+- **Scrollende Reiterleisten:** Ein weicher Verlauf von 24 px zeigt nur auf der Seite, auf der es weitergeht, und der aktive Reiter ist nach jedem Wechsel ganz sichtbar. Beides erledigt der Hook `useTabStrip` (`shell/tab-strip.ts`), jede neue Reiterleiste nutzt ihn.
 
 ### Speichern-Leiste (Signatur)
-Sie liegt fest am unteren Rand. Links steht der Zustand („Alle Änderungen gespeichert“, bei Änderungen in Bernstein mit Punkt), rechts „Verwerfen“ und „Speichern“. Sie gilt für alle Bereiche einschließlich Editor, zusammen mit Rückgängig und Wiederholen.
+Sie liegt fest am unteren Rand. Links steht der Zustand („Alle Änderungen gespeichert“, bei Änderungen in Bernstein mit Punkt, auch wenn sie in einem anderen Bereich liegen). Bis 600 px steht dort „Gespeichert“ oder „Ungespeichert“, der lange Text bleibt für Screenreader. Rechts „Verwerfen“ und „Speichern“. Sie gilt für alle Bereiche einschließlich Editor, zusammen mit Rückgängig und Wiederholen.
 
 ### Regelzeile und Regelsatz (Signatur)
 Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen. Die feste Zeile „Sonst“ steht immer am Ende. Im Editor wird die Regel als Satz gelesen: „Bei **Raid**: ■ **Alert ‚Standard‘**. Danach **ohne Pause**.“ Darunter folgen die Abschnitte „Wann?“ und „Was passiert?“.
