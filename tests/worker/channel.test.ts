@@ -5754,6 +5754,52 @@ describe("scene configuration and frame-aware alerts", () => {
     overlay.close();
   });
 
+  for (const [total, expected] of [[1, "verschenkt 1 Abo"], [5, "verschenkt 5 Abos"]] as const) {
+    it(`speaks "${expected}" for a gift of ${total}, read from the rendered alert`, async () => {
+      const channelId = syntheticChannelId();
+      const stub = trackedChannelStub(channelId);
+      const instance = stub as unknown as ChannelTestStub;
+      await instance.activate(channelId);
+      const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+      const messages: Array<Record<string, unknown>> = [];
+      overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+      overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+      await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+      const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as {
+        alerts: Array<{ id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown> }> };
+      const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+      const doc = structuredClone(selected.doc);
+      doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
+      doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "{event}" };
+      const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+          expected_record_id: selected.record_id })
+      }));
+      expect(update.status, await update.clone().text()).toBe(200);
+      const created = await instance.fetch(new Request("https://channel.internal/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Haken", enabled: true, priority: 0,
+          conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [], include_gifts: true, expected_revision: 0,
+          choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: selected.id }] }] })
+      }));
+      expect(created.status, await created.clone().text()).toBe(201);
+      const rule = await created.json() as { id: number };
+      await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+      await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+      const messageId = `gift-singular-${total}`;
+      expect(await instance.ingest("channel.subscription.gift", "1", messageId, Date.now(),
+        { ...fixtureFor("channel.subscription.gift", { broadcasterId: channelId, actorId: `viewer-gift-${total}` }), total },
+        { isTest: true, runFx: true, forceRuleId: rule.id })).toBe("accepted");
+      await runDurableObjectAlarm(stub);
+      await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+      const stored = await instance.eventByMessageIdForTest(messageId);
+      expect(JSON.parse(String(stored?.render)).tts_text).toBe(expected);
+      overlay.close();
+    });
+  }
+
   it("uses the rule text override ahead of tts.text", async () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
