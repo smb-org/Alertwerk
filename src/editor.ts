@@ -172,13 +172,14 @@ export function orderLayersForEditor<T extends { z: number }>(layers: readonly T
     .map(({ layer }) => layer);
 }
 
-export function validateUpload(file: { type: string; size: number }): "unsupported_type" | "too_large" | null {
+export function validateUpload(file: { type: string; size: number }): "unsupported_type" | "empty" | "too_large" | null {
   const allowedTypes = new Set([
     "image/png", "image/jpeg", "image/webp", "image/gif",
     "video/webm", "video/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-wav"
   ]);
   if (!allowedTypes.has(file.type.toLowerCase())) return "unsupported_type";
-  if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 50 * 1024 * 1024) return "too_large";
+  if (file.size === 0) return "empty";
+  if (!Number.isFinite(file.size) || file.size < 0 || file.size > 50 * 1024 * 1024) return "too_large";
   return null;
 }
 
@@ -321,9 +322,14 @@ export function resizeGeometry(
   if (keepAspect && (left || right) && (top || bottom)) {
     const ratio = aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
       ? aspectRatio : original.w / original.h;
-    const widthChange = Math.abs(next.w - original.w);
-    const heightChange = Math.abs(next.h - original.h) * ratio;
-    if (widthChange >= heightChange) next.h = next.w / ratio;
+    const widthChange = next.w - original.w;
+    const heightChange = (next.h - original.h) * ratio;
+    const startsOnRatio = Math.abs(original.w / original.h / ratio - 1) <= 0.01;
+    if (startsOnRatio && widthChange * heightChange < 0) {
+      // Opposite axes on a box already in the target ratio: the sum keeps the size continuous where the dominant axis would flip.
+      next.w = Math.max(0.1, original.w + widthChange + heightChange);
+      next.h = next.w / ratio;
+    } else if (Math.abs(widthChange) >= Math.abs(heightChange)) next.h = next.w / ratio;
     else next.w = next.h * ratio;
     if (left) next.x = original.x + original.w - next.w;
     if (top) next.y = original.y + original.h - next.h;

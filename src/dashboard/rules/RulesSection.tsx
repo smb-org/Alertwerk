@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactNode, SelectHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RULE_EVENT_TYPES, type AlertDocument, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
@@ -19,7 +19,8 @@ import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { RulePreview, type PreviewSource } from "./RulePreview";
 import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
-import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
+import { giftTestFields, hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
+import { revealRuleEditor } from "./reveal-editor";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
@@ -384,10 +385,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     clearPreview();
   }
 
-  function selectRule(rule: Rule): void {
-    if (dirty && selectedRule?.id === rule.id) return;
+  /** Returns false if the user keeps the unsaved draft. */
+  function selectRule(rule: Rule): boolean {
+    if (dirty && selectedRule?.id === rule.id) return true;
     if (dirty && selectedRule && selectedRule.id !== rule.id &&
-        !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
+        !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return false;
     if (dirty) discard();
     selectionGeneration.current += 1;
     setSelectedRuleState(rule);
@@ -399,6 +401,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setCustomSceneModes(new Set());
     setForceChoice("");
     clearPreview();
+    return true;
   }
 
   function startNewRule(): void {
@@ -415,6 +418,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setDraft(blankRule);
     setForceChoice("");
     clearPreview();
+    requestReveal();
   }
 
   function addCondition(condition?: RuleCondition): void {
@@ -767,6 +771,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
 
   const subRules = subRulesQuery.data?.rules ?? noRules;
   const focusRuleId = useRef<number | null>(null);
+  const [revealRequest, requestReveal] = useReducer((count: number) => count + 1, 0);
+  useLayoutEffect(() => { if (revealRequest > 0) revealRuleEditor(); }, [revealRequest]);
   useEffect(() => {
     if (focusRuleId.current === null || eventType !== "alertwerk.sub") return;
     const target = document.querySelector<HTMLElement>(`#rules [data-rule-id='${String(focusRuleId.current)}'] .rule-info`);
@@ -777,6 +783,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
   /** The list as a gift checks it on the gift tab (own and inherited rules); the plain list elsewhere. For display only. */
   const listedRules = useMemo(() => onGiftTab ? mergeGiftRules(rules, subRules) : rules, [onGiftTab, rules, subRules]);
+  /** The gift rules of the channel, for the hint on the sub tab. Empty until the list of all rules is loaded. */
+  const giftRules = useMemo(() => (allRulesQuery.data?.rules ?? []).filter((rule) => rule.event_type === "channel.subscription.gift")
+    .sort((a, b) => a.position - b.position), [allRulesQuery.data]);
   const tabMarksRules = eventType === "alertwerk.sub" || onGiftTab;
   function neverReached(rule: Rule, ordered: readonly Rule[]): string | null {
     const above = unreachableBecause(rule, ordered);
@@ -788,12 +797,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   }
   function rowWarning(rule: Rule, ordered: readonly Rule[]): string | null {
     if (!rule.enabled) return null;
-    if (eventType === "alertwerk.sub") return isPersonalRule(rule) ? neverReached(rule, ordered) : null;
     if (onGiftTab && rule.is_fallback) {
       const hiding = ordered.find((item) => item.event_type === "alertwerk.sub" && item.is_fallback && item.enabled);
       return hiding ? "Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt." : null;
     }
-    return null;
+    if (rule.is_fallback || rule.is_legacy_fallback === true) return null;
+    return hiddenRuleWarning(rule, ordered, eventType === "alertwerk.sub" ? giftRules : null);
   }
   function openSubRule(listed: Rule): void {
     const rule = subRules.find((item) => item.id === listed.id) ?? listed;
@@ -870,11 +879,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   function onSplitPointerUp(): void { dragBoundary.current = null; }
 
   const form = <>
-    <div>
+    <div className="panel-head">
       <h1 className="panel-title" data-panel-heading="rules">Regeln</h1>
       <p className="panel-intro">Die Regeln werden von oben nach unten geprüft. Die erste passende Regel spielt, sonst greift „Sonst“.</p>
-    </div>
-    <div className="rule-layout">
       <div className="event-tabs" ref={eventTabs} role="tablist" aria-label="Ereignistypen" data-rule-tabs>
         {visibleEventTypes.map((type) => <button
           key={type}
@@ -897,6 +904,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
           {countsQuery.data?.counts ? String(countsQuery.data.counts[type] ?? 0) : "—"}
         </span></button>)}
       </div>
+    </div>
+    <div className="rule-layout panel-body">
       <select id="event-type" defaultValue={eventType} hidden aria-hidden="true">
         {visibleEventTypes.map((type) => <option key={type} value={type}>{eventLabels[type]}</option>)}
       </select>
@@ -918,6 +927,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
                   onClick={() => {
                     if (makeTemplate(kind)) {
                       setTemplateOpen(false);
+                      requestReveal();
                     }
                   }}
                 >{kind}</button>)}
@@ -962,7 +972,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
               personal={tabMarksRules && !own.is_fallback && isPersonalRule(own)}
               includesGifts={eventType === "alertwerk.sub" && own.include_gifts === true}
               warning={rowWarning(own, listedRules)}
-              onSelect={() => selectRule(own)}
+              onSelect={() => { selectRule(own); }}
+              onEdit={() => { if (selectRule(own)) requestReveal(); }}
               onToggle={() => { toggleRule(own).catch(ignoreRejectedWrite); }}
               onDelete={() => { deleteRule(own).catch(ignoreRejectedWrite); }}
               onMove={(offset) => { moveRule(own, offset).catch(ignoreRejectedWrite); }}
@@ -976,7 +987,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
         <form id="rule-form" noValidate data-dirty={String(dirty)} onSubmit={(event) => event.preventDefault()}>
           <input id="rule-id" type="hidden" value={selectedSaved?.id ?? ""} readOnly />
           <input id="revision" type="hidden" value={draft.revision} readOnly />
-          <div className="satz-head">
+          <div className="satz-head" role="group" aria-label={editorTitle} tabIndex={-1}>
             <label className="satz-rule-name"><span className="sr-only">Name der Regel</span>
               <input id="name" maxLength={80} required value={draft.name} disabled={fallback}
                 aria-label="Name der Regel" placeholder="Name der Regel"
@@ -996,6 +1007,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
                 {draft.conditions.all.map((condition, index) => <ConditionEditor
                   key={(selectedSaved?.id ?? "new") + ":" + eventType + ":" + index}
                   condition={condition} fields={fields} lists={lists} listsLoading={listsQuery.isFetching}
+                  listsEmpty={listsQuery.data !== undefined && lists.length === 0}
                   onChange={(next) => {
                     const wasPending = pendingListConditions.current.has(condition);
                     if (wasPending) pendingListConditions.current.delete(condition);
@@ -1167,7 +1179,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
             </div>
             <div className="satz-links">
               <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 8}
-                onClick={addChoice}>+ Abwechslung</button>
+                onClick={addChoice}>{supportsTopfi ? "+ Zufällig auch anderer Alert oder Topfi" : "+ Zufällig auch anderer Alert"}</button>
               {draft.choices.length >= 3 && <button type="button" className="satz-link" data-even-weights data-balance-weights
                 onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
             </div>
@@ -1386,7 +1398,7 @@ function ruleSentence(rule: Rule, alerts: AlertChoice[]): string {
     (actions.join(" · ") || "Keine Aktionen") + ".";
 }
 
-function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts, warning, onSelect, onToggle, onDelete, onMove }: {
+function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts, warning, onSelect, onEdit, onToggle, onDelete, onMove }: {
   rule: Rule;
   selected: boolean;
   rules: Rule[];
@@ -1396,6 +1408,7 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
   includesGifts: boolean;
   warning: string | null;
   onSelect: () => void;
+  onEdit: () => void;
   onToggle: () => void;
   onDelete: () => void;
   onMove: (offset: -1 | 1) => void;
@@ -1436,7 +1449,7 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
         {rule.priority === 1 && <span className="chip">Priorität hoch</span>}
         {rule.cooldown_s > 0 && <span className="chip">Cooldown {rule.cooldown_s} s</span>}
         {topfi && <span className="chip">Topfi</span>}
-        <button type="button" className="rule-edit" onClick={onSelect}>Bearbeiten</button>
+        <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
         {!isLegacyFallback && <>
           <button type="button" className="rule-edit" aria-label="Nach oben verschieben" disabled={index === 0 || busy}
             onClick={() => onMove(-1)}>↑</button>
@@ -1566,8 +1579,8 @@ function SideEffectRow({ action, eventType, conditions, counters, targets, scene
   </div>;
 }
 
-function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onRemove }: {
-  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean;
+function ConditionEditor({ condition, fields, lists, listsLoading, listsEmpty, onChange, onRemove }: {
+  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean; listsEmpty: boolean;
   onChange: (condition: RuleCondition) => void; onRemove: () => void;
 }) {
   const descriptor = fields.find((field) => field.field === condition.field);
@@ -1737,7 +1750,7 @@ function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onR
       {operators.map((operator) => <option key={operator} value={operator}>{operatorLabels[operator] ?? "ist"}</option>)}
     </ControlSelect>
     <div className="satz-condition-value">{valueControl}
-      <div className="satz-condition-hint">{isList && lists.length === 0 ? "Lege zuerst eine Liste unter „Listen“ an." : ""}</div>
+      {isList && listsEmpty && <div className="satz-condition-hint">Lege zuerst eine Liste unter „Listen“ an.</div>}
     </div>
     <button type="button" className="satz-remove" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
   </div>;

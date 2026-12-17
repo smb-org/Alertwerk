@@ -7,6 +7,7 @@ import { HeaderOverlayStatus } from "./OverlayStatus";
 import { ConnectionSection } from "../sections/ConnectionSection";
 import { TopfiSection } from "../sections/TopfiSection";
 import { VoiceSection } from "../sections/VoiceSection";
+import { ChannelHeader, canOpenChannel, channelIdentity, isInvitedGuest, useChannelTitle, type ChannelListResponse } from "./ChannelHeader";
 import { LoginScreen } from "./LoginScreen";
 import { LogoutButton } from "./LogoutButton";
 import { NotFound } from "./NotFound";
@@ -28,18 +29,6 @@ const sections = [
   ["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["lists", "Listen"], ["counters", "Zähler"], ["media", "Medien"],
   ["voice", "Stimme"], ["topfi", "Topfi"], ["connection", "Verbindung und Status"], ["event-log", "Event-Log"]
 ] as const;
-
-interface ChannelSummary {
-  channelId: string;
-  login: string;
-  displayName: string;
-  status: string;
-  role: string;
-}
-
-interface ChannelListResponse {
-  channels: ChannelSummary[];
-}
 
 const eventSubMessages: Record<string, { text: string; error?: boolean }> = {
   ok: { text: "Twitch wurde autorisiert und EventSub ist eingerichtet." },
@@ -81,6 +70,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   useEffect(() => () => { delete document.body.dataset.editorOpen; }, []);
 
   useEventSubResult(channelId);
+  const openable = channel !== undefined && canOpenChannel(channel);
+  const identity = openable ? channelIdentity(channelsQuery.data, channelId) : null;
+  useChannelTitle(identity);
 
   if (channelsQuery.isPending) return <main className="channel-picker-main" aria-busy="true" />;
   if (channelsQuery.error instanceof ApiError && channelsQuery.error.status === 401) return <LoginScreen />;
@@ -89,8 +81,9 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     <p className="panel-intro">Bitte versuche es erneut.</p>
     <button type="button" className="btn-small" onClick={() => { void channelsQuery.refetch(); }}>Erneut laden</button>
   </main>;
-  const invited = channel?.status === "invited" && channel.role !== "owner";
-  if (!channel || channel.status !== "active" && !invited) return <NotFound />;
+  if (!channel || !identity) return <NotFound />;
+  const invited = isInvitedGuest(channel);
+  const foreign = identity.ownership === "foreign";
 
   function canLeaveActiveSection(name: string): boolean {
     const activeDraft = getDraftSnapshot().get(activeSection);
@@ -121,6 +114,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const panelContent = {
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"} asideMount={topfiMount}
+      foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
     connection: <ConnectionSection channelId={channelId} />,
     lists: <ListsSection channelId={channelId} />,
@@ -132,7 +126,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   return <>
     <Toasts />
-    <div className="app-shell">
+    <div className="app-shell" data-foreign={foreign ? "" : undefined}>
       <nav className="side-nav" aria-label="Einstellungen">
         <div className="brand">Alertwerk</div>
         <div className="side-nav-scroll" ref={sectionTabs}>
@@ -159,19 +153,12 @@ export function SettingsPage({ channelId }: { channelId: string }) {
         </div>
       </nav>
       <div className="workspace" data-invited={invited ? "true" : undefined}>
-        <header className="global-header" tabIndex={-1}>
-          <div className="global-brand">
-            <strong>Alertwerk</strong>
-            <span>Einstellungen für {channel.displayName || channel.login}</span>
-            <span className="sr-only" data-current-section>{sections.find(([name]) => name === activeSection)?.[1]}</span>
-          </div>
-          <div className="global-status">
-            <HeaderOverlayStatus channelId={channelId} invited={invited}
-              onOpenConnection={() => selectSection("connection", true)} />
-            <a className="btn-small" href="/channels">Kanäle</a>
-            <LogoutButton />
-          </div>
-        </header>
+        <ChannelHeader identity={identity} currentSection={sections.find(([name]) => name === activeSection)?.[1]}>
+          <HeaderOverlayStatus channelId={channelId} invited={invited}
+            onOpenConnection={() => selectSection("connection", true)} />
+          <a className="btn-small" href="/channels">Kanäle</a>
+          <LogoutButton />
+        </ChannelHeader>
         {invited && <p className="invited-banner" role="status">
           Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert.
         </p>}

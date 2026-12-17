@@ -42,12 +42,94 @@
   --color-share-2: #8fa3ff;
   --color-share-3: #d98fd0;
   --color-share-4: #c9b27a;
+  --color-foreign: #8fa3ff;
+  --color-foreign-bg: #28305f;
   --font-sans: "Schibsted Grotesk", Arial, sans-serif;
   --font-mono: "Commit Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
   color-scheme: dark;
+}
+
+/* Höhe der Kopfzeile und der klebende Rand oben. Alles, was darunter klebt oder angesprungen wird, rechnet damit. */
+:root{--header-height:64px;--shell-top:var(--header-height)}
+:root:has(.app-shell){scroll-padding-block:calc(var(--shell-top) + 28px) calc(var(--savebar-height) + 24px)}
+/* Im Vollbild-Editor scrollt die Seite nicht. Kopf und Reiterleiste kleben selbst im verdeckten Streifen, ihr Tastaturfokus darf die Seite nicht verschieben. */
+:root:has(>body[data-editor-open=true]),:root:has(:is(.global-header,.side-nav) :focus-visible){scroll-padding-block:0}
+@media(max-width:1279px){
+  :root{--shell-top:calc(var(--header-height) + 52px)}
+  :root:has(body[data-editor-open=true]){--header-height:32px}
+}
+@media(max-width:1099px){
+  :root:has(body:not([data-editor-open=true]) .app-shell[data-foreign]){--header-height:84px}
+}
+
+/* Kopfzeile mit dem Kanal. Sie klebt über dem Inhalt, nur Toast und Beschneide-Warnung liegen höher. */
+.channel-header{position:sticky;top:0;z-index:22;height:var(--header-height);min-height:0;justify-content:flex-start;background:var(--color-bg)}
+.channel-header:has(.overlay-popover){z-index:70}
+.channel-header-brand{flex:none;width:184px;font-size:20px;letter-spacing:-.02em}
+.channel-identity{display:flex;align-items:center;gap:12px;min-width:0}
+.channel-identity-text{display:grid;min-width:0;line-height:1.2}
+.channel-identity-name{overflow:hidden;font-size:16px;text-overflow:ellipsis;white-space:nowrap}
+.channel-ownership{overflow:hidden;color:var(--color-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.channel-initial{display:grid;flex:none;place-items:center;width:32px;height:32px;border:1px solid var(--color-line-strong);border-radius:50%;background:var(--color-surface-raised);font-size:14px;font-weight:700;line-height:1}
+.channel-header .channel-back{flex:none;gap:6px;border-color:var(--color-foreign);background:var(--color-bg)}
+.channel-back svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
+.channel-back-short{display:none}
+.channel-header .global-status{flex:none;margin-left:auto}
+[data-foreign] .channel-header{border-bottom:2px solid var(--color-foreign);background:var(--color-foreign-bg)}
+[data-foreign] .channel-ownership{color:var(--color-ink)}
+[data-foreign] .channel-identity-name{font-size:20px}
+[data-foreign] .channel-initial{width:36px;height:36px;border-color:var(--color-foreign);background:var(--color-foreign);color:var(--color-amber-ink);font-size:16px}
+[data-foreign] .channel-header .status-chip{background:var(--color-bg)}
+@media(max-width:1279px){
+  .channel-header-brand{display:none}
+  /* Im offenen Editor zählt jede Zeile: Vom Kopf bleibt ein Band, das nur den Kanal nennt. */
+  body[data-editor-open=true] .channel-header{padding-block:0}
+  body[data-editor-open=true] .channel-header :is(.channel-back,.global-status,.channel-role){display:none}
+  body[data-editor-open=true] .channel-identity{gap:8px}
+  body[data-editor-open=true] .channel-identity-text{display:flex;align-items:baseline;gap:8px}
+  body[data-editor-open=true] .channel-identity-name{font-size:14px}
+  body[data-editor-open=true] .channel-initial{width:20px;height:20px;font-size:11px}
+}
+@media(max-width:1099px){
+  /* Ein fremder Kanal bekommt eine eigene Zeile, sonst verdrängen die Knöpfe seinen Namen. */
+  body:not([data-editor-open=true]) [data-foreign] .channel-header{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;gap:6px 8px;padding-block:8px}
+  [data-foreign] .channel-identity{grid-column:1/-1;gap:8px}
+  [data-foreign] .channel-identity-text{display:flex;align-items:baseline;gap:8px}
+  [data-foreign] .channel-identity-name{font-size:14px}
+  [data-foreign] .channel-initial{width:24px;height:24px;font-size:12px}
+  .channel-header .channel-back{padding:0 8px}
+  .channel-back svg{display:none}
+  [data-foreign] .global-status{grid-column:2;justify-self:end}
+  [data-foreign] .global-status .btn-small{padding:0 8px}
+}
+@media(max-width:760px){
+  .channel-header [data-live-status]{display:none}
+}
+@media(max-width:600px){
+  .channel-header :is([data-logout],.channel-role){display:none}
+  .channel-identity{gap:8px}
+  .channel-identity-name{font-size:14px}
+  .channel-initial{width:28px;height:28px;font-size:13px}
+}
+@media(max-width:380px){
+  .channel-header{padding-inline:10px}
+  .channel-header .overlay-popover{right:10px}
+}
+@media(max-width:340px){
+  .channel-back-long{display:none}
+  .channel-back-short{display:inline}
+}
+
+/* Unter 1280 px reicht der Toast bis über den Kanalnamen, deshalb steht er dort unter Kopf und Reitern. */
+@media(max-width:1279px){
+  .toast-region:not([data-channel-toast]){top:calc(var(--shell-top) + 8px)}
+  /* Im Editor liegt er auf den Reitern statt auf der Werkzeugleiste. */
+  body[data-editor-open=true] .toast-region{top:calc(var(--header-height) + 2px)}
+  /* Das offene Overlay-Popover belegt diesen Platz, und „kopiert“ darf die Größe für OBS nicht verdecken. */
+  body:has(.overlay-popover) .toast-region{top:auto;bottom:calc(var(--savebar-height) + 8px)}
 }
 
 body {
@@ -111,7 +193,7 @@ body {
 .topfi-secret-fields{display:grid;justify-items:start;gap:10px}
 .topfi-secret-fields p{margin:0;font-size:13px}
 .topfi-secret-fields label{display:grid;gap:6px;width:100%;max-width:520px}
-.topfi-secrets-title{scroll-margin-top:136px}
+.topfi-secret-fields [data-topfi-save-secrets]{max-width:100%;height:auto;padding-block:6px;overflow-wrap:anywhere}
 .topfi-action-status{display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;inline-size:168px;min-block-size:32px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .scene-resize-handle{position:absolute;z-index:12;width:12px;height:12px;min-height:0;padding:0;border:1px solid var(--color-amber);border-radius:50%;background:var(--color-bg);touch-action:none}
 .scene-resize-handle.resize-nw{top:-5px;left:-5px;cursor:nwse-resize}
@@ -125,7 +207,6 @@ body {
 .scene-list h2{margin:0;font-size:13px;font-weight:600}
 .scene-show-all{min-height:24px;padding:3px 7px;font-size:11px}
 .scene-show-all.is-empty{visibility:hidden}
-.scene-list-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .scene-list-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 0;border-top:1px solid var(--color-line);cursor:pointer}
 .scene-list-row.is-disabled{cursor:wait}
 .scene-list-row [data-scene-placement-controls]{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
@@ -242,11 +323,11 @@ body {
 .scene-placement-status{display:flex;align-items:center;gap:8px;min-height:20px;overflow:hidden;color:var(--color-muted);font-size:11px}
 .scene-placement-status:empty{visibility:hidden}
 .scene-view{min-height:0}
-.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:stretch;height:calc(100dvh - 360px)}
-.scene-stage-wrap{display:grid;place-items:center;height:100%;overflow:hidden}
+.scene-view-layout{grid-template-columns:minmax(0,1fr) 320px;align-items:start}
+/* Die Höhe der Bühne folgt dem Fenster, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
+.scene-stage-wrap{display:grid;place-items:center;height:calc(100dvh - 360px);overflow:hidden}
 @media(min-width:900px){.scene-stage-wrap{container-type:size}}
 .scene-stage{width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%}
-.scene-list{height:100%;overflow:hidden}
 .scene-list-title-actions .scene-visibility-toggle{display:inline-flex;align-items:center;justify-content:center}
 .scene-visibility-toggle svg{display:block;width:16px;height:16px}
 .alert-tile{display:flex;flex-direction:column}
@@ -259,16 +340,16 @@ body {
 
 @media(max-width:1279px){
   .scene-overview{min-height:calc(100dvh - 230px)}
-  .scene-view-layout{height:calc(100dvh - 350px)}
+  .scene-stage-wrap{height:calc(100dvh - 350px)}
 }
 @media(max-width:899px){
   .scene-overview{grid-template-rows:auto auto 20px auto;min-height:0}
   .scene-toolbar{gap:8px}
   .scene-box-settings{flex:1 1 100%}
-  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;height:auto}
+  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
   .scene-stage-wrap{height:auto;min-height:0;padding:6px}
   .scene-stage{width:100%;height:auto}
-  .scene-list{height:auto;min-height:180px}
+  .scene-list{min-height:180px}
 }
 @media(max-width:480px){
   .scene-toolbar{align-items:flex-start}
@@ -278,7 +359,6 @@ body {
   .scene-toolbar-background-row .scene-bg-control label{flex:1 1 0;min-width:0;height:auto;grid-template-columns:minmax(0,1fr)}
   .scene-bg-control select{width:100%}
   .scene-toolbar [data-copy-overlay-url]{flex:1 1 auto}
-  .scene-stage{scroll-margin-top:64px}
 }
 @media(max-width:1279px){
   .scene-toolbar{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px}
@@ -294,11 +374,10 @@ body {
 }
 @media(max-height:559px){
   .scene-overview{grid-template-rows:auto auto 20px auto;min-height:0}
-  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;height:auto}
+  .scene-view-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
   .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0;overflow:visible}
   .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
-  .scene-list{height:auto;min-height:0;grid-template-rows:auto auto;overflow:visible}
-  .scene-list-scroll{min-height:0;overflow:visible}
+  .scene-list{min-height:0}
 }
 
 .counter-create-card,.counter-collection,.counter-empty-state,.counter-list-state,.counter-loading{margin-top:16px}
@@ -354,7 +433,7 @@ body {
 .satz-summary-token{display:inline;border:0;border-radius:0;padding:0;background:transparent;color:var(--color-ink);font:inherit;font-weight:600;cursor:pointer;text-align:left}
 .satz-summary-token:hover{text-decoration:underline;text-decoration-color:var(--satz-color,var(--color-muted));text-underline-offset:4px;text-decoration-thickness:2px}
 .satz-swatch{display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:2px;background:var(--satz-color);vertical-align:1px}
-.satz-section{min-width:0;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent);padding:18px 0;scroll-margin-top:12px}
+.satz-section{min-width:0;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent);padding:18px 0}
 .satz-section:first-of-type{margin-top:14px}
 .satz-section h2{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin:0 0 12px;font-size:14px;font-weight:700;line-height:1.35}
 .satz-section h2 small{color:var(--color-muted);font-size:13px;font-weight:400}
@@ -367,19 +446,20 @@ body {
 .satz-select select{appearance:none;-webkit-appearance:none;width:100%;min-width:0;padding:0 32px 0 11px;border:1px solid var(--color-line);cursor:pointer;text-overflow:ellipsis}
 .satz-select select:hover{border-color:var(--color-line-strong)}
 .satz-chevron{position:absolute;top:50%;right:11px;width:8px;height:8px;border-right:1.5px solid var(--color-muted);border-bottom:1.5px solid var(--color-muted);transform:translateY(-68%) rotate(45deg);pointer-events:none}
-.satz-condition-row{display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(110px,.85fr) minmax(180px,1.25fr) 32px;align-items:center;gap:8px;min-width:0;padding:4px 0}
-.satz-condition-row>.satz-select,.satz-condition-value{width:100%;min-width:0}
-.satz-condition-value{display:grid;gap:2px}
-.satz-condition-value>.satz-select,.satz-condition-value>.satz-control,.satz-condition-value>.satz-number-value{width:100%}
-.satz-condition-hint{min-height:17px;color:var(--color-muted);font-size:11px;line-height:17px}
-.satz-condition-row>.satz-remove{grid-column:4;grid-row:1}
+.satz-condition-row{display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(110px,.85fr) minmax(180px,1.25fr) 32px;align-items:end;gap:8px;min-width:0;padding:4px 0}
+.satz-condition-row>.satz-select{width:100%;min-width:0}
+/* Das Wertfeld steht in der Zeile von Feld und Operator, Beschriftungen darüber. Hinweis und Wochentage folgen in einer eigenen Zeile darunter. */
+.satz-condition-value,.satz-condition-value>.satz-time-window{display:contents}
+.satz-condition-value>*,.satz-time-window>.satz-time-range{grid-column:3;grid-row:1;width:100%;min-width:0}
+.satz-condition-value>.satz-condition-hint,.satz-time-window>.satz-days{grid-column:3;grid-row:2}
+.satz-condition-hint{color:var(--color-muted);font-size:11px;line-height:17px}
+.satz-condition-row>.satz-remove{grid-column:4;grid-row:1;margin-bottom:2px}
 .satz-number-value{display:flex;align-items:center;gap:8px;min-width:0}
 .satz-number-value>.satz-control{flex:1 1 auto;min-width:72px}
 .satz-unit{flex:0 0 auto;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .satz-structured{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
 .satz-structured label,.satz-time-range label{display:grid;gap:4px;min-width:0;color:var(--color-muted);font-size:11px}
 .satz-structured .satz-select,.satz-structured input{width:100%}
-.satz-time-window{display:grid;gap:6px;min-width:0}
 .satz-time-range{display:flex;align-items:end;gap:8px;min-width:0}
 .satz-time-range label{flex:1 1 0}
 .satz-time-range>span{padding-bottom:10px;color:var(--color-muted);font-size:12px}
@@ -422,13 +502,14 @@ body {
 .satz-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent)}
 .satz-extras{display:grid;gap:10px}
 .satz-extra{display:grid;gap:4px;min-width:0}
-.satz-extra-row{display:grid;grid-template-columns:minmax(120px,190px) minmax(120px,1fr) minmax(110px,180px) 32px;align-items:center;gap:8px;min-width:0}
+.satz-extra-row{display:grid;grid-template-columns:minmax(120px,190px) minmax(120px,1fr) minmax(110px,180px) 32px;align-items:start;gap:8px;min-width:0}
+.satz-extra-row>span:not(.satz-select){align-self:center}
 .satz-extra-row>.satz-select,.satz-extra-row>.satz-control{width:100%;min-width:0}
 .satz-extra-row>[data-action-text]{grid-column:auto}
 .satz-extra-delta{display:flex;align-items:center;gap:8px;min-width:0}
 .satz-extra-delta>.satz-select{flex:1 1 auto;width:100%;min-width:0}
 .satz-extra-delta>.satz-control{flex:0 1 88px;width:88px;min-width:64px}
-.satz-extra-row>.satz-remove{grid-column:-2;grid-row:1}
+.satz-extra-row>.satz-remove{grid-column:-2;grid-row:1;margin-top:2px}
 .satz-extra-add{display:flex;align-items:center;justify-content:flex-start;min-width:0}
 .satz-extra-add>.satz-link{width:max-content;max-width:100%;white-space:nowrap}
 .satz-create-counter{display:flex;align-items:center;gap:8px;margin:4px 40px 0 198px}
@@ -481,7 +562,8 @@ body {
   .satz-condition-row{grid-template-columns:minmax(0,1fr) 32px;gap:6px 8px;padding:8px 0}
   .satz-condition-row>.satz-select:first-child{grid-column:1}
   .satz-condition-row>.satz-select:nth-child(2){grid-column:1;grid-row:2}
-  .satz-condition-value{grid-column:1;grid-row:3}
+  .satz-condition-value>*,.satz-time-window>.satz-time-range{grid-column:1;grid-row:3}
+  .satz-condition-value>.satz-condition-hint,.satz-time-window>.satz-days{grid-column:1;grid-row:4}
   .satz-condition-row>.satz-remove{grid-column:2;grid-row:1}
   .satz-structured{grid-template-columns:repeat(2,minmax(0,1fr))}
   .satz-choice{grid-template-columns:14px 80px minmax(0,1fr) 32px;row-gap:8px}
@@ -567,4 +649,3 @@ body {
 .voice-preview-row .aside-note{min-width:0}
 .obs-steps .no-break{white-space:nowrap}
 .aside-card[data-voice-test] input{width:100%;max-width:520px}
-[data-copy-connection-overlay-url]{scroll-margin-top:136px;scroll-margin-bottom:96px}

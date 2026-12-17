@@ -37,6 +37,7 @@ import {
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
+import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
@@ -1133,7 +1134,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
       url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
-    })) });
+    })), usage: readMediaUsage(this.ctx.storage.sql) });
   }
 
   private async createMedia(request: Request): Promise<Response> {
@@ -1176,8 +1177,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now();
       this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media WHERE r2_key NOT LIKE 'default/%'").one();
+      const usage = readMediaUsage(this.ctx.storage.sql);
       const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
         "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
       if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;

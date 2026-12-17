@@ -1,0 +1,475 @@
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { describeMediaUsage } from "../../src/dashboard/sections/MediaUsage";
+import { MediaSection } from "../../src/dashboard/sections/MediaSection";
+import { keys } from "../../src/dashboard/data/keys";
+import type { MediaUsage } from "../../src/shared/media-limits";
+import { Toasts } from "../../src/dashboard/shell/Toasts";
+import { SaveBar } from "../../src/dashboard/shell/SaveBar";
+import { getDraftSnapshot, hasDirtyDrafts } from "../../src/dashboard/shell/drafts";
+import { renderDashboard } from "./test-utils";
+
+const KB = 1024;
+const MB = 1024 * KB;
+
+function usage(values: Partial<MediaUsage> = {}): MediaUsage {
+  return { count: 12, bytes: 184 * MB, deleting: 0, max_count: 100, max_bytes: 500 * MB, ...values };
+}
+
+function clip(values: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: 14, name: "Clip.mp4", kind: "video", mime: "video/mp4", bytes: 100, duration_ms: 1000,
+    url: "/clip", used_by: [], ...values };
+}
+
+function stubApi(handler: (method: string, path: string, body: unknown) => Response | Promise<Response>): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname.replace("/api/c/fixture", "");
+    return handler(init.method ?? "GET", path, typeof init.body === "string" ? JSON.parse(init.body) : undefined);
+  }));
+}
+
+const usageBox = () => document.querySelector<HTMLElement>("[data-media-usage]")!;
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("describeMediaUsage", () => {
+  it.each([
+    ["empty", { count: 0, bytes: 0 }, "0 von 100 eigenen Medien", "0 von 500 MB belegt · 500 MB frei", "ok"],
+    ["some", {}, "12 von 100 eigenen Medien", "184 von 500 MB belegt · 316 MB frei", "ok"],
+    ["tiny files", { count: 1, bytes: 9 }, "1 von 100 eigenen Medien", "1 kB von 500 MB belegt · 499,9 MB frei", "ok"],
+    ["used is rounded like on the cards", { bytes: 183.96 * MB }, "12 von 100 eigenen Medien", "184 von 500 MB belegt · 316 MB frei", "ok"],
+    ["free is never rounded up", { bytes: 183.91 * MB }, "12 von 100 eigenen Medien", "183,9 von 500 MB belegt · 316 MB frei", "ok"],
+    ["just below the warning", { count: 89, bytes: 449 * MB }, "89 von 100 eigenen Medien", "449 von 500 MB belegt · 51 MB frei", "ok"],
+    ["count is tight", { count: 90, bytes: MB }, "90 von 100 eigenen Medien", "1 von 500 MB belegt · 499 MB frei", "low"],
+    ["storage is tight", { count: 3, bytes: 450 * MB }, "3 von 100 eigenen Medien", "450 von 500 MB belegt · 50 MB frei", "low"],
+    ["a few bytes left", { bytes: 500 * MB - 30.9 * KB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt · 30 kB frei", "low"],
+    ["storage is full", { bytes: 500 * MB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt · 0 MB frei", "full"],
+    ["count is full", { count: 100, bytes: MB }, "100 von 100 eigenen Medien", "1 von 500 MB belegt · 499 MB frei", "full"]
+  ])("%s", (_name, values, count, storage, level) => {
+    const result = describeMediaUsage(usage(values));
+    expect([result.count, result.storage, result.level]).toEqual([count, storage, level]);
+  });
+
+  it("shows the tighter of both limits in the bar", () => {
+    expect(describeMediaUsage(usage({ count: 50, bytes: 5 * MB })).percent).toBe(50);
+    expect(describeMediaUsage(usage({ count: 5, bytes: 400 * MB })).percent).toBe(80);
+    expect(describeMediaUsage(usage({ count: 100, bytes: 600 * MB })).percent).toBe(100);
+  });
+
+  it("says in words that space is tight or gone and what to do", () => {
+    expect(describeMediaUsage(usage()).hint).toBe("");
+    expect(describeMediaUsage(usage({ count: 95 })).hint).toBe("Fast voll.");
+    expect(describeMediaUsage(usage({ count: 100 })).hint).toMatch(/^Voll: .*100 eigene Medien.*Lösche/u);
+    expect(describeMediaUsage(usage({ bytes: 500 * MB })).hint).toMatch(/^Voll: .*Speicher.*Lösche/u);
+  });
+
+  it("explains media that still count although the list no longer shows them", () => {
+    expect(describeMediaUsage(usage({ deleting: 1 })).hint).toBe("1 davon wird noch gelöscht.");
+    expect(describeMediaUsage(usage({ deleting: 2, count: 95 })).hint).toBe("Fast voll. 2 davon werden noch gelöscht.");
+  });
+});
+
+describe("Medien usage", () => {
+  it("shows the usage with a bar for screen readers and names the channel limits only there", async () => {
+    stubApi(() => Response.json({ media: [], usage: usage({ count: 95 }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    const meter = await screen.findByRole("meter", { name: "Belegung der Medien" });
+    expect(meter).toHaveAttribute("aria-valuenow", "95");
+    expect(meter).toHaveAttribute("aria-valuetext", "95 von 100 eigenen Medien, 184 von 500 MB belegt · 316 MB frei");
+    expect(usageBox()).toHaveAttribute("data-level", "low");
+    expect(usageBox()).toHaveTextContent("Fast voll.");
+    const zone = document.querySelector("[data-media-drop]")!;
+    expect(zone).toHaveTextContent("Bis zu 50 MB je Datei");
+    expect(zone).not.toHaveTextContent("500 MB");
+  });
+
+  it.each([
+    ["the worker does not send a usage yet", () => Response.json({ media: [clip()] })],
+    ["the request fails", () => Response.json({ error: "unavailable" }, { status: 503 })]
+  ])("shows only the limits when %s", async (_name, respond) => {
+    const handler = vi.fn(respond);
+    stubApi(handler);
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await waitFor(() => expect(handler).toHaveBeenCalled());
+    await waitFor(() => expect(document.querySelector("[data-media-list]")!.childElementCount).toBe(1));
+    expect(usageBox()).toHaveTextContent("Bis zu 100 eigene Medien · 500 MB je Kanal");
+    expect(usageBox()).not.toHaveTextContent(/belegt|frei/u);
+    expect(screen.queryByRole("meter")).toBeNull();
+  });
+
+  it("does not claim an empty library when loading failed", async () => {
+    stubApi(() => Response.json({ error: "unavailable" }, { status: 503 }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    expect(await screen.findByText(/Medien konnten nicht geladen werden/u)).toBeVisible();
+    expect(screen.queryByText(/Noch keine Medien/u)).toBeNull();
+  });
+
+  it("drops a usage that a later failed request can no longer confirm", async () => {
+    let fail = false;
+    stubApi(() => fail ? Response.json({ error: "unavailable" }, { status: 503 }) : Response.json({ media: [clip()], usage: usage() }));
+    const { client } = renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    fail = true;
+    await client.refetchQueries({ queryKey: keys.media("fixture") });
+    await waitFor(() => expect(screen.queryByRole("meter")).toBeNull());
+    expect(screen.getByDisplayValue("Clip.mp4")).toBeVisible();
+  });
+
+  it("follows a deletion", async () => {
+    vi.stubGlobal("confirm", () => true);
+    let items = [clip()];
+    stubApi((method) => {
+      if (method === "DELETE") { items = []; return new Response(null, { status: 204 }); }
+      return Response.json({ media: items, usage: usage({ count: items.length, bytes: items.length * 20 * MB }) });
+    });
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await waitFor(() => expect(usageBox()).toHaveTextContent("1 von 100 eigenen Medien"));
+    fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    await waitFor(() => expect(usageBox()).toHaveTextContent("0 von 100 eigenen Medien"));
+    expect(usageBox()).toHaveTextContent("500 MB frei");
+  });
+
+  it("follows an upload and explains a refusal because of the quota", async () => {
+    const uploads: Array<{ status: number; responseText: string; onload: (() => void) | null }> = [];
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      status = 0;
+      responseText = "";
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { uploads.push(this); }
+    });
+    let count = 98;
+    stubApi(() => Response.json({ media: [], usage: usage({ count }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await waitFor(() => expect(usageBox()).toHaveTextContent("98 von 100"));
+    const input = document.querySelector<HTMLInputElement>("[data-media-upload]")!;
+    fireEvent.change(input, { target: { files: [new File(["a"], "a.png", { type: "image/png" })] } });
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    count = 100;
+    uploads[0]!.status = 201;
+    uploads[0]!.onload?.();
+    await waitFor(() => expect(usageBox()).toHaveTextContent("100 von 100"));
+    expect(usageBox()).toHaveAttribute("data-level", "full");
+
+    fireEvent.change(input, { target: { files: [new File(["b"], "b.png", { type: "image/png" })] } });
+    await waitFor(() => expect(uploads).toHaveLength(2));
+    uploads[1]!.status = 413;
+    uploads[1]!.responseText = JSON.stringify({ error: "media_limit" });
+    uploads[1]!.onload?.();
+    await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent(
+      "b.png passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst."));
+  });
+});
+
+describe("Medien upload without an answer", () => {
+  // Bei großen Dateien trennt der Server nach der Absage die Verbindung, der Browser sieht dann nur einen Netzwerkfehler.
+  it.each([
+    ["the count is used up", { count: 100 }, /^gross\.png passt nicht mehr/u],
+    ["the file is larger than the free space", { bytes: 500 * MB - 2 }, /^gross\.png passt nicht mehr/u],
+    ["there is enough space", {}, /^Upload fehlgeschlagen/u]
+  ])("names the likely reason when %s", async (_name, values, expected) => {
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onerror: (() => void) | null = null;
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { this.onerror?.(); }
+    });
+    stubApi(() => Response.json({ media: [], usage: usage(values) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    fireEvent.change(document.querySelector("[data-media-upload]")!,
+      { target: { files: [new File(["drei"], "gross.png", { type: "image/png" })] } });
+    await waitFor(() => expect(document.querySelector("[data-media-status]")!.textContent).toMatch(expected));
+  });
+});
+
+describe("Medien upload without an answer and an unreliable list", () => {
+  function failingUpload(): void {
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onerror: (() => void) | null = null;
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { this.onerror?.(); }
+    });
+  }
+  const status = () => document.querySelector("[data-media-status]")!;
+
+  it("blames the quota only when the list could be reloaded after the failure", async () => {
+    failingUpload();
+    let loads = 0;
+    stubApi(() => {
+      loads += 1;
+      return loads === 1 ? Response.json({ media: [], usage: usage({ count: 100 }) }) : Response.json({ error: "down" }, { status: 503 });
+    });
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    fireEvent.change(document.querySelector("[data-media-upload]")!,
+      { target: { files: [new File(["drei"], "gross.png", { type: "image/png" })] } });
+    await waitFor(() => expect(loads).toBeGreaterThan(1));
+    await waitFor(() => expect(status().textContent).toMatch(/^Upload fehlgeschlagen/u));
+    expect(status().textContent).not.toMatch(/passt nicht mehr/u);
+  });
+
+  it("does not count a file twice that has arrived although the answer was lost", async () => {
+    failingUpload();
+    let arrived = false;
+    stubApi(() => Response.json({ media: [], usage: usage({ bytes: arrived ? 491 * MB : 480 * MB }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    arrived = true;
+    const file = Object.defineProperty(new File(["drei"], "gross.png", { type: "image/png" }), "size", { value: 10 * MB });
+    fireEvent.change(document.querySelector("[data-media-upload]")!, { target: { files: [file] } });
+    await waitFor(() => expect(status().textContent).toMatch(/^Upload fehlgeschlagen/u));
+    expect(status().textContent).not.toMatch(/passt nicht mehr/u);
+  });
+});
+
+describe("Medien upload refused before sending", () => {
+  it.each([
+    ["too large", "image/png", 51 * MB, "Datei ist größer als 50 MB."],
+    ["empty", "image/png", 0, "Datei ist leer."],
+    ["an unknown type", "text/plain", 4, "Dateityp wird nicht unterstützt."]
+  ])("names the reason for a file that is %s", async (_name, type, size, expected) => {
+    stubApi(() => Response.json({ media: [], usage: usage({ count: 100 }) }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    const file = Object.defineProperty(new File(["drei"], "datei", { type }), "size", { value: size });
+    fireEvent.change(document.querySelector("[data-media-upload]")!, { target: { files: [file] } });
+    await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent(expected));
+  });
+});
+
+describe("Medien rename", () => {
+  interface Options { patch?: (name: string) => Response | Promise<Response>; names?: () => string[] }
+  const renames: string[] = [];
+
+  async function open({ patch, names }: Options = {}) {
+    renames.length = 0;
+    let name = "Clip.mp4";
+    stubApi(async (method, _path, body) => {
+      if (method === "PATCH") {
+        const next = (body as { name: string }).name;
+        renames.push(next);
+        const response = await (patch?.(next) ?? Response.json({ id: 14, name: next }));
+        if (response.ok) name = next;
+        return response;
+      }
+      return Response.json({ media: (names?.() ?? [name]).map((entry, index) => clip({ id: 14 + index, name: entry })), usage: usage() });
+    });
+    const view = renderDashboard(<><MediaSection channelId="fixture" active /><Toasts /></>);
+    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name von Clip.mp4" });
+    return { ...view, field };
+  }
+  const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };
+  const save = () => screen.queryByRole<HTMLButtonElement>("button", { name: /^Speichern/u });
+  const cancel = () => screen.queryByRole("button", { name: /^Abbrechen/u });
+  // SettingsPage warns before leaving the page for every dirty entry in the registry.
+  const leaveWarning = () => hasDirtyDrafts(getDraftSnapshot());
+
+  it("neither saves nor discards a typed name when the field loses focus", async () => {
+    const { field } = await open();
+    expect([save(), cancel()]).toEqual([null, null]);
+    type(field, "Jubel.mp4");
+    field.blur();
+    expect(field).toHaveValue("Jubel.mp4");
+    expect(save()).toBeEnabled();
+    expect(cancel()).toBeEnabled();
+    expect(renames).toEqual([]);
+    type(field, "Clip.mp4");
+    expect(save()).toBeNull();
+  });
+
+  it("saves with the button, confirms, and puts the focus back into the field", async () => {
+    const { field } = await open();
+    type(field, "  Jubel.mp4 ");
+    save()!.focus();
+    fireEvent.click(save()!);
+    expect(await screen.findByText("Medienname gespeichert.")).toBeVisible();
+    await waitFor(() => expect(save()).toBeNull());
+    expect(renames).toEqual(["Jubel.mp4"]);
+    expect(field).toHaveValue("Jubel.mp4");
+    expect(field).toHaveFocus();
+  });
+
+  it("restores the stored name with Escape and with the button", async () => {
+    const { field } = await open();
+    type(field, "Jubel.mp4");
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("Clip.mp4");
+    expect(field).toHaveFocus();
+    expect(save()).toBeNull();
+    type(field, "Jubel.mp4");
+    cancel()!.focus();
+    fireEvent.click(cancel()!);
+    expect(field).toHaveValue("Clip.mp4");
+    expect(field).toHaveFocus();
+    expect(renames).toEqual([]);
+  });
+
+  it("follows the name rules of the server", async () => {
+    const { field } = await open();
+    expect(field.maxLength).toBe(120);
+    for (const empty of ["", "   "]) {
+      type(field, empty);
+      expect(save()).toBeDisabled();
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      fireEvent.submit(field.form!);
+    }
+    type(field, "Ju\tbel\u007f.mp4");
+    expect(field).toHaveValue("Jubel.mp4");
+    expect(renames).toEqual([]);
+  });
+
+  it("sends a name only once while it is being saved", async () => {
+    let finish!: (response: Response) => void;
+    const { field } = await open({ patch: () => new Promise((resolve) => { finish = resolve; }) });
+    type(field, "Jubel.mp4");
+    fireEvent.click(save()!);
+    await waitFor(() => expect(renames).toHaveLength(1));
+    expect(screen.getByRole("button", { name: /^Speichert/u })).toBeDisabled();
+    expect(cancel()).toBeDisabled();
+    expect(field.readOnly).toBe(true);
+    fireEvent.submit(field.form!);
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("Jubel.mp4");
+    finish(Response.json({ id: 14, name: "Jubel.mp4" }));
+    await waitFor(() => expect(cancel()).toBeNull());
+    expect(renames).toHaveLength(1);
+    expect(field.readOnly).toBe(false);
+  });
+
+  it("keeps the typed name when saving fails", async () => {
+    const { field } = await open({ patch: () => Response.json({ error: "media_not_found" }, { status: 404 }) });
+    type(field, "Jubel.mp4");
+    fireEvent.submit(field.form!);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(field).toHaveValue("Jubel.mp4");
+  });
+
+  it("keeps a typed name when a new list arrives and otherwise shows the new stored name", async () => {
+    let names = ["Clip.mp4", "Zweites.png"];
+    const { client, field } = await open({ names: () => names });
+    type(field, "Jubel.mp4");
+    names = ["Extern.mp4", "Extern.png", "Neu.gif"];
+    await client.refetchQueries({ queryKey: keys.media("fixture") });
+    expect(await screen.findByRole("textbox", { name: "Name von Extern.png" })).toHaveValue("Extern.png");
+    expect(field).toHaveValue("Jubel.mp4");
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("Extern.mp4");
+
+    type(field, "Extern.mp");
+    type(field, "Extern.mp4");
+    names = ["Nochmal.mp4"];
+    await client.refetchQueries({ queryKey: keys.media("fixture") });
+    await waitFor(() => expect(field).toHaveValue("Nochmal.mp4"));
+    expect(save()).toBeNull();
+  });
+
+  it("shows the saved name even when the list cannot be reloaded", async () => {
+    let saved = false;
+    const { field } = await open({ patch: (name) => { saved = true; return Response.json({ id: 14, name }); },
+      names: () => { if (saved) throw new Error("offline"); return ["Clip.mp4"]; } });
+    type(field, "Jubel.mp4");
+    fireEvent.submit(field.form!);
+    await waitFor(() => expect(renames).toHaveLength(1));
+    await waitFor(() => expect(cancel()).toBeNull());
+    expect(field).toHaveValue("Jubel.mp4");
+  });
+
+  it("warns before leaving the page only while a typed name is open", async () => {
+    const { field } = await open();
+    expect(leaveWarning()).toBe(false);
+    type(field, "Jubel.mp4");
+    expect(leaveWarning()).toBe(true);
+    fireEvent.click(cancel()!);
+    expect(leaveWarning()).toBe(false);
+  });
+});
+
+describe("Medien previews", () => {
+  it("loads images lazily and a video only when its card comes near the view", async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element): void { observed.set(element, this.callback); }
+      disconnect(): void {}
+    });
+    stubApi(() => Response.json({ media: [clip(), clip({ id: 15, name: "Bild.png", kind: "image", url: "/bild" })], usage: usage() }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    expect(await screen.findByRole("img", { name: "Bild.png" })).toHaveAttribute("loading", "lazy");
+    const video = document.querySelector("video")!;
+    expect(video).not.toHaveAttribute("src");
+    const notify = (isIntersecting: boolean) => act(() => observed.get(video)!(
+      [{ target: video, isIntersecting } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
+    notify(false);
+    expect(video).not.toHaveAttribute("src");
+    notify(true);
+    expect(video).toHaveAttribute("src", "/clip");
+    expect(video).toHaveAttribute("preload", "metadata");
+  });
+});
+
+describe("Medien names in the save bar", () => {
+  const entry = () => getDraftSnapshot().get("media");
+  const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };
+
+  async function open(section = "media") {
+    let name = "Clip.mp4";
+    stubApi((method, _path, body) => {
+      if (method === "PATCH") name = (body as { name: string }).name;
+      return method === "PATCH" ? Response.json({ id: 14, name }) : Response.json({ media: [clip({ name })], usage: usage() });
+    });
+    const view = renderDashboard(<><MediaSection channelId="fixture" active /><Toasts /><SaveBar activeSection={section} /></>);
+    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name von Clip.mp4" });
+    return { ...view, field };
+  }
+
+  it("registers one entry while a name is open and drops it after cancel", async () => {
+    const { field } = await open();
+    expect(entry()).toBeUndefined();
+    type(field, "Jubel.mp4");
+    expect(entry()).toMatchObject({ dirty: true, pending: false, valid: true });
+    fireEvent.click(screen.getByRole("button", { name: /^Abbrechen/u }));
+    expect(entry()).toBeUndefined();
+  });
+
+  it("drops the entry after saving", async () => {
+    const { field } = await open();
+    type(field, "Jubel.mp4");
+    fireEvent.submit(field.form!);
+    await waitFor(() => expect(entry()).toBeUndefined());
+    expect(field).toHaveValue("Jubel.mp4");
+  });
+
+  it("drops the entry when the card with an open name disappears", async () => {
+    const { field, client } = await open();
+    type(field, "Jubel.mp4");
+    expect(entry()?.dirty).toBe(true);
+    client.setQueryData(keys.media("fixture"), { media: [], usage: usage() });
+    await waitFor(() => expect(entry()).toBeUndefined());
+  });
+
+  it("tells the bar about an open name and keeps its own buttons disabled", async () => {
+    const { field } = await open();
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
+    type(field, "Jubel.mp4");
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Ungespeicherte Änderungen");
+    expect(document.querySelector(".savebar")).toHaveAttribute("data-readonly", "true");
+    expect(document.querySelector("[data-page-save]")).toBeDisabled();
+  });
+
+  it("tells another section about an open name", async () => {
+    const { field } = await open("rules");
+    type(field, "Jubel.mp4");
+    expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Ungespeicherte Änderungen in einem anderen Bereich");
+  });
+});

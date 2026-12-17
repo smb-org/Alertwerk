@@ -1,6 +1,7 @@
+import { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT } from "./shared/media-limits";
+
+export { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT };
 export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
-export const MAX_CHANNEL_MEDIA_COUNT = 100;
-export const MAX_CHANNEL_MEDIA_BYTES = 500 * 1024 * 1024;
 export const MEDIA_RESERVATION_TTL_MS = 60 * 60 * 1_000;
 export const ALLOWED_MEDIA_TYPES = [
   "image/png", "image/jpeg", "image/webp", "image/gif",

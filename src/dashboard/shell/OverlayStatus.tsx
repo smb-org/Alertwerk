@@ -64,8 +64,8 @@ function OverlayWarning({ channelId, invited, onOpenConnection }: OverlayWarning
       focusInside.current = false;
       setOpen(false);
     };
-    // Unter 1280 px blendet der offene Editor den Kopf aus, dann meldet der Beobachter die Größe 0.
-    const observer = typeof ResizeObserver === "undefined" || !header ? null : new ResizeObserver((entries) => {
+    // Unter 1280 px blendet der offene Editor den Chip aus, dann meldet der Beobachter die Größe 0.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
       const size = entries.at(-1)?.contentRect;
       if (!size || size.width > 0 || size.height > 0) return;
       setOpen(false);
@@ -75,7 +75,7 @@ function OverlayWarning({ channelId, invited, onOpenConnection }: OverlayWarning
     });
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("pointerdown", onPointerDown, true);
-    if (header) observer?.observe(header);
+    if (chipRef.current) observer?.observe(chipRef.current);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("focusin", onFocusIn);

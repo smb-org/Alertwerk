@@ -231,8 +231,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <PropertyInput label="Reihenfolge" name="z" value={selected.z} type="number" step="1" onCommit={(value) => update("z", value)} />
           <PropertyInput label="Deckkraft (%)" name="opacity" value={Math.round(selected.opacity * 100)} type="number" step="1" min={0} max={100}
             onCommit={(value) => update("opacity", Number(value) / 100)} />
-          {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <PropertyInput label="Einpassen" name="fit"
-            value={selected.fit} options={[["cover", "Ausfüllen"], ["contain", "Einpassen"]]} onCommit={(value) => update("fit", value)} />}
+          {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <PropertyInput label="Größe im Rahmen" name="fit"
+            value={selected.fit} options={[["contain", "Ganz zeigen"], ["cover", "Rahmen füllen"]]} onCommit={(value) => update("fit", value)} />}
         </div>
         <h4 className="property-group-title">Sichtbar im Zustand</h4>
         <div className="property-check-grid">

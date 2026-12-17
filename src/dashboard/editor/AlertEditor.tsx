@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
 import { CanvasStage } from "./CanvasStage";
 import { Inspector } from "./Inspector";
+import { canvasHint } from "./drag";
 import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
@@ -41,6 +42,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
+  const selectedType = useEditor(store, (snapshot) => snapshot.doc?.layers.find((layer) => layer.id === snapshot.selectedLayerId)?.type);
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
@@ -160,7 +162,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       <button type="button" disabled={alertReloading} onClick={onReloadAlert}>Neu laden und vergleichen</button>
     </div>
     <div className="editor-layout">
-      <LayerList store={store} media={media} onPreviewTypeChange={onPreviewTypeChange} />
+      <LayerList store={store} media={media} savedSceneSize={savedSceneSize} onPreviewTypeChange={onPreviewTypeChange} />
       <section className="editor-column canvas-column">
         <div className="canvas-tools"><span data-canvas-dimensions>{doc?.frame
           ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
@@ -188,7 +190,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
         {alertId !== null && unsavedChanges && <span className="editor-test-hint" id="editor-test-hint" data-editor-test-hint role="status">
           Gespielt wird die gespeicherte Fassung</span>}
-        <p className="canvas-hint">Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.</p>
+        <p className="canvas-hint">{canvasHint(selectedType)}</p>
       </section>
       <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}
         channelId={channelId} onOpenMedia={onOpenMedia} mediaStatus={mediaStatus} />

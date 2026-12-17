@@ -25,6 +25,19 @@ interface ActiveDrag {
   original: Geometry;
 }
 
+/** Video and image: corners keep the ratio (Shift frees it), edges are free (Shift keeps it). Other types: Shift keeps it. */
+export function keepsAspect(type: CompositionLayer["type"], handle: string, shift: boolean): boolean {
+  if (type !== "video" && type !== "image") return shift;
+  const corner = handle.length === 2;
+  return corner ? !shift : shift;
+}
+
+export function canvasHint(type: CompositionLayer["type"] | undefined): string {
+  return type === "video" || type === "image"
+    ? "Ziehen verschiebt · Ecken halten das Verhältnis, Umschalt löst es · Alt ohne Einrasten · Pfeiltasten verschieben."
+    : "Ziehen zum Verschieben · Umschalt hält das Verhältnis · Alt deaktiviert Einrasten · Pfeiltasten verschieben.";
+}
+
 export function attachDragResize(node: HTMLElement, options: DragResizeOptions): () => void {
   let active: ActiveDrag | null = null;
 
@@ -56,7 +69,7 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
     const size = options.getCanvasSize();
     const aspectRatio = layer.type === "avatar" || (layer.type === "shape" && layer.shape === "circle")
       ? size.h / size.w : undefined;
-    const keepAspect = event.shiftKey || aspectRatio !== undefined;
+    const keepAspect = aspectRatio !== undefined || keepsAspect(layer.type, active.handle, event.shiftKey);
     const proposed = active.action === "move"
       ? { ...active.original, x: active.original.x + dx, y: active.original.y + dy }
       : resizeGeometry(active.original, active.handle, dx, dy, keepAspect, aspectRatio);
