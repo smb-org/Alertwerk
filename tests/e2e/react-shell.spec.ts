@@ -185,3 +185,128 @@ test.describe("overlay warning", () => {
     }
   });
 });
+
+test.describe("rule card header on phones", () => {
+  const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
+
+  for (const width of [360, 320]) {
+    test(`rule card titles and actions fit a phone at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const tabs = page.locator(".event-tabs [role=tab]");
+      const count = await tabs.count();
+      expect(count).toBeGreaterThan(3);
+      for (let index = 0; index < count; index++) {
+        await tabs.nth(index).click();
+        const card = await box(page.locator(".rules-list"));
+        const title = await box(page.locator("[data-rule-event-label]"));
+        const template = await box(page.locator("[data-rule-template]"));
+        const add = await box(page.locator("[data-new-rule]"));
+        const name = await tabs.nth(index).evaluate((element) => element.firstChild?.textContent);
+        expect(title.height, name ?? "").toBeLessThanOrEqual(21);
+        expect(Math.abs(template.y - add.y), name ?? "").toBeLessThanOrEqual(1);
+        expect(Math.min(template.y, add.y), name ?? "").toBeGreaterThanOrEqual(title.y + title.height);
+        for (const part of [title, template, add]) {
+          expect(part.x).toBeGreaterThanOrEqual(card.x);
+          expect(part.x + part.width).toBeLessThanOrEqual(card.x + card.width);
+        }
+        expect(add.x + add.width).toBeLessThanOrEqual(card.x + card.width);
+        expect(add.y + add.height).toBeLessThanOrEqual(card.y + card.height);
+      }
+    });
+  }
+
+  test("rule template menu stays inside the card on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const card = await box(page.locator(".rules-list"));
+    const menuBox = await box(menu);
+    expect(menuBox.x).toBeGreaterThanOrEqual(card.x);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(card.x + card.width);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(card.y + card.height);
+    const items = menu.locator("button");
+    for (let index = 0; index < await items.count(); index++) {
+      const item = await box(items.nth(index));
+      expect(item.x).toBeGreaterThanOrEqual(card.x);
+      expect(item.x + item.width).toBeLessThanOrEqual(card.x + card.width);
+      expect(item.y + item.height).toBeLessThanOrEqual(card.y + card.height);
+    }
+    const first = await box(items.first());
+    const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-template-kind]")?.getAttribute("data-template-kind"),
+      { x: first.x + first.width / 2, y: first.y + first.height / 2 });
+    expect(hit).toBe("Bot-Schutz");
+  });
+
+  test("rule template menu scrolls in a low window", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 260 });
+    await page.locator(".event-tabs [role=tab]", { hasText: "Sub" }).first().click();
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const card = await box(page.locator(".rules-list"));
+    const menuBox = await box(menu);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(card.y + card.height + 0.5);
+    const overflow = await menu.evaluate((element) => element.scrollHeight - element.clientHeight);
+    expect(overflow).toBeGreaterThan(0);
+    const target = menu.locator("[data-template-kind='Topfi teilweise']");
+    const inView = async () => {
+      const item = await box(target);
+      const menuNow = await box(menu);
+      const savebar = await box(page.locator(".savebar"));
+      const nav = await box(page.locator(".side-nav"));
+      return item.y >= Math.max(menuNow.y, nav.y + nav.height) && item.y + item.height <= menuNow.y + menuNow.height &&
+        item.y + item.height <= savebar.y;
+    };
+    // Wheel over the part of the menu that is visible between navigation and save bar: first the menu scrolls, then the page.
+    const visibleBand = async () => page.evaluate(() => {
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
+      const bar = document.querySelector(".savebar")!.getBoundingClientRect();
+      const menuRect = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
+      const top = Math.max(nav.bottom, menuRect.top);
+      const bottom = Math.min(bar.top, menuRect.bottom);
+      return { x: menuRect.left + menuRect.width / 2, y: (top + bottom) / 2, height: bottom - top };
+    });
+    for (let step = 0; step < 12 && !(await inView()); step++) {
+      const band = await visibleBand();
+      if (band.height <= 0) {
+        await page.mouse.move(5, 150);
+      } else {
+        await page.mouse.move(band.x, band.y);
+      }
+      await page.mouse.wheel(0, 40);
+      await page.waitForTimeout(50);
+    }
+    expect(await inView()).toBe(true);
+    await target.click();
+    await expect(menu).toBeHidden();
+    await expect(page.locator("[data-rule-editor-event]")).toBeVisible();
+  });
+
+  test("open template menu stays below the sticky navigation", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("[data-rule-template]").click();
+    const menu = page.locator("[data-rule-template-menu]");
+    await expect(menu).toBeVisible();
+    const menuTop = await menu.evaluate((element) => element.getBoundingClientRect().top + scrollY);
+    await page.evaluate((top) => scrollTo(0, top - 10), menuTop);
+    const result = await page.evaluate(() => {
+      const header = document.querySelector(".global-header")!.getBoundingClientRect();
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
+      const menu = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
+      const x = menu.left + 20;
+      const hit = (y: number, selector: string) => !!document.elementFromPoint(x, y)?.closest(selector);
+      return {
+        menuTop: menu.top, menuBottom: menu.bottom, navBottom: nav.bottom,
+        headerHit: hit(header.top + header.height / 2, ".global-header"),
+        navHit: hit(nav.top + nav.height / 2, ".side-nav"),
+        menuHit: hit(nav.bottom + 8, "[data-rule-template-menu]")
+      };
+    });
+    expect(result.menuTop).toBeLessThan(result.navBottom);
+    expect(result.menuBottom).toBeGreaterThan(result.navBottom + 8);
+    expect(result.headerHit).toBe(true);
+    expect(result.navHit).toBe(true);
+    expect(result.menuHit).toBe(true);
+  });
+});
