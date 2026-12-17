@@ -257,3 +257,81 @@ test("the gift tab lists rules in the order a gift checks them", async ({ page }
   for (const step of checked.rules) expect(visible.indexOf(step.id), `step of rule ${String(step.id)}`).toBe(step.position);
   expect(checked.rules.map((step) => step.id)).toEqual(visible.slice(0, checked.rules.length));
 });
+
+test("the controls of a condition share one line, hints stand below the value", async ({ page }) => {
+  // Ohne Listen, damit der Hinweis erscheint. Der Entwurf wird nicht gespeichert.
+  await page.route("**/api/c/4567/lists", (route) => route.fulfill({ json: { lists: [] } }));
+  await page.reload();
+  await page.locator('[data-rule-tabs] [data-event="channel.raid"]').click();
+  await page.locator("[data-new-rule]").click();
+  const add = async (field: string, operator?: string) => {
+    await page.locator("#add-condition").click();
+    const row = page.locator("#conditions .condition").last();
+    await row.getByLabel("Feld", { exact: true }).selectOption(field);
+    if (operator) await row.getByLabel("Operator").selectOption(operator);
+  };
+  await add("twitch.viewers");
+  await add("ctx.is_live");
+  await add("twitch.from_broadcaster_user_id", "in_list");
+  await add("twitch.viewers", "between");
+  await add("ctx.combo");
+  await add("ctx.local_time");
+  const rows = page.locator("#conditions .condition");
+  await expect(rows).toHaveCount(6);
+  const hint = rows.nth(2).getByText("Lege zuerst eine Liste unter „Listen“ an.");
+  await expect(hint).toBeVisible();
+
+  const layout = () => rows.evaluateAll((items) => items.map((row) => {
+    const box = (element: Element) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      return { left, right, top, bottom, middle: (top + bottom) / 2 };
+    };
+    const [field, operator, ...values] = [...row.querySelectorAll("select,input")].map(box);
+    const belowElement = row.querySelector(".satz-condition-hint,.satz-days");
+    return { field: field!, operator: operator!, values, remove: box(row.querySelector(".satz-remove")!),
+      below: belowElement ? box(belowElement) : null, row: box(row) };
+  }));
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [index, row] of (await layout()).entries()) {
+      for (const control of [row.operator, ...row.values, row.remove]) {
+        expect(Math.abs(control.middle - row.field.middle), `Zeile ${String(index + 1)} bei ${String(width)} px`).toBeLessThanOrEqual(1);
+      }
+      if (row.below) {
+        expect(row.below.top).toBeGreaterThanOrEqual(row.values[0]!.bottom);
+        expect(Math.abs(row.below.left - row.values[0]!.left)).toBeLessThanOrEqual(1);
+      }
+    }
+  }
+  await page.setViewportSize({ width: 360, height: 740 });
+  for (const [index, row] of (await layout()).entries()) {
+    const name = `Zeile ${String(index + 1)} bei 360 px`;
+    expect(Math.abs(row.remove.middle - row.field.middle), name).toBeLessThanOrEqual(1);
+    expect(row.operator.top, name).toBeGreaterThanOrEqual(row.field.bottom);
+    for (const value of row.values) {
+      expect(value.top, name).toBeGreaterThanOrEqual(row.operator.bottom);
+      expect(value.right, name).toBeLessThanOrEqual(row.row.right + 0.5);
+      if (row.below) expect(row.below.top, name).toBeGreaterThanOrEqual(value.bottom);
+    }
+  }
+  await expect(page.locator(".satz-condition-hint"), "kein leerer Hinweis").toHaveCount(1);
+});
+
+test("the controls of an extra action share one line above their placeholders", async ({ page }) => {
+  await page.locator('[data-rule-tabs] [data-event="channel.raid"]').click();
+  await page.locator("[data-new-rule]").click();
+  await page.locator("#extra [data-add-always]").click();
+  const row = page.locator("#extra [data-action-row]").first();
+  for (const type of ["counter", "chat_reply", "obs_scene", "webhook"]) {
+    await row.locator("[data-extra-kind]").selectOption(type);
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const middles = await row.evaluate((element) => [...element.querySelectorAll("select,input,.satz-remove")].map((control) => {
+        const { top, bottom } = control.getBoundingClientRect();
+        return (top + bottom) / 2;
+      }));
+      expect(middles.length).toBeGreaterThan(2);
+      for (const middle of middles) expect(Math.abs(middle - middles[0]!), `${type} bei ${String(width)} px`).toBeLessThanOrEqual(1);
+    }
+  }
+});

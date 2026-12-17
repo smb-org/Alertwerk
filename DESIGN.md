@@ -297,7 +297,7 @@ Linien sind immer 1 px durchgezogen. Nur die Szenen-Platzierung nutzt eine gestr
 Sie liegt fest am unteren Rand. Links steht der Zustand („Alle Änderungen gespeichert“, bei Änderungen in Bernstein mit Punkt, auch wenn sie in einem anderen Bereich liegen). Bis 600 px steht dort „Gespeichert“ oder „Ungespeichert“, der lange Text bleibt für Screenreader. Rechts „Verwerfen“ und „Speichern“. Sie gilt für alle Bereiche einschließlich Editor, zusammen mit Rückgängig und Wiederholen.
 
 ### Regelzeile und Regelsatz (Signatur)
-Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen. Die feste Zeile „Sonst“ steht immer am Ende. Im Editor wird die Regel als Satz gelesen: „Bei **Raid**: ■ **Alert ‚Standard‘**. Danach **ohne Pause**.“ Darunter folgen die Abschnitte „Wann?“ und „Was passiert?“.
+Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen. Die feste Zeile „Sonst“ steht immer am Ende. Im Editor wird die Regel als Satz gelesen: „Bei **Raid**: ■ **Alert ‚Standard‘**. Danach **ohne Pause**.“ Darunter folgen die Abschnitte „Wann?“ und „Was passiert?“. Die Bedienelemente einer Zeile stehen auf einer Höhe, auch wenn einzelne eine Beschriftung tragen. Hinweise, Platzhalter und Wochentage stehen darunter in der Spalte ihres Feldes.
 
 ### Szenen-Editor (Signatur)
 Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bernstein-Umriss mit Maßfahne („Panel · 76,0 × 26,0 %“). Die Zeitleiste zeigt Ein- und Ausgänge als Bernstein-Balken und die Sprachausgabe als grüne Spur.

@@ -974,6 +974,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
                 {draft.conditions.all.map((condition, index) => <ConditionEditor
                   key={(selectedSaved?.id ?? "new") + ":" + eventType + ":" + index}
                   condition={condition} fields={fields} lists={lists} listsLoading={listsQuery.isFetching}
+                  listsEmpty={listsQuery.data !== undefined && lists.length === 0}
                   onChange={(next) => {
                     const wasPending = pendingListConditions.current.has(condition);
                     if (wasPending) pendingListConditions.current.delete(condition);
@@ -1533,8 +1534,8 @@ function SideEffectRow({ action, eventType, conditions, counters, targets, scene
   </div>;
 }
 
-function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onRemove }: {
-  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean;
+function ConditionEditor({ condition, fields, lists, listsLoading, listsEmpty, onChange, onRemove }: {
+  condition: RuleCondition; fields: FieldDescriptor[]; lists: RuleListItem[]; listsLoading: boolean; listsEmpty: boolean;
   onChange: (condition: RuleCondition) => void; onRemove: () => void;
 }) {
   const descriptor = fields.find((field) => field.field === condition.field);
@@ -1704,7 +1705,7 @@ function ConditionEditor({ condition, fields, lists, listsLoading, onChange, onR
       {operators.map((operator) => <option key={operator} value={operator}>{operatorLabels[operator] ?? "ist"}</option>)}
     </ControlSelect>
     <div className="satz-condition-value">{valueControl}
-      <div className="satz-condition-hint">{isList && lists.length === 0 ? "Lege zuerst eine Liste unter „Listen“ an." : ""}</div>
+      {isList && listsEmpty && <div className="satz-condition-hint">Lege zuerst eine Liste unter „Listen“ an.</div>}
     </div>
     <button type="button" className="satz-remove" aria-label="Bedingung entfernen" onClick={onRemove}>×</button>
   </div>;
