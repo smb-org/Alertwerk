@@ -125,6 +125,18 @@ async function restoreSceneState(page: Page): Promise<void> {
   }, state);
 }
 
+/** Mit der Ersatzschrift sind Knöpfe schmaler: Positionen, die gleich gemessen und später verglichen werden, erst nach den Webschriften lesen. */
+async function waitForWebFonts(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await Promise.all([
+      document.fonts.load('400 14px "Schibsted Grotesk"'),
+      document.fonts.load('400 12px "Commit Mono"'),
+      document.fonts.load('700 12px "Commit Mono"')
+    ]);
+    await document.fonts.ready;
+  });
+}
+
 async function startSession(page: Page): Promise<E2ESession> {
   const response = await page.context().request.post("/__test/session", {
     headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` }
@@ -139,6 +151,7 @@ async function startSession(page: Page): Promise<E2ESession> {
   }]);
   const session = JSON.parse(body) as E2ESession;
   await page.goto(settingsPath(session));
+  await waitForWebFonts(page);
   await captureSceneState(page);
   return session;
 }
