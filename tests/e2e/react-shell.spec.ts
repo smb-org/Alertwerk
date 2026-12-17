@@ -1273,3 +1273,25 @@ test.describe("long lists", () => {
     });
   }
 });
+
+test("without subgrid the column stands beside the content and covers nothing", async ({ page }) => {
+  // Ein Browser ohne Subgrid verwirft den Wert; hier ersetzt ihn ein unbekanntes Wort.
+  await page.route("**/*.css", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replaceAll("subgrid", "unbekannt") });
+  });
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await page.reload();
+  for (const id of ["rules", "topfi", "voice", "connection"]) {
+    await page.locator(`[role=tab][data-section="${id}"]`).click();
+    await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
+    const { panel, aside } = await page.evaluate((section) => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return { panel: box(`[data-panel=${section}]`), aside: box("[data-settings-aside]") };
+    }, id);
+    expect(panel.right, id).toBeLessThanOrEqual(aside.left);
+    expect(panel.width, id).toBeGreaterThan(800);
+    expect(aside.width, id).toBeGreaterThanOrEqual(300);
+    expect(aside.top, `${id}: neben dem Inhalt`).toBeLessThan(panel.bottom);
+  }
+});
