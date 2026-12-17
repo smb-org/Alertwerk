@@ -335,13 +335,18 @@ test.describe("save bar on phones", () => {
     await expect(page.locator("[data-page-save]")).toBeEnabled();
   };
   test.beforeEach(({ page }) => { page.on("dialog", (dialog) => { void dialog.accept(); }); });
-  const restoreConfig = (page: PageT, baseline: unknown) => page.evaluate(async (state) => {
-    const base = state as { config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
-    const current = await fetch("/api/c/4567/config").then((response) => response.json()) as { revision: number };
-    await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expected_revision: current.revision, alert_box: base.config.alert_box,
-        scene_bg: base.config.scene_bg ?? { kind: "checker" }, block_terms: base.config.block_terms }) });
-  }, baseline);
+  // Stellt den Ausgangszustand her und prüft die Antwort: Ein 409 hieße, dass der gemeinsame Testkanal verändert bleibt.
+  const restoreConfig = async (page: PageT, baseline: unknown) => {
+    const status = await page.evaluate(async (state) => {
+      const base = state as { config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
+      const current = await fetch("/api/c/4567/config").then((response) => response.json()) as { revision: number };
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: current.revision, alert_box: base.config.alert_box,
+          scene_bg: base.config.scene_bg ?? { kind: "checker" }, block_terms: base.config.block_terms }) });
+      return response.status;
+    }, baseline);
+    expect(status, "restore of the shared test channel").toBe(200);
+  };
 
   for (const width of [360, 320]) {
     test(`save bar is 56 px high on phones at ${width} px`, async ({ page }) => {
@@ -402,14 +407,18 @@ test.describe("save bar on phones", () => {
 
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Wird erst gesetzt, wenn ein PUT abgefangen ist, und löst auf, sobald der Server ihn beantwortet hat.
+    let held: Promise<void> | undefined;
     await page.route("**/api/c/4567/config", async (route) => {
       if (route.request().method() !== "PUT") { await route.continue(); return; }
-      await gate;
-      await route.continue();
+      held = (async () => { await gate; await route.fulfill({ response: await route.fetch() }); })();
+      await held;
     });
+    let clicked = false;
     try {
       await page.setViewportSize({ width: 360, height: 740 });
       await page.locator("[data-page-save]").click();
+      clicked = true;
       for (const width of [360, 601]) {
         await page.setViewportSize({ width, height: 740 });
         await expect(state).toHaveText("Speichert …");
@@ -424,6 +433,10 @@ test.describe("save bar on phones", () => {
       await expect(short).toHaveText("Gespeichert");
     } finally {
       release();
+      // Ein gestarteter PUT muss durch sein, bevor wiederhergestellt wird, sonst scheitert die Wiederherstellung mit 409.
+      // Wurde gar keiner gestartet, wartet nichts: `held` bleibt leer, und nach dem Klick gibt es nur kurz Zeit dafür.
+      if (clicked) await expect.poll(() => held !== undefined, { timeout: 2000 }).toBe(true).catch(() => {});
+      if (held) await held;
       await page.unroute("**/api/c/4567/config");
       await restoreConfig(page, baseline);
     }
@@ -583,6 +596,31 @@ test.describe("tab strips on narrow windows", () => {
       await expect(nav.nth(0)).toHaveAttribute("aria-selected", "true");
       await expect(nav.nth(0)).toBeFocused();
       await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+    });
+  }
+
+  for (const strip of ["nav", "events"] as const) {
+    test(`the ${strip === "nav" ? "section" : "event"} tab stays visible while the window shrinks step by step`, async ({ page }) => {
+      await page.setViewportSize({ width: 700, height: 740 });
+      await scrollStrip(page, strip, "start");
+      // Der letzte Reiter, der am rechten Rand noch ganz sichtbar ist, wird aktiv und liegt dann nahe der Kante.
+      const index = await page.locator(strips[strip]).evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
+        return tabs.findLastIndex((tab) => tab.getBoundingClientRect().right <= box.right - 24);
+      });
+      expect(index).toBeGreaterThan(0);
+      await tabsOf(page, strip).nth(index).click();
+      await expect(tabsOf(page, strip).nth(index)).toHaveAttribute("aria-selected", "true");
+      // Mit der Tastatur zum nächsten Reiter: Die Leiste scrollt und lässt 24 px Luft zur Kante.
+      await focusTab(page, strip, index);
+      await page.keyboard.press("ArrowRight");
+      await expect(tabsOf(page, strip).nth(index + 1)).toHaveAttribute("aria-selected", "true");
+      await expect.poll(() => visibleActive(page, strip)).toBe(true);
+      for (let width = 700; width >= 360; width -= 7) {
+        await page.setViewportSize({ width, height: 740 });
+        await expect.poll(() => visibleActive(page, strip), `${strip} at ${width} px`).toBe(true);
+      }
     });
   }
 
