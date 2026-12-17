@@ -106,7 +106,6 @@ body {
 .topfi-secret-fields{display:grid;justify-items:start;gap:10px}
 .topfi-secret-fields p{margin:0;font-size:13px}
 .topfi-secret-fields label{display:grid;gap:6px;width:100%;max-width:520px}
-.topfi-secrets-title{scroll-margin-top:136px}
 .topfi-action-status{display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;inline-size:168px;min-block-size:32px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .scene-resize-handle{position:absolute;z-index:12;width:12px;height:12px;min-height:0;padding:0;border:1px solid var(--color-amber);border-radius:50%;background:var(--color-bg);touch-action:none}
 .scene-resize-handle.resize-nw{top:-5px;left:-5px;cursor:nwse-resize}
@@ -272,7 +271,6 @@ body {
   .scene-toolbar-background-row .scene-bg-control label{flex:1 1 0;min-width:0;height:auto;grid-template-columns:minmax(0,1fr)}
   .scene-bg-control select{width:100%}
   .scene-toolbar [data-copy-overlay-url]{flex:1 1 auto}
-  .scene-stage{scroll-margin-top:64px}
 }
 @media(max-width:1279px){
   .scene-toolbar{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px}
@@ -347,7 +345,7 @@ body {
 .satz-summary-token{display:inline;border:0;border-radius:0;padding:0;background:transparent;color:var(--color-ink);font:inherit;font-weight:600;cursor:pointer;text-align:left}
 .satz-summary-token:hover{text-decoration:underline;text-decoration-color:var(--satz-color,var(--color-muted));text-underline-offset:4px;text-decoration-thickness:2px}
 .satz-swatch{display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:2px;background:var(--satz-color);vertical-align:1px}
-.satz-section{min-width:0;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent);padding:18px 0;scroll-margin-top:12px}
+.satz-section{min-width:0;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent);padding:18px 0}
 .satz-section:first-of-type{margin-top:14px}
 .satz-section h2{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin:0 0 12px;font-size:14px;font-weight:700;line-height:1.35}
 .satz-section h2 small{color:var(--color-muted);font-size:13px;font-weight:400}
@@ -563,4 +561,3 @@ body {
 .voice-preview-row .aside-note{min-width:0}
 .obs-steps .no-break{white-space:nowrap}
 .aside-card[data-voice-test] input{width:100%;max-width:520px}
-[data-copy-connection-overlay-url]{scroll-margin-top:136px;scroll-margin-bottom:96px}

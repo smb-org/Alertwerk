@@ -210,7 +210,7 @@ export function TopfiSection({ channelId, active, asideMount, onPlaceInScene, on
         </label>
       </div>
       <section className="card" aria-labelledby="topfi-secrets-title" data-topfi-secrets>
-        <div className="card-head"><h2 id="topfi-secrets-title" className="topfi-secrets-title" ref={secretHeading} tabIndex={-1}>Zugangsdaten</h2></div>
+        <div className="card-head"><h2 id="topfi-secrets-title" ref={secretHeading} tabIndex={-1}>Zugangsdaten</h2></div>
         <div className="topfi-secret-fields">
           <p className="muted">Wird sofort und verschlüsselt gespeichert. Gespeicherte Werte sind nicht auslesbar.</p>
           <label>Overlay-URL<input type="url" autoComplete="off" data-topfi-overlay-url placeholder={secretPlaceholder}

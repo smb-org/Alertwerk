@@ -461,6 +461,11 @@ a.btn-small{display:inline-flex;align-items:center;justify-content:center;backgr
 .selection-label{position:absolute;z-index:60;max-width:240px;padding:2px 6px;transform:translateY(-100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px;background:var(--color-amber);color:var(--color-amber-ink);font:11px "Commit Mono",monospace;pointer-events:none}
 .alert-box-row .box-settings .box-copy-field button{white-space:nowrap}
 :root{--savebar-min:69px;--savebar-height:var(--savebar-min);color-scheme:dark;accent-color:var(--color-amber);font:14px/1.45 "Schibsted Grotesk",Arial,sans-serif;background:var(--color-bg);color:var(--color-ink)}
+/* Was Kopf, Reiterleiste und Speichern-Leiste verdecken. Tastaturfokus und Sprungziele halten diesen Abstand. */
+:root{scroll-padding-block:24px calc(var(--savebar-height) + 24px)}
+@media(max-width:1279px){:root{scroll-padding-top:144px}}
+/* Im Vollbild-Editor scrollt die Seite nicht. Kopf und Reiterleiste kleben selbst im verdeckten Streifen, ihr Tastaturfokus darf die Seite nicht verschieben. */
+:root:has(>body[data-editor-open=true]),:root:has(:is(.global-header,.side-nav) :focus-visible){scroll-padding-block:0}
 .savebar [data-page-save]:disabled{background:transparent;color:var(--color-muted);border-color:var(--color-line)}
 .rule-row .rule-info{display:grid;min-width:0;padding:0;border:0;background:transparent;text-align:left;width:100%}
 .fallback-row .rule-info{grid-column:3;width:100%}
@@ -842,8 +847,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .section-layout>.sections .panel-head{grid-area:1/1/auto/-1}
   .section-layout>.sections .panel-body{grid-area:2/1}
   .section-layout>.section-aside{grid-area:2/2}
-  /* Der Tastaturfokus scrollt ein Element sonst hinter die Speichern-Leiste. */
-  .section-aside :is(a,button,input,select,textarea){scroll-margin-block:24px calc(var(--savebar-height) + 24px)}
   body[data-editor-open=true] .app-shell{height:calc(100dvh - var(--savebar-height) + 1px);min-height:0}
 }
 @media(max-width:1279px){

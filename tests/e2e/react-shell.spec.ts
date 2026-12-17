@@ -1034,30 +1034,41 @@ test.describe("side column and full-width sections", () => {
   });
 });
 
+/** Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt. */
+async function mockManyEntries(page: Page, count: number): Promise<void> {
+  const many = <Item,>(item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));
+  const extend = (url: string | RegExp, change: (data: Record<string, unknown[]>) => Record<string, unknown>) =>
+    page.route(url, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json() as Record<string, unknown[]>;
+      await route.fulfill({ response, json: { ...data, ...change(data) } });
+    });
+  const copy = (index: number) => ({ id: 9001 + index, record_id: `copy-${String(index)}`, name: `Kopie ${String(index + 1)}` });
+  await extend(/\/api\/c\/4567\/rules\?event_type=/, ({ rules }) => ({ rules: [...many((index) => ({
+    ...rules!.at(-1) as object, ...copy(index), position: index, is_fallback: false, is_legacy_fallback: false })), ...rules!] }));
+  await extend("**/api/c/4567/alerts", ({ alerts }) => ({ alerts: [...alerts!, ...many((index) => ({ ...alerts![0] as object, ...copy(index) }))] }));
+  await extend("**/api/c/4567/lists", ({ lists }) => ({ lists: [...lists!, ...many((index) => ({ ...copy(index), system: false, revision: 1 }))] }));
+  await page.route(/\/lists\/\d+\/members/, (route) => route.fulfill({ json: { next_cursor: null, total: count,
+    members: many((index) => ({ user_id: String(index + 1), login: `mitglied_mit_langem_namen_${String(index)}`,
+      display_name: `Mitglied_mit_langem_Namen_${String(index)}` })) } }));
+  await extend("**/api/c/4567/members", () => ({ members: many((index) => ({ user_id: String(index + 1),
+    login: `manager_${String(index)}`, role: "manager" })) }));
+}
+
+/** Der Bereich, den weder Kopf und Reiterleiste noch die Speichern-Leiste verdecken. */
+const freeArea = (page: Page) => page.evaluate(() => {
+  const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
+  const main = document.querySelector(".workspace-main")!.getBoundingClientRect();
+  return { top: nav.right > main.left ? Math.max(0, nav.bottom) : 0, bottom: document.querySelector(".savebar")!.getBoundingClientRect().top };
+});
+
 test.describe("long lists", () => {
   for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 },
     { width: 360, height: 740 }]) {
     test(`rules, lists, members and managers scroll with the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
-      // Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt.
-      const many = <Item,>(count: number, item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));
-      const extend = (url: string | RegExp, change: (data: Record<string, unknown[]>) => Record<string, unknown>) =>
-        page.route(url, async (route) => {
-          if (route.request().method() !== "GET") return route.fallback();
-          const response = await route.fetch();
-          const data = await response.json() as Record<string, unknown[]>;
-          await route.fulfill({ response, json: { ...data, ...change(data) } });
-        });
-      await extend(/\/api\/c\/4567\/rules\?event_type=/, ({ rules }) => ({ rules: [...many(30, (index) => ({
-        ...rules!.at(-1) as object, id: 9001 + index, record_id: `copy-${String(index)}`, position: index,
-        is_fallback: false, is_legacy_fallback: false, name: `Kopie ${String(index + 1)}` })), ...rules!] }));
-      await extend("**/api/c/4567/lists", ({ lists }) => ({ lists: [...lists!, ...many(30, (index) => ({
-        id: 9001 + index, record_id: `copy-${String(index)}`, name: `Liste ${String(index + 1)}`, system: false, revision: 1 }))] }));
-      await page.route(/\/lists\/\d+\/members/, (route) => route.fulfill({ json: { next_cursor: null, total: 30,
-        members: many(30, (index) => ({ user_id: String(index + 1), login: `mitglied_mit_langem_namen_${String(index)}`,
-          display_name: `Mitglied_mit_langem_Namen_${String(index)}` })) } }));
-      await extend("**/api/c/4567/members", () => ({ members: many(30, (index) => ({ user_id: String(index + 1),
-        login: `manager_${String(index)}`, role: "manager" })) }));
+      await mockManyEntries(page, 30);
       await page.reload();
 
       for (const { section, list, last } of [
@@ -1083,4 +1094,63 @@ test.describe("long lists", () => {
       }
     });
   }
+
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 1024, height: 768 }, { width: 360, height: 740 }]) {
+    test(`tabbing never leaves a control behind the fixed bars at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      test.slow();
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 8);
+      await page.reload();
+      for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
+        { section: "scene", root: ".scene-list" }, { section: "lists", root: ".member-table-scroll" },
+        { section: "connection", root: "[data-manager-list]" }]) {
+        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        const controls = page.locator(root).locator(
+          "button:visible:enabled, a[href]:visible, input:visible:enabled, select:visible:enabled, summary:visible");
+        await expect.poll(() => controls.count(), root).toBeGreaterThan(7);
+        await page.evaluate(() => { window.scrollTo(0, 0); });
+        await controls.first().evaluate((element) => { (element as HTMLElement).focus(); });
+        const area = await freeArea(page);
+        const hidden: string[] = [];
+        let steps = 0;
+        for (const key of ["Tab", "Shift+Tab"]) {
+          for (let inside = true; inside && steps < 400; steps += 1) {
+            await page.keyboard.press(key);
+            const focus = await page.evaluate((selector) => {
+              const element = document.activeElement as HTMLElement;
+              const { top, bottom } = element.getBoundingClientRect();
+              return { inside: element.closest(selector) !== null, top, bottom, main: element.closest(".workspace-main") !== null,
+                name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? element.tagName };
+            }, root);
+            if (focus.main && (focus.top < area.top || focus.bottom > area.bottom)) {
+              hidden.push(`${key} ${focus.name}: ${String(Math.round(focus.top))} bis ${String(Math.round(focus.bottom))}`);
+            }
+            inside = focus.inside;
+          }
+        }
+        expect(steps, root).toBeGreaterThan(16);
+        expect(steps, root).toBeLessThan(400);
+        expect.soft(hidden, `${root}: frei sind ${String(area.top)} bis ${String(area.bottom)}`).toEqual([]);
+      }
+    });
+  }
+
+  test("focusing the sticky header and navigation does not move the page on narrow screens", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await mockManyEntries(page, 12);
+    await page.reload();
+    await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
+    await page.evaluate(() => { window.scrollTo(0, 400); });
+    for (const control of [".side-nav [aria-selected=true]", ".global-header a:visible", "[data-page-discard]"]) {
+      await page.locator(control).first().evaluate((element) => { (element as HTMLElement).focus(); });
+      expect(await page.evaluate(() => scrollY), control).toBe(400);
+    }
+    // Mit Maus und Tastatur ebenso. Danach gilt der Abstand für Sprünge im Inhalt weiter.
+    await page.locator(".side-nav [aria-selected=true]").click();
+    expect(await page.evaluate(() => scrollY), "Klick auf den Reiter").toBe(400);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe("144px");
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".global-header :focus")).toHaveCount(1);
+    expect(await page.evaluate(() => scrollY), "Tab in den Kopf").toBe(400);
+  });
 });
