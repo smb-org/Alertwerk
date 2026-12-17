@@ -59,6 +59,11 @@ export interface SceneTestHarness {
   finishAlertsLoad: () => void;
   finishConfigLoad: () => void;
   finishTopfiLoad: () => void;
+  deferNextTopfiGet: () => void;
+  finishTopfiGet: () => void;
+  deferNextTopfiStatus: () => void;
+  finishTopfiStatus: () => void;
+  topfiStatusAborted: boolean;
   finishAlertPlacementWrite: () => void;
   finishEditorAlertSave: () => void;
   finishAlertsRefetch: () => void;
@@ -152,6 +157,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   let configFailureCount = options.failFirstConfig ? 1 : 0;
   let topfiFailureCount = options.failFirstTopfi ? 1 : 0;
   let topfiStatusFailureCount = 0;
+  const releaseTopfiGet: Array<() => void> = [];
+  const releaseTopfiStatus: Array<() => void> = [];
+  let deferNextTopfiGet = false;
+  let deferNextTopfiStatus = false;
+  let topfiStatusAborted = false;
   const holdResponse = (resolvers: Array<() => void>, response: () => Response, signal?: AbortSignal | null,
     onAbort?: () => void): Promise<Response> => {
     const pending = new Promise<Response>((resolve) => {
@@ -267,6 +277,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       return Response.json(latestTopfi);
     }
     if (url.pathname.endsWith("/topfi/status")) {
+      if (deferNextTopfiStatus && method === "GET") {
+        deferNextTopfiStatus = false;
+        return holdResponse(releaseTopfiStatus, () => Response.json({ ready: true, reason: null, busy: false,
+          budget: { available: true } }), init.signal, () => { topfiStatusAborted = true; });
+      }
       if (options.topfiStatusError === "topfi_not_configured") {
         return Response.json({ error: "topfi_not_configured" }, { status: 503 });
       }
@@ -285,6 +300,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       if (topfiFailureCount > 0) {
         topfiFailureCount -= 1;
         return Response.json({ error: "network_error" }, { status: 500 });
+      }
+      if (deferNextTopfiGet && method === "GET") {
+        deferNextTopfiGet = false;
+        const staleTopfi = structuredClone(latestTopfi);
+        return holdResponse(releaseTopfiGet, () => Response.json(staleTopfi), init.signal);
       }
       if (options.deferTopfi && method === "GET") {
         return holdResponse(releaseTopfi, () => Response.json(latestTopfi), init.signal);
@@ -333,6 +353,11 @@ export function renderSceneSection(alert = sceneAlert(), options: {
     finishAlertsLoad() { releaseAll(releaseAlerts); },
     finishConfigLoad() { releaseAll(releaseConfig); },
     finishTopfiLoad() { releaseAll(releaseTopfi); },
+    deferNextTopfiGet() { deferNextTopfiGet = true; },
+    finishTopfiGet() { releaseAll(releaseTopfiGet); },
+    deferNextTopfiStatus() { deferNextTopfiStatus = true; },
+    finishTopfiStatus() { releaseAll(releaseTopfiStatus); },
+    get topfiStatusAborted() { return topfiStatusAborted; },
     finishAlertPlacementWrite() { releaseAll(releaseAlertPlacementWrite); },
     finishEditorAlertSave() { releaseAll(releaseEditorAlertSave); },
     deferNextAlertsRefetch() { deferNextAlertsRefetch = true; },

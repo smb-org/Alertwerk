@@ -37,6 +37,7 @@ interface AlertOverviewProps {
   configReloading: boolean;
   pendingSceneFrames: Readonly<Record<number, AlertFrame>>;
   scenePlacementReady: boolean;
+  topfiPlacementReady: boolean;
   scenePlacementMessage?: string;
   scenePlacementError: boolean;
   scenePlacementRetrying: boolean;
@@ -59,7 +60,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   onOpenSceneAlert, onOpenScene, onDuplicate,
   onDelete, onReloadAlert, alertReloading, onReloadConfig, onRetryAlerts, alertsLoadError, configReloading, pendingSceneFrames,
   topfiFrame, topfiSubtitles, sceneBackground, backgroundPending,
-  topfiPreviewUrl, topfiWidgetStatus, deletePending, scenePlacementReady, scenePlacementMessage, scenePlacementError, scenePlacementRetrying, scenePlacementBusyIds, topfiPlacementPending,
+  topfiPreviewUrl, topfiWidgetStatus, deletePending, scenePlacementReady, topfiPlacementReady, scenePlacementMessage, scenePlacementError, scenePlacementRetrying, scenePlacementBusyIds, topfiPlacementPending,
   onBackgroundChange, onRetryPlacements, onAlertPlacementCommit, onTopfiPlacementCommit, onOpenTopfiSettings }: AlertOverviewProps) {
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const editorConflict = useEditor(store, (snapshot) => snapshot.editorConflict);
@@ -211,7 +212,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
         </div>
         <SceneView alerts={alerts} media={media} savedSceneSize={savedSceneSize} pendingFrames={pendingSceneFrames} selectedId={focusedTarget}
           hiddenTargets={hiddenTargets} visibleTargetCount={visibleTargets.length}
-          placementReady={scenePlacementReady} disabledAlertIds={scenePlacementBusyIds} topfiDisabled={topfiPlacementPending}
+          placementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} disabledAlertIds={scenePlacementBusyIds} topfiDisabled={topfiPlacementPending}
           active={activeSection === "scene"} topfiFrame={topfiFrame} topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl}
           background={sceneBackground}
           onSelect={(target) => {

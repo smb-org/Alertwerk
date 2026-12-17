@@ -107,7 +107,7 @@ async function setup(options: {
     if (url.pathname.endsWith("/subscriptions")) return Response.json(options.subscriptions ?? { subscriptions: { ids: [] } });
     if (url.pathname.endsWith("/links")) return Response.json(options.links ?? { links: {} });
     if (url.pathname.endsWith("/members")) return Response.json({ members: options.members ?? [] });
-    if (url.pathname.endsWith("/config")) return Response.json({ config: {}, block_terms: [], revision: 1 });
+    if (url.pathname.endsWith("/config")) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
     if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [] });
     if (url.pathname.endsWith("/rules/counts")) return Response.json({ counts: {} });
     if (url.pathname.endsWith("/rules")) return Response.json({ rules: [] });

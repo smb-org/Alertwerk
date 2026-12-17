@@ -170,8 +170,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenePlacementError = Boolean(alertsQuery.error || configQuery.error || topfiQuery.error ||
     (alertsQuery.data && !hasLoadedAlerts) || (configQuery.data && !hasLoadedConfig) || (topfiQuery.data && !hasLoadedTopfi));
   const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
+  // Topfi braucht nur die eigene Platzierung und die gespeicherte Szenengröße. Alert-Rahmen ersetzen die Größe hier nicht.
+  const topfiPlacementReady = hasLoadedTopfi && hasConfigSize && !configQuery.error && !topfiQuery.error;
   const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
-    ? "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
+    ? alertsQuery.error && topfiPlacementReady
+      ? "Alerts konnten nicht geladen werden. Topfi lässt sich trotzdem platzieren."
+      : "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
   const savedWidth = configSize?.w ?? 1920;
   const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
@@ -798,7 +802,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function commitTopfiPlacement(start: { x: number; y: number; sw: number },
     frame: { x: number; y: number; sw: number }): Promise<void> {
-    if (!scenePlacementReady || topfiPlacementBusyRef.current) return;
+    if (!topfiPlacementReady || topfiPlacementBusyRef.current) return;
     const next = clampTopfiPlacement(frame);
     if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
     topfiPlacementBusyRef.current = true;
@@ -810,11 +814,15 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const saved = await request<TopfiResponse>(`${api}/topfi`, {
         method: "PUT", body: { scene_place: scenePlace, expected_scene_place: start }
       });
+      // Eine ältere, noch laufende Abfrage darf die gespeicherte Platzierung nicht überschreiben.
+      // exact, weil der Schlüssel auch Anfang von keys.topfiStatus ist.
+      await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
       queryClient.setQueryData(keys.topfi(channelId), saved);
     } catch (error) {
       if (isPlacementConflict(error)) {
         toast("Diese Platzierung wurde inzwischen geändert – neu geladen.", "error");
         try {
+          await queryClient.cancelQueries({ queryKey: keys.topfi(channelId), exact: true });
           const latest = await queryClient.fetchQuery<TopfiResponse>({ queryKey: keys.topfi(channelId),
             queryFn: ({ signal }) => request<TopfiResponse>(`${api}/topfi`, { signal }), staleTime: 0 });
           queryClient.setQueryData(keys.topfi(channelId), latest);
@@ -865,7 +873,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
       alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
-      scenePlacementReady={scenePlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
+      scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
       topfiPlacementPending={topfiPlacementBusy}
       onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { void remove(alert); }}

@@ -16,6 +16,7 @@ export interface SceneViewProps {
   savedSceneSize: CanvasSize;
   pendingFrames: Readonly<Record<number, AlertFrame>>;
   placementReady: boolean;
+  topfiPlacementReady: boolean;
   disabledAlertIds: ReadonlySet<number>;
   topfiDisabled: boolean;
   selectedId: SceneTarget | null;
@@ -64,7 +65,7 @@ interface ActiveDrag {
   altKey: boolean;
 }
 
-export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placementReady, disabledAlertIds, topfiDisabled, selectedId, hiddenTargets,
+export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placementReady, topfiPlacementReady, disabledAlertIds, topfiDisabled, selectedId, hiddenTargets,
   visibleTargetCount, active = true, topfiFrame, topfiSubtitles = true, topfiPreviewUrl, background, onSelect, onOpen,
   onToggleVisibility, onShowAll, onAlertPlacementCommit, onTopfiPlacementCommit }: SceneViewProps) {
   const sceneStageRef = useRef<HTMLDivElement>(null);
@@ -204,22 +205,22 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-target-id],[data-scene-id]");
     const targetId = target?.dataset.targetId ?? target?.dataset.sceneId;
     if (!target || targetId !== String(selectedId)) return;
-    if (selectedId === null || !placementReady) return;
+    if (selectedId === null) return;
     const step = event.shiftKey ? 5 : 0.5;
     const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
     const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
     if (selectedId === "topfi") {
-      if (topfiDisabled) return;
+      if (!topfiPlacementReady || topfiDisabled) return;
       onTopfiPlacementCommit({ ...topfiFrame }, { ...topfiFrame, x: topfiFrame.x + dx, y: topfiFrame.y + dy });
     } else {
       const alert = alerts.find((item) => item.id === selectedId);
-      if (!alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
+      if (!placementReady || !alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
       const frame = frameForAlert(alert);
       onAlertPlacementCommit(alert, { ...frame, x: frame.x + dx, y: frame.y + dy });
     }
     event.preventDefault();
   }, [alerts, disabledAlertIds, frameForAlert, hiddenTargets, onAlertPlacementCommit, onTopfiPlacementCommit,
-    placementReady, selectedId, topfiDisabled, topfiFrame]);
+    placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
 
   useEffect(() => {
     const stage = sceneStageRef.current;
@@ -228,11 +229,12 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     const pointerDown = (event: PointerEvent): void => {
       suppressNextClick.current = false;
       if (suppressNextClickTimer.current !== null) window.clearTimeout(suppressNextClickTimer.current);
-      if (!placementReady || (stage.ownerDocument.defaultView?.innerWidth ?? 1440) < 900) return;
+      if ((stage.ownerDocument.defaultView?.innerWidth ?? 1440) < 900) return;
       const target = event.target as HTMLElement;
       const element = target.closest<HTMLElement>("[data-scene-id]");
       const id = element?.dataset.sceneId;
       if (!element || !id) return;
+      if (!(id === "topfi" ? topfiPlacementReady : placementReady)) return;
       if (id !== String(selectedId)) {
         if (id === "topfi") onSelect("topfi");
         else if (/^\d+$/u.test(id)) onSelect(Number(id));
@@ -346,7 +348,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
       stage.ownerDocument.removeEventListener("pointercancel", pointerCancel);
     };
   }, [alerts, allPositions, disabledAlertIds, frameForAlert, onAlertPlacementCommit, onSelect, onTopfiPlacementCommit,
-    placementReady, savedSceneSize, selectedId, topfiDisabled, topfiFrame, cycleFocusAtPoint]);
+    placementReady, savedSceneSize, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady, cycleFocusAtPoint]);
 
   useEffect(() => {
     const drag = activeDrag.current;
@@ -401,8 +403,8 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
             </div>;
           })}
           {!hiddenTargets.has("topfi") && <div className={`scene-topfi${selectedId === "topfi" ? " is-selected" : " is-outline"}`} data-scene-id="topfi" data-scene-topfi
-            role="group" aria-label="Topfi in der Szene" title="Topfi · festes Widget" aria-disabled={!placementReady || topfiDisabled}
-            tabIndex={!placementReady || topfiDisabled ? -1 : 0}
+            role="group" aria-label="Topfi in der Szene" title="Topfi · festes Widget" aria-disabled={!topfiPlacementReady || topfiDisabled}
+            tabIndex={!topfiPlacementReady || topfiDisabled ? -1 : 0}
             style={{ left: `${String(dragPreview?.id === "topfi" ? dragPreview.geometry.x : topfiFrame.x)}%`,
               top: `${String(dragPreview?.id === "topfi" ? dragPreview.geometry.y : topfiFrame.y)}%`,
               width: `${String(dragPreview?.id === "topfi" ? dragPreview.geometry.w : topfiFrame.sw)}%`, aspectRatio: "1 / 1",
@@ -412,7 +414,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 else onSelect("topfi");
               }} onFocus={(event) => { if (event.target === event.currentTarget) onSelect("topfi"); }}>
             {selectedId === "topfi" && active && <TopfiWidgetPreview previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles} />}
-            {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={!placementReady || topfiDisabled} />}
+            {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={!topfiPlacementReady || topfiDisabled} />}
           </div>}
           {alerts.map((alert) => {
             if (hiddenTargets.has(alert.id)) return null;
@@ -483,7 +485,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
             </div>;
           })}
           {(() => {
-            const topfiPlacementDisabled = !placementReady || topfiDisabled;
+            const topfiPlacementDisabled = !topfiPlacementReady || topfiDisabled;
             return <div className={`scene-list-row scene-list-topfi${selectedId === "topfi" ? " is-selected" : ""}${topfiPlacementDisabled ? " is-disabled" : ""}${hiddenTargets.has("topfi") ? " is-hidden" : ""}`}
               data-target-id="topfi" aria-current={selectedId === "topfi" ? "true" : undefined}
               tabIndex={hiddenTargets.has("topfi") ? -1 : 0}
