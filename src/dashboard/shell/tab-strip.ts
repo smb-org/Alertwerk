@@ -53,7 +53,8 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
       const shown = host.getAttribute("data-scroll-fade");
       const startInset = shown === "start" || shown === "both" ? FADE : 0;
       const endInset = shown === "end" || shown === "both" ? FADE : 0;
-      return left >= host.scrollLeft + startInset && right <= host.scrollLeft + host.clientWidth - endInset;
+      // Reiterbreiten sind Bruchzahlen, der Browser rundet `scrollLeft`: ein Bruchteil eines Pixels zählt nicht.
+      return left >= host.scrollLeft + startInset - TOLERANCE && right <= host.scrollLeft + host.clientWidth - endInset + TOLERANCE;
     }
 
     function activeTab(): HTMLElement | undefined {
