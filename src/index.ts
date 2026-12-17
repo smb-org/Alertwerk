@@ -1313,7 +1313,7 @@ async function rollbackChatRuleWrite(channel: ChannelRpc, path: string, method: 
       rollbackPath = path;
       rollbackMethod = "PUT";
       rollbackBody = Object.fromEntries(["event_type", "enabled", "name", "conditions", "text_override",
-        "cooldown_s", "cooldown_scope", "priority", "always_actions", "choices", "tts_user_text"]
+        "cooldown_s", "cooldown_scope", "priority", "always_actions", "choices", "tts_user_text", "include_gifts"]
         .map((key) => [key, previousRule[key]]));
       rollbackBody.expected_revision = written.revision;
       rollbackBody.expected_record_id = written.record_id;

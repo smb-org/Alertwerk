@@ -117,6 +117,18 @@ a{color:var(--color-amber);text-decoration:none}
 .rule-row{min-height:56px;display:grid;grid-template-columns:32px 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--color-line)}
 .rule-row.is-selected{background:var(--color-surface-raised);box-shadow:inset 3px 0 var(--color-amber)}
 .rule-info{min-width:0}
+.rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.rule-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rule-title .chip{flex:none}
+.inherited-row .rule-gutter{grid-column:1/3}
+.inherited-row .rule-info{grid-column:3;display:grid;text-align:left;color:var(--color-muted)}
+.inherited-row .rule-tags{grid-column:4}
+@media(max-width:600px){
+  .inherited-row .rule-gutter{display:none}
+  .inherited-row .rule-info,.inherited-row .rule-tags{grid-column:1/-1}
+  .inherited-row .rule-tags{justify-content:flex-end}
+}
 .rule-info strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-sentence{margin-top:3px;color:var(--color-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-tags{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}
@@ -611,7 +623,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .canvas-stage-area{padding:10px}
   .timeline-panel{padding:0 8px 8px}
   .timeline-head h3{display:none}
-  .timeline-head,.timeline-head .timeline-tools{gap:4px}
+  .timeline-head{gap:4px}
   .savebar{min-height:64px;padding:8px 10px}
   .savebar [data-page-save-state]{max-width:40%;font-size:11px}
   .savebar [data-page-save],.savebar [data-page-discard]{height:40px;min-height:40px;padding:0 12px}
@@ -1132,3 +1144,5 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
   .global-header .global-status{gap:4px}
   .overlay-popover{right:10px}
 }
+
+.rule-row.inherited-row .rule-info:hover{color:var(--color-muted)}

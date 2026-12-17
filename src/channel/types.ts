@@ -95,6 +95,7 @@ export interface RuleSqlRow extends Record<string, string | number | null> {
   priority: number;
   is_fallback: number;
   is_legacy_fallback: number;
+  include_gifts: number;
   always_actions: string;
   choices: string;
   text_override: string | null;

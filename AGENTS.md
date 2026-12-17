@@ -30,7 +30,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
-- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist).
+- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.

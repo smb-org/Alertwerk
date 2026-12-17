@@ -66,6 +66,7 @@ interface ChannelTestStub {
   prepareSchema9ForTest(): Promise<void>;
   prepareSchema10ForTest(): Promise<void>;
   prepareSchema13ForTest(): Promise<void>;
+  prepareSchema14ForTest(): Promise<void>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   setAlertMediaStateForTest(alertId: number, lastId: number | null, nextId: number | null): Promise<void>;
   alertColumnsForTest(): Promise<string[]>;
@@ -2572,7 +2573,7 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
       "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at", "revision",
-      "record_id", "is_legacy_fallback"
+      "record_id", "is_legacy_fallback", "include_gifts"
     ]);
   });
 
@@ -2580,7 +2581,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
 
     let version = 7;
     let columnAdds = 0;
@@ -2651,7 +2652,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2674,7 +2675,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("14");
+    expect(snapshot.schemaVersion).toBe("15");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2859,7 +2860,7 @@ describe("ChannelObject schema and seed", () => {
       id: index + 1, record_id: `legacy-${String(index)}`, event_type: "alertwerk.sub" as RuleEventType,
       position: Number(row.position), enabled: true, name: String(row.name),
       conditions: row.conditions as Rule["conditions"], text_override: null, cooldown_s: 0,
-      cooldown_scope: "rule" as const, priority: 0 as const, is_fallback: false,
+      cooldown_scope: "rule" as const, priority: 0 as const, is_fallback: false, include_gifts: false,
       always_actions: row.always_actions as Rule["always_actions"], choices: row.choices as Rule["choices"],
       needs_remote: false, tts_user_text: null, updated_at: 0, revision: 1
     }));
@@ -2886,7 +2887,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -3011,7 +3012,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -3039,7 +3040,7 @@ describe("ChannelObject schema and seed", () => {
       .resolves.toMatchObject({ attempts: 2, delivery_attempts: 1 });
   });
 
-  it("migrates to version 14 from empty, 8, 9, 10, 11 and 13 and keeps alerts with empty media columns", async () => {
+  it("migrates the alert media columns from empty, 8, 9, 10, 11 and 13 up to the current version and keeps alerts", async () => {
     const fixtureRows = [{ event_type: "channel.subscribe", position: 1, name: "Fixture", conditions: {},
       always_actions: [], choices: [] }];
     const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
@@ -3059,7 +3060,7 @@ describe("ChannelObject schema and seed", () => {
       expect(before.alerts.length).toBeGreaterThan(0);
       if (label === "empty") {
         expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
-        expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+        expect((await instance.inspectSchema()).schemaVersion).toBe("15");
       } else {
         await prepare(instance);
         const old = await instance.alertColumnsForTest();
@@ -3067,7 +3068,7 @@ describe("ChannelObject schema and seed", () => {
         expect(old).not.toContain("media_next_id");
       }
       await instance.runMigrationsForTest(false);
-      expect((await instance.inspectSchema()).schemaVersion).toBe("14");
+      expect((await instance.inspectSchema()).schemaVersion).toBe("15");
       expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
       const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
@@ -3078,6 +3079,259 @@ describe("ChannelObject schema and seed", () => {
           .toMatchObject({ media_last_id: null, media_next_id: null });
       }
     }
+  });
+
+  it("adds the rule include_gifts column from empty, 11 and 14 and keeps rules with the flag off", async () => {
+    const fixtureRows = [{ event_type: "channel.subscribe", position: 1, name: "Fixture", conditions: {},
+      always_actions: [], choices: [] }];
+    const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
+      ["empty", async () => {}],
+      ["11", (instance) => instance.installVersion11RuleFixtureForTest(fixtureRows)],
+      ["14", (instance) => instance.prepareSchema14ForTest()]
+    ];
+    for (const [label, prepare] of starts) {
+      const instance = channel(`migration-15-${label}`);
+      await instance.activate(syntheticTwitchId());
+      if (label === "empty") {
+        expect((await instance.inspectSchema()).ruleColumns).toContain("include_gifts");
+      } else {
+        await prepare(instance);
+        expect((await instance.inspectSchema()).ruleColumns).not.toContain("include_gifts");
+      }
+      await instance.runMigrationsForTest(false);
+      const snapshot = await instance.inspectSchema();
+      expect(snapshot.schemaVersion).toBe("15");
+      expect(snapshot.ruleColumns).toContain("include_gifts");
+      const rules = await instance.rulesForTest("alertwerk.sub");
+      expect(rules.length).toBeGreaterThan(0);
+      for (const rule of rules) expect(rule).toMatchObject({ include_gifts: false });
+    }
+  });
+
+  it("computes eventSubTypes without the include_gifts column and treats the flag as off", async () => {
+    const instance = channel("event-sub-types-without-gift-column");
+    await instance.activate(syntheticTwitchId());
+    for (const type of ["channel.subscription.gift", "alertwerk.sub"]) {
+      await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, type),
+        [{ type: "ignore", count_as: null }], []);
+    }
+    const created = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Geschenken", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
+        include_gifts: true, expected_revision: 0 })
+    }));
+    expect(created.status).toBe(201);
+    expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+    await instance.prepareSchema14ForTest();
+    expect((await instance.inspectSchema()).ruleColumns).not.toContain("include_gifts");
+    const types = await instance.eventSubTypes();
+    expect(types).toContain("channel.subscribe");
+    expect(types).not.toContain("channel.subscription.gift");
+    await instance.runMigrationsForTest(false);
+    expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+  });
+
+  describe("include_gifts on sub rules", () => {
+    const subRule = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+      event_type: "alertwerk.sub", name: "Mit Geschenken", enabled: true, priority: 0,
+      conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] }, text_override: null,
+      cooldown_s: 0, cooldown_scope: "rule", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0, ...patch
+    });
+    const send = (instance: ChannelTestStub, method: string, path: string, body: unknown): Promise<Response> =>
+      instance.fetch(new Request(`https://channel.internal${path}`, { method,
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const ruleList = async (instance: ChannelTestStub): Promise<Array<Record<string, unknown>>> =>
+      (await (await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub")))
+        .json() as { rules: Array<Record<string, unknown>> }).rules;
+    const retryGeneration = async (instance: ChannelTestStub): Promise<number> => {
+      const retry = await instance.eventSubRetryForTest();
+      return typeof retry?.generation === "number" ? retry.generation : 0;
+    };
+    async function silenceGiftAndSubFallbacks(instance: ChannelTestStub): Promise<void> {
+      for (const type of ["channel.subscription.gift", "alertwerk.sub"]) {
+        const id = await fallbackRuleId(instance, type);
+        await instance.setLegacyRuleActionsForTest(id, [{ type: "ignore", count_as: null }], []);
+      }
+    }
+
+    it("subscribes to gifts for a ticked rule without a gift rule and unsubscribes when it is switched off", async () => {
+      const instance = channel("include-gifts-subscription");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+
+      const beforeCreate = await instance.eventSubRetryForTest();
+      const created = await send(instance, "POST", "/rules", subRule({ include_gifts: true }));
+      expect(created.status).toBe(201);
+      const rule = await created.json() as { id: number; revision: number; record_id: string; include_gifts: boolean };
+      expect(rule.include_gifts).toBe(true);
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      expect(await instance.eventSubRetryForTest()).not.toEqual(beforeCreate);
+
+      const beforeOff = await retryGeneration(instance);
+      const off = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: false,
+        expected_revision: rule.revision, expected_record_id: rule.record_id }));
+      expect(off.status).toBe(200);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      expect(await instance.eventSubRetryForTest()).toMatchObject({ reason: "rules" });
+      expect(await retryGeneration(instance)).toBeGreaterThan(beforeOff);
+    });
+
+    it("unsubscribes and resubscribes gifts when a ticked rule is disabled and enabled again", async () => {
+      const instance = channel("include-gifts-disable-enable");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+
+      const before = await retryGeneration(instance);
+      const disabled = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: true,
+        enabled: false, expected_revision: rule.revision, expected_record_id: rule.record_id }));
+      expect(disabled.status).toBe(200);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBeGreaterThan(before);
+
+      const afterDisable = await retryGeneration(instance);
+      const enabled = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: true,
+        enabled: true, expected_revision: rule.revision + 1, expected_record_id: rule.record_id }));
+      expect(enabled.status).toBe(200);
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBeGreaterThan(afterDisable);
+    });
+
+    it("triggers the reconcile when deleting a ticked rule", async () => {
+      const instance = channel("include-gifts-delete-reconcile");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      const before = await retryGeneration(instance);
+      const removed = await send(instance, "DELETE", `/rules/${rule.id}`,
+        { expected_revision: rule.revision, expected_record_id: rule.record_id });
+      expect(removed.status).toBe(204);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      expect(await instance.eventSubRetryForTest()).toMatchObject({ reason: "rules" });
+      expect(await retryGeneration(instance)).toBeGreaterThan(before);
+    });
+
+    it("keeps the gift type and does not reconcile when the flag is removed next to a firing gift rule", async () => {
+      const instance = channel("include-gifts-with-gift-rule");
+      await instance.activate(syntheticTwitchId());
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      const rule = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true })))
+        .json() as { id: number; revision: number; record_id: string };
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      const before = await retryGeneration(instance);
+      const off = await send(instance, "PUT", `/rules/${rule.id}`, subRule({ include_gifts: false,
+        expected_revision: rule.revision, expected_record_id: rule.record_id }));
+      expect(off.status).toBe(200);
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      expect(await retryGeneration(instance)).toBe(before);
+    });
+
+    it("does not subscribe to gifts for a disabled ticked rule, after deleting it, or when it cannot fire", async () => {
+      const instance = channel("include-gifts-disabled");
+      await instance.activate(syntheticTwitchId());
+      await silenceGiftAndSubFallbacks(instance);
+      const disabled = await send(instance, "POST", "/rules", subRule({ include_gifts: true, enabled: false }));
+      expect(disabled.status).toBe(201);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+      const silent = await send(instance, "POST", "/rules", subRule({ include_gifts: true, name: "Still",
+        always_actions: [{ type: "ignore", count_as: null }], choices: [] }));
+      expect(silent.status).toBe(201);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+
+      const live = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true, name: "Live" })))
+        .json() as { id: number; revision: number; record_id: string };
+      expect(await instance.eventSubTypes()).toContain("channel.subscription.gift");
+      const removed = await send(instance, "DELETE", `/rules/${live.id}`,
+        { expected_revision: live.revision, expected_record_id: live.record_id });
+      expect(removed.status).toBe(204);
+      expect(await instance.eventSubTypes()).not.toContain("channel.subscription.gift");
+    });
+
+    it("defaults to false, keeps the stored value on PUT without the field and bumps the revision on a toggle", async () => {
+      const instance = channel("include-gifts-put");
+      await instance.activate(syntheticTwitchId());
+      const plain = await (await send(instance, "POST", "/rules", subRule())).json() as
+        { id: number; include_gifts: boolean };
+      expect(plain.include_gifts).toBe(false);
+
+      const ticked = await (await send(instance, "POST", "/rules", subRule({ include_gifts: true, name: "Ticked" })))
+        .json() as { id: number; revision: number; record_id: string };
+      const kept = await send(instance, "PUT", `/rules/${ticked.id}`, subRule({ name: "Renamed",
+        expected_revision: ticked.revision, expected_record_id: ticked.record_id }));
+      expect(kept.status).toBe(200);
+      const afterRename = await kept.json() as { include_gifts: boolean; revision: number; record_id: string };
+      expect(afterRename).toMatchObject({ include_gifts: true, revision: ticked.revision + 1 });
+
+      const toggled = await send(instance, "PUT", `/rules/${ticked.id}`, subRule({ name: "Renamed",
+        include_gifts: false, expected_revision: afterRename.revision, expected_record_id: afterRename.record_id }));
+      expect(await toggled.json()).toMatchObject({ include_gifts: false, revision: afterRename.revision + 1 });
+      const stored = (await ruleList(instance)).find((rule) => rule.id === ticked.id);
+      expect(stored).toMatchObject({ include_gifts: false });
+    });
+
+    it("rejects the flag on other rule types, on the carried-over resub rule and for non-booleans", async () => {
+      const instance = channel("include-gifts-validation");
+      await instance.activate(syntheticTwitchId());
+      const raid = await send(instance, "POST", "/rules", { event_type: "channel.raid", name: "Raid", enabled: true,
+        priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
+        include_gifts: true, expected_revision: 0 });
+      expect(raid.status).toBe(400);
+      expect(await raid.json()).toMatchObject({ fields: expect.arrayContaining([
+        { field: "include_gifts", code: "include_gifts" }]) });
+      const offOnRaid = await send(instance, "POST", "/rules", { event_type: "channel.raid", name: "Raid",
+        enabled: true, priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0,
+        cooldown_scope: "rule", always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert",
+          alert_id: 1 }] }], include_gifts: false, expected_revision: 0 });
+      expect(offOnRaid.status).toBe(201);
+
+      const notBoolean = await send(instance, "POST", "/rules", subRule({ include_gifts: "yes" }));
+      expect(notBoolean.status).toBe(400);
+      expect(await notBoolean.json()).toMatchObject({ fields: expect.arrayContaining([
+        { field: "include_gifts", code: "boolean" }]) });
+
+      const fixtureRows = [
+        { event_type: "channel.subscribe", position: 0, name: "Sonst neu", is_fallback: true, conditions: { v: 1, all: [] },
+          always_actions: [{ type: "ignore", count_as: null }], choices: [] },
+        { event_type: "channel.subscription.message", position: 0, name: "Sonst resub", is_fallback: true,
+          conditions: { v: 1, all: [] }, always_actions: [{ type: "ignore", count_as: null }],
+          choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }] }
+      ];
+      const legacy = channel("include-gifts-legacy-fallback");
+      await legacy.activate(syntheticTwitchId());
+      await legacy.installVersion11RuleFixtureForTest(fixtureRows);
+      await legacy.runMigrationsForTest(false);
+      const carried = (await ruleList(legacy)).find((rule) => rule.is_legacy_fallback === true)!;
+      expect(carried).toBeDefined();
+      const attempt = await send(legacy, "PUT", `/rules/${String(carried.id)}`, {
+        event_type: "alertwerk.sub", name: carried.name, enabled: true, priority: carried.priority,
+        conditions: carried.conditions, text_override: carried.text_override, cooldown_s: carried.cooldown_s,
+        cooldown_scope: carried.cooldown_scope, always_actions: carried.always_actions, choices: carried.choices,
+        include_gifts: true, expected_revision: carried.revision, expected_record_id: carried.record_id });
+      expect(attempt.status).toBe(400);
+      expect(await attempt.json()).toMatchObject({ fields: expect.arrayContaining([
+        { field: "include_gifts", code: "include_gifts" }]) });
+    });
+
+    it("allows the flag on the Sonst rule of the sub rules", async () => {
+      const instance = channel("include-gifts-fallback");
+      await instance.activate(syntheticTwitchId());
+      const fallback = (await ruleList(instance)).find((rule) => rule.is_fallback === true)!;
+      const response = await send(instance, "PUT", `/rules/${String(fallback.id)}`, {
+        event_type: "alertwerk.sub", name: fallback.name, enabled: true, priority: fallback.priority,
+        conditions: fallback.conditions, text_override: fallback.text_override, cooldown_s: fallback.cooldown_s,
+        cooldown_scope: fallback.cooldown_scope, always_actions: fallback.always_actions, choices: fallback.choices,
+        include_gifts: true, expected_revision: fallback.revision, expected_record_id: fallback.record_id });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ include_gifts: true });
+    });
   });
 
   it("keeps the media list of a duplicated alert and leaves both media columns empty", async () => {
@@ -3119,7 +3373,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("14");
+    expect(snapshot.schemaVersion).toBe("15");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
@@ -5499,6 +5753,52 @@ describe("scene configuration and frame-aware alerts", () => {
     expect(speech.input.text).toBe("Hallo Fixture Viewer:");
     overlay.close();
   });
+
+  for (const [total, expected] of [[1, "verschenkt 1 Abo"], [5, "verschenkt 5 Abos"]] as const) {
+    it(`speaks "${expected}" for a gift of ${total}, read from the rendered alert`, async () => {
+      const channelId = syntheticChannelId();
+      const stub = trackedChannelStub(channelId);
+      const instance = stub as unknown as ChannelTestStub;
+      await instance.activate(channelId);
+      const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+      const messages: Array<Record<string, unknown>> = [];
+      overlay.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
+      overlay.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+      await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
+      const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as {
+        alerts: Array<{ id: number; name: string; revision: number; record_id: string; doc: Record<string, unknown> }> };
+      const selected = alerts.alerts.find((row) => (row.doc.tts as Record<string, unknown>).enabled === true)!;
+      const doc = structuredClone(selected.doc);
+      doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
+      doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "{event}" };
+      const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
+          expected_record_id: selected.record_id })
+      }));
+      expect(update.status, await update.clone().text()).toBe(200);
+      const created = await instance.fetch(new Request("https://channel.internal/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Haken", enabled: true, priority: 0,
+          conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [], include_gifts: true, expected_revision: 0,
+          choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: selected.id }] }] })
+      }));
+      expect(created.status, await created.clone().text()).toBe(201);
+      const rule = await created.json() as { id: number };
+      await instance.setActionEnvironmentForTest({ GOOGLE_TTS_API_KEY: "fixture-google-key" });
+      await instance.setFetchFixturesForTest([{ body: { audioContent: btoa("fixture-mp3") } }]);
+      const messageId = `gift-singular-${total}`;
+      expect(await instance.ingest("channel.subscription.gift", "1", messageId, Date.now(),
+        { ...fixtureFor("channel.subscription.gift", { broadcasterId: channelId, actorId: `viewer-gift-${total}` }), total },
+        { isTest: true, runFx: true, forceRuleId: rule.id })).toBe("accepted");
+      await runDurableObjectAlarm(stub);
+      await vi.waitFor(() => expect(messages.some((message) => message.t === "alert")).toBe(true));
+      const stored = await instance.eventByMessageIdForTest(messageId);
+      expect(JSON.parse(String(stored?.render)).tts_text).toBe(expected);
+      overlay.close();
+    });
+  }
 
   it("uses the rule text override ahead of tts.text", async () => {
     const channelId = syntheticChannelId();

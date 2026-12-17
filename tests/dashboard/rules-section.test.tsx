@@ -961,6 +961,30 @@ describe("rules page editor", () => {
     expect(validateRule(submitted, "alertwerk.sub")).toEqual([]);
   });
 
+  it.each([["alertwerk.sub", true], ["channel.raid", false]] as const)(
+    "sends the gift flag for a new %s rule only where it exists", async (type, sends) => {
+    let created: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (init.method === "POST" && url.pathname.endsWith("/rules")) {
+        created = body;
+        return Response.json({ ...roundTripRule, ...body, id: 90, event_type: type, include_gifts: false, revision: 1 });
+      }
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${type}"]`) as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector(`[data-rule-list-event="${type}"]`)).not.toBeNull());
+    fireEvent.click(window.document.querySelector("[data-new-rule]") as HTMLButtonElement);
+    fireEvent.change(window.document.getElementById("name") as HTMLInputElement, { target: { value: "Neu" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(created).toBeDefined());
+    if (sends) expect(created).toMatchObject({ include_gifts: false });
+    else expect(created).not.toHaveProperty("include_gifts");
+  });
+
   it("does not add an always playback action to a full variant during normalization", async () => {
     const fullVariant = { ...roundTripRule,
       always_actions: [{ type: "alert", alert_id: 3 }],

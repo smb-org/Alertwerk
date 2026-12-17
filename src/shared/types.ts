@@ -96,6 +96,7 @@ export interface Rule {
   priority: 0 | 1;
   is_fallback: boolean;
   is_legacy_fallback?: boolean;
+  include_gifts: boolean;
   always_actions: RuleAction[];
   choices: RuleChoice[];
   needs_remote: boolean;

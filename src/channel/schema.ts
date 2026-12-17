@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
 export const MIGRATION10_SEEN_ID_BACKFILL_SQL = `WITH assigned AS (
   SELECT seen_id.message_id, event.seq AS event_seq,
@@ -315,6 +315,9 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
   { version: 14, statements: [
     "ALTER TABLE alert ADD COLUMN media_last_id INTEGER",
     "ALTER TABLE alert ADD COLUMN media_next_id INTEGER"
+  ] },
+  { version: 15, statements: [
+    "ALTER TABLE rule ADD COLUMN include_gifts INTEGER NOT NULL DEFAULT 0"
   ] }
 ];
 
