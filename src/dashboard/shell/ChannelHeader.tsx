@@ -74,7 +74,8 @@ export function ChannelHeader({ identity, currentSection, children }: {
         <strong className="channel-identity-name" title={name}>{name}</strong>
       </div>
     </div>
-    {ownHref && <a className="btn-small channel-back" href={ownHref} aria-label="Zu deinem Kanal">
+    {/* Sichtbar ist je nach Breite nur ein Teil des Namens, deshalb enthält er beide Fassungen. */}
+    {ownHref && <a className="btn-small channel-back" href={ownHref} aria-label="Zurück zu deinem Kanal">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3.5 2.5 8 7 12.5M2.5 8h11" /></svg>
       <span className="channel-back-long">Zu deinem Kanal</span><span className="channel-back-short">Zurück</span>
     </a>}

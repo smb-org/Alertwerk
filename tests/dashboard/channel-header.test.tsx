@@ -12,7 +12,7 @@ const banner = /^Noch nicht autorisiert: Twitch-Funktionen/u;
 
 const header = () => document.querySelector<HTMLElement>("header.global-header")!;
 const identity = () => header().querySelector<HTMLElement>("[data-channel-identity]")!;
-const backLink = () => screen.queryByRole("link", { name: "Zu deinem Kanal" });
+const backLink = () => screen.queryByRole("link", { name: "Zurück zu deinem Kanal" });
 const isForeign = () => document.querySelector(".app-shell")!.hasAttribute("data-foreign");
 
 function mount(channels: Row[], userId: string | undefined = "42", channelId = "1234") {
@@ -50,6 +50,16 @@ describe("channel in the header", () => {
     expect(backLink()).toHaveAttribute("href", "/settings/42");
     expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
     expect(document.title).toBe("Fremd: Beispielkanal · Alertwerk");
+  });
+
+  it("keeps every visible wording of the way back in its accessible name", async () => {
+    mount([own, target]);
+    await screen.findByText(/Fremder Kanal/u);
+    const name = backLink()!.getAttribute("aria-label")!.toLowerCase();
+    // Je nach Breite ist nur eine der beiden Fassungen zu sehen.
+    const wordings = [...backLink()!.querySelectorAll("span")].map((item) => item.textContent);
+    expect(wordings).toEqual(["Zu deinem Kanal", "Zurück"]);
+    for (const wording of wordings) expect(name).toContain(wording.toLowerCase());
   });
 
   it("falls back to the login when the display name is empty", async () => {
@@ -129,12 +139,16 @@ describe("Topfi secrets in a foreign channel", () => {
     expect(await screen.findByText("Zugangsdaten für Fixture Channel gespeichert.")).toBeInTheDocument();
   });
 
-  it("names the channel when saving fails", async () => {
-    await setup({ userId: "42", role: "manager", topfiSecretsFailure: "forbidden" });
+  it.each([
+    ["forbidden", "Du darfst diese Änderung nicht vornehmen."],
+    ["topfi_origin_not_allowed", "Diese Adresse ist für Topfi nicht freigegeben."],
+    ["invalid_topfi_secret", "Die Zugangsdaten sind unvollständig oder ungültig."]
+  ])("names the channel and the reason when saving fails with %s", async (code, reason) => {
+    await setup({ userId: "42", role: "manager", topfiSecretsFailure: code });
     fill();
     fireEvent.click(screen.getByRole("button", { name: "Zugangsdaten für Fixture Channel speichern" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Zugangsdaten für Fixture Channel konnten nicht gespeichert werden: Du darfst diese Änderung nicht vornehmen.");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      `Zugangsdaten für Fixture Channel konnten nicht gespeichert werden: ${reason}`);
   });
 
   it("keeps the short wording in the own channel", async () => {

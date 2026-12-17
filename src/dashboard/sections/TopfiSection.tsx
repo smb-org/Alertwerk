@@ -152,7 +152,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
     } catch (error) {
       focusAfterSave.current = "button";
       const known = error instanceof ApiError && Object.hasOwn(secretErrors, error.code) ? secretErrors[error.code] : undefined;
-      toast(known ?? `${secretsLabel} konnten nicht gespeichert werden: ${displayError(error)}`, "error");
+      toast(known !== undefined && foreignChannelName === null ? known
+        : `${secretsLabel} konnten nicht gespeichert werden: ${known ?? displayError(error)}`, "error");
     } finally { setSecretSaving(false); }
   }
 

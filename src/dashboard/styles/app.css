@@ -59,7 +59,7 @@
   :root{--shell-top:calc(var(--header-height) + 52px)}
   :root:has(body[data-editor-open=true]){--header-height:32px}
 }
-@media(max-width:899px){
+@media(max-width:1099px){
   :root:has(body:not([data-editor-open=true]) .app-shell[data-foreign]){--header-height:84px}
 }
 
@@ -70,7 +70,7 @@
 .channel-identity{display:flex;align-items:center;gap:12px;min-width:0}
 .channel-identity-text{display:grid;min-width:0;line-height:1.2}
 .channel-identity-name{overflow:hidden;font-size:16px;text-overflow:ellipsis;white-space:nowrap}
-.channel-ownership{color:var(--color-muted);font-size:12px;white-space:nowrap}
+.channel-ownership{overflow:hidden;color:var(--color-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
 .channel-initial{display:grid;flex:none;place-items:center;width:32px;height:32px;border:1px solid var(--color-line-strong);border-radius:50%;background:var(--color-surface-raised);font-size:14px;font-weight:700;line-height:1}
 .channel-header .channel-back{flex:none;gap:6px;border-color:var(--color-foreign);background:var(--color-bg)}
 .channel-back svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
@@ -91,7 +91,7 @@
   body[data-editor-open=true] .channel-identity-name{font-size:14px}
   body[data-editor-open=true] .channel-initial{width:20px;height:20px;font-size:11px}
 }
-@media(max-width:899px){
+@media(max-width:1099px){
   /* Ein fremder Kanal bekommt eine eigene Zeile, sonst verdrängen die Knöpfe seinen Namen. */
   body:not([data-editor-open=true]) [data-foreign] .channel-header{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;gap:6px 8px;padding-block:8px}
   [data-foreign] .channel-identity{grid-column:1/-1;gap:8px}
@@ -119,6 +119,15 @@
 @media(max-width:340px){
   .channel-back-long{display:none}
   .channel-back-short{display:inline}
+}
+
+/* Unter 1280 px reicht der Toast bis über den Kanalnamen, deshalb steht er dort unter Kopf und Reitern. */
+@media(max-width:1279px){
+  .toast-region:not([data-channel-toast]){top:calc(var(--shell-top) + 8px)}
+  /* Im Editor liegt er auf den Reitern statt auf der Werkzeugleiste. */
+  body[data-editor-open=true] .toast-region{top:calc(var(--header-height) + 2px)}
+  /* Das offene Overlay-Popover belegt diesen Platz, und „kopiert“ darf die Größe für OBS nicht verdecken. */
+  body:has(.overlay-popover) .toast-region{top:auto;bottom:calc(var(--savebar-height) + 8px)}
 }
 
 body {

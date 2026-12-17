@@ -6,7 +6,7 @@ const LONG_NAME = "Beispielkanal_Langer_Name";
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
 /** Die Testsitzung besitzt Kanal 4567. Für einen fremden Kanal meldet die Kanalliste ein anderes Konto. */
-async function open(page: Page, options: { foreign?: boolean; name?: string; status?: string } = {}): Promise<void> {
+async function open(page: Page, options: { foreign?: boolean; name?: string; status?: string; role?: string } = {}): Promise<void> {
   const response = await page.context().request.post("/__test/session", { headers: { origin } });
   expect(response.ok()).toBeTruthy();
   const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
@@ -17,7 +17,7 @@ async function open(page: Page, options: { foreign?: boolean; name?: string; sta
     channels: [
       { channelId: "42", login: "deinkanal", displayName: "DeinKanal", status: "active", role: "owner" },
       { channelId: "4567", login: "beispielkanal", displayName: options.name ?? "Beispielkanal",
-        status: options.status ?? "active", role: options.foreign ? "manager" : "owner" }
+        status: options.status ?? "active", role: options.role ?? (options.foreign ? "manager" : "owner") }
     ]
   } }));
   await page.goto((JSON.parse(await response.text()) as E2ESession).settings);
@@ -94,21 +94,97 @@ test("a long foreign name fits a phone without sideways scrolling", async ({ pag
   expect(await sideways(page)).toBeLessThanOrEqual(0);
 });
 
-for (const foreign of [false, true]) {
-  test(`every chip in the header leaves room for the ${foreign ? "foreign" : "own"} channel name`, async ({ page }) => {
+for (const [label, options] of Object.entries({
+  own: {}, foreign: { foreign: true }, "foreign (super-admin)": { foreign: true, role: "admin" }
+})) {
+  test(`nothing in the header overlaps the ${label} channel with every chip visible`, async ({ page }) => {
     await page.route("**/api/c/4567/status", (route) => route.fulfill({ json: { configured: {}, unconfigured: [], queue_size: 0,
       overlay_socket: { connected: true, count: 2, ready: true }, live_since: Date.now() } }));
-    await open(page, { foreign, name: LONG_NAME });
-    for (const width of [601, 700, 761, 899, 900, 1024, 1280]) {
+    await open(page, { ...options, name: LONG_NAME });
+    for (const width of [601, 700, 761, 899, 900, 960, 1024, 1100, 1200, 1279, 1280, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       await expect(page.locator("[data-shell-status]")).toHaveText("Overlay verbunden · 2");
       await expect(page.locator("[data-live-status]")).toBeVisible({ visible: width > 760 });
-      expect((await channelName(page).boundingBox())!.width, String(width)).toBeGreaterThan(110);
+      // Der eigene Name darf gekürzt werden. Vom fremden Kanal bleiben Name und Rolle ganz zu lesen.
+      const cut = await page.locator(".channel-ownership, .channel-identity-name").evaluateAll((elements) =>
+        elements.map((element) => element.scrollWidth - element.clientWidth));
+      expect(label === "own" ? cut.slice(0, 1) : cut, String(width)).toEqual(label === "own" ? [0] : [0, 0]);
       expect(await onTop(page), String(width)).toBe(true);
       expect(await sideways(page), String(width)).toBeLessThanOrEqual(0);
-      const status = (await page.locator(".channel-header .global-status").boundingBox())!;
-      expect(status.x + status.width, String(width)).toBeLessThanOrEqual(width);
+      const overlaps = await page.evaluate(() => {
+        const parts = [...document.querySelectorAll<HTMLElement>([".channel-header-brand", ".channel-ownership", ".channel-identity-name",
+          ".channel-back", ".global-status > *"].map((part) => `.channel-header ${part}`).join())].map((element) => {
+          const box = element.getBoundingClientRect();
+          return { name: element.className || element.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+        }).filter((box) => box.right > box.left);
+        return parts.flatMap((first, index) => parts.slice(index + 1).filter((second) =>
+          first.left < second.right && second.left < first.right && first.top < second.bottom && second.top < first.bottom)
+          .map((second) => `${first.name} / ${second.name}`)).concat(parts.filter((box) => box.right > innerWidth || box.left < 0)
+          .map((box) => `${box.name} / window`));
+      });
+      expect(overlaps, String(width)).toEqual([]);
     }
+  });
+}
+
+const edges = (page: Page, ...selectors: string[]) => page.evaluate((list) => list.map((selector) => {
+  const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();
+  return { top, bottom, left, right };
+}), selectors);
+
+for (const [width, height] of [[390, 844], [768, 900], [1024, 768], [1440, 900]] as const) {
+  test(`a lasting conflict toast leaves channel, tabs and save bar free at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, { foreign: true, name: LONG_NAME });
+    await page.route("**/api/c/4567/topfi", (route) => route.request().method() === "PUT"
+      ? route.fulfill({ status: 409, json: { error: "revision_conflict" } }) : route.continue());
+    await page.getByRole("tab", { name: "Topfi" }).click();
+    await page.getByLabel("Untertitel").click();
+    await page.locator("[data-page-save]").click();
+    const reload = page.locator("[data-toast]").getByRole("button", { name: "Neu laden" });
+    await expect(reload).toBeVisible();
+    const [toast, nav, savebar, name] = await edges(page, "[data-toast]", ".side-nav", ".savebar", ".channel-identity-name");
+    if (width < 1280) expect(toast!.top).toBeGreaterThanOrEqual(nav!.bottom);
+    else expect(toast!.left).toBeGreaterThanOrEqual(name!.right);
+    expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
+    // Der Toast bleibt stehen, die Reiter darüber und sein eigener Knopf müssen trotzdem erreichbar sein.
+    await page.getByRole("tab", { name: "Stimme" }).click({ timeout: 2_000 });
+    await page.getByRole("tab", { name: "Topfi" }).click({ timeout: 2_000 });
+    await reload.click({ timeout: 2_000 });
+    await expect(page.locator("[data-page-save-state]")).not.toHaveText("Ungespeicherte Änderungen");
+  });
+}
+
+test("a toast does not cover the open overlay popover on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, { foreign: true });
+  await page.locator("[data-overlay-warning]").click();
+  await page.getByRole("button", { name: "Overlay-URL kopieren" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Overlay-URL");
+  const [toast, popover, savebar] = await edges(page, "[data-toast]", "[data-overlay-popover]", ".savebar");
+  expect(toast!.top).toBeGreaterThanOrEqual(popover!.bottom);
+  expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
+});
+
+for (const [width, height] of [[390, 844], [1024, 768]] as const) {
+  test(`toast and scene size hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, { foreign: true, name: LONG_NAME });
+    await page.getByRole("tab", { name: "Szene" }).click();
+    await page.locator("[data-box-preset]").selectOption("9:16");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("[data-scene-open]").first().click();
+    await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
+    await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
+    const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".side-nav");
+    expect(hint!.top).toBeGreaterThanOrEqual(nav!.bottom);
+
+    await page.route("**/api/c/4567/test", (route) => route.fulfill({ json: {} }));
+    await page.locator("[data-editor-test-send]").click();
+    await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
+    const [toast, header, undo] = await edges(page, "[data-toast]", ".channel-header", "[data-editor-undo]");
+    expect(toast!.top).toBeGreaterThanOrEqual(header!.bottom);
+    expect(toast!.bottom).toBeLessThanOrEqual(undo!.top);
   });
 }
 
