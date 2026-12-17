@@ -75,6 +75,7 @@ export interface SceneTestHarness {
   detailReadAborted: boolean;
   remoteUpdateConfig: (value: Record<string, unknown>) => void;
   recoverAlerts: () => void;
+  failNextAlerts: () => void;
   remoteUpdateTopfi: (value: Record<string, unknown>) => void;
   latestConfig: Record<string, unknown>;
   latestTopfi: Record<string, unknown>;
