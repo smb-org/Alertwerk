@@ -1279,6 +1279,68 @@ describe("blocked person", () => {
   });
 });
 
+describe("event log without a visible list layer", () => {
+  const eventList = async (test: Fixture): Promise<Array<{ message_id: string; summary: string }>> =>
+    (await (await test.request("/events")).json() as { events: Array<{ message_id: string; summary: string }> }).events;
+  const detail = async (test: Fixture, id: string) => await (await test.request(
+    `/events/${String((await test.row(id)).seq)}`)).json() as { playback: { media_choice: unknown } };
+  const normalOnly = async (test: Fixture): Promise<number[]> => {
+    const a = await test.media("video", "a", 9_000);
+    const b = await test.media("video", "b", 9_000);
+    await test.useAlert(await test.createAlert(mediaDocument([videoLayer(a, [a, b], { states: ["normal"] })])));
+    return [a, b];
+  };
+  const expectNoMedium = async (test: Fixture, id: string): Promise<void> => {
+    expect((await test.render(id)).media_choice).toBeUndefined();
+    expect((await eventList(test)).find((item) => item.message_id === id)!.summary).not.toMatch(/ · [ab]$/u);
+    expect((await detail(test, id)).playback.media_choice).toBeNull();
+  };
+
+  it("names no clip for an anonymous cheer, but keeps the plan's choice and the last entry", async () => {
+    const test = await setup();
+    await normalOnly(test);
+    const alertId = (await test.sql<{ id: number }>("SELECT max(id) AS id FROM alert"))[0]!.id;
+    const alert = await test.play("anonymous", { is_anonymous: true });
+    expect(clip(alert)).toBeUndefined();
+    await expectNoMedium(test, "anonymous");
+    expect(await test.chosen("anonymous")).toEqual(expect.any(Number));
+    expect((await test.instance.alertMediaStateForTest(alertId)).media_last_id).toBe(await test.chosen("anonymous"));
+  });
+
+  it("names no clip after a redelivery either and chooses the same entry", async () => {
+    const test = await setup();
+    await normalOnly(test);
+    await test.enqueue("again", { is_anonymous: true });
+    await test.deliver();
+    const choice = await test.chosen("again");
+    test.overlay.socket.close();
+    await vi.waitFor(async () => expect(await test.row("again")).toMatchObject({ status: "queued", delivery_attempts: 1 }));
+    await test.instance.setMediaRandomForTest([0.99, 0, 0.5]);
+    const second = await openOverlay(test.instance, test.channelId);
+    const again = await test.deliver(second);
+    expect(clip(again)).toBeUndefined();
+    expect(await test.chosen("again")).toBe(choice);
+    await test.finish("again", again, second);
+    await expectNoMedium(test, "again");
+  });
+
+  it("still names the clip when the layer is visible, and a replay of the anonymous event names none", async () => {
+    const test = await setup();
+    await normalOnly(test);
+    await test.play("visible");
+    expect((await eventList(test)).find((item) => item.message_id === "visible")!.summary).toMatch(/ · [ab]$/u);
+    expect((await detail(test, "visible")).playback.media_choice).toMatchObject({ kind: "video" });
+    await test.play("hidden", { is_anonymous: true });
+    const response = await test.request(`/events/${String((await test.row("hidden")).seq)}/replay`, "POST");
+    expect(response.status).toBe(202);
+    const { message_id: replayId } = await response.json() as { message_id: string };
+    await test.deliver();
+    expect((await test.render(replayId)).media_choice).toBeUndefined();
+    expect((await detail(test, replayId)).playback.media_choice).toBeNull();
+    expect((await eventList(test)).find((item) => item.message_id === replayId)!.summary).not.toMatch(/ · [ab]$/u);
+  });
+});
+
 describe("event log and media library", () => {
   const eventList = async (test: Fixture): Promise<Array<{ message_id: string; summary: string }>> =>
     (await (await test.request("/events")).json() as { events: Array<{ message_id: string; summary: string }> }).events;

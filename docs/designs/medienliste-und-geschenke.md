@@ -61,7 +61,7 @@ Schreiben in diese Spalten ändert weder `revision` noch `updated_at`, damit ein
 **Je Ereignis:**
 
 - `plan.media_choice: { alert_id, layer_id, media_id, forced? }` ist die verbindliche Wahl.
-- `render.media_choice: { media_id, name, kind }` ist der Stand für das Event-Log.
+- `render.media_choice: { media_id, name, kind }` ist der Stand für das Event-Log. Er bleibt nur, wenn die gespielte Szene die Ebene der Wahl enthält; fehlt sie (anonymer Cheer, gesperrte Person, Ebene nur im Zustand normal), nennt das Log kein Medium. `plan.media_choice` bleibt davon unberührt, damit eine Neuzustellung denselben Eintrag trifft.
 
 ### Auswahl und Persistenz
 
@@ -141,7 +141,7 @@ Die Vorauswahl gehört dem Alert. Überholt ein Ereignis mit höherer Priorität
 
 - Ein Replay spielt die gespeicherte Szene und damit denselben Eintrag. Ist das Medium gelöscht, fehlt es wie heute.
 - Die Ereignisliste zeigt den gespielten Eintrag in der Zusammenfassung, etwa „Video-Alert · jubel.webm“. Das Detail zeigt Name und Art. Gemeint ist die heutige Zusammenfassung, ergänzt um den Mediennamen.
-- Name und Art stammen aus `render`, bleiben also nach Umbenennen oder Löschen lesbar.
+- Name und Art stammen aus `render`, bleiben also nach Umbenennen oder Löschen lesbar. Lief der Clip nicht, weil die Ebene in der gespielten Szene fehlt, steht kein Medium im Log.
 
 ### Test und Vorschau
 

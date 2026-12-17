@@ -567,6 +567,7 @@ export abstract class ChannelStage extends ChannelTopfi {
 
   protected async buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number,
     deadlineAt: number, fetcher: typeof fetch): Promise<void> {
+    let choiceLayerId: string | null = null;
     let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin?: string;
       ttsText?: string | null; ttsVoice?: string | null; cacheHit?: boolean | null };
     const plan = parseJson(row.plan);
@@ -583,6 +584,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       } else {
         // From here on only the plan read by the choice counts, row.plan may be outdated.
         const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
+        choiceLayerId = chosen.choice?.layer_id ?? null;
         built = await this.buildAlertScene(row, chosen.plan, chosen.choice, deadlineAt, fetcher);
       }
     } catch {
@@ -621,6 +623,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
     render.scene = built.scene;
     render.deadline_ms = built.deadlineMs;
+    // The plan keeps the choice for a redelivery; the log names a medium only if the scene shows its layer.
+    if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (!replay) {
       render.ai_origin = built.aiOrigin ?? "template";
       render.tts_text = built.ttsText ?? null;
