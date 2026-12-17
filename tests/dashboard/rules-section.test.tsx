@@ -3539,7 +3539,7 @@ describe("rule preview in the side column", () => {
     expect(drawn()).toContain("VIER");
     expect(variant()).toBe("Variante 2 von 3 · 0 %");
     force("2");
-    expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert.");
+    expect(card()).toHaveTextContent("Diese Variante zeigt keinen Alert.");
     expect(variant()).toBe("Variante 3 von 3 · 25 %");
     expect(drawn()).toBeNull();
     force("");
@@ -3690,6 +3690,13 @@ describe("rule preview in the side column", () => {
       force("0");
       await runCheck();
       expect(caption()).toBe("Diese Variante zeigt keinen Alert.");
+    });
+
+    it("says the same for the same state before and after the check", async () => {
+      mountCheck({ ...ONE, choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }] }, { matched: true, conditions: [], text: null });
+      await vi.waitFor(() => expect(card()).toHaveTextContent("Diese Regel zeigt keinen Alert."));
+      await runCheck();
+      expect(caption()).toBe("Diese Regel zeigt keinen Alert.");
     });
 
     it("does not send a random test with a fixed variant", async () => {

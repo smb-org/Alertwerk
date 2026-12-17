@@ -252,7 +252,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
   await page.locator("[data-force-choice]").selectOption("2");
   await expect(variant).toHaveText("Variante 3 von 3 · 25 %");
-  await expect(preview).toContainText("Diese Regel zeigt keinen Alert.");
+  await expect(preview).toContainText("Diese Variante zeigt keinen Alert.");
 
   // Der Entwurf zählt, nicht der gespeicherte Stand; Verwerfen stellt die Vorschau zurück.
   await page.locator("[data-force-choice]").selectOption("");

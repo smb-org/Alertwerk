@@ -718,7 +718,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
       setPreview({ conditions: result.conditions ?? [], matched: result.matched,
         text: result.text ?? (!result.matched ? "Die Bedingungen treffen nicht zu."
           : result.delegated_to_topfi ? "Topfi spielt diesen Alert."
-          : severalChoices ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.") });
+          : severalChoices && forceChoiceIsValid ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.") });
       setStatus(result.matched ? result.delegated_to_topfi
         ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
         : "Regel passt auf das Testereignis."

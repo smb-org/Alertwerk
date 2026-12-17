@@ -34,7 +34,10 @@ export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, 
 
   let message: string;
   if (ruleSource !== "ready") message = sourceMessages[ruleSource];
-  else if (result?.kind === "none") message = "Diese Regel zeigt keinen Alert.";
+  else if (result?.kind === "none") {
+    // Gezielt erzwungen und mehrere Varianten: Andere Varianten können durchaus etwas zeigen.
+    message = result.variant && result.variant.index === forcedIndex ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.";
+  }
   else if (alertSource !== "ready") message = sourceMessages[alertSource];
   else message = alert ? sourceMessages.failed : "Der Alert dieser Regel fehlt.";
   return <>
