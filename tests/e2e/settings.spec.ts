@@ -322,15 +322,12 @@ test("SPA shell serves a strict CSP and keeps growing lists below their controls
 
   await page.getByRole("tab", { name: "Listen" }).click();
   const controlsInOrder = await page.evaluate(() => {
-    const memberRows = document.querySelector("[data-member-items]")!;
-    const addMembers = document.querySelector(".member-add-row")!;
-    const blockTerms = document.querySelector("[data-block-terms]")!;
-    return [
-      Boolean(memberRows.compareDocumentPosition(addMembers) & Node.DOCUMENT_POSITION_FOLLOWING),
-      Boolean(addMembers.compareDocumentPosition(blockTerms) & Node.DOCUMENT_POSITION_FOLLOWING)
-    ];
+    const order = [".member-add-row", "[data-block-terms]", "[data-member-search]", "[data-member-items]"]
+      .map((selector) => document.querySelector(selector)!);
+    return order.slice(1).map((element, index) =>
+      Boolean(order[index]!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
   });
-  expect(controlsInOrder).toEqual([true, true]);
+  expect(controlsInOrder).toEqual([true, true, true]);
 });
 
 test("logout stays on the current SPA page until the request succeeds", async ({ page }) => {

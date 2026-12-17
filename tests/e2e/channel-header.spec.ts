@@ -40,17 +40,20 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign });
       await expect(channelName(page)).toBeInViewport();
+      const asideTop = () => page.locator("[data-settings-aside]").evaluate((element) => element.getBoundingClientRect().top);
+      const asideBefore = await asideTop();
       await page.evaluate(() => scrollTo({ top: 300, behavior: "instant" }));
       await expect.poll(() => page.evaluate(() => scrollY)).toBe(300);
       expect(await onTop(page)).toBe(true);
 
       const edges = await page.evaluate(() => {
         const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-        return { header: box(".channel-header"), nav: box(".side-nav"), aside: box("[data-settings-aside]") };
+        return { header: box(".channel-header"), nav: box(".side-nav") };
       });
       expect(edges.header.top).toBe(0);
       expect(edges.nav.top).toBe(edges.header.bottom);
-      if (width >= 1280) expect(edges.aside.top).toBe(edges.header.bottom + 24);
+      // Nur Kopf und Navigation kleben, die Seitenspalte scrollt mit dem Inhalt.
+      expect(asideBefore - await asideTop()).toBeCloseTo(300, 0);
     });
   }
 }

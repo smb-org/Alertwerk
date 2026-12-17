@@ -118,19 +118,21 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
   </section>;
 
   return <>
-    <div>
+    <div className="panel-head">
       <h1 className="panel-title" data-panel-heading="voice">Stimme</h1>
       <p className="panel-intro">Die Standardstimme für deine Alerts festlegen und anhören.</p>
     </div>
-    <div className="card voice-content">
-      <div className="grid">
-        <label>Anbieter<span className="provider-value">Google Cloud TTS</span></label>
-        <label>Standardstimme<select data-default-voice value={voice.draft}
-          onChange={(event) => voice.setDraft(event.currentTarget.value)}>
-          {GOOGLE_TTS_VOICES.map((option) => <option value={option} key={option}>
-            {option.replace("de-DE-Neural2-", "Deutsch · Neural2 ")}
-          </option>)}
-        </select></label>
+    <div className="panel-body">
+      <div className="card voice-content">
+        <div className="grid">
+          <label>Anbieter<span className="provider-value">Google Cloud TTS</span></label>
+          <label>Standardstimme<select data-default-voice value={voice.draft}
+            onChange={(event) => voice.setDraft(event.currentTarget.value)}>
+            {GOOGLE_TTS_VOICES.map((option) => <option value={option} key={option}>
+              {option.replace("de-DE-Neural2-", "Deutsch · Neural2 ")}
+            </option>)}
+          </select></label>
+        </div>
       </div>
     </div>
     <audio data-voice-audio hidden ref={audioRef} />
