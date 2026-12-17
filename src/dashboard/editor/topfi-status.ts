@@ -94,7 +94,7 @@ export function topfiWidgetStatusLabel(status: TopfiWidgetStatus): string {
   if (status === "disconnected") return "Topfi ist nicht verbunden";
   if (status === "unconfigured") return "Topfi ist nicht eingerichtet";
   if (status === "disabled") return "Delegation ist aus";
-  if (status === "no-overlay") return "Kein Overlay verbunden";
+  if (status === "no-overlay") return "Kein Overlay mit Topfi verbunden";
   if (status === "unavailable") return "Status nicht abrufbar";
   return "Verbindung wird geprüft …";
 }

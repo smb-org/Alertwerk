@@ -750,7 +750,7 @@ describe("Szenenansicht", () => {
   it.each([
     ["Widget bereit", { enabled: true, ready: true, reason: null }],
     ["Delegation ist aus", { enabled: false, ready: false, reason: "no_widget" }],
-    ["Kein Overlay verbunden", { enabled: true, ready: false, reason: "no_widget" }]
+    ["Kein Overlay mit Topfi verbunden", { enabled: true, ready: false, reason: "no_widget" }]
   ] as const)("zeigt in der Topfi-Kachel „%s“", async (text, { enabled, ready, reason }) => {
     const last = { at: 1, ready, reason, busy: false, budget: { available: true } };
     renderSceneSection(undefined, { topfiEnabled: enabled, topfiStatus: { configured: true, enabled, checking: false, last } });

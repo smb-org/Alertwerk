@@ -2987,6 +2987,64 @@ describe("Topfi withdrawal", () => {
     expect(await instance.getStageHolder()).toBeNull();
   });
 
+  describe("a status answer that reports another job", () => {
+    const duringStatus = async (instance: TopfiTestChannel, how: Withdrawal, now?: number) => {
+      await instance.deferTopfiStatusResponseForTest();
+      const step = instance.processTopfiForTest(now);
+      await vi.waitFor(async () => expect(await instance.topfiStatusResponseWaitingForTest()).toBe(true));
+      await withdraw(instance, how);
+      await instance.resumeTopfiStatusResponseForTest();
+      await step;
+    };
+
+    it.each(withdrawals.flatMap((how) => (["fallback", "retopfi"] as const).map((afterBusy) => [how, afterBusy] as const)))(
+      "still holds the stage for that job when Topfi was %s meanwhile (%s)", async (how, afterBusy) => {
+        const { channel, instance } = await configuredTopfi("channel.subscribe", afterBusy);
+        const overlay = await openOverlay(instance, channel);
+        const eventId = "topfi-withdrawn-busy-status";
+        const end = Date.now() + 30_000;
+        await instance.setFetchFixturesForTest([busyStatus(end)]);
+        await ingestSub(instance, channel, eventId);
+        const clears = overlay.received("stage_clear").length;
+        await duringStatus(instance, how);
+
+        const waiting = await instance.eventByMessageIdForTest(eventId);
+        expect(waiting).toMatchObject({ status: "delegating", phase: "wait_job", deadline_at: end });
+        expect((await instance.topfiStatus()).body.last).toBeNull();
+        if (how === "removed") {
+          await instance.processTopfiForTest(waiting?.next_try_at as number);
+          expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ phase: "wait_job", next_try_at: end });
+        }
+        expect(await instance.fetchCallsForTest()).toHaveLength(1);
+        expect(overlay.received("stage_clear")).toHaveLength(clears);
+
+        await instance.advanceDueTransitionsForTest(end);
+        if (how === "switched off") await instance.processTopfiForTest(end);
+        await vi.waitFor(() => expect(overlay.received("stage_clear").length).toBeGreaterThan(clears));
+        await finishFallback(instance, overlay, eventId);
+        expect(await postCount(instance)).toBe(0);
+        await expectNothingLeftToPlay(instance, overlay, 1);
+      });
+
+    it("takes over the end of a newer job while it waits", async () => {
+      const { channel, instance } = await configuredTopfi();
+      const eventId = "topfi-removed-next-job";
+      const end = Date.now() + 40_000;
+      const next = busyStatus(end);
+      next.body.current_job.id = "job_following";
+      await instance.setFetchFixturesForTest([busyStatus(end - 20_000), next]);
+      await ingestSub(instance, channel, eventId);
+      await instance.processTopfiForTest();
+      const waiting = await instance.eventByMessageIdForTest(eventId);
+      expect(waiting).toMatchObject({ phase: "wait_job", deadline_at: end - 20_000 });
+      await duringStatus(instance, "removed", waiting?.next_try_at as number);
+      expect(await instance.eventByMessageIdForTest(eventId)).toMatchObject({ phase: "wait_job", deadline_at: end });
+      await instance.advanceDueTransitionsForTest(end);
+      await expectLocal(instance, eventId, "disabled");
+      expect(await instance.fetchCallsForTest()).toHaveLength(2);
+    });
+  });
+
   it.each(["fallback", "retopfi"] as const)(
     "waits for the occupying job without asking Topfi once the credentials are removed (%s)", async (afterBusy) => {
       const { channel, instance } = await configuredTopfi("channel.subscribe", afterBusy);

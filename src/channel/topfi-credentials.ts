@@ -20,8 +20,9 @@ export function hasStoredTopfiSecret(storedSecret: string | null): boolean {
 }
 
 /**
- * Whether Topfi was withdrawn from an event that started with this credential version: the delegation is off, or these
- * credentials were removed. The removal outlasts a new setup; credentials that were only replaced do not count.
+ * Whether Topfi was withdrawn from an event that started with this credential version: the delegation is off, or
+ * credentials were removed since. A removal counts for every version stored up to then, also for one that had been
+ * replaced before, and it outlasts a new setup. Without a later removal, replaced credentials do not count.
  */
 export function topfiWithdrawn(context: TopfiCredentialReader, credentialVersion: unknown): boolean {
   return !topfiDelegationEnabled(context.readKv("topfi")) || typeof credentialVersion === "number" &&

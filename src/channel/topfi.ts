@@ -674,7 +674,12 @@ export abstract class ChannelTopfi extends ChannelBase {
     const current = revalidation.row;
     if (!current) return;
     if (!revalidation.configurationCurrent) {
-      await this.handleTopfiDispatchGuardFailure(current, "origin_changed", now, fetcher);
+      if (result?.status.busy && topfiWithdrawn(this.topfiCredentialContext(), configuration.version)) {
+        /* The last answer before the removal names a running job: only its end counts, the fallback waits for it. */
+        const value = parseJson(current.plan);
+        const topfi = isRecord(value) && isRecord(value.topfi) ? value.topfi : {};
+        this.enterTopfiWait(current, topfi, result.status, result.receivedAt, "fallback");
+      } else await this.handleTopfiDispatchGuardFailure(current, "origin_changed", now, fetcher);
       return;
     }
     const statusCurrent = topfiSwitchGeneration(this.topfiCredentialContext()) === switchGeneration;
