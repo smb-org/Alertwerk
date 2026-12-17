@@ -50,7 +50,7 @@ describe("Stimme, Topfi und Verbindung", () => {
   });
 
   it("shows an unchecked Topfi connection as not checked yet in settings", async () => {
-    await setup({ topfiStatus: { configured: true, enabled: false, ready: false, reason: null, busy: false,
+    await setup({ topfiStatus: { configured: true, enabled: true, ready: false, reason: null, busy: false,
       checking: false, budget: { available: false }, last: null } });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
 
@@ -110,8 +110,8 @@ describe("Stimme, Topfi und Verbindung", () => {
     topfiStatus: { configured: true, enabled: false, ready: true, checking: false,
       last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } } } });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    await waitFor(() => expect(screen.getByText("Bereit", { selector: "[data-topfi-status]" }))
-      .toHaveAttribute("data-state", "ok"));
+    await waitFor(() => expect(screen.getByText("Delegation ist aus", { selector: "[data-topfi-status]" }))
+      .toHaveAttribute("data-state", "muted"));
 
     app.failTopfiStatus(true);
     await app.client.refetchQueries({ queryKey: keys.topfiStatus("1234"), type: "active" });

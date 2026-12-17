@@ -1147,6 +1147,66 @@ describe("multichannel Worker routes", () => {
     expect(await put(managerId, "topfi_manager", foreign)).toBe(400);
   });
 
+  it("lets owner and manager remove the Topfi secrets, repeatedly and only from the own origin", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const managerId = nextNumericId();
+    await directory().touchUser(managerId, "topfi_manager");
+    await directory().addMember(channelId, managerId, "topfi_manager", "manager", channelId);
+    const strangerId = nextNumericId();
+    await directory().touchUser(strangerId, "topfi_stranger");
+    const url = `/api/c/${channelId}/topfi/secrets`;
+    const json = { origin: "https://alertwerk.test", "content-type": "application/json" };
+    const remove = async (uid: string, name: string, headers: Record<string, string> = json) => await handleRequest(
+      sessionRequest(url, await sessionCookie(uid, name), { method: "DELETE", headers, body: "{}" }), testEnv);
+    const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
+    const configure = async () => expect((await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
+      api_url: "https://topfi.example", api_key: "api-secret" })).ok).toBe(true);
+    const configured = async () => (await (await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/status`,
+      await sessionCookie(channelId, login)), testEnv)).json() as { configured?: boolean }).configured;
+
+    await configure();
+    expect([403, 404]).toContain((await remove(strangerId, "topfi_stranger")).status);
+    expect((await handleRequest(request(url, { method: "DELETE", headers: json, body: "{}" }), testEnv)).status).toBe(401);
+    expect((await remove(channelId, login, { ...json, origin: "https://evil.example" })).status).toBe(403);
+    expect((await remove(channelId, login, { "content-type": "application/json" })).status).toBe(403);
+    expect((await remove(channelId, login, { origin: json.origin, "content-type": "text/plain" })).status).toBe(403);
+    expect(await configured()).toBe(true);
+
+    for (const [uid, name] of [[channelId, login], [managerId, "topfi_manager"]] as const) {
+      await configure();
+      expect(await configured()).toBe(true);
+      const first = await remove(uid, name);
+      expect([first.status, await first.text()], name).toEqual([204, ""]);
+      expect(await configured()).toBe(false);
+      expect((await remove(uid, name)).status, name).toBe(204);
+    }
+  });
+
+  it.each([["a configured super-admin", true, 204], ["an admin role without the configuration", false, 403]] as const)(
+    "answers %s who removes the Topfi secrets", async (_who, listed, expected) => {
+      const { channelId } = await addActiveChannel();
+      const removeTopfiSecret = vi.fn(async () => undefined);
+      const fakeEnv = {
+        SESSION_KEY: testEnv.SESSION_KEY,
+        PUBLIC_BASE_URL: "https://alertwerk.test",
+        SUPER_ADMIN_IDS: listed ? channelId : nextNumericId(),
+        DIRECTORY: { getByName: () => ({ sessionIsCurrent: async () => true,
+          identityTokenForValidation: async () => ({ accessToken: "fixture-token", validatedAt: Date.now(), generation: 1 }),
+          markIdentityTokenValidated: async () => true,
+          invalidateIdentityToken: async () => 1,
+          authorize: async () => "admin",
+          channelStatus: async () => "active"
+        }) },
+        CHANNEL: { getByName: () => ({ removeTopfiSecret }) }
+      } as unknown as WorkerEnvironment;
+      const response = await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/secrets`,
+        await sessionCookie(channelId, "topfi_admin"), {
+          method: "DELETE", headers: { origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+        }), fakeEnv);
+      expect(response.status).toBe(expected);
+      expect(removeTopfiSecret).toHaveBeenCalledTimes(listed ? 1 : 0);
+    });
+
   it("rejects non-admin sessions from channel administration with or without a wrong bearer", async () => {
     const { channelId } = await addActiveChannel();
     const userId = nextNumericId();

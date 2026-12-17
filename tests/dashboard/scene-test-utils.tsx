@@ -112,6 +112,7 @@ export function renderSceneSection(alert = sceneAlert(), options: {
   sceneBg?: unknown;
   topfiEnabled?: boolean;
   topfiStatusReady?: boolean;
+  topfiStatus?: Record<string, unknown>;
   topfiStatusUnchecked?: boolean;
   topfiStatusReason?: "busy" | "no_widget" | "budget_exhausted" | null;
   topfiStatusError?: "topfi_not_configured";
@@ -294,7 +295,8 @@ export function renderSceneSection(alert = sceneAlert(), options: {
         topfiStatusFailureCount -= 1;
         return Response.json({ error: "topfi_status_failed" }, { status: 502 });
       }
-      return Response.json(options.topfiStatusUnchecked ? { configured: true, enabled: false, ready: false,
+      if (options.topfiStatus) return Response.json(options.topfiStatus);
+      return Response.json(options.topfiStatusUnchecked ? { configured: true, enabled: true, ready: false,
         reason: null, busy: false, checking: false, budget: { available: false }, last: null } : {
         ready: options.topfiStatusReady ?? options.topfiEnabled ?? false,
         reason: options.topfiStatusReason ?? null, busy: options.topfiStatusReason === "busy",

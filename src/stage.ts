@@ -1047,6 +1047,24 @@ export function overlayApplyTopfiVisibility(type: string, detail: unknown, state
   if (state.frame.src !== src) state.frame.src = src;
 }
 
+/** Puts the widget back into a page that was loaded with one, with the same elements as `renderOverlayHtml`. */
+export function overlayCreateTopfiFrame(src: string, state: OverlayTopfiRuntimeState): void {
+  const canvas = document.createElement("div");
+  canvas.id = "topfi-canvas";
+  canvas.style.width = `${state.scene.w}px`;
+  canvas.style.height = `${state.scene.h}px`;
+  const frame = document.createElement("iframe");
+  frame.id = "topfi";
+  frame.setAttribute("title", "Topfi");
+  frame.setAttribute("allow", "autoplay");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.src = overlayTopfiSource(src, state);
+  canvas.appendChild(frame);
+  document.body.insertBefore(canvas, document.body.firstChild);
+  state.frame = frame;
+  state.canvas = canvas;
+}
+
 export function overlayApplyTopfiConfig(value: unknown, state: OverlayTopfiRuntimeState,
   resizeTopfi: () => void, requestReload: () => void, cancelReload: () => void = () => {},
   hasActiveTopfiJob = false): boolean {
@@ -1086,13 +1104,19 @@ export function overlayApplyTopfiConfig(value: unknown, state: OverlayTopfiRunti
     state.canvas = null;
     return true;
   }
-  if (nextUrl.origin !== state.cspOrigin || !state.frame) {
+  if (nextUrl.origin !== state.cspOrigin) {
     state.pendingSrc = undefined;
     requestReload();
     return true;
   }
   cancelReload();
   state.expectedOrigin = nextUrl.origin;
+  if (!state.frame) {
+    state.pendingSrc = undefined;
+    overlayCreateTopfiFrame(nextUrl.href, state);
+    resizeTopfi();
+    return true;
+  }
   const currentUrl = new URL(state.frame.src);
   const replacesDocument = nextUrl.origin !== currentUrl.origin || nextUrl.pathname !== currentUrl.pathname ||
     nextUrl.search !== currentUrl.search;
@@ -1215,6 +1239,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const createOverlayTopfiExpectation=${createOverlayTopfiExpectation.toString()};
     const overlayTopfiSource=${overlayTopfiSource.toString()};
     const overlayApplyTopfiVisibility=${overlayApplyTopfiVisibility.toString()};
+    const overlayCreateTopfiFrame=${overlayCreateTopfiFrame.toString()};
     const overlayApplyTopfiConfig=${overlayApplyTopfiConfig.toString()};
     const overlayFlushTopfiConfig=${overlayFlushTopfiConfig.toString()};
     const EFFECT_RENDERER_CATALOGUE=JSON.parse(${safeScriptJson(JSON.stringify(EFFECT_RENDERER_CATALOGUE))});

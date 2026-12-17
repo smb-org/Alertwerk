@@ -3,10 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 
-export type TopfiWidgetStatus = "checking" | "unchecked" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured";
+export type TopfiWidgetStatus = "checking" | "unchecked" | "ready" | "busy" | "disconnected" | "unavailable" | "unconfigured" |
+  "disabled" | "no-overlay";
 
 export interface TopfiStatusResponse {
   configured?: boolean;
+  /** Auch wahr, wenn die gespeicherten Daten nicht mehr nutzbar sind. Fehlt bei einem älteren Worker. */
+  credentials_stored?: boolean;
   enabled?: boolean;
   checking?: boolean;
   ready?: boolean;
@@ -49,6 +52,14 @@ export function topfiStatusQueryOptions(channelId: string) {
   };
 }
 
+/**
+ * Ohne Delegation bettet kein Overlay das Widget ein, Topfi meldet dann immer „nicht bereit“. Das ist kein Fehler.
+ * Ein älterer Worker lässt das Feld weg, deshalb zählt nur ein ausdrückliches `false`.
+ */
+export function delegationOff(status: TopfiStatusResponse | undefined): boolean {
+  return status?.configured === true && status.enabled === false;
+}
+
 export function mapTopfiWidgetStatus(query: {
   isPending: boolean;
   isError: boolean;
@@ -59,13 +70,14 @@ export function mapTopfiWidgetStatus(query: {
   if (query.data?.configured === false) return "unconfigured";
   if (query.data?.configured === true) {
     if (query.data.checking) return "checking";
+    if (delegationOff(query.data)) return "disabled";
     if (query.data.last === null) return "unchecked";
     if (query.data.last) {
       const last = query.data.last;
       if (last.reason === "unavailable") return "unavailable";
       if (last.ready && last.budget.available) return "ready";
       if (last.reason === "busy" || last.reason === "budget_exhausted" || last.busy) return "busy";
-      return "disconnected";
+      return last.reason === "no_widget" ? "no-overlay" : "disconnected";
     }
   }
   if (query.data?.reason === "unavailable") return "unavailable";
@@ -81,6 +93,8 @@ export function topfiWidgetStatusLabel(status: TopfiWidgetStatus): string {
   if (status === "unchecked") return "Noch nicht geprüft";
   if (status === "disconnected") return "Topfi ist nicht verbunden";
   if (status === "unconfigured") return "Topfi ist nicht eingerichtet";
+  if (status === "disabled") return "Delegation ist aus";
+  if (status === "no-overlay") return "Kein Overlay mit Topfi verbunden";
   if (status === "unavailable") return "Status nicht abrufbar";
   return "Verbindung wird geprüft …";
 }
@@ -108,7 +122,7 @@ export function topfiStatusState(status: TopfiStatusResponse | undefined, pendin
   if (failed) return "error";
   if (status?.configured === false) return "muted";
   if (checking || pending || status?.checking) return "warning";
-  if (status?.configured && status.last === null) return "muted";
+  if (delegationOff(status) || (status?.configured && status.last === null)) return "muted";
   if (status?.configured && status.last?.reason === "unavailable") return "error";
   if (status?.configured && status.last?.ready && status.last.budget.available) return "ok";
   return "warning";
@@ -119,12 +133,17 @@ export function topfiStatusLabel(status: TopfiStatusResponse | undefined, pendin
   if (failed) return "Status nicht abrufbar";
   if (!status?.configured) return "Nicht eingerichtet";
   if (status.checking) return "Verbindung wird geprüft …";
-  return status.last ? topfiLastLabel(status.last) : "Noch nicht geprüft";
+  if (delegationOff(status)) return "Delegation ist aus";
+  return status.last ? topfiLastLabel(status) : "Noch nicht geprüft";
 }
 
-/** Der zuletzt gemeldete Zustand, derselbe Text im Chip und in der Ergebniszeile. */
-export function topfiLastLabel(last: NonNullable<TopfiStatusResponse["last"]>): string {
+/** Der zuletzt gemeldete Zustand. Ist die Delegation an, steht im Chip und in der Ergebniszeile derselbe Text. */
+export function topfiLastLabel(status: TopfiStatusResponse): string {
+  const last = status.last;
+  if (!last) return "Noch nicht geprüft";
   if (last.reason === "unavailable") return "Status nicht abrufbar";
+  if (delegationOff(status)) return "Topfi erreichbar, Delegation ist aus";
   if (last.busy) return "Topfi ist beschäftigt";
+  if (last.reason === "no_widget") return "Kein Overlay mit Topfi verbunden";
   return last.ready && last.budget.available ? "Bereit" : "Gerade nicht bereit";
 }

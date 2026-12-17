@@ -193,7 +193,8 @@ body {
 .topfi-secret-fields{display:grid;justify-items:start;gap:10px}
 .topfi-secret-fields p{margin:0;font-size:13px}
 .topfi-secret-fields label{display:grid;gap:6px;width:100%;max-width:520px}
-.topfi-secret-fields [data-topfi-save-secrets]{max-width:100%;height:auto;padding-block:6px;overflow-wrap:anywhere}
+.topfi-secret-actions{display:flex;flex-wrap:wrap;gap:10px;max-width:100%}
+.topfi-secret-actions>button{max-width:100%;height:auto;padding-block:6px;overflow-wrap:anywhere}
 .topfi-action-status{display:inline-flex;align-items:center;justify-content:flex-start;box-sizing:border-box;inline-size:168px;min-block-size:32px;color:var(--color-muted);font-size:12px;white-space:nowrap}
 .scene-resize-handle{position:absolute;z-index:12;width:12px;height:12px;min-height:0;padding:0;border:1px solid var(--color-amber);border-radius:50%;background:var(--color-bg);touch-action:none}
 .scene-resize-handle.resize-nw{top:-5px;left:-5px;cursor:nwse-resize}
