@@ -32,6 +32,7 @@ export default defineConfig({
       LINK_KEY: "test-link-key-with-no-production-value",
       TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       PUBLIC_BASE_URL: `http://localhost:${port}`,
+      TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-two.example",
       XDG_CONFIG_HOME: process.env.ALERTWERK_WRANGLER_CONFIG_HOME ?? join(tmpdir(), "alertwerk-wrangler-config"),
       XDG_CACHE_HOME: process.env.ALERTWERK_WRANGLER_CACHE_HOME ?? join(tmpdir(), "alertwerk-wrangler-cache")
     }

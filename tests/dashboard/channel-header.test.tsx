@@ -151,6 +151,25 @@ describe("Topfi secrets in a foreign channel", () => {
       `Zugangsdaten für Fixture Channel konnten nicht gespeichert werden: ${reason}`);
   });
 
+  it("names the channel when the secrets are removed", async () => {
+    const confirm = vi.fn<(message: string) => boolean>(() => true);
+    vi.stubGlobal("confirm", confirm);
+    await setup({ userId: "42", role: "manager" });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Zugangsdaten für Fixture Channel entfernen" }));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/^Topfi-Zugangsdaten für Fixture Channel entfernen\? /u);
+    expect(await screen.findByText("Zugangsdaten für Fixture Channel entfernt.")).toBeInTheDocument();
+  });
+
+  it("names the channel and the reason when removing fails", async () => {
+    vi.stubGlobal("confirm", () => true);
+    await setup({ userId: "42", role: "manager", topfiSecretsFailure: "forbidden" });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Zugangsdaten für Fixture Channel entfernen" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Zugangsdaten für Fixture Channel konnten nicht " +
+      "entfernt werden: Du darfst diese Änderung nicht vornehmen.");
+  });
+
   it("keeps the short wording in the own channel", async () => {
     await setup({ userId: "1234" });
     fill();

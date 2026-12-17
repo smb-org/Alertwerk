@@ -36,6 +36,7 @@ import {
   subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
@@ -1063,7 +1064,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     const explicitlyEnabled = Object.hasOwn(value, "enabled") && value.enabled === true;
     const secret = explicitlyEnabled ? await this.readTopfiSecret(true) : null;
-    if (explicitlyEnabled && !secret) return apiError("topfi_not_configured", 409);
+    /* The credentials may have been removed while they were decrypted. */
+    if (explicitlyEnabled && (!secret || !hasStoredTopfiSecret(this.readKv("topfi_secret")))) {
+      return apiError("topfi_not_configured", 409);
+    }
     const stored = parseJson(this.readKv("topfi"));
     const storedEmbed = isRecord(stored) && isRecord(stored.embed) ? stored.embed : {};
     const currentEmbed = {
@@ -1114,11 +1118,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       scene_place: topfiScenePlacement(embed, this.sceneSize()) };
     const embedChanged = currentEmbed.x !== x || currentEmbed.foot !== foot || currentEmbed.size !== size ||
       currentEmbed.subtitles !== subtitles;
+    const enabledChanged = enabled !== this.topfiDelegationEnabled();
+    const overlayChanged = embedChanged || enabledChanged;
     this.ctx.storage.transactionSync(() => {
       this.writeKv("topfi", JSON.stringify(config));
-      if (embedChanged) this.bumpTopfiOverlayConfigVersion();
+      if (enabledChanged) recordTopfiSwitch(this.topfiCredentialContext());
+      if (overlayChanged) this.bumpTopfiOverlayConfigVersion();
     });
-    if (embedChanged) this.notifyTopfiOverlayConfigChanged();
+    if (overlayChanged) this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
     return apiJson(config);
   }

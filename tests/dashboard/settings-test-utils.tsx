@@ -55,7 +55,7 @@ export async function setup(options: {
     scene_place: { scene: { w: 1920, h: 1080 }, x: 64.84, y: 28.52, sw: 26.56 }
   };
   let latestTopfiStatus = options.topfiStatus ?? {
-    configured: true, enabled: false, ready: true, checking: false,
+    configured: true, enabled: options.topfi?.enabled !== false, ready: true, checking: false,
     last: { at: 1, ready: true, reason: null, busy: false, budget: { available: true } }
   };
   let latestVoice = "de-DE-Neural2-B";
@@ -100,6 +100,14 @@ export async function setup(options: {
     if (url.pathname.endsWith("/topfi/secrets")) {
       const saveSecrets = () => {
         if (topfiSecretsFailure) return Response.json({ error: topfiSecretsFailure }, { status: 400 });
+        if (method === "DELETE") {
+          topfiNotConfigured = true;
+          latestTopfi = { ...latestTopfi, enabled: false };
+          latestTopfiStatus = { ...latestTopfiStatus, configured: false, credentials_stored: false,
+            enabled: false, checking: false, last: null };
+          return new Response(null, { status: 204 });
+        }
+        topfiNotConfigured = false;
         latestTopfiStatus = { ...latestTopfiStatus, last: null };
         return Response.json({ ok: true });
       };
@@ -129,6 +137,9 @@ export async function setup(options: {
           }
           const scene_place = applyRequestedPlace && requestedPlace ? requestedPlace : { x: Number(embed.x) / 1920 * 100,
             y: (Number(embed.foot) - Number(embed.size)) / 1080 * 100, sw: Number(embed.size) / 1920 * 100 };
+          if (call.body?.enabled === true && topfiNotConfigured) {
+            return Response.json({ error: "topfi_not_configured" }, { status: 409 });
+          }
           latestTopfi = { ...latestTopfi, ...call.body, embed, scene_place };
           return Response.json(latestTopfi);
         };

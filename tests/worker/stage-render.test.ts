@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createOverlayReloadGuard, createOverlayTopfiExpectation, goalValueText, overlayAnimationStyle, overlayApplyTopfiConfig,
   overlayApplyTopfiVisibility, overlayTopfiSource,
@@ -245,6 +245,78 @@ describe("overlay rendering helpers", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("a Topfi widget that was removed from the loaded page", () => {
+    const element = (tag: string) => ({ tag, style: {} as Record<string, string>, attributes: {} as Record<string, string>,
+      children: [] as unknown[], removed: false, src: "", id: "",
+      setAttribute(name: string, value: string) { this.attributes[name] = value; },
+      appendChild(child: unknown) { this.children.push(child); }, remove() { this.removed = true; } });
+    const page = () => {
+      const body: Array<ReturnType<typeof element>> = [];
+      vi.stubGlobal("document", { createElement: element, body: {
+        get firstChild() { return body[0] ?? null; },
+        insertBefore: (child: ReturnType<typeof element>, before: unknown) => {
+          expect(before).toBe(body[0] ?? null);
+          body.unshift(child);
+        } } });
+      const frame = { ...element("iframe"), src: "https://topfi.example/widget#key=old&sichtbar=1" };
+      const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+        frame: frame as unknown as HTMLIFrameElement | null, canvas: element("div") as unknown as HTMLElement | null,
+        scene: { w: 1920, h: 1080 }, sourceVisible: undefined as boolean | undefined };
+      const calls = { reload: 0, cancel: 0, resize: 0 };
+      const apply = (version: number, src: string | null) => overlayApplyTopfiConfig({ version, src,
+        scene: { w: 1600, h: 400 } }, state, () => { calls.resize++; }, () => { calls.reload++; }, () => { calls.cancel++; });
+      return { body, state, calls, apply };
+    };
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it("comes back without a reload while the page allows its origin", () => {
+      const { body, state, calls, apply } = page();
+      apply(2, null);
+      expect(state.frame).toBeNull();
+      state.sourceVisible = false;
+      expect(apply(3, "https://topfi.example/widget#key=new&sichtbar=1")).toBe(true);
+      expect(calls.reload).toBe(0);
+      expect(body).toHaveLength(1);
+      expect(body[0]).toMatchObject({ tag: "div", id: "topfi-canvas", style: { width: "1600px", height: "400px" } });
+      expect(body[0]!.children).toEqual([state.frame]);
+      expect(state.frame).toMatchObject({ id: "topfi", src: "https://topfi.example/widget#key=new&sichtbar=0",
+        attributes: { title: "Topfi", allow: "autoplay", referrerpolicy: "no-referrer" } });
+      expect(state.expectedOrigin).toBe("https://topfi.example");
+      expect(calls.resize).toBe(3);
+      apply(4, "https://topfi.example/widget#key=new&sichtbar=1");
+      expect(body).toHaveLength(1);
+    });
+
+    it("still needs a reload for another origin and for a page that was loaded without Topfi", () => {
+      const other = page();
+      other.apply(2, null);
+      other.apply(3, "https://elsewhere.example/widget#key=new");
+      expect([other.calls.reload, other.body.length]).toEqual([1, 0]);
+      const bare = page();
+      Object.assign(bare.state, { frame: null, canvas: null, cspOrigin: "" });
+      bare.apply(2, "https://topfi.example/widget#key=new");
+      expect([bare.calls.reload, bare.body.length]).toEqual([1, 0]);
+    });
+  });
+
+  it("drops a removed Topfi iframe at the job deadline at the latest", () => {
+    vi.useFakeTimers();
+    try {
+      let removed = 0;
+      const node = { style: {}, src: "https://topfi.example/widget#key=old", remove: () => { removed++; } };
+      const state = { version: 1, cspOrigin: "https://topfi.example", expectedOrigin: "https://topfi.example",
+        frame: node as unknown as HTMLIFrameElement, canvas: node as unknown as HTMLElement, scene: { w: 1920, h: 1080 } };
+      const expectation = createOverlayTopfiExpectation(() => overlayFlushTopfiConfig(state));
+      expectation.set({ event_id: "event-a", job_id: null, deadline_at: Date.now() + 250 });
+      overlayApplyTopfiConfig({ version: 2, src: null, scene: { w: 1920, h: 1080 } }, state, () => {}, () => {}, () => {},
+        expectation.get() !== null);
+      expect(removed).toBe(0);
+      vi.advanceTimersByTime(250);
+      expect(removed).toBe(2);
+      expect(state.frame).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   it("defers Topfi document navigation during a job but applies fragment changes immediately", () => {
