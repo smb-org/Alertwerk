@@ -608,7 +608,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("renders overlay socket count, queue size, and the latest alert type and time", async () => {
     vi.setSystemTime(Date.UTC(2026, 10, 30, 12, 0));
-    await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2 }, queue_size: 3,
+    await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2, ready: true }, queue_size: 3,
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
     expect(await screen.findByText("3")).toBeInTheDocument();

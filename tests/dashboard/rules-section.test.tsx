@@ -8,7 +8,8 @@ import { validateRule } from "../../src/rules";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { keys } from "../../src/dashboard/data/keys";
-import { Aside, HeaderOverlayStatus } from "../../src/dashboard/sections/Aside";
+import { Aside } from "../../src/dashboard/sections/Aside";
+import { HeaderOverlayStatus } from "../../src/dashboard/shell/OverlayStatus";
 import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 
