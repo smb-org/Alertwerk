@@ -607,7 +607,7 @@ test.describe("tab strips on narrow windows", () => {
       const index = await page.locator(strips[strip]).evaluate((element) => {
         const box = element.getBoundingClientRect();
         const tabs = [...element.querySelectorAll<HTMLElement>("[role=tab]")];
-        return tabs.findLastIndex((tab) => tab.getBoundingClientRect().right <= box.right - 24);
+        return tabs.reduce((last, tab, at) => (tab.getBoundingClientRect().right <= box.right - 24 ? at : last), -1);
       });
       expect(index).toBeGreaterThan(0);
       await tabsOf(page, strip).nth(index).click();
