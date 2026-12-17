@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { clampGeometry, orderLayersForEditor } from "../../editor";
 import { COMPOSITION_PRESETS, STARTER_COMPOSITIONS } from "../../composition-presets";
-import type { CompositionLayer, RenderState } from "../../shared/types";
+import type { CanvasSize, CompositionLayer, RenderState } from "../../shared/types";
 import { EFFECT_CATALOGUE, validateLayerFx } from "../../shared/effects";
 import { toast } from "../shell/toast";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
+import { defaultMediaBox } from "./media-box";
 import { hasAudibleVideo, prepareLayerCopy } from "./media-selection";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
@@ -13,6 +14,7 @@ import type { EditorStore } from "./store";
 interface LayerListProps {
   store: EditorStore;
   media: readonly EditorMedia[];
+  savedSceneSize: CanvasSize;
   onPreviewTypeChange: () => void;
 }
 
@@ -20,7 +22,7 @@ const kindLabels: Record<CompositionLayer["type"], string> = {
   video: "Video", image: "Bild", text: "Text", avatar: "Avatar", speaking: "Sprechanzeige", shape: "Form"
 };
 
-export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps) {
+export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }: LayerListProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
@@ -60,6 +62,8 @@ export function LayerList({ store, media, onPreviewTypeChange }: LayerListProps)
       fill: { color: "#17181bf0" }, border: { color: "#e9a23b", width_pct: 0.3 }, glow: null };
     else {
       const item = media.find((entry) => entry.kind === type);
+      const box = defaultMediaBox(doc.frame ? { w: doc.frame.w, h: doc.frame.h } : savedSceneSize);
+      Object.assign(common, box);
       layer = type === "video" ? { ...common, type, media_id: item?.id ?? 0, audio: !hasAudibleVideo(doc), loop: false, fit: "cover" }
         : { ...common, type, media_id: item?.id ?? 0, fit: "contain" };
     }

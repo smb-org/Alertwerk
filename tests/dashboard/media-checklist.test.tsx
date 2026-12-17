@@ -52,7 +52,7 @@ function setup(layers: CompositionLayer[], options: { exact?: boolean; selected?
   const media = options.media ?? library;
   const view = renderDashboard(<>
     <Toasts />
-    <LayerList store={store} media={media} onPreviewTypeChange={() => undefined} />
+    <LayerList store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} onPreviewTypeChange={() => undefined} />
     <Inspector store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} channelId="1234"
       mediaStatus={options.mediaStatus} />
   </>);
@@ -300,5 +300,14 @@ describe("Nachbesserungen", () => {
     const rule = /\.media-checklist-link\{[^}]*\}/u.exec(css)?.[0] ?? "";
     expect(rule).not.toBe("");
     expect(rule).not.toContain("--color-amber");
+  });
+});
+
+describe("Startbox neuer Video- und Bildebenen", () => {
+  it("adds video and image layers as 16:9 boxes and other layers as before", () => {
+    const { store } = setup([image("a", 2)], { selected: "a" });
+    for (const type of ["video", "image", "text"]) act(() => { fireEvent.click(document.querySelector(`[data-add-layer="${type}"]`)!); });
+    const added = store.getSnapshot().doc!.layers.slice(1);
+    expect(added.map((layer) => [layer.type, layer.w, layer.h])).toEqual([["video", 40, 40], ["image", 40, 40], ["text", 40, 20]]);
   });
 });
