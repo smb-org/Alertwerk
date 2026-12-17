@@ -14,6 +14,7 @@ import {
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
 import { selectSocketOwner } from "./overlay-owner";
+import { findLastDelegation, type LastDelegation } from "./last-delegation";
 import { ChannelBase } from "./base";
 
 interface EncryptedTopfiSecret extends AesGcmEnvelope {
@@ -54,6 +55,7 @@ interface TopfiStatusBody {
   last?: { at: number; ready: boolean; reason: TopfiStatusReason | null; busy: boolean;
     budget: { available: boolean } } | null;
   warning?: { at: number; reason: string } | null;
+  last_delegation: LastDelegation | null;
   error?: string;
   latency_ms?: number;
 }
@@ -176,10 +178,12 @@ export abstract class ChannelTopfi extends ChannelBase {
       typeof storedWarning.reason === "string"
       ? { at: storedWarning.at as number, reason: storedWarning.reason } : null;
     const enabled = isRecord(config) && config.enabled === true && secret !== null;
-    if (!secret) return { status: 503, body: { configured: false, enabled, checking, error: "topfi_not_configured", last, warning } };
+    const lastDelegation = findLastDelegation(this.ctx.storage.sql);
+    if (!secret) return { status: 503, body: { configured: false, enabled, checking, error: "topfi_not_configured", last, warning,
+      last_delegation: lastDelegation } };
     return { status: 200, body: { configured: true, enabled, checking, ready: last?.ready ?? false,
       reason: last?.reason ?? null, busy: last?.busy ?? false,
-      budget: last?.budget ?? { available: false }, last, warning } };
+      budget: last?.budget ?? { available: false }, last, warning, last_delegation: lastDelegation } };
   }
 
   async requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }> {
@@ -829,7 +833,7 @@ export abstract class ChannelTopfi extends ChannelBase {
         requestStartedAt + TOPFI_POST_TIMEOUT_MS, latestPossibleEnd));
       const previousMayPlayUntil = Number.isSafeInteger(topfi.may_play_until) ? topfi.may_play_until as number : 0;
       const mayPlayUntilAt = Math.min(current.deadline_at, Math.max(previousMayPlayUntil, mayPlayUntil));
-      const updatedPlan = { ...plan, topfi: { ...topfi, may_play_until: mayPlayUntilAt } };
+      const updatedPlan = { ...plan, topfi: { ...topfi, sent_at: requestStartedAt, may_play_until: mayPlayUntilAt } };
       this.ctx.storage.sql.exec(
         "UPDATE event SET plan = ? WHERE seq = ? AND status = 'delegating' AND phase = 'posting' AND attempts = ?",
         JSON.stringify(updatedPlan), current.seq, current.attempts);
@@ -856,7 +860,7 @@ export abstract class ChannelTopfi extends ChannelBase {
       const updatedPlan = { ...plan, topfi: updatedTopfi };
       const storedRender = parseJson(row.render);
       const render: Record<string, unknown> = isRecord(storedRender) ? { ...storedRender } : {};
-      render.topfi = { state: "delegated", attempts: row.attempts, status: httpStatus,
+      render.topfi = { state: completed ? "done" : "delegated", attempts: row.attempts, status: httpStatus,
         ...(result.job.duplicate ? { reason: "duplicate" } : {}) };
       this.ctx.storage.sql.exec(
         `UPDATE event SET status = 'delegated', phase = NULL, deadline_at = ?, next_try_at = NULL,

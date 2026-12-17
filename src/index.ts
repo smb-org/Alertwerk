@@ -34,6 +34,7 @@ import {
 } from "./twitch";
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { EVENT_VERSIONS, type SuspensionResult } from "./channel";
+import type { LastDelegation } from "./channel/last-delegation";
 
 export { ChannelObject } from "./channel";
 export { DirectoryObject } from "./directory";
@@ -99,7 +100,8 @@ interface ChannelRpc {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
     configured?: boolean; enabled?: boolean; checking?: boolean;
     last?: { at: number; ready: boolean; reason: string | null; busy: boolean; budget: { available: boolean } } | null;
-    warning?: { at: number; reason: string } | null; error?: string; latency_ms?: number
+    warning?: { at: number; reason: string } | null; last_delegation: LastDelegation | null; error?: string;
+    latency_ms?: number
   } }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
