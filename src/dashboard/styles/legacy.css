@@ -114,7 +114,7 @@ a{color:var(--color-amber);text-decoration:none}
 .event-tabs .mono{margin-left:6px;color:var(--color-muted);font-size:11px}
 .rules-list{padding:0;overflow:hidden}
 .rules-list .card-head{margin:0;padding:12px 16px;border-bottom:1px solid var(--color-line)}
-.rules{max-height:52vh;display:grid;overflow:auto;overscroll-behavior:contain}
+.rules{display:grid}
 .rules-reserved{min-height:168px;align-content:start}
 .rules-message{grid-column:1/-1;margin:0;padding:16px;box-sizing:border-box;overflow-wrap:normal;word-break:normal}
 .rules-empty-message{min-height:168px;display:flex;align-items:center}
@@ -391,7 +391,6 @@ body[data-editor-open=true] .section-aside{display:none}
 .member-toolbar [data-member-page]{font:11px "Commit Mono",monospace;color:var(--color-muted);white-space:nowrap}
 .member-row,.list-row{display:flex;align-items:center;gap:8px;justify-content:space-between;min-height:36px;border-bottom:1px solid var(--color-line)}
 .manager-card .member-login{margin-right:auto}
-[data-list-items],[data-member-items],[data-manager-list]{max-height:320px;overflow:auto;overscroll-behavior:contain}
 .connection-links{display:grid;gap:8px;overflow-wrap:anywhere}
 .status-stack{min-height:20px}
 .upload-progress-slot{height:8px;margin:8px 0}
@@ -891,7 +890,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .weight-status[data-empty=true] [data-balance-weights]{display:none}
 .member-toolbar{align-items:end}
 .member-toolbar [data-member-page]{align-self:end;padding-bottom:8px}
-.member-table-scroll{max-height:320px;overflow:auto;overscroll-behavior:contain}
+.member-table-scroll{overflow-x:auto}
 .member-table{width:100%;border-collapse:collapse;text-align:left}
 .member-table th{padding:0 8px 6px;border-bottom:1px solid var(--color-line);color:var(--color-muted);font-size:11px;font-weight:500;text-align:left}
 .member-table th:last-child{text-align:right}
@@ -907,8 +906,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .list-row>button:first-child{max-width:100%;overflow-wrap:anywhere;text-align:left}
 .list-layout>.card .section-state:empty,.manager-card .section-state:empty,.media-content .section-state:empty,.voice-content .section-state:empty{display:none}
 .list-layout>.card:first-child [data-list-items]:empty{display:none}
-.list-layout>.card:first-child [data-list-items]{max-height:none;overflow:visible}
-.list-layout>.card:nth-child(2) [data-member-items]{max-height:none;overflow:visible}
 .term-chips{display:flex;gap:6px;flex-wrap:wrap;min-height:28px;padding:4px 0}
 .term-chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0 4px 0 9px;border:1px solid var(--color-line);border-radius:999px;background:var(--color-surface-raised);color:var(--color-ink);font-size:12px}
 .term-chip-remove{width:20px;height:20px;min-height:20px;padding:0;border:0;background:transparent;color:var(--color-muted);line-height:1}
@@ -938,7 +935,6 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .topfi-switch small{grid-column:3;grid-row:1;margin-left:12px}
 .connection-links .status-line{min-height:32px;align-items:center}
 .connection-links p{padding:0;border:0}
-.manager-card [data-manager-list]{max-height:320px;overflow:auto}
 .manager-card .member-row{min-height:32px;gap:8px;padding:0}
 .manager-card .member-row+.member-row{border-top:1px solid var(--color-line)}
 @media(max-width:1279px){

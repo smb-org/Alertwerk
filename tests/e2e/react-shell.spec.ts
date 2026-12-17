@@ -1033,3 +1033,54 @@ test.describe("side column and full-width sections", () => {
     }
   });
 });
+
+test.describe("long lists", () => {
+  for (const { width, height } of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 },
+    { width: 360, height: 740 }]) {
+    test(`rules, lists, members and managers scroll with the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      // Viele Einträge nur in den Antworten, damit im gemeinsamen Testkanal nichts zurückbleibt.
+      const many = <Item,>(count: number, item: (index: number) => Item) => Array.from({ length: count }, (_, index) => item(index));
+      const extend = (url: string | RegExp, change: (data: Record<string, unknown[]>) => Record<string, unknown>) =>
+        page.route(url, async (route) => {
+          if (route.request().method() !== "GET") return route.fallback();
+          const response = await route.fetch();
+          const data = await response.json() as Record<string, unknown[]>;
+          await route.fulfill({ response, json: { ...data, ...change(data) } });
+        });
+      await extend(/\/api\/c\/4567\/rules\?event_type=/, ({ rules }) => ({ rules: [...many(30, (index) => ({
+        ...rules!.at(-1) as object, id: 9001 + index, record_id: `copy-${String(index)}`, position: index,
+        is_fallback: false, is_legacy_fallback: false, name: `Kopie ${String(index + 1)}` })), ...rules!] }));
+      await extend("**/api/c/4567/lists", ({ lists }) => ({ lists: [...lists!, ...many(30, (index) => ({
+        id: 9001 + index, record_id: `copy-${String(index)}`, name: `Liste ${String(index + 1)}`, system: false, revision: 1 }))] }));
+      await page.route(/\/lists\/\d+\/members/, (route) => route.fulfill({ json: { next_cursor: null, total: 30,
+        members: many(30, (index) => ({ user_id: String(index + 1), login: `mitglied_mit_langem_namen_${String(index)}`,
+          display_name: `Mitglied_mit_langem_Namen_${String(index)}` })) } }));
+      await extend("**/api/c/4567/members", () => ({ members: many(30, (index) => ({ user_id: String(index + 1),
+        login: `manager_${String(index)}`, role: "manager" })) }));
+      await page.reload();
+
+      for (const { section, list, last } of [
+        { section: "rules", list: "#rules", last: "[data-rule-id]" },
+        { section: "lists", list: "[data-list-items]", last: ".list-row" },
+        { section: "lists", list: ".member-table-scroll", last: ".member-row" },
+        { section: "connection", list: "[data-manager-list]", last: ".member-row" }
+      ]) {
+        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        await expect.poll(() => page.locator(`${list} ${last}`).count(), list).toBeGreaterThanOrEqual(30);
+        const layout = await page.locator(list).evaluate((element, rows) => ({
+          inner: element.scrollHeight - element.clientHeight, sideways: element.scrollWidth - element.clientWidth,
+          bottom: element.getBoundingClientRect().bottom, last: [...element.querySelectorAll(rows)].at(-1)!.getBoundingClientRect().bottom,
+          page: ["html", ".workspace-main"].map((selector) => {
+            const target = document.querySelector(selector)!;
+            return target.scrollWidth - target.clientWidth;
+          })
+        }), last);
+        expect.soft(layout.inner, `${list}: kein senkrechter innerer Scroll`).toBeLessThanOrEqual(1);
+        expect.soft(layout.last, `${list}: letzter Eintrag sichtbar`).toBeLessThanOrEqual(layout.bottom + 1);
+        if (list !== ".member-table-scroll") expect.soft(layout.sideways, `${list}: nichts ragt heraus`).toBeLessThanOrEqual(0);
+        expect.soft(layout.page, `${list}: Seite scrollt nicht seitwärts`).toEqual([0, 0]);
+      }
+    });
+  }
+});
