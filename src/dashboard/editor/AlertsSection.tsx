@@ -411,7 +411,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       return;
     }
     if (mediaStatus !== "ready" && submittedDoc.layers.some((layer) => layer.type === "image" || layer.type === "video")) {
-      toast("Die Medien werden noch geladen. Bitte gleich noch einmal speichern.", "error");
+      toast(mediaStatus === "error"
+        ? "Die Medien konnten nicht geladen werden. Bitte die Seite neu laden und noch einmal speichern."
+        : "Die Medien werden noch geladen. Bitte gleich noch einmal speichern.", "error");
       return;
     }
     const ids = new Set<string>();

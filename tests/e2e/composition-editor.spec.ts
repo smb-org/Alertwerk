@@ -239,6 +239,7 @@ test("the checklist fits a 360 px wide window without horizontal scrolling", asy
   await page.setViewportSize({ width: 360, height: 740 });
   await checklist.scrollIntoViewIfNeeded();
   await expect(checklist.locator("[data-media-count]")).toHaveText("2 gewählt");
+  expect(await page.locator(".editor-properties").evaluate((element) => element.getBoundingClientRect().height)).toBe(480);
   const overflow = await page.evaluate(() => {
     const box = document.querySelector<HTMLElement>("[data-media-checklist]")!;
     const scroller = document.querySelector<HTMLElement>("[data-properties]")!;
@@ -267,9 +268,9 @@ test("short phones can scroll to composition properties while the save bar stays
     return { scrollTop: node.scrollTop, rowTop: row.top, rowBottom: row.bottom, top: bounds.top, bottom: bounds.bottom };
   });
   expect(scrollState.scrollTop).toBeGreaterThan(0);
-  // The properties are tall enough for the media list now, so a short window shows their lower part.
+  // A layer without a checklist keeps the compact row: it fits into the scrolled window as a whole.
+  expect(scrollState.rowTop).toBeGreaterThanOrEqual(scrollState.top);
   expect(scrollState.rowBottom).toBeLessThanOrEqual(scrollState.bottom);
-  expect(Math.min(scrollState.rowBottom, scrollState.bottom) - Math.max(scrollState.rowTop, scrollState.top)).toBeGreaterThanOrEqual(150);
 
   const saveBounds = await savebar.boundingBox();
   expect(saveBounds).not.toBeNull();

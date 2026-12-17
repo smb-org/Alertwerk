@@ -1859,6 +1859,22 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("says so when the media list failed to load instead of claiming it is still loading", async () => {
+    const saveRequests: string[] = [];
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") saveRequests.push(path);
+      return Response.json({});
+    }, undefined, [fixtureAlert()], () => Response.json({ error: "internal" }, { status: 500 }));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-media-loading]")).toBeNull());
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent)
+      .toContain("konnten nicht geladen werden"));
+    expect(query<HTMLElement>(window.document, "[data-toast]")?.textContent).not.toContain("werden noch geladen");
+    expect(saveRequests).toEqual([]);
+    await window.happyDOM.abort();
+  });
+
   it("does not save while the media list is still loading", async () => {
     const saveRequests: string[] = [];
     let release!: (response: Response) => void;

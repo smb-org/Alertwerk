@@ -216,7 +216,8 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     store.actions.setSelectedLayer(id);
   }
 
-  return <section ref={rootRef} className="editor-column editor-properties">
+  return <section ref={rootRef} className="editor-column editor-properties"
+    {...(selected && (selected.type === "image" || selected.type === "video") ? { "data-has-checklist": "" } : {})}>
     <h3 className="editor-properties-head" data-property-heading>Eigenschaften{selected ? ` · ${selected.name}` : ""}</h3>
     <div className="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften">
       {selected && <>

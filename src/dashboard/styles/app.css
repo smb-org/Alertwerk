@@ -509,10 +509,11 @@ body {
 /* Hinweis "Gespielt wird die gespeicherte Fassung": unten in der Leinwandspalte, umbrechend, nie abgeschnitten */
 .editor-test-hint{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);z-index:5;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);padding:4px 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--ui-surface-2);color:var(--ui-muted);font-size:11px;line-height:16px;text-align:center;pointer-events:none}
 
-/* Unter 900 px: Die Spalten scrollen gemeinsam, die Eigenschaften sind hoch genug für die Anhakliste, die Liste scrollt nicht in sich selbst */
+/* Unter 900 px: Die Spalten scrollen gemeinsam, die Liste scrollt nicht in sich selbst; nur Ebenen mit Anhakliste bekommen hohe Eigenschaften */
 @media(max-width:899px){
-  body[data-editor-open=true] .editor-layout{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-content:start;
+  body[data-editor-open=true] .editor-layout{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-content:start}
+  body[data-editor-open=true] .editor-layout:has(>.editor-properties[data-has-checklist]){
     grid-template-rows:minmax(216px,2fr) minmax(74px,.8fr) 480px}
-  body[data-editor-open=true] .editor-layout>.editor-properties{height:480px;min-height:480px}
+  body[data-editor-open=true] .editor-layout>.editor-properties[data-has-checklist]{height:480px;min-height:480px}
   .media-checklist-list{max-height:none;overflow:visible}
 }
