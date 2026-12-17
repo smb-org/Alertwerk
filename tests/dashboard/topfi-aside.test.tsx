@@ -254,6 +254,22 @@ describe("Topfi-Spalte: Verbindung", () => {
     expect(checkResult()).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute.");
   });
 
+  it("drops a failed-check message once a newer status arrives, but not for the same one", async () => {
+    const app = await setup({ topfiCheckFailure: "rate_limited" });
+    openTopfi();
+    await waitFor(() => expect(checkButton()).toBeEnabled());
+    fireEvent.click(checkButton());
+    await waitFor(() => expect(checkResult()).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute."));
+
+    await refetchStatus(app);
+    expect(checkResult()).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute.");
+
+    app.setTopfiStatus(status({ last: { ...readyLast, at: readyLast.at + 60_000 } }));
+    await refetchStatus(app);
+    await waitFor(() => expect(checkResult()).toHaveTextContent("Letzter Verbindungsstatus: Bereit"));
+    expect(checkResult()).not.toHaveTextContent("Zu viele Prüfungen");
+  });
+
   it("labels the connection result as last known status", async () => {
     const expectResult = (text: string) => waitFor(() => expect(checkResult().textContent).toBe(text));
     const app = await setup({ topfiStatus: status({ last: null }) });

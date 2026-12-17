@@ -240,6 +240,11 @@ function useConnectionCheck(channelId: string, statusQuery: ReturnType<typeof us
   const mounted = useRef(false);
   const status = statusQuery.data;
   const lastAt = status?.last?.at ?? 0;
+  const lastAtRef = useRef(lastAt);
+  /** Stand von `last.at`, als die Meldung entstand. Erst ein jüngerer Status macht sie hinfällig. */
+  const [messageAt, setMessageAt] = useState(0);
+
+  useEffect(() => { lastAtRef.current = lastAt; }, [lastAt]);
 
   useEffect(() => {
     mounted.current = true;
@@ -255,7 +260,14 @@ function useConnectionCheck(channelId: string, statusQuery: ReturnType<typeof us
     return () => window.clearTimeout(timeout);
   }, [requestedAt, lastAt]);
 
+  useEffect(() => {
+    if (!message || lastAt <= messageAt) return;
+    const timeout = window.setTimeout(() => setMessage(""), 0);
+    return () => window.clearTimeout(timeout);
+  }, [message, messageAt, lastAt]);
+
   function fail(text: string): void {
+    setMessageAt(lastAtRef.current);
     setMessage(text);
     // Ist die Spalte inzwischen zu oder ein anderer Bereich offen, sieht die Zeile niemand.
     const line = lineRef.current;
