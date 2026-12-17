@@ -195,15 +195,11 @@ test("always and variant side-effect rows stay inside their cards at desktop and
 
 test("the gift tab lists rules in the order a gift checks them", async ({ page }) => {
   const seeded = await page.evaluate(async () => {
-    const alerts = await fetch("/api/c/4567/alerts").then((response) => response.json()) as { alerts: Array<{ id: number }> };
-    const alertId = alerts.alerts[0]?.id;
-    if (alertId === undefined) throw new Error("The test channel has no alert.");
     const create = async (body: Record<string, unknown>): Promise<number> => {
       const response = await fetch("/api/c/4567/rules", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ enabled: true, priority: 0, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
-          always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alertId }] }],
-          expected_revision: 0, ...body })
+          always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0, ...body })
       });
       const rule = await response.json() as { id?: number; error?: string };
       if (response.status !== 201 || rule.id === undefined) throw new Error(rule.error ?? `Could not create rule: ${response.status}`);
@@ -224,6 +220,7 @@ test("the gift tab lists rules in the order a gift checks them", async ({ page }
   expect(visible.indexOf(seeded.missing), "the own rule comes first").toBeLessThan(visible.indexOf(seeded.inherited));
   await expect(page.locator(`#rules [data-rule-id="${String(seeded.inherited)}"]`)).toHaveAttribute("data-inherited", "true");
 
+  // The rules only ignore the event, so no alert stays in the shared channel's queue.
   // Without force_rule_id evaluate checks every rule; with it all others would be skipped.
   const sent = await page.evaluate(async () => {
     const response = await fetch("/api/c/4567/test", {

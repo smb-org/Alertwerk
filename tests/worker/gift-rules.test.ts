@@ -332,10 +332,14 @@ describe("cooldown shared by subs and gifts", () => {
     expect(await send(instance, GIFT, gift(channelId, "7602"))).toMatchObject({ status: "queued", rule_id: shared.id });
   });
 
-  it("keeps a sub pending when a gift took the cooldown during adoption, then ends it as cooldown without an alarm loop", async () => {
-    const { instance, channelId } = await setup("cooldown-gap", false);
+  it.each([
+    { waiting: "sub", other: "gift" },
+    { waiting: "gift", other: "sub" }
+  ] as const)("keeps a $waiting pending when a $other took the cooldown during adoption, then ends it as cooldown without an alarm loop",
+    async ({ waiting: waitingKind }) => {
+    const { instance, channelId } = await setup(`cooldown-gap-${waitingKind}`, false);
     await silenceFallbacks(instance);
-    await addRule(instance, "alertwerk.sub", "Wartet auf Kontoalter", { conditions: { v: 1, all: [
+    await addRule(instance, waitingKind === "sub" ? "alertwerk.sub" : GIFT, "Wartet auf Kontoalter", { conditions: { v: 1, all: [
       { field: "ctx.account_age_days", op: "lte", value: 7 }] }, always_actions: [{ type: "ignore", count_as: null }],
       choices: [] });
     const shared = await addRule(instance, "alertwerk.sub", "Geteilt", { include_gifts: true, cooldown_s: 60,
@@ -343,21 +347,23 @@ describe("cooldown shared by subs and gifts", () => {
     await instance.setFetchFixturesForTest([
       { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3_600 } },
       { path: "/helix/users", body: { data: [{ id: "7701", created_at: "2020-01-01T00:00:00Z" }] } }]);
-    const waiting = await send(instance, SUB, subEvent(channelId, "7701"));
+    const waiting = waitingKind === "sub" ? await send(instance, SUB, subEvent(channelId, "7701"))
+      : await send(instance, GIFT, gift(channelId, "7701"));
     expect(waiting.status).toBe("pending_eval");
 
     await instance.deferPendingEvalAdoptionForTest();
     const resolving = instance.processPendingEvaluationsForTest(Date.now());
     await vi.waitFor(async () => expect(await instance.pendingEvalAdoptionWaitingForTest()).toBe(true),
       { timeout: 10_000 });
-    const giftEvent = await send(instance, GIFT, gift(channelId, "7702"));
-    expect(giftEvent).toMatchObject({ status: "queued", rule_id: shared.id });
+    const otherEvent = waitingKind === "sub" ? await send(instance, GIFT, gift(channelId, "7702"))
+      : await send(instance, SUB, subEvent(channelId, "7702"));
+    expect(otherEvent).toMatchObject({ status: "queued", rule_id: shared.id });
     await instance.resumePendingEvalAdoptionForTest();
     await resolving;
 
     expect(await instance.eventByMessageIdForTest(String(waiting.message_id))).toMatchObject({ status: "pending_eval" });
-    // The alarm so far comes from the gift's ingest. Clear it and let the scheduler derive the wake from the
-    // pending row alone: the sub that stayed pending must make the next tick due by itself.
+    // The alarm so far comes from the other event's ingest. Clear it and let the scheduler derive the wake from the
+    // pending row alone: the event that stayed pending must make the next tick due by itself.
     await instance.deleteAlarmForTest();
     expect(await instance.getAlarmForTest()).toBeNull();
     await instance.nextWakeForTest(Date.now());
@@ -368,9 +374,9 @@ describe("cooldown shared by subs and gifts", () => {
     await instance.runAlarmForTest();
     expect(await instance.eventByMessageIdForTest(String(waiting.message_id)))
       .toMatchObject({ status: "cooldown", rule_id: shared.id });
-    // Exactly one alert: the gift's. The sub ended as cooldown.
-    expect(await instance.eventStatuses([Number(waiting.seq), Number(giftEvent.seq)]))
-      .toEqual([`${String(waiting.seq)}:cooldown`, `${String(giftEvent.seq)}:queued`]);
+    // Exactly one alert: the other event's. The waiting one ended as cooldown.
+    expect(await instance.eventStatuses([Number(waiting.seq), Number(otherEvent.seq)]))
+      .toEqual([`${String(waiting.seq)}:cooldown`, `${String(otherEvent.seq)}:queued`]);
     // No pending evaluation is left, so nothing is due immediately: no loop without progress.
     const nextAlarm = await instance.getAlarmForTest();
     expect(nextAlarm === null || nextAlarm > Date.now()).toBe(true);
