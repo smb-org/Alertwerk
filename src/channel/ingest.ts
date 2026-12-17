@@ -9,6 +9,7 @@ import {
   boundDecisionTrace, remoteFieldsForEvaluation, type Decision, type DecisionTrace, type EvalEnv
 } from "../rules";
 import { topfiEventId } from "../topfi";
+import { mergeGiftRules } from "../shared/gift-rules";
 import {
   eventSubConditionMatches, getUsers, getChannels, getModerators, getVips, getSubscriptions,
   getChannelFollowers
@@ -91,10 +92,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     }
     if (this.isSuspended()) return "suspended";
     if (typeof opts.forceRuleId === "number") {
-      const forced = this.ctx.storage.sql.exec<{ event_type: string }>(
-        "SELECT event_type FROM rule WHERE id = ?", opts.forceRuleId
+      const forced = this.ctx.storage.sql.exec<{ event_type: string; include_gifts: number }>(
+        "SELECT event_type, include_gifts FROM rule WHERE id = ?", opts.forceRuleId
       ).toArray()[0];
-      if (!forced || forced.event_type !== ruleEventTypeFor(type)) return "force_rule_mismatch";
+      const takesGifts = type === "channel.subscription.gift" && forced?.event_type === "alertwerk.sub" &&
+        forced.include_gifts === 1;
+      if (!forced || forced.event_type !== ruleEventTypeFor(type) && !takesGifts) return "force_rule_mismatch";
     }
     const resolveForcedAlert = () => typeof opts.forceAlertId === "number"
       ? resolveAlertTest(this.ctx.storage.sql, opts.forceAlertId,
@@ -241,7 +244,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         if (stamp && stamp.duration_known !== true) {
           const snapshot = decision.kind === "needs" ? decision.snapshot
             : decision.kind === "match" ? decision.plan.ctx : decision.kind === "cooldown" ? decision.snapshot
-              : this.captureContext(parsedEvent, actor, blocked, now, false, this.readRules(type));
+              : this.captureContext(parsedEvent, actor, blocked, now, false, this.evaluationRules(type));
           const beforeRuleId = decision.kind === "match" || decision.kind === "cooldown"
             ? decision.rule.id : undefined;
           if (this.subscriptionDurationRuleAppliesLocally(parsedEvent, snapshot, now, beforeRuleId)) {
@@ -259,7 +262,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (deferredBySubscribe && decision && decision.kind !== "needs") {
         const snapshot = decision.kind === "match" ? decision.plan.ctx
           : decision.kind === "cooldown" ? decision.snapshot
-            : this.captureContext(parsedEvent, actor, blocked, now, false, this.readRules(type));
+            : this.captureContext(parsedEvent, actor, blocked, now, false, this.evaluationRules(type));
         const pendingTrace = structuredClone(decision.trace);
         if (decision.kind === "match" || decision.kind === "cooldown") {
           const selectedRuleId = decision.rule.id;
@@ -673,7 +676,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         const snapshot = isRecord(plan.ctx) ? plan.ctx as CtxSnapshot : { blocked: row.blocked === 1 };
         const storedOptions = parseJson(row.opts);
         const options = isRecord(storedOptions) ? storedOptions : {};
-        const rules = this.readRules(row.event_type);
+        const rules = this.evaluationRules(row.event_type);
         const heldPlan = this.pendingSubscribeNoticeHoldPlan(row, parsed.event, now);
         if (heldPlan) {
           const updated = this.ctx.storage.sql.exec(
@@ -1229,6 +1232,10 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
     const selectedActions = decision.kind === "match" ? decision.plan.actions : [];
     const selectedTopfiId = selectedActions.some((action) => action.type === "topfi")
       ? await topfiEventId(row.message_id) : null;
+    if (this.pendingEvalGapPauseEnabledForTest) {
+      this.pendingEvalGapPauseEnteredForTest = true;
+      await this.waitForTestPause(this.pendingEvalGapPauseResolversForTest);
+    }
     this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
       if (!current || current.status !== "pending_eval") return;
@@ -1239,6 +1246,13 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         this.markPendingEvalRuleChanged(current.seq, now);
         return;
       }
+      // The topfi id lookup above opens a gap: a sub and a gift can share one rule and cooldown. If the
+      // other one wrote the cooldown meanwhile, keep this event pending; the next tick evaluates it as cooldown.
+      // The key is the one the decision would write. Test events never carry a cooldownWrite.
+      if (decision.kind === "match" && decision.cooldownWrite && this.ctx.storage.sql.exec<{ until_ms: number }>(
+        "SELECT until_ms FROM cooldown WHERE rule_id = ? AND scope_key = ?",
+        decision.cooldownWrite.ruleId, decision.cooldownWrite.key
+      ).toArray().some((entry) => entry.until_ms > now)) return;
       if (decision.kind === "match" || decision.kind === "cooldown") {
         const selectedRule = this.ctx.storage.sql.exec<{ record_id: string }>(
           "SELECT record_id FROM rule WHERE id = ?", decision.rule.id
@@ -1371,10 +1385,17 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
 
   private ruleSnapshotIsCurrent(eventType: string, rules: Rule[]): boolean {
     const ruleEventType = isEventType(eventType) ? ruleEventTypeFor(eventType) ?? eventType : eventType;
-    const current = this.ctx.storage.sql.exec<{ id: number; record_id: string; revision: number; enabled: number }>(
-      "SELECT id, record_id, revision, enabled FROM rule WHERE event_type = ? ORDER BY position, id",
-      ruleEventType
+    type SnapshotRow = { id: number; record_id: string; revision: number; enabled: number; position: number;
+      is_fallback: number; include_gifts: number };
+    const read = (type: string): SnapshotRow[] => this.ctx.storage.sql.exec<SnapshotRow>(
+      `SELECT id, record_id, revision, enabled, position, is_fallback, include_gifts FROM rule
+       WHERE event_type = ? ORDER BY position, id`, type
     ).toArray();
+    const rows = (type: string) => read(type).map((row) => ({ ...row, is_fallback: row.is_fallback === 1,
+      include_gifts: row.include_gifts === 1 }));
+    const current = eventType === "channel.subscription.gift"
+      ? mergeGiftRules(rows(eventType), rows("alertwerk.sub"))
+      : read(ruleEventType);
     return current.length === rules.length && current.every((row, index) => {
       const rule = rules[index];
       return rule !== undefined && row.id === rule.id && row.record_id === rule.record_id &&

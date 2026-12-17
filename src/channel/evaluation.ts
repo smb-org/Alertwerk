@@ -447,7 +447,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
     if (decision.kind !== "needs") return [];
     const pendingRuleId = decision.trace.rules.find((entry) => entry.outcome === "pending")?.id;
     if (!pendingRuleId) return [];
-    const rules = this.readRules(event.type).filter((rule) => rule.enabled)
+    const rules = this.evaluationRules(event.type).filter((rule) => rule.enabled)
       .sort((left, right) => left.position - right.position || left.id - right.id);
     const pendingIndex = rules.findIndex((rule) => rule.id === pendingRuleId);
     if (pendingIndex < 0) return [];
@@ -495,7 +495,7 @@ export abstract class ChannelEvaluation extends ChannelEventSub {
     options: Record<string, unknown>, snapshotOverride?: CtxSnapshot, allowRemote = false,
     remoteFailures: Set<string> = new Set(), remoteOverrides: Record<string, unknown> = {},
     encounteredRemoteFailures: Set<string> = new Set(), rulesOverride?: Rule[]): Decision {
-    const rules = rulesOverride ?? this.readRules(event.type);
+    const rules = rulesOverride ?? this.evaluationRules(event.type);
     const snapshot = snapshotOverride ?? this.captureContext(event, actor, blocked, now, options.isTest === true, rules);
     const env: EvalEnv = {
       now,

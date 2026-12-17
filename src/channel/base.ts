@@ -16,6 +16,7 @@ import {
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import { mergeGiftRules } from "../shared/gift-rules";
 
 export interface StageHolderRow {
   [key: string]: string | number | null;
@@ -75,6 +76,9 @@ export abstract class ChannelBase extends DurableObject<Env> {
   protected topfiPostResponsePauseEnabledForTest = false;
   protected topfiPostResponsePauseEnteredForTest = false;
   protected readonly topfiPostResponsePauseResolversForTest: Array<() => void> = [];
+  protected pendingEvalGapPauseEnabledForTest = false;
+  protected pendingEvalGapPauseEnteredForTest = false;
+  protected readonly pendingEvalGapPauseResolversForTest: Array<() => void> = [];
   protected userAccessTokenOverrideForTest: string | null = null;
   protected readonly pendingBackgroundWork = new Set<Promise<unknown>>();
   protected fetcher: ActionFetcher = (input, init, beforeDispatch) =>
@@ -95,6 +99,12 @@ export abstract class ChannelBase extends DurableObject<Env> {
     const rules = rows.map((row) => this.ruleFromRow(row));
     if (ruleType === "channel.chat.message") this.chatRulesCache = rules;
     return rules;
+  }
+
+  /** Rules in checking order. Gifts also check flagged sub rules; the merged positions never go back to the database. */
+  protected evaluationRules(type: EventType | RuleEventType | null): Rule[] {
+    return type === "channel.subscription.gift"
+      ? mergeGiftRules(this.readRules(type), this.readRules("alertwerk.sub")) : this.readRules(type);
   }
 
   protected ruleFromRow(row: RuleSqlRow): Rule {
@@ -250,7 +260,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
     });
   }
 
-  private waitForTestPause(resolvers: Array<() => void>, signal?: AbortSignal | null): Promise<void> {
+  protected waitForTestPause(resolvers: Array<() => void>, signal?: AbortSignal | null): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const cleanup = (): void => signal?.removeEventListener("abort", onAbort);
       const resume = (): void => { cleanup(); resolve(); };

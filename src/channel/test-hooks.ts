@@ -345,6 +345,24 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.topfiPostResponsePauseEnabledForTest = false;
   }
 
+  /** Pauses a resolving pending evaluation after its decision and before the transaction that adopts it. */
+  async deferPendingEvalAdoptionForTest(): Promise<void> {
+    this.requireTestMode();
+    this.pendingEvalGapPauseEnabledForTest = true;
+    this.pendingEvalGapPauseEnteredForTest = false;
+  }
+
+  async pendingEvalAdoptionWaitingForTest(): Promise<boolean> {
+    this.requireTestMode();
+    return this.pendingEvalGapPauseEnteredForTest;
+  }
+
+  async resumePendingEvalAdoptionForTest(): Promise<void> {
+    this.requireTestMode();
+    this.pendingEvalGapPauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.pendingEvalGapPauseResolversForTest);
+  }
+
   async processQueuedAlertForTest(now = Date.now()): Promise<void> {
     this.requireTestMode();
     await this.processQueuedAlert(now, now + 8_000);
@@ -927,6 +945,8 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     }
     this.topfiPostSecretPauseEnabledForTest = false;
     this.releaseTestPauseResolvers(this.topfiPostSecretPauseResolversForTest);
+    this.pendingEvalGapPauseEnabledForTest = false;
+    this.releaseTestPauseResolvers(this.pendingEvalGapPauseResolversForTest);
     this.topfiConfigurationSecretPauseEnabledForTest = false;
     for (const gate of this.testFetchRequestGates.splice(0)) {
       gate.resolveEntered();
