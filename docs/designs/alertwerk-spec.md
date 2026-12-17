@@ -1459,7 +1459,7 @@ In der Seitenspalte stehen drei Karten. „Vorschau“ zeigt die Szene im gespei
 | Listen | Zeilen-Skelette | "Keine Mitglieder" | Fehlzeilen im Hinzufügen-Dialog | Toast "N hinzugefügt" |
 | Medien | Kachel-Skelette | Upload-Zone mit Text | Karte zeigt Fehlerzustand (413/415 Text), Toast | Karte wird fest ersetzt (Platz bestand) |
 | Stimme | Felder deaktiviert | n/a | Toast bei Vorhören-Fehler | Vorhören spielt, Toast "Fertig" |
-| Topfi | Status und Rückmeldung in reservierten Zeilen; Geheimnisfelder bleiben sichtbar | "Nicht konfiguriert", leere Schreibfelder für Besitzer, Manager und Super-Admins | Statusfehler und Speicherfehler in festen Zeilen | gecachter Status; gespeicherte Werte werden nie in die Felder geladen |
+| Topfi | Status und Rückmeldung in reservierten Zeilen; Geheimnisfelder bleiben sichtbar | "Nicht konfiguriert", leere Schreibfelder für Besitzer, Manager und Super-Admins | Statusfehler als „Status nicht abrufbar“ im Chip und im Hinweis, Speicherfehler als Toast | gecachter Status; gespeicherte Werte werden nie in die Felder geladen |
 | Verbindung | Skelett | "Nicht verbunden", Knopf "Mit Twitch verbinden" | Zeilen mit Ursache | "Verbunden" |
 | Vorschau/Test | Knopf zeigt Spinner im Knopf (Breite fix) | n/a | Toast "Test fehlgeschlagen" | Toast "Test gesendet" |
 | Event-Log | Skelett | "Noch keine Events" | Fehlerzeile | Zeilen erscheinen oben (Liste wächst, Kopf bleibt) |

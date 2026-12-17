@@ -6,7 +6,7 @@ Stand 2026-12-16. Grundlage sind die Screenshot-Baselines aller Bereiche (360 ×
 
 | # | Thema | Warum | Aufwand |
 |---|---|---|---|
-| #98 | **Seitenspalte je Bereich** statt überall Standard-Vorschau, Testen und Status | Auf „Verbindung“ doppelt die Spalte den Status, auf „Topfi“ zeigt sie einen fremden Alert. Der Platz von 360 px kann zeigen, was zum Bereich gehört. | etwa 3 Std. |
+| #98 | **Vorschau der gewählten Regel in der Seitenspalte** statt des Standard-Alerts | Auf „Regeln“ zeigt die Spalte einen fremden Alert statt dessen, was die gewählte Regel auslöst. | etwa 3 Std. |
 
 ## Ohne Issue (kleiner, bei Gelegenheit)
 
