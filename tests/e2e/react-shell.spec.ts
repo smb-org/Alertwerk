@@ -492,8 +492,21 @@ test.describe("save bar on phones", () => {
         getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
       return top - last;
     });
-    for (const section of ["rules", "media"]) {
+    // Gemessen wird erst der fertig geladene Bereich. Kommen Regeln oder Alerts erst nach dem Scrollen an, wächst die Seite
+    // unter die Leiste weiter, und gemessen würde eine veraltete Scrollstellung statt des Seitenendes.
+    const loaded = {
+      rules: async () => {
+        await expect(page.locator("[data-rule-revision]")).toHaveText(/Revision/);
+        await expect(page.locator("[data-rule-preview-mount]")).not.toBeEmpty();
+        await expect(page.locator("[data-rule-preview-mount]")).not.toContainText("wird geladen");
+      },
+      media: async () => {
+        await expect(page.locator("[data-media-list] :is(.media-card, .media-empty)").first()).toBeVisible();
+      }
+    };
+    for (const section of ["rules", "media"] as const) {
       await openSection(page, section);
+      await loaded[section]();
       expect(await gap(), section).toBeGreaterThanOrEqual(20);
     }
     await openSection(page, "alerts");
