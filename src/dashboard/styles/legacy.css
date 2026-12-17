@@ -1081,6 +1081,8 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .event-tabs{flex-wrap:nowrap;align-content:flex-start;row-gap:0;column-gap:4px;max-height:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--color-line) transparent}
 .event-tabs button{flex:0 0 auto;height:32px;min-height:32px;padding:6px 10px;font-size:13px}
 .event-tabs button:focus-visible{outline-offset:-2px}
+/* Ab 900 px (wie die Seitenleiste) brechen die Ereignis-Reiter um, statt zu scrollen; darunter wischt die Leiste. */
+@media(min-width:900px){.event-tabs{flex-wrap:wrap;row-gap:4px;overflow:visible}}
 .rule-fields{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr)}
 .rule-section h3{margin:20px 0 8px}
 .rule-section{gap:8px}
