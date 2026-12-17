@@ -9,26 +9,6 @@ import { AlertPreview } from "./AlertPreview";
 
 const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
-export function HeaderOverlayStatus({ channelId }: { channelId: string }) {
-  const status = useConnectionStatus(channelId);
-  const socket = status.data?.overlay_socket;
-  const connected = typeof socket?.connected === "boolean" ? socket.connected : null;
-  const count = Number.isSafeInteger(socket?.count) ? socket?.count : null;
-  const text = connected === true ? `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
-    : connected === false ? "Overlay getrennt" : "Overlay-Status nicht verfügbar";
-  const state = connected === true ? "ok" : connected === false ? "error" : "muted";
-  const liveSince = Number(status.data?.live_since);
-  const liveLabel = Number.isSafeInteger(liveSince) && liveSince > 0
-    ? `Live seit ${new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" }).format(liveSince)}` : "";
-
-  return <>
-    <span className="status-chip" data-state={status.isPending ? "muted" : state} data-shell-status>
-      {status.isPending ? "Verbindung wird geprüft" : text}
-    </span>
-    <span className="status-chip" data-state="ok" data-live-status hidden={!liveLabel}>{liveLabel}</span>
-  </>;
-}
-
 export function Aside({ channelId, activeSection, rulePreviewCaption, onRuleTestMount }: {
   channelId: string; activeSection: string; rulePreviewCaption?: string | null;
   onRuleTestMount?: (element: HTMLDivElement | null) => void;

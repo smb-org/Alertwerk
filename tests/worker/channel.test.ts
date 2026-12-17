@@ -1,4 +1,4 @@
-import { createExecutionContext, env } from "cloudflare:test";
+import { createExecutionContext, env, evictDurableObject } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -208,8 +208,8 @@ interface ChannelTestStub {
   setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
     { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
-    greet_failure_reason: string | null; live_since: number | null; overlay_socket: { connected: boolean; count: number };
-    queue_size: number; last_alert: { at: number; type: string } | null }>;
+    greet_failure_reason: string | null; live_since: number | null;
+    overlay_socket: { connected: boolean; count: number; ready: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
   setThrowNextFxActionForTest(): Promise<void>;
   setThrowCounterActionAfterValueForTest(): Promise<void>;
   setCounterValueForTest(name: string, value: number): Promise<void>;
@@ -7869,6 +7869,126 @@ describe("ChannelObject WebSocket roles", () => {
     socket.close();
   });
 
+  it("reports an open overlay socket without hello as connected but not ready", async () => {
+    const { instance, connect } = await overlayStatusFixture();
+    await connect("overlay", false);
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false });
+  });
+
+  it("reports an overlay as ready after hello", async () => {
+    const { instance, connect } = await overlayStatusFixture();
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false });
+    await connect();
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true });
+  });
+
+  it("reports an overlay with an expired heartbeat as not ready", async () => {
+    const { instance, connect } = await overlayStatusFixture();
+    const overlay = await connect();
+    await instance.setAutoResponseFreshnessForTest(overlay.helloAt, false);
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false });
+  });
+
+  it("stays ready when only the newest of two overlays is stale", async () => {
+    const { instance, connect } = await overlayStatusFixture();
+    await connect();
+    const newest = await connect();
+    await instance.setAutoResponseFreshnessForTest(newest.helloAt, false);
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 2, ready: true });
+  });
+
+  it("does not count a goal socket as a ready overlay", async () => {
+    const { instance, connect } = await overlayStatusFixture();
+    await connect("goal");
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false });
+  });
+
+  it("keeps reporting a ready overlay after the object is rebuilt", async () => {
+    const { stub, instance, connect } = await overlayStatusFixture();
+    await connect();
+    await evictDurableObject(stub);
+
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true });
+  });
+
+  it.each([{ ping: true, ready: true }, { ping: false, ready: false }])(
+    "trusts a fresh ping over an old hello after a rebuild (ping: $ping)", async ({ ping, ready }) => {
+      const { stub, instance, connect } = await overlayStatusFixture();
+      const overlay = await connect();
+      await runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) => {
+        const socket = state.getWebSockets("overlay")[0]!;
+        const attachment = socket.deserializeAttachment() as { helloAt: number };
+        socket.serializeAttachment({ ...attachment, helloAt: attachment.helloAt - 90_001 });
+      });
+      if (ping) await overlay.ping();
+      await evictDurableObject(stub);
+
+      expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready });
+    });
+
+  it("does not swallow the Topfi sync when the status is read during an owner change", async () => {
+    const { instance, connect, settle } = await overlayStatusFixture();
+    const first = await connect();
+    const second = await connect();
+    await settle(first, second);
+    expect(first.received("topfi_config")).toHaveLength(1);
+    await instance.setAutoResponseFreshnessForTest(second.helloAt, false);
+
+    expect((await instance.actionStatus()).overlay_socket.ready).toBe(true);
+    await settle(first);
+    expect(first.received("topfi_config")).toHaveLength(1);
+
+    expect(await instance.ownerHelloAtForTest("overlay")).toBe(first.helloAt);
+    await settle(first);
+    expect(first.received("topfi_config")).toHaveLength(2);
+  });
+
+  it.each(["free", "taken"] as const)(
+    "stays silent when the status wakes the object, and syncs once work starts (%s stage)", async (stage) => {
+      const { channelId, stub, instance, connect, settle } = await overlayStatusFixture();
+      const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts")))
+        .json() as { alerts: Array<{ id: number }> };
+      await setFallbackActions(instance, "channel.follow", [{ type: "alert", alert_id: alerts.alerts[0]!.id }]);
+      const follow = async (name: string): Promise<void> => {
+        expect(await instance.ingest("channel.follow", "2", name, Date.now(), {
+          broadcaster_user_id: channelId, user_id: name, user_login: name, user_name: name,
+          followed_at: new Date().toISOString()
+        })).toBe("accepted");
+      };
+      const noAvatar = { path: "/helix/users", body: { data: [] } };
+      const overlay = await connect();
+      if (stage === "taken") {
+        await instance.setFetchFixturesForTest([noAvatar]);
+        await follow("cold_start_playing");
+        await instance.processQueuedAlertForTest();
+        expect(await instance.eventByMessageIdForTest("cold_start_playing"))
+          .toMatchObject({ status: "playing", phase: "sent" });
+      }
+      await follow("cold_start_queued");
+      await settle(overlay);
+      overlay.messages.length = 0;
+      // A new channel still has the reconcile of its migration ahead, so the constructor also plans through that path.
+      expect(await instance.migrationAuxEventSubReconcilePendingForTest()).toBe(true);
+      await evictDurableObject(stub);
+
+      expect(await instance.actionStatus()).toMatchObject({ queue_size: 1, overlay_socket: { ready: true } });
+      await settle(overlay);
+      expect(overlay.messages).toEqual([]);
+      expect(await instance.getAlarmForTest()).toBeLessThanOrEqual(Date.now());
+      expect(await instance.migrationAuxEventSubReconcilePendingForTest()).toBe(false);
+
+      await instance.setFetchFixturesForTest([noAvatar]);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await settle(overlay);
+      expect(overlay.received("topfi_config")).toHaveLength(1);
+      expect(overlay.received("alert")).toHaveLength(stage === "free" ? 1 : 0);
+    });
+
   it("replays a stored scene through the normal stage queue without running side effects", async () => {
     const channelId = syntheticTwitchId();
     const stub = trackedChannelStub(channelId);
@@ -9156,6 +9276,42 @@ describe("Topfi scheduler integration", () => {
     overlay.close();
   });
 });
+
+/** Active channel whose sockets record what they receive. */
+async function overlayStatusFixture() {
+  const channelId = syntheticTwitchId();
+  const stub = trackedChannelStub(channelId);
+  const instance = stub as unknown as ChannelTestStub;
+  await instance.activate(channelId);
+  const connect = async (role: "overlay" | "goal" = "overlay", hello = true) => {
+    const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, role);
+    const messages: Array<Record<string, unknown>> = [];
+    let pongs = 0;
+    socket.addEventListener("message", (message) => {
+      if (message.data === "pong") pongs += 1;
+      else messages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+    });
+    let helloAt = 0;
+    if (hello) {
+      const before = await instance.ownerHelloAtForTest(role) ?? 0;
+      socket.send(JSON.stringify({ t: "hello", v: 1, ...(role === "overlay" ? { w: 1920, h: 1080 } : {}) }));
+      await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest(role)).toBeGreaterThan(before));
+      helloAt = (await instance.ownerHelloAtForTest(role))!;
+    }
+    const ping = async (): Promise<void> => {
+      const before = pongs;
+      socket.send("ping");
+      await vi.waitFor(() => expect(pongs).toBe(before + 1));
+    };
+    return { messages, helloAt, ping, received: (type: string) => messages.filter((message) => message.t === type) };
+  };
+  /** Everything the channel has sent so far has arrived: the pong travels behind it on the same socket. */
+  const settle = async (...sockets: Array<{ ping(): Promise<void> }>): Promise<void> => {
+    await instance.drainBackgroundWorkForTest();
+    for (const socket of sockets) await socket.ping();
+  };
+  return { channelId, stub, instance, connect, settle };
+}
 
 async function openSocket(
   stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown>;

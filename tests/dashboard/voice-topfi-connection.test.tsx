@@ -608,7 +608,7 @@ describe("Stimme, Topfi und Verbindung", () => {
 
   it("renders overlay socket count, queue size, and the latest alert type and time", async () => {
     vi.setSystemTime(Date.UTC(2026, 10, 30, 12, 0));
-    await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2 }, queue_size: 3,
+    await setup({ status: { configured: {}, unconfigured: [], overlay_socket: { connected: true, count: 2, ready: true }, queue_size: 3,
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
     expect(await screen.findByText("3")).toBeInTheDocument();
@@ -630,5 +630,25 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(calls.some((call) => call.path.endsWith("/links"))).toBe(true);
     fireEvent.click(document.querySelector("[data-copy-connection-overlay-url]")!);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/o?signed=o"));
+  });
+
+  it("reports a rejected fallback copy of a browser-source URL as an error", async () => {
+    await setup({ links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      await screen.findByLabelText("Overlay-Browserquellen-URL");
+      fireEvent.click(document.querySelector("[data-copy-connection-overlay-url]")!);
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Die URL konnte nicht kopiert werden."));
+      expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(screen.queryByText("Overlay-Browserquellen-URL kopiert.")).not.toBeInTheDocument();
+      expect(document.querySelector("textarea[readonly]")).toBeNull();
+    } finally {
+      if (execCommandDescriptor) Object.defineProperty(document, "execCommand", execCommandDescriptor);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
   });
 });

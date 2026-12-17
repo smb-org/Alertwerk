@@ -203,7 +203,7 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 ### Named Rules
 **Die Ein-Signal-Regel.** Bernstein bedeutet „an, gewählt oder gleich live“. Für Dekoration, Überschriften oder Links ohne Zustand wird es nie verwendet. Pro Ansicht gibt es höchstens eine gefüllte Bernstein-Schaltfläche.
 
-**Die Status-Chip-Regel.** Verbindungs- und Dienstzustände sind Pillen mit Punkt und Text in der Statusfarbe, etwa „Overlay getrennt“ oder „Teilweise verfügbar“. Farbe allein trägt nie die Bedeutung.
+**Die Status-Chip-Regel.** Verbindungs- und Dienstzustände sind Pillen mit Punkt und Text in der Statusfarbe, etwa „Overlay getrennt“ oder „Teilweise verfügbar“. Farbe allein trägt nie die Bedeutung. Ist das Overlay getrennt, ist der Chip ein 32 px hoher Knopf, der ein Popover mit Overlay-URL und OBS-Maßen öffnet, in allen anderen Zuständen bleibt er reiner Text. Bis 600 px bleibt nur dieser Knopf sichtbar.
 
 ## Typography
 
@@ -243,7 +243,7 @@ Das Pult ist flach. Tiefe entsteht über vier Flächenstufen: `rail` → `bg` �
 
 ### Shadow Vocabulary
 - **Schwebend** (`box-shadow: 0 8px 30px var(--color-shadow-toast)`): nur für den Toast.
-- **Popover** (`box-shadow: 0 12px 28px var(--color-shadow-popover)`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen).
+- **Popover** (`box-shadow: 0 12px 28px var(--color-shadow-popover)`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen) sowie das Overlay-Popover im Kopf.
 - **Dialog** (`--color-shadow-dialog`): nur die Warnung beim Zuschneiden, sie liegt über der Szene und braucht den kräftigeren Schatten.
 - **Auswahlkante** (`box-shadow: inset 3px 0 var(--color-amber)`): ausgewählte Regelzeile. Mobil wird daraus der Reiter-Unterstrich `inset 0 -2px`.
 

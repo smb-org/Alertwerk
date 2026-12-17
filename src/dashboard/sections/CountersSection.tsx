@@ -2,8 +2,10 @@ import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { linksQueryOptions } from "./connection-data";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
+import { copyText } from "../shell/clipboard";
 
 interface Counter {
   name: string;
@@ -14,10 +16,6 @@ interface Counter {
 
 interface CountersResponse {
   counters: Counter[];
-}
-
-interface LinksResponse {
-  links?: { goal?: string };
 }
 
 interface Feedback {
@@ -62,8 +60,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     refetchInterval: active ? 5_000 : false
   });
   const linksQuery = useQuery({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<LinksResponse>(channelApi(channelId, "/links"), { signal }),
+    ...linksQueryOptions(channelId),
     enabled: active,
     staleTime: 0
   });
@@ -179,26 +176,9 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     const base = linksQuery.data?.links?.goal;
     if (!base) return;
     const url = `${base}${base.includes("?") ? "&" : "?"}counter=${encodeURIComponent(counter.name)}`;
-    try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
-      else {
-        const input = document.createElement("textarea");
-        input.value = url;
-        input.setAttribute("readonly", "");
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.appendChild(input);
-        try {
-          input.select();
-          if (!document.execCommand("copy")) throw new Error("Clipboard fallback rejected the copy command.");
-        } finally { input.remove(); }
-      }
-      toast("Zielleisten-Link kopiert.");
-    } catch {
-      const message = "Der Zielleisten-Link konnte nicht kopiert werden.";
-      setFeedback({ name: counter.name, text: message, error: true });
-      toast(message, "error");
-    }
+    const copied = await copyText(url, { success: "Zielleisten-Link kopiert.",
+      failure: "Der Zielleisten-Link konnte nicht kopiert werden." });
+    if (!copied) setFeedback({ name: counter.name, text: "Der Zielleisten-Link konnte nicht kopiert werden.", error: true });
   }
 
   return <>

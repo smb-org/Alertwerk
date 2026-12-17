@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { request } from "../data/api";
+import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 
 export interface ConnectionStatus {
   configured?: Record<string, boolean>;
   unconfigured?: string[];
-  overlay_socket?: { connected?: boolean; count?: number };
+  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean };
   live_since?: number;
   queue_size?: number;
   last_alert?: string | { at?: number; type?: string };
@@ -40,12 +40,61 @@ interface QueryOptions {
   enabled?: boolean;
 }
 
-export function useConnectionStatus(channelId: string, { enabled = true }: QueryOptions = {}) {
+const STATUS_POLL_MS = 15_000;
+const STATUS_ATTEMPT_TIMEOUT_MS = 10_000;
+const STATUS_RETRY_DELAY_MS = 1_000;
+
+export type OverlayState = "ready" | "disconnected" | "unknown";
+
+/** `ready` fehlt bei einem älteren Worker: Mit offenem Socket ist dann nichts belegt, ohne Socket ist nie ein Overlay bereit. */
+export function overlayState(socket: ConnectionStatus["overlay_socket"], failed: boolean): OverlayState {
+  if (failed) return "unknown";
+  if (typeof socket?.ready === "boolean") return socket.ready ? "ready" : "disconnected";
+  return socket?.connected === false ? "disconnected" : "unknown";
+}
+
+/** Ein Abbruchsignal je Versuch: das von React Query und eine eigene Frist (kein `AbortSignal.timeout`, damit Fake-Timer greifen). */
+async function fetchWithDeadline<T>(path: string, signal: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, STATUS_ATTEMPT_TIMEOUT_MS);
+  try {
+    return await request<T>(path, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Offline soll der Abruf scheitern statt still zu pausieren; bei 4xx keine, sonst höchstens eine Wiederholung. */
+const deadlineRetry = {
+  // Dieser Modus schaltet refetchOnReconnect ab, daher bei Bedarf "always".
+  networkMode: "always" as const,
+  retry: (failureCount: number, error: Error) => !(error instanceof ApiError && error.status < 500) && failureCount < 1,
+  retryDelay: STATUS_RETRY_DELAY_MS
+};
+
+/** Gemeinsame Abfrage für den Schlüssel `links`: Wer ihn nutzt, bekommt dieselbe Frist, egal wer zuerst abruft. */
+export function linksQueryOptions(channelId: string) {
+  return {
+    queryKey: keys.links(channelId),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchWithDeadline<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, signal),
+    ...deadlineRetry
+  };
+}
+
+export function useConnectionStatus(channelId: string, { enabled = true, live = false }: QueryOptions & { live?: boolean } = {}) {
   return useQuery({
     queryKey: keys.status(channelId),
-    queryFn: ({ signal }) => request<ConnectionStatus>(`/api/c/${encodeURIComponent(channelId)}/status`, { signal }),
+    queryFn: ({ signal }) => fetchWithDeadline<ConnectionStatus>(`/api/c/${encodeURIComponent(channelId)}/status`, signal),
     enabled,
-    staleTime: 30_000
+    staleTime: 30_000,
+    ...deadlineRetry,
+    refetchOnReconnect: "always",
+    ...(live ? { refetchInterval: STATUS_POLL_MS, refetchOnWindowFocus: "always" as const } : {})
   });
 }
 
@@ -58,10 +107,11 @@ export function useSubscriptions(channelId: string, { enabled = true }: QueryOpt
   });
 }
 
-export function useConnectionLinks(channelId: string) {
+export function useConnectionLinks(channelId: string, { enabled = true, reloadOnMount = false }: QueryOptions & { reloadOnMount?: boolean } = {}) {
   return useQuery({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<ConnectionLinks>(`/api/c/${encodeURIComponent(channelId)}/links`, { signal })
+    ...linksQueryOptions(channelId),
+    enabled,
+    ...(reloadOnMount ? { refetchOnMount: "always" as const } : {})
   });
 }
 

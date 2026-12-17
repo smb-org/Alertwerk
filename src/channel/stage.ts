@@ -36,7 +36,7 @@ export abstract class ChannelStage extends ChannelTopfi {
       random: () => this.mediaRandom() };
   }
 
-  protected queuedWork(): AlarmWork["queued"] {
+  protected queuedWork(syncOwner = true): AlarmWork["queued"] {
     const oldestReceivedAt = this.ctx.storage.sql.exec<{ at: number | null }>(
       "SELECT MIN(received_at) AS at FROM event WHERE status = 'queued'"
     ).toArray()[0]?.at;
@@ -46,9 +46,10 @@ export abstract class ChannelStage extends ChannelTopfi {
     const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
     const hasTopfiWork = actions.some((action) => action.type === "topfi") &&
       !(isRecord(plan) && isRecord(plan.topfi) && typeof plan.topfi.local === "string");
+    const hasOwner = (): boolean => (syncOwner ? this.getOwner("overlay") : this.findOwner("overlay")) !== null;
     return {
       oldestReceivedAt,
-      deliverable: this.readStageHolder() === null && (this.getOwner("overlay") !== null || hasTopfiWork)
+      deliverable: this.readStageHolder() === null && (hasOwner() || hasTopfiWork)
     };
   }
 
@@ -822,12 +823,12 @@ export abstract class ChannelStage extends ChannelTopfi {
   }
 
   /** Overlay owner that has yet to load the media of the next alert while the stage is taken, otherwise null. */
-  protected prefetchTarget(now: number): WebSocket | null {
+  protected prefetchTarget(now: number, syncOwner = true): WebSocket | null {
     const holder = this.readStageHolder();
     if (!holder || holder.phase === "prep" || holder.deadline_at <= now) return null;
     const key = nextPrefetchKey(this.ctx.storage.sql);
     if (key === null) return null;
-    const owner = this.getOwner("overlay");
+    const owner = syncOwner ? this.getOwner("overlay") : this.findOwner("overlay");
     if (!owner) return null;
     return readAttachment(owner).prefetchKey !== key && this.prefetchAttempted.get(owner) !== key ? owner : null;
   }

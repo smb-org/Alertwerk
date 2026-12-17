@@ -85,7 +85,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
     this.fetchActionNetwork(input, init, undefined, beforeDispatch);
 
   abstract setEventSubSyncStatus(value: Record<string, unknown>): void;
-  protected abstract nextWake(now?: number): Promise<void>;
+  protected abstract nextWake(now?: number, syncOwner?: boolean): Promise<void>;
   protected abstract wakeForNewEvent(now: number): Promise<void>;
   protected abstract readTopfiSecret(deferConfigurationSecretReadForTest?: boolean): Promise<TopfiSecret | null>;
 

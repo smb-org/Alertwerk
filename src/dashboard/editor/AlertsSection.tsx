@@ -6,8 +6,10 @@ import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "..
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { linksQueryOptions } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
+import { readSceneSize } from "../data/scene-size";
 import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
@@ -28,7 +30,6 @@ interface ConfigResponse {
 interface AlertsResponse { alerts: EditorAlert[] }
 interface MediaResponse { media: EditorMedia[] }
 interface VoiceResponse { voice?: string }
-interface LinksResponse { links?: { overlay?: string } }
 interface RuleAction { type?: string; alert_id?: number; fallback_alert_id?: number }
 interface RuleRow { name?: string; event_type?: string; always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }> }
 interface RulesResponse { rules?: RuleRow[] }
@@ -142,10 +143,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryKey: keys.voices(channelId),
     queryFn: ({ signal }) => request<VoiceResponse>(`${api}/voices`, { signal }), enabled: active
   });
-  const linksQuery = useQuery<LinksResponse>({
-    queryKey: keys.links(channelId),
-    queryFn: ({ signal }) => request<LinksResponse>(`${api}/links`, { signal }), enabled: active
-  });
+  const linksQuery = useQuery({ ...linksQueryOptions(channelId), enabled: active });
   const rulesQuery = useQuery<RulesResponse>({
     queryKey: keys.rules(channelId),
     queryFn: ({ signal }) => request<RulesResponse>(`${api}/rules`, { signal }), enabled: active
@@ -159,8 +157,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     queryFn: ({ signal }) => request<TopfiStatusResponse>(`${api}/topfi/status`, { signal }), retry: false
   });
 
-  const configSize = configQuery.data?.config?.alert_box;
-  const hasConfigSize = Boolean(configSize && Number.isSafeInteger(configSize.w) && Number.isSafeInteger(configSize.h));
+  const configSize = readSceneSize(configQuery.data?.config);
+  const hasConfigSize = configSize !== null;
   const loadedAlerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : undefined;
   const hasLoadedAlerts = loadedAlerts !== undefined;
   const loadedAlertsHaveFrames = loadedAlerts?.every((alert) => alert.doc.frame &&
@@ -174,8 +172,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const scenePlacementReady = hasLoadedAlerts && hasLoadedConfig && hasLoadedTopfi && !scenePlacementError;
   const scenePlacementMessage = scenePlacementReady ? undefined : scenePlacementError
     ? "Szenenplatzierungen konnten nicht geladen werden." : "Lädt …";
-  const savedWidth = hasConfigSize ? configSize!.w! : 1920;
-  const savedHeight = hasConfigSize ? configSize!.h! : 1080;
+  const savedWidth = configSize?.w ?? 1920;
+  const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
   const sceneSizeDraft = snapshot.boxDirty;
   const alertDraftDirty = Boolean(snapshot.doc && JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
