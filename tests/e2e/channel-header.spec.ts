@@ -200,7 +200,7 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign, name: LONG_NAME });
       await page.getByRole("tab", { name: "Alerts" }).click();
-      await page.locator("[data-panel=alerts] .alert-tile button").first().click();
+      await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
       await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
       await expect(page.getByText(foreign ? "Fremder Kanal" : "Dein Kanal", { exact: true })).toBeInViewport();
       expect(await onTop(page)).toBe(true);
