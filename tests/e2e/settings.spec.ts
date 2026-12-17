@@ -363,16 +363,13 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
   const geometry = () => page.evaluate(() => {
     const headerBox = document.querySelector(".global-header")!.getBoundingClientRect();
     const channelsBox = document.querySelector('.global-header a[href="/channels"]')!.getBoundingClientRect();
-    const logoutBox = document.querySelector(".global-header [data-logout]")!.getBoundingClientRect();
     return {
       pageWidth: document.documentElement.scrollWidth,
       viewport: window.innerWidth,
       headerHeight: headerBox.height,
       headerTop: headerBox.top,
       channelsLeft: channelsBox.left,
-      channelsRight: channelsBox.right,
-      logoutLeft: logoutBox.left,
-      logoutRight: logoutBox.right
+      channelsRight: channelsBox.right
     };
   });
   const beforeFonts = await geometry();
@@ -385,8 +382,6 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
   expect(afterFonts.headerTop).toBe(beforeFonts.headerTop);
   expect(afterFonts.channelsLeft).toBe(beforeFonts.channelsLeft);
   expect(afterFonts.channelsRight).toBeLessThanOrEqual(afterFonts.viewport);
-  expect(afterFonts.logoutLeft).toBe(beforeFonts.logoutLeft);
-  expect(afterFonts.logoutRight).toBeLessThanOrEqual(afterFonts.viewport);
   expect(await header.isVisible()).toBe(true);
 });
 

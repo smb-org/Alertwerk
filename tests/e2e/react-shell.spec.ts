@@ -113,21 +113,20 @@ test.describe("overlay warning", () => {
           popover: rect(document.querySelector("[data-overlay-popover]")),
           chip: rect(document.querySelector("[data-overlay-warning]")),
           channels: rect(links.find((element) => element.textContent === "Kanäle") ?? null),
-          logout: rect(links.find((element) => element.textContent === "Abmelden") ?? null),
           scrollWidth: document.documentElement.scrollWidth,
           viewport: innerWidth
         };
       });
-      for (const key of ["popover", "chip", "channels", "logout"] as const) {
+      for (const key of ["popover", "chip", "channels"] as const) {
         const box = boxes[key]!;
         expect(box, key).toBeTruthy();
         expect(box.left, `${key} left at ${String(width)}`).toBeGreaterThanOrEqual(0);
         expect(box.right, `${key} right at ${String(width)}`).toBeLessThanOrEqual(width);
       }
       expect(boxes.scrollWidth).toBeLessThanOrEqual(boxes.viewport);
-      // Keine Überlappung im Kopf: Chip, "Kanäle", "Abmelden" nebeneinander.
+      // Keine Überlappung im Kopf: Chip und "Kanäle" nebeneinander. "Abmelden" steht am Handy nur in der Kanalliste.
       expect(boxes.chip!.right).toBeLessThanOrEqual(boxes.channels!.left);
-      expect(boxes.channels!.right).toBeLessThanOrEqual(boxes.logout!.left);
+      await expect(page.getByRole("button", { name: "Abmelden" })).toBeHidden();
       await page.keyboard.press("Escape");
     }
   });
@@ -1027,7 +1026,7 @@ test.describe("side column and full-width sections", () => {
       await expect.poll(() => page.evaluate(() => {
         const element = document.activeElement as HTMLElement;
         const { top, bottom } = element.getBoundingClientRect();
-        return element.closest("[data-settings-aside]") !== null && top >= 0 &&
+        return element.closest("[data-settings-aside]") !== null && top >= document.querySelector(".global-header")!.getBoundingClientRect().bottom &&
           bottom <= document.querySelector(".savebar")!.getBoundingClientRect().top;
       }), `${key} ${String(step)}`).toBe(true);
     }
@@ -1058,9 +1057,9 @@ async function mockManyEntries(page: Page, count: number): Promise<void> {
 
 /** Der Bereich, den weder Kopf und Reiterleiste noch die Speichern-Leiste verdecken. */
 const freeArea = (page: Page) => page.evaluate(() => {
-  const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
-  const main = document.querySelector(".workspace-main")!.getBoundingClientRect();
-  return { top: nav.right > main.left ? Math.max(0, nav.bottom) : 0, bottom: document.querySelector(".savebar")!.getBoundingClientRect().top };
+  const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+  const nav = box(".side-nav");
+  return { top: nav.right > box(".workspace-main").left ? nav.bottom : box(".global-header").bottom, bottom: document.querySelector(".savebar")!.getBoundingClientRect().top };
 });
 
 test.describe("long lists", () => {
@@ -1160,32 +1159,49 @@ test.describe("long lists", () => {
     });
   }
 
-  test("focusing the sticky header and navigation does not move the page on narrow screens", async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 768 });
-    await mockManyEntries(page, 12);
-    await page.reload();
-    await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
-    await page.evaluate(() => { window.scrollTo(0, 400); });
-    for (const control of [".side-nav [aria-selected=true]", ".global-header a:visible", "[data-page-discard]"]) {
-      await page.locator(control).first().evaluate((element) => { (element as HTMLElement).focus(); });
-      expect(await page.evaluate(() => scrollY), control).toBe(400);
-    }
-    // Mit Maus und Tastatur ebenso. Danach gilt der Abstand für Sprünge im Inhalt weiter.
-    await page.locator(".side-nav [aria-selected=true]").click();
-    expect(await page.evaluate(() => scrollY), "Klick auf den Reiter").toBe(400);
-    expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe("144px");
-    await page.keyboard.press("Tab");
-    await expect(page.locator(".global-header :focus")).toHaveCount(1);
-    expect(await page.evaluate(() => scrollY), "Tab in den Kopf").toBe(400);
-  });
+  for (const { width, height, padding } of [{ width: 1519, height: 739, padding: "92px" }, { width: 1024, height: 768, padding: "144px" }]) {
+    test(`focusing the sticky header and navigation does not move the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockManyEntries(page, 12);
+      await page.reload();
+      await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
+      const scrollY = () => page.evaluate(() => window.scrollY);
+      await page.evaluate(() => { window.scrollTo(0, 400); });
+      for (const control of [".side-nav [aria-selected=true]", ".global-header a:visible", "[data-page-discard]"]) {
+        await page.locator(control).first().evaluate((element) => { (element as HTMLElement).focus(); });
+        expect(await scrollY(), control).toBe(400);
+      }
+      // Mit Maus und Tastatur ebenso. Danach gilt der Abstand für Sprünge im Inhalt weiter.
+      await page.locator(".side-nav [aria-selected=true]").click();
+      expect(await scrollY(), "Klick auf den Reiter").toBe(400);
+      expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(padding);
+      await page.keyboard.press("Tab");
+      await expect(page.locator(".global-header :focus")).toHaveCount(1);
+      expect(await scrollY(), "Tab in den Kopf").toBe(400);
 
-  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
-    test(`the rule editor comes into view below a long list at ${String(width)} x ${String(height)}`, async ({ page }) => {
+      // Weiter vom Kopf in den Inhalt: Das erste Bedienelement liegt oben und darf nicht hinter dem Kopf landen.
+      await page.locator("[data-logout]").focus();
+      await page.keyboard.press("Tab");
+      const focused = page.locator(".workspace-main :focus");
+      await expect(focused).toHaveCount(1);
+      expect((await focused.boundingBox())!.y, "Tab aus dem Kopf in den Inhalt").toBeGreaterThanOrEqual((await freeArea(page)).top);
+    });
+  }
+
+  for (const { width, height, foreign } of [{ width: 1519, height: 739, foreign: false }, { width: 360, height: 740, foreign: false },
+    { width: 1024, height: 768, foreign: true }]) {
+    test(`the rule editor comes into view below a long list at ${String(width)} x ${String(height)}${foreign ? " in a foreign channel" : ""}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 15);
+      // Ein anderes Konto: Der Kopf eines fremden Kanals ist unter 1100 px höher.
+      if (foreign) await page.route("**/api/channels", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json() as object, user_id: "42" } });
+      });
       await page.reload();
       const row = page.locator('#rules [data-rule-id="9002"]');
       await expect(row).toBeVisible();
+      await expect(page.locator(".app-shell[data-foreign]")).toHaveCount(foreign ? 1 : 0);
       const scrollY = () => page.evaluate(() => window.scrollY);
       const toList = () => page.evaluate(() => { window.scrollTo(0, 120); });
       const editorInView = async (title: string) => {
@@ -1244,7 +1260,9 @@ test.describe("long lists", () => {
       await editorInView("Neue Regel");
       await expect(page.locator("#name")).toHaveValue("Bot-Schutz");
     });
+  }
 
+  for (const { width, height } of [{ width: 1519, height: 739 }, { width: 360, height: 740 }]) {
     test(`adding members and blocked terms stays above a long member list at ${String(width)} x ${String(height)}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 30);
