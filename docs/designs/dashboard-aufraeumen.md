@@ -47,7 +47,7 @@ Fertig, wenn der Test grün ist und der lokale Screenshot-Vergleich nur Abweichu
 ## Teil 2: Overlay-Warnung (#99)
 
 - „Getrennt“ heißt: Kein Overlay kann gerade abspielen. Heute gilt schon ein bloß geöffneter Socket als verbunden. Der Status liefert deshalb zusätzlich, ob ein Overlay abspielbereit ist (Anmeldung abgeschlossen, Lebenszeichen frisch, dieselbe Regel wie bei der Zustellung). Die Abfrage darf den Overlay-Besitzer nicht verändern. Chip und Popover richten sich danach, die Anzahl der Verbindungen bleibt reine Zusatzangabe. **(F)**
-- Ist das Overlay getrennt, ist der Chip im Kopf ein Knopf. Er öffnet ein Popover mit „Overlay-URL kopieren“, dem Satz „In OBS als Browserquelle einfügen, Breite × Höhe: …“ mit den gespeicherten Maßen der Alert-Box und dem Link „Verbindung und Status“.
+- Ist das Overlay getrennt, ist der Chip im Kopf ein Knopf. Er öffnet ein Popover mit „Overlay-URL kopieren“, dem Satz „In OBS als Browserquelle einfügen, Breite × Höhe: …“ mit den gespeicherten Maßen der Alert-Box („1920 × 1080 px“, die Maße brechen nicht um) und dem Link „Verbindung und Status“.
 - Die Maße kommen aus derselben Quelle wie in den Alert-Box-Einstellungen, also auch Hochformat und eigene Größen. Sind sie nicht geladen, steht dort stattdessen „Die Größe steht in der Szene.“
 - In allen anderen Zuständen (verbunden, wird geprüft, nicht verfügbar) bleibt der Chip reiner Text ohne Popover.
 - Das Popover schließt mit Escape, mit einem Klick außerhalb, nach dem Link und wenn das Overlay sich verbindet. Nach Escape liegt der Fokus wieder auf dem Chip. War der Fokus im Popover, während sich das Overlay verbindet, geht er auf den Seitenkopf und nicht verloren.

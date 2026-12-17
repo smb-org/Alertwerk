@@ -147,6 +147,6 @@ function OverlayUrlAction({ channelId, onActionReplaced }: { channelId: string; 
 function OverlaySizeHint({ channelId }: { channelId: string }) {
   const size = useSavedSceneSize(channelId);
   return size
-    ? <p>In OBS als Browserquelle einfügen, Breite × Höhe: <span className="mono">{size.w} × {size.h}</span>.</p>
+    ? <p>In OBS als Browserquelle einfügen, Breite × Höhe: <span className="mono">{size.w} × {size.h} px</span>.</p>
     : <p>In OBS als Browserquelle einfügen. Die Größe steht in der Szene.</p>;
 }
