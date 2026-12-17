@@ -66,6 +66,7 @@ describe("Event-Log", () => {
     await screen.findByText("Ausgewählte Regel");
     expect(await screen.findByText("Intro (Video)")).toBeVisible();
   });
+
   it("disables replay while the selected event details are still loading", async () => {
     let finishSecondDetail!: (response: Response) => void;
     const secondDetail = new Promise<Response>((resolve) => { finishSecondDetail = resolve; });

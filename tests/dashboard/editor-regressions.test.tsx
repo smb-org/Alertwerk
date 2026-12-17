@@ -1092,6 +1092,42 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("ends the fixed sound with the visible length under exact, in the first pass and in every loop", async () => {
+    const alert = fixtureAlert();
+    alert.doc.sound_media_id = 4;
+    alert.doc.duration = { mode: "media", min_ms: 4_000, max_ms: 30_000, exact: true };
+    const { window } = await initializeEditor(() => Response.json({}), undefined, [alert]);
+    const timers: Array<{ callback: TimerHandler; delay: number }> = [];
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: (callback: TimerHandler, delay = 0) => {
+      timers.push({ callback, delay }); return timers.length;
+    } });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: vi.fn() });
+    const playAudio = vi.fn(() => Promise.resolve());
+    const pauseAudio = vi.fn();
+    Object.defineProperty(window.HTMLAudioElement.prototype, "play", { value: playAudio, configurable: true });
+    Object.defineProperty(window.HTMLAudioElement.prototype, "pause", { value: pauseAudio, configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "play", { value: () => Promise.resolve(), configurable: true });
+    Object.defineProperty(window.HTMLVideoElement.prototype, "pause", { value: vi.fn(), configurable: true });
+    act(() => { query<HTMLInputElement>(window.document, "[data-preview-loop]")!.click(); });
+    query<HTMLButtonElement>(window.document, "[data-preview-sound]")!.click();
+    query<HTMLButtonElement>(window.document, "[data-editor-play]")!.click();
+    expect(playAudio).toHaveBeenCalledTimes(1);
+    // The clip is 10 s long and the sound 1 s: under exact the sound still runs until the visible end.
+    // Order: the stop timer of the first pass, then the loop timer.
+    expect(timers.slice(0, 2).map((timer) => timer.delay)).toEqual([10_000, 10_000]);
+    const pausesBefore = pauseAudio.mock.calls.length;
+    (timers[0]!.callback as () => void)();
+    expect(pauseAudio.mock.calls.length).toBe(pausesBefore + 1);
+
+    (timers[1]!.callback as () => void)();
+    expect(playAudio).toHaveBeenCalledTimes(2);
+    expect(timers.slice(2).map((timer) => timer.delay)).toContain(10_000);
+    const pausesAtLoop = pauseAudio.mock.calls.length;
+    (timers.slice(2).find((timer) => timer.delay === 10_000)!.callback as () => void)();
+    expect(pauseAudio.mock.calls.length).toBe(pausesAtLoop + 1);
+    await window.happyDOM.abort();
+  });
+
   it("restarts preview videos at each loop boundary with sound disabled", async () => {
     const { window } = await initializeEditor();
     const timers: Array<{ callback: TimerHandler; delay: number }> = [];

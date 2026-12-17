@@ -51,4 +51,21 @@ describe("editor store history", () => {
     expect(store.getSnapshot().dirty).toBe(false);
     expect(store.getSnapshot().canUndo).toBe(false);
   });
+
+  it("drops the preview choice when undo removes its layer, and keeps it when the layer survives", () => {
+    const store = createEditorStore({ doc });
+    store.actions.mutate((draft) => { draft.layers.push({ ...structuredClone(draft.layers[0]!), id: "layer_2", name: "Zweit" }); });
+    store.actions.setPreview({ media: { layerId: "layer_2", mediaId: 7 } });
+    expect(store.getSnapshot().preview.media).toEqual({ layerId: "layer_2", mediaId: 7 });
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().doc?.layers.map((layer) => layer.id)).toEqual(["layer_1"]);
+    expect(store.getSnapshot().preview.media).toBeNull();
+    expect(store.actions.redo()).toBe(true);
+    expect(store.getSnapshot().preview.media).toBeNull();
+
+    store.actions.setPreview({ media: { layerId: "layer_1", mediaId: 3 } });
+    store.actions.mutate((draft) => { draft.layers[0]!.x = 40; });
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().preview.media).toEqual({ layerId: "layer_1", mediaId: 3 });
+  });
 });

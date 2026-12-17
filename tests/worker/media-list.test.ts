@@ -93,6 +93,12 @@ describe("exactVisualMs", () => {
     expect(exactVisualMs(hidden, choose(1, "video"), "neutral", durations)).toBe(6_000);
   });
 
+  it("takes a video choice of another layer as is: the choice is trusted, its layer_id is not compared", () => {
+    // The choice is made for the list layer by the caller; exactVisualMs only reads kind and media_id.
+    expect(exactVisualMs(listDoc, { layer_id: "elsewhere", media_id: 4, kind: "video" }, "normal", durations)).toBe(12_000);
+    expect(exactVisualMs(listDoc, { layer_id: "elsewhere", media_id: 4, kind: "image" }, "normal", durations)).toBe(6_000);
+  });
+
   it("without a list takes the longest video visible in the state", () => {
     const plain = makeDoc([video("a", 1), video("b", 4), video("c", 5, { states: ["neutral"] })]);
     expect(exactVisualMs(plain, null, "normal", durations)).toBe(12_000);
@@ -128,6 +134,20 @@ describe("resolveScene with exact", () => {
     const doc = makeDoc([{ ...video("main", 2), type: "image" } as never]);
     const scene = resolveScene(doc, "normal", event, { visualMs: 6_000, mediaUrls: urls });
     expect(scene).not.toHaveProperty("start_wait_ms");
+  });
+
+  it("treats exact with mode fixed as not exact: no sound length, no shared start, 60 s limit", () => {
+    const doc = { ...makeDoc([video("main", 1)], { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, 7),
+      tts: { enabled: true, provider: "google" as const, voice: "v", read_user_text: false } };
+    expect(doc.duration.exact).toBe(true);
+    const plain = resolveScene(doc, "normal", event, { mediaUrls: urls, soundUrl: "/m/s" });
+    expect(plain.visible_ms).toBe(4_000);
+    expect(plain.sound).toEqual({ url: "/m/s" });
+    expect(plain).not.toHaveProperty("start_wait_ms");
+    const spoken = resolveScene(doc, "normal", event, { mediaUrls: urls, soundUrl: "/m/s", ttsUrl: "/t", ttsAt: 0, ttsMs: 70_000 });
+    expect(spoken.visible_ms).toBe(60_000);
+    expect(spoken.sound).toEqual({ url: "/m/s" });
+    expect(spoken).not.toHaveProperty("start_wait_ms");
   });
 
   it("is unchanged without exact, including the 60 s limit", () => {
