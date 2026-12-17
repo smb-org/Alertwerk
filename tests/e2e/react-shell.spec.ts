@@ -1287,6 +1287,8 @@ test.describe("long lists", () => {
       await page.reload();
       await page.locator("[role=tab][data-section=lists]").click();
       await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
+      // Bis die Konfiguration da ist, sind die Blockbegriffe gesperrt und fehlen in der Tab-Reihenfolge.
+      await expect(page.locator("[data-block-term-input]")).toBeEnabled();
       const boxes = await page.evaluate(() => ["[data-member-logins]", "[data-member-add]", "[data-block-term-input]", "[data-block-term-add]",
         "[data-member-search]", "[data-member-next]", ".member-table"].map((selector) => {
         const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();

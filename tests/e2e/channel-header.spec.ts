@@ -82,6 +82,8 @@ for (const width of [1440, 390]) {
 
 test("a long foreign name fits a phone without sideways scrolling", async ({ page }) => {
   await open(page, { foreign: true, name: LONG_NAME });
+  // Der dritte Knopf, die Overlay-Warnung, kommt erst mit dem Verbindungsstatus.
+  await expect(page.locator("[data-overlay-warning]")).toBeVisible();
   for (const width of [390, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(channelName(page)).toBeVisible();
