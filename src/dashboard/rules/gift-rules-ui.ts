@@ -1,4 +1,5 @@
 import { fieldForCondition, fieldsForRuleEvent } from "../../shared/catalog";
+import { mergeGiftRules } from "../../shared/gift-rules";
 import type { Rule } from "../../shared/types";
 
 const GIFT_EVENT = "channel.subscription.gift";
@@ -45,4 +46,23 @@ export function subOnlyWarning(labels: readonly string[]): string | null {
   const joined = names.length === 1 ? names[0]! : names.slice(0, -1).join(", ") + " und " + names[names.length - 1]!;
   return "Diese Regel trifft bei verschenkten Subs nie zu, weil " + joined +
     (names.length === 1 ? " nur bei Subs vorkommt." : " nur bei Subs vorkommen.");
+}
+
+/** Appended when the hidden rule has no conditions either: the user probably wants both to run in turns. */
+export const SHARED_RULE_HINT = "Soll mal das eine, mal das andere laufen, nimm beide in eine gemeinsame Regel.";
+
+/**
+ * The hint for an active own rule that a rule above takes everything from, or null.
+ * `giftRules` is given on the sub tab only: a sub rule with the gift flag can still be reached by gifts there.
+ */
+export function hiddenRuleWarning(rule: Rule, ordered: readonly Rule[], giftRules: readonly Rule[] | null): string | null {
+  const hiding = unreachableBecause(rule, ordered);
+  if (!hiding) return null;
+  if (giftRules !== null && rule.include_gifts === true && subOnlyConditionLabels(rule).length === 0 &&
+    unreachableBecause(rule, mergeGiftRules(giftRules, ordered)) === null) {
+    return "Greift nur noch bei verschenkten Subs, weil „" + hiding.name + "“ darüber für alle Subs gilt.";
+  }
+  const sameScope = giftRules === null || (rule.include_gifts === true) === (hiding.include_gifts === true);
+  return "Wird nie erreicht, weil „" + hiding.name + "“ darüber für alle gilt." +
+    (rule.conditions.all.length === 0 && sameScope ? " " + SHARED_RULE_HINT : "");
 }

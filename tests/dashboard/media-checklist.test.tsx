@@ -52,7 +52,7 @@ function setup(layers: CompositionLayer[], options: { exact?: boolean; selected?
   const media = options.media ?? library;
   const view = renderDashboard(<>
     <Toasts />
-    <LayerList store={store} media={media} onPreviewTypeChange={() => undefined} />
+    <LayerList store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} onPreviewTypeChange={() => undefined} />
     <Inspector store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} channelId="1234"
       mediaStatus={options.mediaStatus} />
   </>);
@@ -300,5 +300,40 @@ describe("Nachbesserungen", () => {
     const rule = /\.media-checklist-link\{[^}]*\}/u.exec(css)?.[0] ?? "";
     expect(rule).not.toBe("");
     expect(rule).not.toContain("--color-amber");
+  });
+});
+
+describe("Startbox neuer Video- und Bildebenen", () => {
+  it("adds video and image layers as 16:9 boxes and other layers as before", () => {
+    const { store } = setup([image("a", 2)], { selected: "a" });
+    for (const type of ["video", "image", "text"]) act(() => { fireEvent.click(document.querySelector(`[data-add-layer="${type}"]`)!); });
+    const added = store.getSnapshot().doc!.layers.slice(1);
+    expect(added.map((layer) => [layer.type, layer.w, layer.h])).toEqual([["video", 40, 40], ["image", 40, 40], ["text", 40, 20]]);
+  });
+});
+
+describe("Startbox mit Rahmen", () => {
+  it("sizes the box by the alert frame when there is one", () => {
+    const { store } = setup([image("a", 2)], { selected: "a", extra: (doc) => { doc.frame = { w: 800, h: 200, x: 0, y: 0, sw: 100 }; } });
+    act(() => { fireEvent.click(document.querySelector('[data-add-layer="video"]')!); });
+    const added = store.getSnapshot().doc!.layers[1]!;
+    expect([added.w, added.h]).toEqual([40, 90]);
+  });
+});
+
+describe("Größe im Rahmen", () => {
+  it("starts new videos with contain, new images with contain and new avatars with cover", () => {
+    const { store } = setup([image("a", 2)], { selected: "a" });
+    for (const type of ["video", "image", "avatar"]) act(() => { fireEvent.click(document.querySelector(`[data-add-layer="${type}"]`)!); });
+    const added = store.getSnapshot().doc!.layers.slice(1) as Array<CompositionLayer & { fit: string }>;
+    expect(added.map((layer) => [layer.type, layer.fit])).toEqual([["video", "contain"], ["image", "contain"], ["avatar", "cover"]]);
+  });
+
+  it("labels the field and lists the whole-picture option first", () => {
+    setup([video("a", 3)], { selected: "a" });
+    const select = document.querySelector('[data-property="fit"]') as unknown as HTMLSelectElement;
+    expect(select.closest("label")?.textContent).toContain("Größe im Rahmen");
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["contain", "Ganz zeigen"], ["cover", "Rahmen füllen"]]);
   });
 });

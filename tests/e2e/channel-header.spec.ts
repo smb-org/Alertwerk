@@ -40,9 +40,12 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       await page.setViewportSize({ width, height });
       await open(page, { foreign });
       await expect(channelName(page)).toBeInViewport();
-      const asideTop = () => page.locator("[data-settings-aside]").evaluate((element) => element.getBoundingClientRect().top);
-      const asideBefore = await asideTop();
-      await page.evaluate(() => scrollTo({ top: 300, behavior: "instant" }));
+      // In einem Schritt messen: Lädt dazwischen Inhalt nach, verschiebt sich die Seitenspalte auch ohne Scrollen.
+      const asideMoved = await page.locator("[data-settings-aside]").evaluate((element) => {
+        const before = element.getBoundingClientRect().top;
+        scrollTo({ top: 300, behavior: "instant" });
+        return before - element.getBoundingClientRect().top;
+      });
       await expect.poll(() => page.evaluate(() => scrollY)).toBe(300);
       expect(await onTop(page)).toBe(true);
 
@@ -53,7 +56,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       expect(edges.header.top).toBe(0);
       expect(edges.nav.top).toBe(edges.header.bottom);
       // Nur Kopf und Navigation kleben, die Seitenspalte scrollt mit dem Inhalt.
-      expect(asideBefore - await asideTop()).toBeCloseTo(300, 0);
+      expect(asideMoved).toBeCloseTo(300, 0);
     });
   }
 }

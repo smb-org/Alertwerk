@@ -229,6 +229,23 @@ test("tick a list, save, reload: the choice stays and no rule changes", async ({
   expect(await rulesSnapshot(page)).toBe(rulesBefore);
 });
 
+test("the canvas hint for a video layer fits its line at 1440 px", async ({ page }) => {
+  await uploadListFixtures(page);
+  await reopenEditor(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createAlert(page);
+  await addLayer(page, "video");
+  const hint = page.locator(".canvas-hint");
+  await expect(hint).toContainText("Ecken halten das Verhältnis");
+  const sizes = await hint.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return { available: element.clientWidth, needed: Math.ceil(range.getBoundingClientRect().width), scroll: element.scrollWidth };
+  });
+  test.info().annotations.push({ type: "hint-width", description: JSON.stringify(sizes) });
+  expect(sizes.scroll).toBeLessThanOrEqual(sizes.available);
+});
+
 test("the checklist fits a 360 px wide window without horizontal scrolling", async ({ page }) => {
   const ids = await uploadListFixtures(page);
   await reopenEditor(page);

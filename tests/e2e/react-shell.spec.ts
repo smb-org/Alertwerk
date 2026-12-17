@@ -1143,10 +1143,11 @@ test.describe("long lists", () => {
         if (route.request().method() !== "GET") return route.fallback();
         const response = await route.fetch();
         const { rules } = await response.json() as { rules: object[] };
+        // With a condition each: rules without one would carry the taller "Wird nie erreicht" hint.
         await gate;
         await route.fulfill({ response, json: { rules: [0, 1, 2].map((index) => ({ ...rules.at(-1), id: 9001 + index,
           record_id: `copy-${String(index)}`, position: index, name: `Kopie ${String(index + 1)}`, is_fallback: false,
-          is_legacy_fallback: false, conditions: { v: 1, all: [] }, choices: [], cooldown_s: 0, priority: 0,
+          is_legacy_fallback: false, conditions: { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: 30 - index }] }, choices: [], cooldown_s: 0, priority: 0,
           always_actions: [{ type: "ignore", count_as: null }] })) } });
       });
       await page.reload();
