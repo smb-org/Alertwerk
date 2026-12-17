@@ -232,7 +232,7 @@ test("keeps the event details heading clear of header, tabs and save bar after t
 test("settings sections and composition editor do not cause horizontal page overflow", async ({ page }) => {
   const viewports = [
     { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 800 },
-    { width: 1024, height: 768 }, { width: 800, height: 900 }
+    { width: 1024, height: 768 }, { width: 800, height: 900 }, { width: 320, height: 568 }
   ];
   const sections = await page.locator("[role=tab][data-section]").evaluateAll((tabs) =>
     tabs.map((tab) => tab.getAttribute("data-section")).filter((section): section is string => section !== null));
@@ -243,6 +243,10 @@ test("settings sections and composition editor do not cause horizontal page over
       await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
       const pageWidth = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
       expect(pageWidth.scroll, `${section} at ${viewport.width}px`).toBeLessThanOrEqual(pageWidth.viewport);
+      if (section === "media") {
+        const usage = await page.locator("[data-media-usage]").evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+        expect(usage.scroll, `Belegung at ${viewport.width}px`).toBeLessThanOrEqual(usage.client);
+      }
     }
   }
 });
@@ -511,10 +515,6 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
     buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   });
   const card = page.locator(".media-card").filter({ has: page.getByRole("button", { name: "Medium umbenennen.png löschen" }) });
-  const id = await page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
-    { media: Array<{ id: number; name: string }> }).media.find((item) => item.name === "umbenennen.png")!.id);
-  const storedName = () => page.evaluate(async (id) => ((await (await fetch("/api/c/4567/media")).json()) as
-    { media: Array<{ id: number; name: string }> }).media.find((item) => item.id === id)?.name, id);
   const patches: string[] = [];
   page.on("request", (request) => { if (request.method() === "PATCH") patches.push(request.postData() ?? ""); });
   const field = page.getByRole("textbox", { name: "Name von umbenennen.png" });
@@ -522,10 +522,15 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   const cancel = page.getByRole("button", { name: "Abbrechen: Name von" });
   await expect(field).toHaveValue("umbenennen.png");
   await expect(usage).toContainText(`${String(count + 1)} von 100 eigenen Medien`);
+  const id = await page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.name === "umbenennen.png")!.id);
+  const storedName = () => page.evaluate(async (id) => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.id === id)?.name, id);
   const height = (await card.boundingBox())!.height;
 
   await field.fill("verlassen.png");
   await expect(save).toBeVisible();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeicherte Änderungen");
   expect((await card.boundingBox())!.height, "Die Karte springt nicht").toBe(height);
   await page.locator("[data-panel-heading=media]").click();
   await expect(field).not.toBeFocused();
@@ -537,6 +542,7 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   await field.press("Escape");
   await expect(field).toHaveValue("umbenennen.png");
   await expect(save).toHaveCount(0);
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
   await field.fill("abgebrochen.png");
   await cancel.click();
   await expect(field).toHaveValue("umbenennen.png");
@@ -601,6 +607,26 @@ test.describe("media library length", () => {
       await expect.poll(() => requested.has("/__library/100")).toBe(true);
     });
   }
+
+  test("the usage text wraps at 320 × 568 with larger text, also while the usage is unknown", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (const answer of [
+      { status: 503, json: { error: "down" } },
+      { status: 200, json: { media: [], usage: { count: 100, bytes: 499 * 1024 * 1024, ...limits, deleting: 2 } } }
+    ]) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route("**/api/c/4567/media", (route) => route.fulfill(answer));
+      await page.reload();
+      await openMedia(page);
+      await expect(page.locator("[data-media-usage]")).toContainText(/Medien/u);
+      // Andere Schrift oder größere Textdarstellung machen die Zeilen länger als die Spalte.
+      await page.locator(".media-usage-text").evaluate((element) => { element.style.fontSize = "18px"; });
+      // Die Belegung wächst sonst über ihre Spalte hinaus und schiebt die Seite oder die Karte breit.
+      expect(await page.locator("[data-media-usage]").evaluate((element) =>
+        element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await page.locator("[data-media-usage]").evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    }
+  });
 
   test("an almost empty library fits 1519 × 739 without a page scrollbar", async ({ page }) => {
     await page.setViewportSize({ width: 1519, height: 739 });

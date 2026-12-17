@@ -908,7 +908,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .media-content .upload-drop{min-height:108px;margin-bottom:0;padding-block:12px}
 .media-usage{display:grid;gap:8px}
 .media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
-.media-usage-text>span{white-space:pre}
+.media-usage-text>span{white-space:pre-wrap}
 .media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk",Arial,sans-serif}
 .media-usage-bar{height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
 .media-usage-bar>span{display:block;height:100%;background:var(--color-muted)}
