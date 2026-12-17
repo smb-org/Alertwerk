@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
-import { MAX_CHANNEL_MEDIA_BYTES } from "../../src/media";
+import { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT } from "../../src/media";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 const workerEnv = env as unknown as WorkerEnvironment;
@@ -62,6 +62,12 @@ function uploadRequest(channelId: string, cookie: string, bytes = imageBytes(), 
     },
     body: bytes as BodyInit
   });
+}
+
+async function mediaUsage(channelId: string, cookie: string): Promise<unknown> {
+  const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media`, { headers: { cookie } }), env);
+  expect(response.status).toBe(200);
+  return (await response.json() as { usage?: unknown }).usage;
 }
 
 describe("media upload API", () => {
@@ -278,6 +284,54 @@ describe("media upload API", () => {
     expect(response.status).toBe(413);
     expect(await response.json()).toMatchObject({ error: "media_limit" });
     expect(await env.MEDIA.list({ prefix: `c/${channelId}/media/` })).toMatchObject({ objects: [] });
+  });
+
+  it("reports an empty usage for a channel that only has the shared default media", async () => {
+    const { channelId, cookie } = await setup();
+    expect(await mediaUsage(channelId, cookie)).toEqual({
+      count: 0, bytes: 0, deleting: 0, max_count: MAX_CHANNEL_MEDIA_COUNT, max_bytes: MAX_CHANNEL_MEDIA_BYTES
+    });
+  });
+
+  it("counts uploaded media in the usage and drops them after deletion", async () => {
+    const { channelId, cookie } = await setup();
+    const uploaded = await handleRequest(uploadRequest(channelId, cookie), env);
+    const { id } = await uploaded.json() as { id: number };
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 1, bytes: imageBytes().byteLength, deleting: 0 });
+
+    await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media/${id}`, {
+      method: "DELETE", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
+    }), env);
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 0, bytes: 0 });
+  });
+
+  it("keeps media marked for deletion in the usage because the upload check counts them too", async () => {
+    const { channelId, cookie } = await setup();
+    await uploadChannel(channelId).setMediaUsageForTest(MAX_CHANNEL_MEDIA_COUNT, 1_000);
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance, state) => {
+      state.storage.sql.exec("UPDATE media SET pending_deletion = 1 WHERE name IN ('Quota fixture 0', 'Quota fixture 1')");
+    });
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: MAX_CHANNEL_MEDIA_COUNT, bytes: 1_000, deleting: 2 });
+    const rejected = await handleRequest(uploadRequest(channelId, cookie), env);
+    expect(rejected.status).toBe(413);
+  });
+
+  it("reports exactly the free bytes the upload check still accepts and leaves reservations out", async () => {
+    const { channelId, cookie } = await setup();
+    const size = imageBytes().byteLength;
+    await uploadChannel(channelId).setMediaUsageForTest(3, MAX_CHANNEL_MEDIA_BYTES - size);
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO media_upload_reservation (reservation_id, bytes, created_at) VALUES ('running', 1, ?)", Date.now());
+    });
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 3, bytes: MAX_CHANNEL_MEDIA_BYTES - size });
+    expect((await handleRequest(uploadRequest(channelId, cookie), env)).status).toBe(413);
+
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM media_upload_reservation");
+    });
+    expect((await handleRequest(uploadRequest(channelId, cookie), env)).status).toBe(201);
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 4, bytes: MAX_CHANNEL_MEDIA_BYTES });
+    expect((await handleRequest(uploadRequest(channelId, cookie), env)).status).toBe(413);
   });
 
   it("releases a reserved quota slot after an upload fails validation", async () => {

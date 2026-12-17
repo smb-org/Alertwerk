@@ -232,7 +232,7 @@ test("keeps the event details heading clear of header, tabs and save bar after t
 test("settings sections and composition editor do not cause horizontal page overflow", async ({ page }) => {
   const viewports = [
     { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 800 },
-    { width: 1024, height: 768 }, { width: 800, height: 900 }
+    { width: 1024, height: 768 }, { width: 800, height: 900 }, { width: 320, height: 568 }
   ];
   const sections = await page.locator("[role=tab][data-section]").evaluateAll((tabs) =>
     tabs.map((tab) => tab.getAttribute("data-section")).filter((section): section is string => section !== null));
@@ -243,6 +243,10 @@ test("settings sections and composition editor do not cause horizontal page over
       await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
       const pageWidth = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
       expect(pageWidth.scroll, `${section} at ${viewport.width}px`).toBeLessThanOrEqual(pageWidth.viewport);
+      if (section === "media") {
+        const usage = await page.locator("[data-media-usage]").evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+        expect(usage.scroll, `Belegung at ${viewport.width}px`).toBeLessThanOrEqual(usage.client);
+      }
     }
   }
 });
@@ -493,4 +497,145 @@ test("event log filters a test event, opens its trace, and replays its stored sc
   await expect(page.locator("[data-toast]")).toContainText("Wiedergabe wurde eingereiht.");
   await expect(page.locator("[data-event-log-detail]")).toContainText("Wiederholung von");
   await overlay.close();
+});
+
+async function openMedia(page: Page): Promise<void> {
+  await page.getByRole("tab", { name: "Medien" }).click();
+  await expect(page.locator("[data-panel=media]")).toBeVisible();
+}
+
+test("a media name is saved only with the button or Enter", async ({ page }) => {
+  await openMedia(page);
+  const usage = page.locator("[data-media-usage]");
+  await expect(usage).toContainText(/\d+ von 100 eigenen Medien/u);
+  const count = Number.parseInt((await usage.textContent())!, 10);
+  // Das Aufräumen nach jedem Test löscht alle Medien, die es vorher nicht gab.
+  await page.locator("[data-media-upload]").setInputFiles({
+    name: "umbenennen.png", mimeType: "image/png",
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  });
+  const card = page.locator(".media-card").filter({ has: page.getByRole("button", { name: "Medium umbenennen.png löschen" }) });
+  const patches: string[] = [];
+  page.on("request", (request) => { if (request.method() === "PATCH") patches.push(request.postData() ?? ""); });
+  const field = page.getByRole("textbox", { name: "Name von umbenennen.png" });
+  const save = page.getByRole("button", { name: "Speichern: Name von" });
+  const cancel = page.getByRole("button", { name: "Abbrechen: Name von" });
+  await expect(field).toHaveValue("umbenennen.png");
+  await expect(usage).toContainText(`${String(count + 1)} von 100 eigenen Medien`);
+  const id = await page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.name === "umbenennen.png")!.id);
+  const storedName = () => page.evaluate(async (id) => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ id: number; name: string }> }).media.find((item) => item.id === id)?.name, id);
+  const height = (await card.boundingBox())!.height;
+
+  await field.fill("verlassen.png");
+  await expect(save).toBeVisible();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeicherte Änderungen");
+  expect((await card.boundingBox())!.height, "Die Karte springt nicht").toBe(height);
+  await page.locator("[data-panel-heading=media]").click();
+  await expect(field).not.toBeFocused();
+  await page.getByRole("tab", { name: "Listen" }).click();
+  await openMedia(page);
+  await expect(field).toHaveValue("verlassen.png");
+  expect(await storedName()).toBe("umbenennen.png");
+
+  await field.press("Escape");
+  await expect(field).toHaveValue("umbenennen.png");
+  await expect(save).toHaveCount(0);
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+  await field.fill("abgebrochen.png");
+  await cancel.click();
+  await expect(field).toHaveValue("umbenennen.png");
+  await expect(field).toBeFocused();
+  await field.press("Enter");
+  expect(patches).toEqual([]);
+
+  await field.fill("mit-knopf.png");
+  await save.click();
+  await expect(page.locator("[data-toast]")).toContainText("Medienname gespeichert.");
+  const renamed = page.getByRole("textbox", { name: "Name von mit-knopf.png" });
+  await expect(renamed).toHaveValue("mit-knopf.png");
+  await expect(renamed).toBeFocused();
+  await expect(save).toHaveCount(0);
+  expect(await storedName()).toBe("mit-knopf.png");
+
+  await renamed.fill("mit-enter.png");
+  await renamed.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Name von mit-enter.png" })).toHaveValue("mit-enter.png");
+  expect(await storedName()).toBe("mit-enter.png");
+  expect(patches).toHaveLength(2);
+});
+
+test.describe("media library length", () => {
+  // Läuft vor dem allgemeinen Aufräumen, das die echte Medienliste braucht.
+  test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
+  const limits = { deleting: 0, max_count: 100, max_bytes: 500 * 1024 * 1024 };
+  const item = (id: number, kind: "video" | "image" | "audio", url: string) => ({
+    id, name: `medium-${String(id)}`, kind, mime: { video: "video/mp4", image: "image/png", audio: "audio/mpeg" }[kind],
+    bytes: 1024, duration_ms: null, url, used_by: []
+  });
+
+  // Nur die Seite scrollt: 1519 × 739 ist ein 4K-Fernseher bei 250 % Skalierung.
+  for (const [width, height] of [[1519, 739], [1440, 900], [360, 740]] as const) {
+    test(`100 media scroll with the page and load late at ${String(width)} × ${String(height)}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const requested = new Set<string>();
+      await page.route("**/__library/*", async (route) => {
+        requested.add(new URL(route.request().url()).pathname);
+        await route.fulfill({ status: 404 });
+      });
+      const media = Array.from({ length: 100 }, (_, index) => item(index + 1, "video", `/__library/${String(index + 1)}`));
+      await page.route("**/api/c/4567/media", (route) =>
+        route.fulfill({ json: { media, usage: { count: 100, bytes: 100 * 1024, ...limits } } }));
+      await page.reload();
+      await expect(page.locator(".media-card")).toHaveCount(100);
+      expect(requested.size, "Ein geschlossener Bereich lädt keine Videos").toBe(0);
+
+      await openMedia(page);
+      await expect.poll(() => requested.has("/__library/1")).toBe(true);
+      expect(requested.size).toBeLessThan(60);
+      expect(await page.evaluate(() => {
+        const panel = document.querySelector("[data-panel=media]")!;
+        const inner = [panel.closest(".workspace-main")!, panel, ...panel.querySelectorAll("*")].filter((element) =>
+          /auto|scroll/u.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1);
+        return { inner: inner.map((element) => element.className), page: document.documentElement.scrollHeight > 2 * innerHeight,
+          sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      })).toEqual({ inner: [], page: true, sideways: 0 });
+
+      await page.locator(".media-card").last().scrollIntoViewIfNeeded();
+      await expect.poll(() => requested.has("/__library/100")).toBe(true);
+    });
+  }
+
+  test("the usage text wraps at 320 × 568 with larger text, also while the usage is unknown", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (const answer of [
+      { status: 503, json: { error: "down" } },
+      { status: 200, json: { media: [], usage: { count: 100, bytes: 499 * 1024 * 1024, ...limits, deleting: 2 } } }
+    ]) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route("**/api/c/4567/media", (route) => route.fulfill(answer));
+      await page.reload();
+      await openMedia(page);
+      await expect(page.locator("[data-media-usage]")).toContainText(/Medien/u);
+      // Andere Schrift oder größere Textdarstellung machen die Zeilen länger als die Spalte.
+      await page.locator(".media-usage-text").evaluate((element) => { element.style.fontSize = "18px"; });
+      // Die Belegung wächst sonst über ihre Spalte hinaus und schiebt die Seite oder die Karte breit.
+      expect(await page.locator("[data-media-usage]").evaluate((element) =>
+        element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await page.locator("[data-media-usage]").evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    }
+  });
+
+  test("an almost empty library fits 1519 × 739 without a page scrollbar", async ({ page }) => {
+    await page.setViewportSize({ width: 1519, height: 739 });
+    const used = { used_by: [{ name: "Standard" }, { name: "Raid mit vielen Zuschauern" }, { name: "Follow" }] };
+    const media = [{ ...item(1, "image", "/media/default%2Fstandard.png"), ...used }, item(2, "audio", "/media/default%2Fstandard.mp3")];
+    await page.route("**/api/c/4567/media", (route) => route.fulfill({ json: { media, usage: { count: 0, bytes: 0, ...limits } } }));
+    await page.reload();
+    await openMedia(page);
+    await expect(page.locator(".media-card")).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(739);
+  });
 });

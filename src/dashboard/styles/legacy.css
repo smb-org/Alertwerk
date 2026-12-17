@@ -366,9 +366,9 @@ body[data-editor-open=true] .section-aside{display:none}
 .timeline-visible{background:var(--color-line)}
 .timeline-tts{background:transparent;border-left:1px dashed var(--color-ok)}
 .timeline-playhead{z-index:3;top:-6px;bottom:-6px;width:2px;min-height:0;padding:0;border:0;border-radius:0;background:var(--color-ink);cursor:ew-resize}
-.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;max-height:640px;overflow:auto}
+.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
 .media-card{position:relative;min-width:0;padding:12px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:8px}
-.media-preview{width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;background:var(--color-surface);border-radius:4px}
+.media-preview{display:block;width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;background:var(--color-surface);border-radius:4px}
 .media-card p{margin:6px 0;font-size:12px}
 .media-meta{display:flex;align-items:center;gap:8px;font:12px "Commit Mono",monospace}
 .media-card .media-kind{font-family:"Schibsted Grotesk",Arial,sans-serif}
@@ -427,7 +427,6 @@ a.btn-small{display:inline-flex;align-items:center;justify-content:center;backgr
 .connection-links a{overflow-wrap:anywhere}
 .media-card audio{display:none}
 .media-card .media-card-delete{position:absolute;right:8px;top:8px;width:32px;height:32px;min-height:32px;padding:0;color:var(--color-danger)}
-.media-card-name{width:calc(100% - 40px);border-color:transparent;background:transparent}
 .aside-preview-canvas{position:absolute;left:0;top:0;transform-origin:top left;pointer-events:none}
 .alert-box-row>[data-box-settings-slot]{flex:1;min-width:0}
 .alert-box-row .box-settings .box-instruction{display:none}
@@ -906,7 +905,21 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .term-entry-row{display:flex;gap:8px;align-items:end}
 .term-entry-row input{flex:1;max-width:520px}
 .media-content,.voice-content{display:grid;align-content:start;gap:12px}
-.media-content .upload-drop{margin-bottom:0}
+.media-content .upload-drop{min-height:108px;margin-bottom:0;padding-block:12px}
+.media-usage{display:grid;gap:8px}
+.media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.media-usage-text>span{white-space:pre-wrap}
+.media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk",Arial,sans-serif}
+.media-usage-bar{height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
+.media-usage-bar>span{display:block;height:100%;background:var(--color-muted)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-bar>span{background:var(--color-amber)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-hint{color:var(--color-amber)}
+@media(max-width:600px){
+  .media-usage-text{align-content:start;min-height:38px}
+  .media-usage-text>span{flex:1 0 100%}
+  .media-usage-dot{display:none}
+  .media-usage-text>.media-usage-hint{margin-left:0}
+}
 .upload-select-button{display:inline-flex;align-items:center;justify-content:center;padding:0 12px;border:1px solid var(--color-line);border-radius:4px;background:var(--color-surface-raised);color:var(--color-ink);font-size:13px;font-weight:400}
 .upload-progress-slot{height:0;margin:0}
 .upload-progress-slot:has(progress:not([hidden])){height:8px;margin:0}
@@ -920,8 +933,16 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .media-audio-play{position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0;border:1px solid var(--color-line-strong);border-radius:50%;background:var(--color-scrim);color:var(--color-ink)}
 .media-audio-play svg{width:14px;height:14px;fill:currentColor}
 .media-audio-play[aria-pressed=true]{color:var(--color-amber)}
-.media-card-name{width:calc(100% - 40px);padding-inline:0;border-color:transparent;background:transparent}
-.media-card-name:focus{padding-inline:10px}
+.media-card-name{display:block;width:100%;padding-inline:0;border-color:transparent;background:transparent;text-overflow:ellipsis}
+.media-card-name:is(:focus,[data-editing=true]){padding-inline:10px}
+.media-card-name[data-editing=true]{border-color:var(--color-line);background:var(--color-bg)}
+.media-name-form{margin-top:6px}
+/* Die Knöpfe liegen über Art und Größe: Beim Umbenennen ändert die Karte ihre Höhe nicht. */
+.media-name-line{position:relative;display:grid;align-items:center;min-height:32px;margin:6px 0 2px}
+.media-name-line>.media-meta{margin:0}
+.media-name-line[data-editing=true]>.media-meta{visibility:hidden}
+.media-name-actions{position:absolute;top:0;right:0;left:0;display:flex;gap:8px}
+.media-name-actions button{flex:none;padding:0 10px;font-size:12px}
 .voice-content>.toolbar{margin:4px 0 0}
 .voice-content>.muted{margin:0;font-size:12px}
 .topfi-switch{grid-template-columns:36px auto minmax(0,1fr)}
