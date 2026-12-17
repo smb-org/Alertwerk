@@ -2,6 +2,8 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./legacy.css" layer(legacy);
+/* Beispielklassen aus Tests gehören nicht in die Auslieferung. */
+@source not "../../../tests";
 
 @theme static {
   --color-bg: #17181b;
