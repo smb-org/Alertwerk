@@ -692,6 +692,32 @@ describe("Stimme: Vorhören in der Spalte", () => {
     expect(preview()).toHaveAttribute("aria-busy", "false");
   });
 
+  it("lets a running sample be stopped after the sentence was cleared", async () => {
+    await setup();
+    openVoice();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
+    fireEvent.change(sentence(), { target: { value: "" } });
+    expect(preview()).not.toBeDisabled();
+    pause.mockClear();
+    fireEvent.click(preview());
+    expect(pause).toHaveBeenCalled();
+    expect(preview()).toHaveTextContent("Vorhören");
+    expect(preview()).toBeDisabled();
+  });
+
+  it("keeps a loading sample from stopping on a cleared sentence without losing focus", async () => {
+    const app = await setup({ deferVoicePreview: true });
+    openVoice();
+    preview().focus();
+    fireEvent.click(preview());
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
+    fireEvent.change(sentence(), { target: { value: "" } });
+    expect(preview()).toHaveFocus();
+    fireEvent.click(preview());
+    expect(previewCalls(app)).toHaveLength(1);
+  });
+
   it("stops the sample when leaving the section", async () => {
     await setup();
     openVoice();

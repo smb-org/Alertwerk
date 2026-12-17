@@ -100,13 +100,15 @@ export function VoiceSection({ channelId, active = true, asideMount = null }: {
     toast(message, error ? "error" : "status");
   }
 
+  // Ein leerer Satz sperrt nur den Start: Eine laufende oder ladende Probe bleibt bedienbar.
+  const emptySentence = text.trim() === "";
   const column = <section className="card aside-card" data-voice-test>
     <h2>Vorhören</h2>
     <label>Testsatz<input data-voice-text maxLength={200} value={text}
       onChange={(event) => setText(event.currentTarget.value)} /></label>
     <div className="voice-preview-row">
       <button type="button" className="btn-small" data-voice-preview aria-pressed={previewing}
-        aria-busy={previewPending} aria-disabled={previewPending || undefined} disabled={text.trim() === ""}
+        aria-busy={previewPending} aria-disabled={previewPending || undefined} disabled={emptySentence && !previewing && !previewPending}
         onClick={() => { void previewVoice(); }}>{previewing ? "Anhalten" : "Vorhören"}</button>
       {voice.dirty && <span className="aside-note" data-voice-unsaved>Ungespeicherte Stimme</span>}
     </div>
