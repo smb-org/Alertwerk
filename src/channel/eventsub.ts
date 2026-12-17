@@ -660,10 +660,10 @@ export abstract class ChannelEventSub extends ChannelStage {
       this.eventSubConditionIsCurrent(type, version, condition);
   }
 
-  protected async schedulePendingAuxEventSubReconcile(): Promise<void> {
+  protected async schedulePendingAuxEventSubReconcile(syncOwner = true): Promise<void> {
     if (this.readKv(MIGRATION10_AUX_RECONCILE_KEY) !== "true" || !this.isActivated() || this.isSuspended()) return;
     if (!this.scheduleEventSubReconcile("aux_types")) return;
-    await this.nextWake();
+    await this.nextWake(Date.now(), syncOwner);
     this.ctx.storage.sql.exec("DELETE FROM kv WHERE key = ? AND value = 'true'", MIGRATION10_AUX_RECONCILE_KEY);
   }
 

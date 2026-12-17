@@ -25,6 +25,7 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
+import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
 export { runVersionedMigrations } from "./channel/schema";
@@ -32,7 +33,8 @@ export type { AlarmWork } from "./channel/types";
 export { parseAllowedHttpsOrigin } from "./channel/helpers";
 export { retryEpochInvalidation } from "./channel/base";
 export type { StageHolderRow } from "./channel/base";
-export { socketAutoResponseIsFresh, decryptTopfiSecret } from "./channel/topfi";
+export { socketAutoResponseIsFresh } from "./channel/overlay-owner";
+export { decryptTopfiSecret } from "./channel/topfi";
 export {
   EVENTSUB_RECONCILE_LEASE_TTL_MS, eventSubGenerationsMatch, removeEventSubIds,
   runSuspensionUnderEventSubLease, reconcileLocalEventSubChatSlot
@@ -92,8 +94,10 @@ export class ChannelObject extends ChannelTestHooks {
       this.invalidateRuleCache();
       const channelId = this.readKv("channel_id");
       if (channelId) await this.refreshOverlayMediaToken(channelId);
-      if (channelId && this.isActivated() && !this.isSuspended()) await this.schedulePendingAuxEventSubReconcile();
-      await this.nextWake();
+      if (channelId && this.isActivated() && !this.isSuspended()) await this.schedulePendingAuxEventSubReconcile(false);
+      // Any request may wake the object, even a status poll, so the start only plans. The overlay owner is synced by
+      // the first call that works with it.
+      await this.nextWake(Date.now(), false);
     });
   }
 
@@ -334,8 +338,8 @@ export class ChannelObject extends ChannelTestHooks {
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number }; queue_size: number;
-    last_alert: { at: number; type: string } | null }> {
+    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean };
+    queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
     const chatScopes = user?.scopes ?? [];
@@ -363,31 +367,16 @@ export class ChannelObject extends ChannelTestHooks {
     const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
     ).one().n;
-    const recentEvents = this.ctx.storage.sql.exec<{ event_type: string; received_at: number; plan: string | null; render: string | null }>(
-      `SELECT event_type, received_at, plan, render FROM event
-       WHERE is_test = 0 AND event_type NOT IN ('stream.online', 'stream.offline')
-         AND status IN ('queued', 'playing', 'done', 'failed', 'delegating', 'delegated')
-       ORDER BY received_at DESC, seq DESC`
-    ).toArray();
-    const latestAlert = recentEvents.find((candidate) => {
-      const plan = parseJson(candidate.plan);
-      const actions = isRecord(plan) && Array.isArray(plan.actions) ? plan.actions.filter(isRecord) : [];
-      const hasAlertAction = actions.some((action) =>
-        action.type === "alert" && Number.isSafeInteger(action.alert_id) && (action.alert_id as number) > 0 ||
-        action.type === "topfi" && Number.isSafeInteger(action.fallback_alert_id) &&
-          (action.fallback_alert_id as number) > 0);
-      const render = parseJson(candidate.render);
-      return hasAlertAction || isRecord(render) && isRecord(render.scene);
-    }) ?? null;
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
       last_greet: lastGreet,
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
-      overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount },
+      overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
+        ready: this.findOwner("overlay") !== null },
       queue_size: queueSize,
-      last_alert: latestAlert ? { at: latestAlert.received_at, type: latestAlert.event_type } : null
+      last_alert: findLatestAlert(this.ctx.storage.sql)
     };
   }
 
@@ -670,7 +659,8 @@ export class ChannelObject extends ChannelTestHooks {
     this.trackBackgroundWork(new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => this.prefetchIfDue()));
   }
 
-  protected async nextWake(now = Date.now()): Promise<void> {
+  /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the overlay owner. */
+  protected async nextWake(now = Date.now(), syncOwner = true): Promise<void> {
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
       await this.ctx.storage.deleteAlarm();
       return;
@@ -682,7 +672,7 @@ export class ChannelObject extends ChannelTestHooks {
       return;
     }
     const holder = this.readStageHolder();
-    const queue = this.queuedWork();
+    const queue = this.queuedWork(syncOwner);
     const pendingDue = this.ctx.storage.sql.exec<{ at: number | null }>(
       `SELECT MIN(${PENDING_EVAL_WAKE_SQL}) AS at FROM event WHERE status = 'pending_eval'`
     ).toArray()[0]?.at;
@@ -739,7 +729,7 @@ export class ChannelObject extends ChannelTestHooks {
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
       fxAt,
       cleanupAt,
-      prefetchAt: this.prefetchTarget(now) ? now : null
+      prefetchAt: this.prefetchTarget(now, syncOwner) ? now : null
     });
     if (next == null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);

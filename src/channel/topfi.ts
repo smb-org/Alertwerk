@@ -13,6 +13,7 @@ import {
   parseTokenEncryptionKeys, send, topfiApiEndpoint
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
+import { selectSocketOwner } from "./overlay-owner";
 import { ChannelBase } from "./base";
 
 interface EncryptedTopfiSecret extends AesGcmEnvelope {
@@ -58,12 +59,6 @@ interface TopfiStatusBody {
 }
 
 type TopfiStatusReason = "busy" | "no_widget" | "budget_exhausted" | "unavailable";
-
-export function socketAutoResponseIsFresh(timestamp: Date | null, now = Date.now(), fallbackAt = now): boolean {
-  if (timestamp === null) return now - fallbackAt <= 90_000;
-  const timestampMs = timestamp.getTime();
-  return Number.isFinite(timestampMs) && now - timestampMs <= 90_000;
-}
 
 export abstract class ChannelTopfi extends ChannelBase {
   private observedOverlayOwner: WebSocket | null = null;
@@ -1248,19 +1243,20 @@ export abstract class ChannelTopfi extends ChannelBase {
     this.applyTopfiRelay(row, value, now);
   }
 
+  /**
+   * The current owner, without any effect. `getOwner(role, false)` is no substitute: it remembers a new overlay owner
+   * without syncing it, so the sync would never happen.
+   */
+  protected findOwner(role: SocketAttachment["role"]): WebSocket | null {
+    return selectSocketOwner(this.getWebSockets(role), role, Date.now(), (socket, helloAt) =>
+      this.autoResponseTimestampsForTest.has(helloAt)
+        ? this.autoResponseTimestampsForTest.get(helloAt) ?? null
+        : this.ctx.getWebSocketAutoResponseTimestamp(socket));
+  }
+
+  /** The current owner. Sends the Topfi state and config to an overlay that has just become the owner. */
   protected getOwner(role: SocketAttachment["role"], syncOverlayOwner = true): WebSocket | null {
-    const sockets = this.getWebSockets(role).filter((socket) => {
-      const attachment = readAttachment(socket);
-      if (socket.readyState !== WebSocket.OPEN || attachment.role !== role || attachment.helloAt <= 0) return false;
-      try {
-        const timestamp = this.autoResponseTimestampsForTest.has(attachment.helloAt)
-          ? this.autoResponseTimestampsForTest.get(attachment.helloAt) ?? null
-          : this.ctx.getWebSocketAutoResponseTimestamp(socket);
-        return socketAutoResponseIsFresh(timestamp, Date.now(), attachment.helloAt);
-      } catch { return true; }
-    });
-    sockets.sort((a, b) => readAttachment(b).helloAt - readAttachment(a).helloAt);
-    const owner = sockets[0] ?? null;
+    const owner = this.findOwner(role);
     if (role === "overlay" && owner !== this.observedOverlayOwner) {
       this.observedOverlayOwner = owner;
       if (owner && syncOverlayOwner) {
