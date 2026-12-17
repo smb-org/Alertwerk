@@ -31,6 +31,7 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
     ? JSON.stringify(resolveEditorScene(doc, media, size, type, "normal", undefined, undefined, textOverride)) : null,
   [doc, media, size, type, textOverride]);
   const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
+  const hasScene = scene !== null;
   const ttsActive = doc.tts.enabled;
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -60,8 +61,15 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
     draw();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(draw);
     observer?.observe(preview);
-    return () => { observer?.disconnect(); dispose(); canvas.replaceChildren(); };
+    // Die Kinder bleiben stehen: `renderScene` übernimmt vorhandene Videos, statt sie neu zu laden.
+    return () => { observer?.disconnect(); dispose(); };
   }, [scene, ttsActive]);
+  // Ohne Szene (andere Regel, Laden, Fehler) soll nichts vom letzten Bild übrig bleiben.
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!hasScene) canvas?.replaceChildren();
+    return () => { canvas?.replaceChildren(); };
+  }, [hasScene]);
 
   return <>
     <div className="aside-preview scene-ratio-preview" data-sidebar-preview style={sceneRatioStyle(size)}
