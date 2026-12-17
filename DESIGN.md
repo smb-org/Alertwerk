@@ -169,7 +169,7 @@ Das Overlay selbst gehört nicht zum Pult. Es ist eine transparente Bühne, die 
 - flach, Tiefe über Flächenstufen und 1-px-Linien
 - dichte 13/14-px-Typografie, Mono für alles Messbare
 - feste Ränder: Seitenleiste, Kopfzeile, Speichern-Leiste, Toast-Bereich
-- Vorschau und „Test senden“ sind überall in Reichweite
+- Was ein Bereich zum Ansehen oder Ausprobieren hat, steht in einer Seitenspalte neben dem Inhalt: Vorschau, Test, Vorhören oder Status. Bereiche, die nur Listen und Tabellen füllen, haben keine.
 
 ## Colors
 
@@ -219,7 +219,7 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 - **Title** (700, 16/20 px): Kartenköpfe („Twitch“, „Vorschau“, „Testen“).
 - **Body** (400, 14/1.45): Fließtext, Regelsätze, Beschreibungen unter dem Seitentitel.
 - **Control** (400, 13 px): Schaltflächen, Felder, Navigation.
-- **Label** (700, 13 px, 0.06em, Versalien, `muted`): Abschnittsköpfe in Karten und Editor-Spalten („EBENEN“, „ZUGANGSDATEN“).
+- **Label** (700, 13 px, 0.06em, Versalien, `muted`): Abschnittsköpfe in Karten und Editor-Spalten („EBENEN“, „ZEITLEISTE“).
 - **Small** (12 px): Chips, Hinweise, Tabellenzellen im Event-Log.
 - **Micro** (11 px): enge Feldbeschriftungen, Maßfahnen und Hinweise im Editor, wo 12 px nicht mehr passt.
 - **Mono** (12–13 px, tabellarische Ziffern): Zahlenfelder, Maße, URLs, Zähler, Zeitangaben.
@@ -229,11 +229,12 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 
 ## Layout
 
-- **Desktop (ab 1280 px):** Seitenleiste von 200 px, Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Die meisten Bereiche haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px mit Vorschau, Testen und Status, die beim Scrollen stehen bleibt (`top: 88px`). Alerts (Editor) und Event-Log nutzen die volle Breite.
+- **Desktop (ab 1280 px):** Seitenleiste von 200 px, Kopfzeile von 64 px, Arbeitsbereich mit 24/28 px Rand. Regeln, Topfi, Stimme und Verbindung und Status haben zwei Spalten: Inhalt und eine Seitenspalte von 300–360 px. Alerts, Szene, Event-Log sowie Listen, Zähler und Medien haben keine Seitenspalte und nutzen die volle Breite.
+- **Seitenspalte je Bereich:** Jeder Bereich füllt sie mit dem, was zu ihm gehört, und sonst nichts. Regeln: Vorschau und Test. Topfi: die Szene mit dem Widget und „In der Szene platzieren“, „Verbindung prüfen“ mit letztem Verbindungsstatus und die letzte Delegation. Stimme: Vorhören. Verbindung und Status: OBS-Hilfe, Test, Warteschlange und letzter Alert. Was schon auf der Seite steht, steht nicht noch einmal in der Spalte. Dringendes steht nie allein dort, denn die Spalte kann zugeklappt sein: Der Topfi-Zustand bleibt neben dem Schalter, die Overlay-Warnung im Kopf.
+- **Spalte beim Scrollen:** Ab 1280 px klebt sie unter dem Kopf (`top: 88px`), endet über der Speichern-Leiste und scrollt bei Platzmangel in sich.
+- **Volle Breite mit Grenzen:** In Bereichen ohne Spalte füllen Karten, Tabellen und Medienraster die Breite. Eingabefelder wachsen nicht mit: Textfelder höchstens 520 px, Zahlenfelder höchstens 160 px, Fließtext höchstens 57ch (rund 78 Zeichen). Ein Knopf steht direkt neben seinem Feld, nicht am Kartenrand.
 - **Editor offen:** Die Seite wird zur Arbeitsfläche ohne Seiten-Scroll. Links liegen die Ebenen, in der Mitte die Leinwand, rechts die Eigenschaften und darunter die Zeitleiste.
-- **900–1279 px:** Die Seitenspalte wandert unter den Inhalt.
-- **Unter 1280 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich.
-- **Unter 900 px:** Die Seitenspalte klappt als `details` zusammen.
+- **Unter 1280 px:** Die Navigation wird zur horizontal scrollenden Reiterleiste (52 px) mit Bernstein-Unterstrich. Die Seitenspalte steht unter dem Inhalt und klappt als `details` zusammen, mit einer Aufklappzeile je Bereich („Vorschau und Test“, „Vorschau, Verbindung und letzte Delegation“, „Vorhören“, „OBS-Hilfe, Test und Status“). Zu Beginn ist nur die Spalte der Stimme offen, weil Vorhören dort die einzige Aktion ist. Jeder Bereich merkt sich bis zum Neuladen, ob der Nutzer sie geöffnet hat. Umgeschaltet wird nur beim Überschreiten von 1280 px, nicht bei jeder Größenänderung, denn auf dem Handy löst schon die Bildschirmtastatur eine aus.
 - **Unter 600 px:** Ränder von 10–16 px, Regelzeilen ohne Aktionsspalte. Die Speichern-Leiste ist nur noch mindestens 56 px hoch, und in der Regelkarte stehen die Aktionen unter dem Titel.
 - **Rhythmus:** 8 px ist der Grundschritt, 4/12/16/24 px sind Zwischenwerte. Abstände in Gruppen betragen 8 px, zwischen Karten 16–24 px.
 - **Feste Ränder:** Die Speichern-Leiste (mindestens 69 px, bis 600 px mindestens 56 px) liegt fest am unteren Rand. Ihre gemessene Höhe steht in `--savebar-height`, und Seiten haben darunter einen Abstand von Leistenhöhe plus 27 px (96 px am Desktop). Toasts liegen fest oben rechts in einem 52 px hohen reservierten Bereich und schieben nichts.
