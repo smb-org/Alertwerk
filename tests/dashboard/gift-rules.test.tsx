@@ -562,4 +562,64 @@ describe("inherited rules on the gift tab", () => {
     expect(rowIds()).toEqual([1, 11]);
     expect(row(11).hasAttribute("data-inherited")).toBe(true);
   });
+
+  it("opens the original sub rule, so the draft is not dirty", async () => {
+    mountSub([gift({ id: 1, position: 0 }), makeRule({ id: 11, position: 0, include_gifts: true, name: "Elf" })]);
+    await openGiftTab();
+    fireEvent.click(row(11).querySelector("[data-open-sub-rule]") as HTMLButtonElement);
+    await vi.waitFor(() => expect((document.getElementById("name") as HTMLInputElement).value).toBe("Elf"));
+    expect(document.getElementById("rule-form")!.getAttribute("data-dirty")).toBe("false");
+  });
+
+  it("moves the focus to the opened rule", async () => {
+    mountSub([gift({ id: 1 }), makeRule({ id: 11, include_gifts: true, name: "Elf" })]);
+    await openGiftTab();
+    fireEvent.click(row(11).querySelector("[data-open-sub-rule]") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.activeElement).toBe(row(11).querySelector(".rule-info")));
+  });
+
+  it("refreshes the sub rules after a write that cancelled their first load", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    mountSub([gift({ id: 1 }), makeRule({ id: 11, include_gifts: true })], async (url) => {
+      if (url.searchParams.get("event_type") === "alertwerk.sub" && ++calls === 1) {
+        await gate;
+        return Response.json({ rules: [] });
+      }
+      return undefined;
+    });
+    fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="channel.subscription.gift"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.querySelector("#rules [data-rule-id='1']")).not.toBeNull());
+    fireEvent.click(row(1).querySelector("[role='switch']") as HTMLButtonElement);
+    await vi.waitFor(() => expect(row(11)).not.toBeNull());
+    expect(document.querySelector("[data-inherited-status]")).toBeNull();
+    release();
+  });
+
+  it("calls a failed refresh with cached rules possibly outdated", async () => {
+    let calls = 0;
+    mountSub([gift({ id: 1 }), makeRule({ id: 11, include_gifts: true })], (url) =>
+      url.searchParams.get("event_type") === "alertwerk.sub" && ++calls > 1 ? Response.json({ error: "boom" }, { status: 500 }) : undefined);
+    await openGiftTab();
+    fireEvent.click(row(1).querySelector("[role='switch']") as HTMLButtonElement);
+    await vi.waitFor(() => expect(document.querySelector("[data-inherited-status]")).not.toBeNull());
+    const text = document.querySelector("[data-inherited-status]")!.textContent!;
+    expect(text).toContain("veraltet");
+    expect(text).not.toContain("nur die eigenen");
+    expect(row(11)).not.toBeNull();
+  });
+
+  it("describes a row button with its markers and warning", async () => {
+    mountSub([makeRule({ id: 21, position: 0, name: "Alle" }),
+      makeRule({ id: 22, position: 1, name: "Person", include_gifts: true, conditions: [personalCondition] })]);
+    fireEvent.click(document.querySelector('[data-rule-tabs] [data-event="alertwerk.sub"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(rowIds()).toEqual([21, 22]));
+    const ids = (row(22).querySelector(".rule-info") as HTMLElement).getAttribute("aria-describedby")!.split(" ");
+    const text = ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    expect(text).toContain("Persönlich");
+    expect(text).toContain("auch Geschenke");
+    expect(text).toContain("Wird nie erreicht");
+    expect((row(21).querySelector(".rule-info") as HTMLElement).hasAttribute("aria-describedby")).toBe(false);
+  });
 });

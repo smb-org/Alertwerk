@@ -1123,3 +1123,5 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
   .box-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
   .box-settings .box-url{grid-column:1/-1}
 }
+
+.rule-row.inherited-row .rule-info:hover{color:var(--ui-muted)}

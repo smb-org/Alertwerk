@@ -173,6 +173,12 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     }
   });
 
+  /** A write cancels every rules query; the gift tab's sub rules are loaded again afterwards, also when the write failed. */
+  const runWrite = useCallback(async (variables: MutationVariables): Promise<MutationResult | undefined> => {
+    try { return await write.run(variables); }
+    finally { void queryClient.invalidateQueries({ queryKey: keys.rules(channelId, "alertwerk.sub") }); }
+  }, [write, queryClient, channelId]);
+
   const firstAlertId = alerts[0]?.id ?? 0;
   const blankRule = useMemo(() => makeBlankRule(eventType, firstAlertId), [eventType, firstAlertId]);
   const serverValue = useMemo(() => normalizeRuleForSentenceEditor(
@@ -187,7 +193,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     save: async (submitted) => {
       if (write.isPending) throw new Error("write_pending");
       const generation = selectionGeneration.current;
-      const result = await write.run({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
+      const result = await runWrite({ kind: "save", eventType: submitted.event_type, event_type: submitted.event_type,
         draft: submitted, ...(selectedSaved ? { original: selectedSaved } : {}) });
       if (!result?.saved) return undefined;
       const editorSaved = normalizeRuleForSentenceEditor(result.saved);
@@ -624,7 +630,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const selectedGeneration = selectionGeneration.current;
     const submittedDraftRevision = draftRef.current.revision;
     const submittedDraftRecordId = draftRef.current.record_id;
-    const result = await write.run({
+    const result = await runWrite({
       kind: "reorder", eventType, event_type: eventType, ids: reordered.map((item) => item.id), expectedRevisions, expectedRecordIds
     });
     if (!result?.rules || selectedId === undefined || selectionGeneration.current !== selectedGeneration) return;
@@ -651,7 +657,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     };
     for (const key of ["id", "record_id", "position", "is_fallback", "is_legacy_fallback", "needs_remote",
       "updated_at", "revision"]) delete body[key];
-    await write.run({ kind: "toggle", eventType, event_type: eventType, rule, body });
+    await runWrite({ kind: "toggle", eventType, event_type: eventType, rule, body });
   }
 
   async function deleteRule(rule: Rule): Promise<void> {
@@ -660,7 +666,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
       discard();
     }
-    await write.run({ kind: "delete", eventType, event_type: eventType, rule });
+    await runWrite({ kind: "delete", eventType, event_type: eventType, rule });
   }
 
   async function checkRule(): Promise<void> {
@@ -732,6 +738,14 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
 
   const subRules = subRulesQuery.data?.rules ?? noRules;
+  const focusRuleId = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusRuleId.current === null || eventType !== "alertwerk.sub") return;
+    const target = document.querySelector<HTMLElement>(`#rules [data-rule-id='${String(focusRuleId.current)}'] .rule-info`);
+    if (!target) return;
+    focusRuleId.current = null;
+    target.focus();
+  }, [eventType, rules]);
   const ownRulesById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
   /** The list as a gift checks it on the gift tab (own and inherited rules); the plain list elsewhere. For display only. */
   const listedRules = useMemo(() => onGiftTab ? mergeGiftRules(rules, subRules) : rules, [onGiftTab, rules, subRules]);
@@ -753,7 +767,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     }
     return null;
   }
-  function openSubRule(rule: Rule): void {
+  function openSubRule(listed: Rule): void {
+    const rule = subRules.find((item) => item.id === listed.id) ?? listed;
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
     selectionGeneration.current += 1;
@@ -767,6 +782,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setTemplateOpen(false);
     setForceChoice("");
     setDraft(normalizeRuleForSentenceEditor(rule));
+    focusRuleId.current = rule.id;
   }
   const giftWarning = draft.include_gifts ? subOnlyWarning(subOnlyConditionLabels(draft)) : null;
   const showList = rulesQuery.data !== undefined;
@@ -894,9 +910,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </div>)}
           </>}
           {rulesQuery.isError && <p className="muted rules-message">{ruleError(rulesQuery.error)}</p>}
-          {showList && onGiftTab && subRulesQuery.isError &&
-            <p className="muted rules-message" data-inherited-status>Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden.
-              Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen.</p>}
+          {showList && onGiftTab && subRulesQuery.isError && <p className="muted rules-message" data-inherited-status>
+            {subRulesQuery.data
+              ? "Die Sub-Regeln für verschenkte Subs konnten nicht aktualisiert werden. Die übernommenen Zeilen sind möglicherweise veraltet."
+              : "Die Sub-Regeln für verschenkte Subs konnten nicht geladen werden. Die Liste zeigt nur die eigenen Regeln; die wirkliche Prüfreihenfolge kann davon abweichen."}</p>}
           {showList && onGiftTab && subRulesQuery.isPending &&
             <p className="muted rules-message" data-inherited-status>Sub-Regeln für verschenkte Subs werden geladen …</p>}
           {showList && listedRules.map((rule) => {
@@ -1348,6 +1365,8 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
   const isPinned = rule.is_fallback || isLegacyFallback;
   const movable = rules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
   const index = movable.findIndex((item) => item.id === rule.id);
+  const describedBy = [personal ? "rule-personal-" + String(rule.id) : "", includesGifts ? "rule-gifts-" + String(rule.id) : "",
+    warning ? "rule-hint-" + String(rule.id) : ""].filter(Boolean).join(" ");
   const topfi = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "topfi");
 
@@ -1362,14 +1381,15 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
     {!rule.is_fallback && <button type="button" className="rule-toggle" role="switch"
       aria-checked={Boolean(rule.enabled)} aria-label={"Regel " + rule.name + (rule.enabled ? " deaktivieren" : " aktivieren")} disabled={busy}
       onClick={onToggle} />}
-    <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}>
+    <button type="button" className="rule-info rule-edit" aria-label={"Regel bearbeiten: " + rule.name} onClick={onSelect}
+      aria-describedby={describedBy || undefined}>
       <span className="rule-title">
         <strong>{rule.is_fallback ? "Sonst" : isLegacyFallback ? "Alle Verlängerungen" : rule.name}</strong>
-        {personal && <span className="chip" data-chip="personal">Persönlich</span>}
-        {includesGifts && <span className="chip" data-chip="gifts">auch Geschenke</span>}
+        {personal && <span className="chip" id={"rule-personal-" + String(rule.id)} data-chip="personal">Persönlich</span>}
+        {includesGifts && <span className="chip" id={"rule-gifts-" + String(rule.id)} data-chip="gifts">auch Geschenke</span>}
       </span>
       <span className="rule-sentence">{ruleSentence(rule, alerts)}</span>
-      {warning && <span className="rule-hint" data-rule-warning>{warning}</span>}
+      {warning && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>{warning}</span>}
     </button>
     <div className="rule-tags">
       {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>
