@@ -232,12 +232,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     },
     onError: () => undefined
   });
-  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceMediaId?: number }, unknown>({
+  const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number }, unknown>({
     channelId,
     resource: "alert-test",
-    fn: ({ type, forceAlertId, forceMediaId }) => request<unknown>(`${api}/test`, {
+    fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId }) => request<unknown>(`${api}/test`, {
       method: "POST",
-      body: { type, force_alert_id: forceAlertId, ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}) }
+      body: { type, force_alert_id: forceAlertId, force_alert_record_id: forceAlertRecordId, ...(forceMediaId !== undefined ? { force_media_id: forceMediaId } : {}) }
     }),
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error")
   });
@@ -856,7 +856,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (forceAlertId === null) return;
     const forceMediaId = savedListMediaId(current.savedSnapshot, current.preview.media);
     try {
-      const sent = await alertTestWrite.run({ type, forceAlertId, ...(forceMediaId !== undefined ? { forceMediaId } : {}) });
+      const sent = await alertTestWrite.run({ type, forceAlertId, forceAlertRecordId: current.alert.recordId, ...(forceMediaId !== undefined ? { forceMediaId } : {}) });
       if (sent !== undefined) toast("Test gesendet.");
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }

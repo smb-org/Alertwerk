@@ -1145,13 +1145,16 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
           (parsed.value.force_rule_id as number) <= 0)) ||
         (parsed.value.force_alert_id !== undefined && (!Number.isSafeInteger(parsed.value.force_alert_id) ||
           (parsed.value.force_alert_id as number) <= 0)) ||
+        (parsed.value.force_alert_record_id !== undefined && (parsed.value.force_alert_id === undefined ||
+          typeof parsed.value.force_alert_record_id !== "string" || parsed.value.force_alert_record_id.length === 0 ||
+          parsed.value.force_alert_record_id.length > 64)) ||
         (parsed.value.force_media_id !== undefined && (!Number.isSafeInteger(parsed.value.force_media_id) ||
           (parsed.value.force_media_id as number) <= 0 || parsed.value.force_alert_id === undefined)) ||
         (parsed.value.force_alert_id !== undefined && (parsed.value.force_rule_id !== undefined ||
           parsed.value.force_choice !== undefined)) ||
         (parsed.value.run_fx !== undefined && typeof parsed.value.run_fx !== "boolean") ||
         Object.keys(parsed.value).some((key) => !["type", "event_type", "fixture", "fields", "force_choice",
-          "force_rule_id", "force_alert_id", "force_media_id", "run_fx"].includes(key))) {
+          "force_rule_id", "force_alert_id", "force_alert_record_id", "force_media_id", "run_fx"].includes(key))) {
       return errorResponse("invalid_test_event", 400);
     }
     const type = requestedType as EventType;
@@ -1164,6 +1167,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
         ...(typeof parsed.value.force_choice === "number" ? { forceChoice: parsed.value.force_choice } : {}),
         ...(typeof parsed.value.force_rule_id === "number" ? { forceRuleId: parsed.value.force_rule_id } : {}),
         ...(typeof parsed.value.force_alert_id === "number" ? { forceAlertId: parsed.value.force_alert_id } : {}),
+        ...(typeof parsed.value.force_alert_record_id === "string" ? { forceAlertRecordId: parsed.value.force_alert_record_id } : {}),
         ...(typeof parsed.value.force_media_id === "number" ? { forceMediaId: parsed.value.force_media_id } : {}),
         ...(typeof parsed.value.run_fx === "boolean" ? { runFx: parsed.value.run_fx } : {}),
         ...(isRecord(parsed.value.fields) ? { fields: parsed.value.fields } : {})

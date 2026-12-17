@@ -148,7 +148,7 @@ Die Vorauswahl gehört dem Alert. Überholt ein Ereignis mit höherer Priorität
 - „Test senden“ im Alert-Editor spielt immer den geöffneten Alert in seiner gespeicherten Fassung, nicht mehr über die Regeln.
 - Ist ein Eintrag der gespeicherten Liste zur Vorschau gewählt, spielt der Test genau diesen, sonst einen zufälligen.
 - Bei ungespeicherten Änderungen steht am Knopf „Gespielt wird die gespeicherte Fassung“. Vor dem ersten Speichern ist der Knopf gesperrt.
-- `/test` nimmt dafür `force_alert_id` und optional `force_media_id` an, nur für Tests und nicht zusammen mit `force_rule_id` oder `force_choice`. Das Medium muss in der gespeicherten Liste stehen.
+- `/test` nimmt dafür `force_alert_id`, optional `force_alert_record_id` (Datensatz-ID, schützt vor einer neu vergebenen Alert-ID) und optional `force_media_id` an, nur für Tests und nicht zusammen mit `force_rule_id` oder `force_choice`. Das Medium muss in der gespeicherten Liste stehen.
 - Der Test führt genau eine Alert-Aktion aus, keine Regel und keine weiteren Aktionen. Die Spur nennt als Grund einen Alert-Test.
 - Regeltests bleiben im Regel-Editor unverändert.
 - Die Vorschauwahl ist reiner Editor-Zustand und macht den Alert nicht „geändert“.

@@ -78,12 +78,15 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         (opts.forceAlertId !== undefined && (!Number.isInteger(opts.forceAlertId) || (opts.forceAlertId as number) <= 0)) ||
         (opts.forceMediaId !== undefined && (!Number.isInteger(opts.forceMediaId) || (opts.forceMediaId as number) <= 0)) ||
         (opts.forceMediaId !== undefined && opts.forceAlertId === undefined) ||
+        (opts.forceAlertRecordId !== undefined && (opts.forceAlertId === undefined ||
+          typeof opts.forceAlertRecordId !== "string" || opts.forceAlertRecordId.length === 0 ||
+          opts.forceAlertRecordId.length > 64)) ||
         (opts.forceAlertId !== undefined && (opts.isTest !== true || opts.forceRuleId !== undefined ||
           opts.forceChoice !== undefined)) ||
       (opts.fields !== undefined && !isRecord(opts.fields)) ||
       (opts.eventSub !== undefined && (!isRecord(opts.eventSub) || typeof opts.eventSub.subscriptionId !== "string" ||
         !isRecord(opts.eventSub.condition))) ||
-      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forceAlertId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
+      Object.keys(opts).some((key) => !["isTest", "forceChoice", "forceRuleId", "forceAlertId", "forceAlertRecordId", "forceMediaId", "runFx", "eventSub", "fields"].includes(key))) {
       return "invalid_input";
     }
     if (this.isSuspended()) return "suspended";
@@ -93,9 +96,11 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       ).toArray()[0];
       if (!forced || forced.event_type !== ruleEventTypeFor(type)) return "force_rule_mismatch";
     }
-    const alertTest = typeof opts.forceAlertId === "number"
+    const resolveForcedAlert = () => typeof opts.forceAlertId === "number"
       ? resolveAlertTest(this.ctx.storage.sql, opts.forceAlertId,
-        typeof opts.forceMediaId === "number" ? opts.forceMediaId : undefined) : null;
+        typeof opts.forceMediaId === "number" ? opts.forceMediaId : undefined,
+        typeof opts.forceAlertRecordId === "string" ? opts.forceAlertRecordId : undefined) : null;
+    let alertTest = resolveForcedAlert();
     if (typeof alertTest === "string") return alertTest;
     const channelId = this.readKv("channel_id");
     const targetId = type === "channel.raid" ? event.to_broadcaster_user_id : event.broadcaster_user_id;
@@ -121,6 +126,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       ...(typeof opts.forceChoice === "number" ? { forceChoice: opts.forceChoice } : {}),
       ...(typeof opts.forceRuleId === "number" ? { forceRuleId: opts.forceRuleId } : {}),
       ...(typeof opts.forceAlertId === "number" ? { forceAlertId: opts.forceAlertId } : {}),
+      ...(typeof opts.forceAlertRecordId === "string" ? { forceAlertRecordId: opts.forceAlertRecordId } : {}),
       ...(typeof opts.forceMediaId === "number" ? { forceMediaId: opts.forceMediaId } : {}),
       ...(isRecord(opts.fields) ? { fields: opts.fields } : {})
     };
@@ -200,6 +206,12 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         "SELECT message_id FROM seen_id WHERE message_id = ?", messageId
       ).toArray().length > 0) {
         outcome = "duplicate";
+        return;
+      }
+      // The check above ran before the awaits; repeat it in the step that queues the event.
+      alertTest = resolveForcedAlert();
+      if (typeof alertTest === "string") {
+        outcome = alertTest;
         return;
       }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
@@ -515,6 +527,7 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
       if (error instanceof Error && error.message === "fixture_ingest_rollback") return "invalid_input";
       throw error;
     }
+    if (outcome === "force_alert_missing" || outcome === "force_media_mismatch") return outcome;
     if (shouldTrackChat && !isTest) this.trackChatMessage(now, actor.id, outcome === "silent");
     if (outcome !== "duplicate" && outcome !== "silent") await this.wakeForNewEvent(now);
     return outcome as "duplicate" | "accepted" | "silent";

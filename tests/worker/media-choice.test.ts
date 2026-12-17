@@ -1168,6 +1168,22 @@ describe("alert test without rules", () => {
     expect(await alertTest(test, "m8", { forceAlertId: alertId, forceMediaId: ids[0] })).toBe("force_media_mismatch");
     for (const id of ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]) expect(await test.instance.eventByMessageIdForTest(id)).toBeNull();
   });
+
+  it("rejects a test whose alert id was reused by another record", async () => {
+    const test = await setup();
+    const { alertId } = await listAlert(test);
+    const recordId = (await test.sql<{ record_id: string }>("SELECT record_id FROM alert WHERE id = ?", alertId))[0]!.record_id;
+    expect(await alertTest(test, "r1", { forceAlertId: alertId, forceAlertRecordId: recordId })).toBe("accepted");
+    expect(await alertTest(test, "r2", { forceAlertRecordId: recordId })).toBe("invalid_input");
+    expect(await alertTest(test, "r3", { forceAlertId: alertId, forceAlertRecordId: "" })).toBe("invalid_input");
+    expect(await alertTest(test, "r4", { forceAlertId: alertId, forceAlertRecordId: 7 })).toBe("invalid_input");
+    // Another editor deleted the alert with the highest id and created a new one: the id is handed out again.
+    await test.sql("DELETE FROM alert WHERE id = ?", alertId);
+    await test.sql("INSERT INTO alert (id, name, doc, updated_at, record_id) VALUES (?, 'Replacement', '{}', 0, 'other-record')", alertId);
+    expect(await alertTest(test, "r5", { forceAlertId: alertId, forceAlertRecordId: recordId })).toBe("force_alert_missing");
+    expect(await test.instance.eventByMessageIdForTest("r5")).toBeNull();
+    expect(await alertTest(test, "r6", { forceAlertId: alertId, forceAlertRecordId: "other-record" })).toBe("accepted");
+  });
 });
 
 describe("blocked person", () => {

@@ -2389,6 +2389,18 @@ describe("multichannel Worker routes", () => {
     expect(unknownAlert.status).toBe(400);
     expect(await unknownAlert.json()).toMatchObject({ error: "validation_failed",
       fields: [{ field: "force_alert_id", code: "not_found" }] });
+    const seededRecordId = (Array.isArray(seededAlertList) ? seededAlertList : seededAlertList.alerts!)[0]! as unknown as { record_id: string };
+    expect((await alertTest({ force_alert_id: seededAlertId, force_alert_record_id: seededRecordId.record_id })).status).toBe(202);
+    for (const body of [{ force_alert_record_id: seededRecordId.record_id }, { force_alert_id: seededAlertId, force_alert_record_id: "" },
+      { force_alert_id: seededAlertId, force_alert_record_id: 5 }, { force_alert_id: seededAlertId, force_alert_record_id: "x".repeat(65) }]) {
+      const rejected = await alertTest(body);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: "invalid_test_event" });
+    }
+    const replacedAlert = await alertTest({ force_alert_id: seededAlertId, force_alert_record_id: "replaced-record" });
+    expect(replacedAlert.status).toBe(400);
+    expect(await replacedAlert.json()).toMatchObject({ error: "validation_failed",
+      fields: [{ field: "force_alert_id", code: "not_found" }] });
     const unknownMedia = await alertTest({ force_alert_id: seededAlertId, force_media_id: 999_999 });
     expect(unknownMedia.status).toBe(400);
     expect(await unknownMedia.json()).toMatchObject({ error: "validation_failed",

@@ -597,7 +597,7 @@ describe("composition editor regression behavior", () => {
     changeValue<HTMLSelectElement>(window, "[data-preview-type]", "channel.follow");
     query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
     await vi.waitFor(() => expect(calls.some((call) => call.path === "/api/c/1234/test" && call.method === "POST")).toBe(true));
-    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow", force_alert_id: 1 });
+    expect(calls.find((call) => call.path === "/api/c/1234/test")?.body).toEqual({ type: "channel.follow", force_alert_id: 1, force_alert_record_id: "fixture-record" });
     expect(window.document.querySelector("[data-toast]")?.textContent).toContain("Test gesendet.");
     expect(query<HTMLButtonElement>(window.document, "[data-editor-play]")!.textContent).toBe("Abspielen");
 
@@ -1828,7 +1828,16 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, '[data-media-preview="3"]')!.click();
       query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
       await vi.waitFor(() => expect(bodies).toHaveLength(1));
-      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_media_id: 3 });
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_alert_record_id: "fixture-record", force_media_id: 3 });
+      await window.happyDOM.abort();
+    });
+
+    it("explains a test of an alert that was deleted or replaced meanwhile", async () => {
+      const { window } = await initializeEditor((path, method) => path === "/api/c/1234/test" && method === "POST"
+        ? Response.json({ error: "validation_failed", fields: [{ field: "force_alert_id", code: "not_found" }] }, { status: 400 })
+        : Response.json({}), undefined, [listAlert()], twoVideos);
+      query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
+      await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gelöscht oder ersetzt"));
       await window.happyDOM.abort();
     });
 
@@ -1840,7 +1849,7 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, '[data-media-preview="5"]')!.click();
       query<HTMLButtonElement>(window.document, "[data-editor-test-send]")!.click();
       await vi.waitFor(() => expect(bodies).toHaveLength(1));
-      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1 });
+      expect(bodies[0]).toEqual({ type: expect.any(String), force_alert_id: 1, force_alert_record_id: "fixture-record" });
       await window.happyDOM.abort();
     });
 

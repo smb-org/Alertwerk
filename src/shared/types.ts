@@ -144,6 +144,7 @@ export interface IngestOptions {
   forceChoice?: number;
   forceRuleId?: number;
   forceAlertId?: number;
+  forceAlertRecordId?: string;
   forceMediaId?: number;
   runFx?: boolean;
   fields?: Record<string, unknown>;

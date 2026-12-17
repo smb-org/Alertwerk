@@ -15,12 +15,15 @@ export interface AlertTestPlan {
   media_choice?: StoredMediaChoice;
 }
 
-/** Checks the alert and the optional entry against the saved document and builds the plan of an alert test. */
+/**
+ * Checks the alert and the optional entry against the saved document and builds the plan of an alert test.
+ * Alert ids are reused after a delete, so a test from an open editor passes the record id of the alert it shows.
+ */
 export function resolveAlertTest(
-  sql: SqlStorage, alertId: number, mediaId?: number
+  sql: SqlStorage, alertId: number, mediaId?: number, recordId?: string
 ): { plan: AlertTestPlan; reason: typeof ALERT_TEST_REASON } | AlertTestError {
-  const alert = sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
-  if (!alert) return "force_alert_missing";
+  const alert = sql.exec<{ doc: string; record_id: string }>("SELECT doc, record_id FROM alert WHERE id = ?", alertId).toArray()[0];
+  if (!alert || (recordId !== undefined && alert.record_id !== recordId)) return "force_alert_missing";
   const plan: AlertTestPlan = { rule_id: null, choice_index: null, text_override: null,
     actions: [{ type: "alert", alert_id: alertId, i: 0, source: "always", state: "pending" }] };
   if (mediaId !== undefined) {

@@ -79,7 +79,7 @@ export function displayError(error: unknown): string {
     return "Diese Regel verweist auf einen gelöschten Zähler. Wähle einen bestehenden Zähler oder entferne die Aktion.";
   }
   if (firstField?.field === "force_alert_id" && firstField.code === "not_found") {
-    return "Dieser Alert ist nicht gespeichert. Speichere ihn, bevor du ihn testest.";
+    return "Dieser Alert ist nicht gespeichert oder wurde gelöscht oder ersetzt. Lade die Alerts neu oder speichere ihn, bevor du ihn testest.";
   }
   if (firstField?.field === "force_media_id" && firstField.code === "not_in_list") {
     return "Das gewählte Medium steht nicht in der gespeicherten Liste. Speichere den Alert und teste erneut.";
