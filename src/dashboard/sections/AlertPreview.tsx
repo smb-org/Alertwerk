@@ -5,17 +5,20 @@ import type { AlertDocument, EventType, ResolvedScene, RuleConditions, RuleEvent
 import { overlayPlacement, renderStaticScenePreview } from "../../stage";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
+import { neutralPreview } from "../rules/rule-preview";
 import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
 import { resolveEditorScene, type EditorMedia } from "../editor/preview";
 
 /**
  * Ein Alert an seiner Stelle in der Szene, mit Beispielwerten des Ereignisses. Aus einer Medienliste
  * steht hier immer ihr Standardeintrag, wie im Editor. `textOverride` ist der eigene Text der Regel,
- * `variant` nennt die gezeigte Variante, `caption` ersetzt die Bildunterschrift.
+ * `variant` nennt die gezeigte Variante, `caption` ersetzt die Bildunterschrift. `forRule` markiert die
+ * Vorschau einer Regel: Verlangen ihre Bedingungen gesperrt oder anonym, steht die neutrale Szene da, und
+ * bei einem Alert mit KI ist unter dem Bild Platz für den Hinweis zum eigenen Text.
  */
-export function AlertPreview({ channelId, alert, eventType, conditions, textOverride, variant, caption }: {
+export function AlertPreview({ channelId, alert, eventType, conditions, textOverride, variant, caption, forRule = false }: {
   channelId: string; alert: { name: string; doc: AlertDocument }; eventType: RuleEventType; conditions: RuleConditions;
-  textOverride: string | null; variant?: string | null; caption?: string | null;
+  textOverride: string | null; variant?: string | null; caption?: string | null; forRule?: boolean;
 }) {
   const mediaQuery = useQuery<{ media: EditorMedia[] }>({
     queryKey: keys.media(channelId),
@@ -27,9 +30,10 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
   const type: EventType = eventType === "alertwerk.sub" ? concreteSubType({ conditions }) : eventType;
   const { doc } = alert;
   // Über den Text verglichen: Beim Tippen wird nur neu gezeichnet, wenn sich die Szene wirklich ändert.
+  const state = forRule && neutralPreview(eventType, conditions) ? "neutral" : "normal";
   const sceneText = useMemo(() => media && size
-    ? JSON.stringify(resolveEditorScene(doc, media, size, type, "normal", undefined, undefined, textOverride)) : null,
-  [doc, media, size, type, textOverride]);
+    ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride)) : null,
+  [doc, media, size, type, state, textOverride]);
   const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
   const hasScene = scene !== null;
   const ttsActive = doc.tts.enabled;
@@ -77,14 +81,21 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
       <div className="aside-preview-canvas" data-sidebar-preview-canvas ref={canvasRef} style={{ overflow: "hidden" }} />
       {!scene && <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>}
     </div>
-    <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)} />
+    <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)}
+      {...(forRule && doc.ai.enabled && scene ? { aiNote: Boolean(textOverride?.trim()) && state === "normal" } : {})} />
   </>;
 }
 
-/** Die Zeilen unter der Vorschau. Die Bildunterschrift behält ihren Platz auch ohne Text. */
-export function PreviewText({ variant, caption }: { variant?: string | null; caption: string | null }) {
+/**
+ * Die Zeilen unter der Vorschau. Die Bildunterschrift behält ihren Platz auch ohne Text. `aiNote` gibt es
+ * nur bei einem Alert mit KI: Die Zeile ist dann immer da, aber unsichtbar, solange es nichts zu sagen gibt.
+ */
+export function PreviewText({ variant, caption, aiNote }: { variant?: string | null; caption: string | null; aiNote?: boolean }) {
   return <div className="aside-preview-text">
     {variant && <p className="aside-caption" data-rule-preview-variant>{variant}</p>}
     <p className="aside-caption" data-sidebar-caption>{caption}</p>
+    {aiNote !== undefined && <p className="aside-caption aside-caption-note" data-rule-preview-ai-note
+      {...(aiNote ? {} : { "aria-hidden": true })}>
+      Dieser Alert zeigt KI-Text. Der eigene Text erscheint nur, wenn die KI ausfällt.</p>}
   </div>;
 }

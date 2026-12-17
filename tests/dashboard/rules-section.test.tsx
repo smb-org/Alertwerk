@@ -3452,16 +3452,16 @@ describe("rule preview in the side column", () => {
     vi.restoreAllMocks();
   });
 
-  type Answer = (url: URL, init: RequestInit) => Response | Promise<Response> | undefined;
+  type Answer = (url: URL, init: RequestInit) => Response | Promise<Response | undefined> | undefined;
   function mountPreview(rules: unknown[], { alerts = ALERTS as unknown[], media = [] as unknown[], scene = { w: 1920, h: 1080 }, answer }:
-    { alerts?: unknown[]; media?: unknown[]; scene?: { w: number; h: number }; answer?: Answer } = {}) {
+    { alerts?: unknown[] | (() => unknown[]); media?: unknown[]; scene?: { w: number; h: number }; answer?: Answer } = {}) {
     let list = rules as Array<typeof ONE>;
     mountRules(vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input), "https://alertwerk.test");
       const custom = await answer?.(url, init);
       if (custom) return custom;
       const path = url.pathname;
-      if (path.endsWith("/alerts")) return Response.json({ alerts });
+      if (path.endsWith("/alerts")) return Response.json({ alerts: typeof alerts === "function" ? alerts() : alerts });
       if (path.endsWith("/media")) return Response.json({ media });
       if (path.endsWith("/config")) return Response.json({ config: { alert_box: scene } });
       if (path.endsWith("/topfi")) return Response.json({ preview_media_id: null, embed: { subtitles: true },
@@ -3638,6 +3638,170 @@ describe("rule preview in the side column", () => {
     fireEvent.change(find(".satz-own-text input, .satz-own-text textarea")!, { target: { value: "Eigener Text" } });
     expect(video()).toBe(before);
   });
+
+  describe("variant and text of the check", () => {
+    const NOTHING_OR_B = [{ weight_pct: 50, actions: [{ type: "ignore", count_as: null }] },
+      { weight_pct: 50, actions: [{ type: "alert", alert_id: 4 }] }];
+    const checkBody = vi.fn();
+    function mountCheck(rule: object, reply: object, rules: object[] = []) {
+      checkBody.mockClear();
+      mountPreview([rule, ...rules], { answer: async (url, init) => {
+        if (!url.pathname.endsWith("/preview")) return undefined;
+        checkBody.mockImplementation(() => init.body);
+        return Response.json(reply);
+      } });
+    }
+    const sentBody = () => JSON.parse(String(checkBody() ?? "{}")) as Record<string, unknown>;
+    const runCheck = async () => {
+      await vi.waitFor(() => expect(checkButton()).toBeEnabled());
+      fireEvent.click(checkButton());
+      await vi.waitFor(() => expect(checkBody()).toBeDefined());
+      await settle();
+    };
+
+    it("checks the variant the preview shows", async () => {
+      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: "VIER Mara" });
+      await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
+      await runCheck();
+      expect(sentBody().force_choice).toBe(1);
+      expect(caption()).toBe("VIER Mara");
+    });
+
+    it("checks the forced variant", async () => {
+      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
+      await vi.waitFor(() => expect(variant()).toBe("Variante 2 von 2 · 50 %"));
+      force("0");
+      await runCheck();
+      expect(sentBody().force_choice).toBe(0);
+    });
+
+    it("sends no variant for a rule without variants, and a test stays random", async () => {
+      mountCheck({ ...ONE, choices: [], always_actions: [{ type: "alert", alert_id: 3 }] }, { matched: true, conditions: [], text: "DREI" });
+      await runCheck();
+      expect(sentBody()).not.toHaveProperty("force_choice");
+    });
+
+    it("says why nothing is shown", async () => {
+      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: false, conditions: [{ field: "twitch.viewers", matched: false }], text: null });
+      await runCheck();
+      expect(caption()).toBe("Die Bedingungen treffen nicht zu.");
+      cleanup();
+      mountCheck({ ...ONE, choices: NOTHING_OR_B }, { matched: true, conditions: [], text: null });
+      force("0");
+      await runCheck();
+      expect(caption()).toBe("Diese Variante zeigt keinen Alert.");
+    });
+
+    it("does not send a random test with a fixed variant", async () => {
+      const bodies: Array<Record<string, unknown>> = [];
+      mountPreview([{ ...ONE, choices: NOTHING_OR_B }], { answer: async (url, init) => {
+        if (!url.pathname.endsWith("/test")) return undefined;
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return Response.json({});
+      } });
+      await vi.waitFor(() => expect(find("[data-rule-test-send]")).toBeEnabled());
+      fireEvent.click(find("[data-rule-test-send]")!);
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).not.toHaveProperty("force_choice");
+    });
+  });
+
+  describe("special cases of the preview", () => {
+    const aiAlert = () => {
+      const alert = alertNamed(3, "Alert drei", "DREI {name}");
+      alert.doc.ai = { enabled: true, prompt: "Begrüße {name}" };
+      return alert;
+    };
+    const note = () => card().querySelector<HTMLElement>("[data-rule-preview-ai-note]");
+
+    it("explains that the AI text wins over the own text", async () => {
+      mountPreview([{ ...ONE, text_override: null }], { alerts: [aiAlert()] });
+      await vi.waitFor(() => expect(drawn()).toContain("Ihr kommt direkt"));
+      // Die Zeile ist reserviert, aber leer, solange es nichts zu sagen gibt: Die Karte „Testen“ springt nicht.
+      expect(note()?.getAttribute("aria-hidden")).toBe("true");
+      fireEvent.change(find(".satz-own-text input, .satz-own-text textarea")!, { target: { value: "Eigen {name}" } });
+      expect(note()?.hasAttribute("aria-hidden")).toBe(false);
+      expect(note()).toHaveTextContent("Dieser Alert zeigt KI-Text. Der eigene Text erscheint nur, wenn die KI ausfällt.");
+      expect(drawn()).toContain("Ihr kommt direkt");
+    });
+
+    it("keeps quiet without AI", async () => {
+      mountPreview([{ ...ONE, text_override: "Eigen {name}" }]);
+      await vi.waitFor(() => expect(drawn()).toBe("Eigen Raider42"));
+      expect(note()).toBeNull();
+    });
+
+    const neutralAlert = () => {
+      const alert = alertNamed(3, "Alert drei", "DREI {name}");
+      for (const layer of alert.doc.layers) layer.states = ["normal", "neutral"];
+      return alert;
+    };
+    it.each([
+      ["anonymous cheers", "channel.cheer", "twitch.is_anonymous"],
+      ["blocked viewers", "channel.cheer", "ctx.blocked"],
+      ["blocked raiders", "channel.raid", "ctx.blocked"]
+    ])("shows the neutral scene for %s", async (_label, type, field) => {
+      mountPreview([{ ...ONE, event_type: type, text_override: "Eigen {name}",
+        conditions: { v: 1, all: [{ field, op: "eq", value: true }] } }], { alerts: [neutralAlert()] });
+      if (type !== "channel.raid") openType(type);
+      await vi.waitFor(() => expect(drawn()).not.toBeNull());
+      expect(drawn()).toBe("DREI");
+    });
+
+    it.each([
+      ["anonymous = no", "channel.cheer", { field: "twitch.is_anonymous", op: "eq", value: false }],
+      ["anonymous on a gift", "channel.subscription.gift", { field: "twitch.is_anonymous", op: "eq", value: true }],
+      ["blocked <> yes", "channel.raid", { field: "ctx.blocked", op: "neq", value: true }]
+    ])("keeps the normal scene for %s", async (_label, type, condition) => {
+      mountPreview([{ ...ONE, event_type: type, text_override: "Eigen {name}", conditions: { v: 1, all: [condition] } }],
+        { alerts: [neutralAlert()] });
+      if (type !== "channel.raid") openType(type);
+      await vi.waitFor(() => expect(drawn()).toContain("Eigen"));
+    });
+  });
+
+  describe("forced variant after other changes", () => {
+    const TWO = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];
+    it("resets after deleting the rule", async () => {
+      vi.stubGlobal("confirm", () => true);
+      mountPreview([{ ...ONE, choices: TWO }, { ...ONE, id: 78, name: "Zwei", choices: TWO }]);
+      await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
+      force("1");
+      expect(variant()).toBe("Variante 2 von 2 · 40 %");
+      fireEvent.click(find("#rules [data-rule-id='77'] [aria-label='Regel löschen']")!);
+      await vi.waitFor(() => expect(find("#rules [data-rule-id='77']")).toBeNull());
+      await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
+      expect((document.querySelector("[data-force-choice]") as unknown as { value: string }).value).toBe("");
+    });
+
+    it("resets after a template", async () => {
+      mountPreview([{ ...ONE, event_type: "alertwerk.sub", choices: TWO }]);
+      openType("alertwerk.sub");
+      await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 60 %"));
+      force("1");
+      expect(variant()).toBe("Variante 2 von 2 · 40 %");
+      fireEvent.click(find("[data-rule-template]")!);
+      fireEvent.click(find('[data-template-kind="Topfi teilweise"]')!);
+      await vi.waitFor(() => expect(variant()).toBe("Variante 1 von 2 · 30 %"));
+      expect((document.querySelector("[data-force-choice]") as unknown as { value: string }).value).toBe("");
+    });
+  });
+
+  it("drops the checked text when the shown alert changes", async () => {
+    let revision = 3;
+    const shown = () => [{ ...ALERTS[0]!, revision }, ALERTS[1]!];
+    mountPreview([ONE], { alerts: shown,
+      answer: (url) => url.pathname.endsWith("/preview")
+        ? Response.json({ matched: true, conditions: [], text: "GEPRÜFT" }) : undefined });
+    await vi.waitFor(() => expect(checkButton()).toBeEnabled());
+    fireEvent.click(checkButton());
+    await vi.waitFor(() => expect(caption()).toBe("GEPRÜFT"));
+    revision = 4;
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: keys.alerts("1234") }); });
+    await vi.waitFor(() => expect(caption()).toBe("Alert drei · Vorschau mit Beispielwerten"));
+    expect(document.getElementById("status")?.textContent).toBe("");
+  });
+
 
   describe("after „Regel prüfen“", () => {
     const CHOICES = [{ weight_pct: 60, actions: [{ type: "alert", alert_id: 3 }] }, { weight_pct: 40, actions: [{ type: "alert", alert_id: 4 }] }];

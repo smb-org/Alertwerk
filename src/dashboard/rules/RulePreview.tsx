@@ -30,7 +30,7 @@ export function RulePreview({ channelId, rule, ruleSource, forcedIndex, alerts, 
   const alert = result?.kind === "alert" ? alerts.find((item) => item.id === result.alert_id) : undefined;
   if (alert?.doc) return <AlertPreview channelId={channelId} alert={{ name: alert.name, doc: alert.doc }}
     eventType={rule.event_type} conditions={rule.conditions} textOverride={rule.text_override}
-    variant={variant} caption={checkedText} />;
+    variant={variant} caption={checkedText} forRule />;
 
   let message: string;
   if (ruleSource !== "ready") message = sourceMessages[ruleSource];

@@ -18,12 +18,12 @@ import { useTabStrip } from "../shell/tab-strip";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { RulePreview, type PreviewSource } from "./RulePreview";
-import { isPlaybackAction } from "./rule-preview";
+import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { giftTestFields, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
-interface AlertChoice { id: number; name: string; doc?: AlertDocument }
+interface AlertChoice { id: number; name: string; revision?: number; doc?: AlertDocument }
 interface RuleList { rules: Rule[] }
 interface RuleCounts { counts: Record<string, number> }
 interface RuleListItem { id: number; name: string }
@@ -285,19 +285,23 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setTestAs("sub");
     clearPreview();
   }
+  const forceChoices = selectedSaved?.choices ?? draft.choices;
+  const forcedChoiceIndex = Number(forceChoice);
+  const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
+    forcedChoiceIndex >= 0 && forcedChoiceIndex < forceChoices.length;
   // Ein Prüfergebnis gilt nur für den Stand der Regel, der geprüft wurde. Schalter, Löschen und Änderungen
-  // von anderswo laufen nicht über den Entwurf, deshalb zählt hier die gespeicherte Regel.
-  const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision]);
+  // von anderswo laufen nicht über den Entwurf, deshalb zählt hier die gespeicherte Regel. Dazu gehört der
+  // Alert, den die Vorschau zeigt: Wurde er danach geändert, passt der geprüfte Text nicht mehr zum Bild.
+  const checkedAlertId = selectedSaved ? previewOfRule(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) : null;
+  const checkedAlert = checkedAlertId?.kind === "alert" ? alerts.find((item) => item.id === checkedAlertId.alert_id) : undefined;
+  const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision,
+    checkedAlert?.id, checkedAlert?.revision]);
   const [seenCheckedRuleKey, setSeenCheckedRuleKey] = useState(checkedRuleKey);
   if (seenCheckedRuleKey !== checkedRuleKey) {
     setSeenCheckedRuleKey(checkedRuleKey);
     clearPreview();
   }
   useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
-  const forceChoices = selectedSaved?.choices ?? draft.choices;
-  const forcedChoiceIndex = Number(forceChoice);
-  const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
-    forcedChoiceIndex >= 0 && forcedChoiceIndex < forceChoices.length;
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draft, ...patch });
   }
@@ -626,6 +630,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
+    setForceChoice("");
     setDraft(next);
     setStatus("");
     return true;
@@ -682,6 +687,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
       if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
       discard();
     }
+    setForceChoice("");
     await runWrite({ kind: "delete", eventType, event_type: eventType, rule });
   }
 
@@ -695,7 +701,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     const generation = selectionGeneration.current;
     const checkGeneration = ++ruleCheckGeneration.current;
     const askedAsGift = giftTest;
-    const choice = forceChoiceIsValid ? { force_choice: forcedChoiceIndex } : {};
+    // Geprüft wird die Variante, die die Vorschau zeigt, sonst fiele der Text auf eine zufällige.
+    const shown = shownChoiceIndex(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null);
+    const choice = shown === null ? {} : { force_choice: shown };
+    const severalChoices = selectedSaved.choices.length > 1;
     clearPreview();
     try {
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
@@ -706,7 +715,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId || askedAsGift !== giftTestRef.current) return;
-      setPreview({ conditions: result.conditions ?? [], text: result.text ?? "Keine passende Variante", matched: result.matched });
+      setPreview({ conditions: result.conditions ?? [], matched: result.matched,
+        text: result.text ?? (!result.matched ? "Die Bedingungen treffen nicht zu."
+          : result.delegated_to_topfi ? "Topfi spielt diesen Alert."
+          : severalChoices ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.") });
       setStatus(result.matched ? result.delegated_to_topfi
         ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
         : "Regel passt auf das Testereignis."
