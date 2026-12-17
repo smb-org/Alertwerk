@@ -28,6 +28,9 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
     const host: HTMLElement = element;
     let lastWidth = 0;
     let activeWasVisible = false;
+    // Position, die `reveal` selbst gesetzt hat. Der Browser meldet das Scrollen erst im nächsten Frame; ist die Leiste
+    // dann schon schmaler, gälte der aktive Reiter fälschlich als weggescrollt und würde nicht mehr nachgeführt.
+    let ownPosition: number | null = null;
     const observed = new Set<Element>();
 
     function edges(tab: HTMLElement): { left: number; right: number } {
@@ -72,6 +75,7 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
         if (left - FADE < target || right - left + 2 * FADE > room) target = left - FADE;
         else if (right + FADE > target + room) target = right + FADE - room;
         host.scrollLeft = Math.max(0, Math.min(target, limit));
+        ownPosition = host.scrollLeft;
       }
       updateFade();
       const active = activeTab();
@@ -88,6 +92,8 @@ export function useTabStrip(activeKey: string): (element: HTMLElement | null) =>
 
     function onScroll(): void {
       updateFade();
+      if (ownPosition !== null && host.scrollLeft === ownPosition) { ownPosition = null; return; }
+      ownPosition = null;
       const active = activeTab();
       activeWasVisible = active ? isVisible(active) : false;
     }

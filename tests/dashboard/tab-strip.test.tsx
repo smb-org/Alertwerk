@@ -169,6 +169,16 @@ describe("useTabStrip", () => {
     expect(strip(container).scrollLeft).toBe(300);
   });
 
+  it("ignores the late scroll event of its own reveal when the strip shrinks right after", () => {
+    const { container, rerender } = render(<Harness active={3} width={300} />);
+    expect(strip(container).scrollLeft).toBe(148);
+    // Der Browser meldet das eigene Scrollen erst im nächsten Frame, die Leiste ist inzwischen schmaler.
+    rerender(<Harness active={3} width={280} />);
+    fireEvent.scroll(strip(container));
+    fireResize();
+    expect(strip(container).scrollLeft).toBe(168);
+  });
+
   it("reveals the active tab when a hidden section is shown", () => {
     const { container, rerender } = render(<Harness active={4} width={0} />);
     fireResize();
