@@ -766,12 +766,14 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   }
   function rowWarning(rule: Rule, ordered: readonly Rule[]): string | null {
     if (!rule.enabled) return null;
-    if (eventType === "alertwerk.sub") return isPersonalRule(rule) ? neverReached(rule, ordered) : null;
     if (onGiftTab && rule.is_fallback) {
       const hiding = ordered.find((item) => item.event_type === "alertwerk.sub" && item.is_fallback && item.enabled);
       return hiding ? "Wird nie erreicht, weil das „Sonst“ der Subs darüber auch für verschenkte Subs gilt." : null;
     }
-    return null;
+    if (rule.is_fallback || rule.is_legacy_fallback === true) return null;
+    const hidden = neverReached(rule, ordered);
+    return hidden && rule.conditions.all.length === 0
+      ? hidden + " Sollen beide im Wechsel laufen, nimm sie in eine gemeinsame Regel." : hidden;
   }
   function openSubRule(listed: Rule): void {
     const rule = subRules.find((item) => item.id === listed.id) ?? listed;
@@ -1145,7 +1147,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
             </div>
             <div className="satz-links">
               <button type="button" className="satz-link" data-add-choice disabled={draft.choices.length >= 8}
-                onClick={addChoice}>+ Abwechslung</button>
+                onClick={addChoice}>{supportsTopfi ? "+ Im Wechsel mit anderem Alert oder Topfi" : "+ Im Wechsel mit anderem Alert"}</button>
               {draft.choices.length >= 3 && <button type="button" className="satz-link" data-even-weights data-balance-weights
                 onClick={equalizeChoices}>Gleichmäßig verteilen</button>}
             </div>

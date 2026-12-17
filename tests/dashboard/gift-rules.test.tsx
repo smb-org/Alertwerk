@@ -559,6 +559,59 @@ describe("inherited rules on the gift tab", () => {
     expect(warnings(1)).toEqual([]);
   });
 
+  const SHARED = "Sollen beide im Wechsel laufen, nimm sie in eine gemeinsame Regel.";
+  async function openTab(event: string, ids: number[]): Promise<void> {
+    fireEvent.click(document.querySelector(`[data-rule-tabs] [data-event="${event}"]`) as HTMLButtonElement);
+    await vi.waitFor(() => expect(rowIds()).toEqual(ids));
+  }
+
+  it("adds the shared-rule hint when the hidden rule has no conditions either, on every tab", async () => {
+    const follow = (patch: Parameters<typeof makeRule>[0]) => makeRule({ event_type: "channel.follow", ...patch });
+    mountSub([follow({ id: 31, position: 0, name: "Erste" }), follow({ id: 32, position: 1, name: "Zweite" }),
+      follow({ id: 33, position: 2, name: "Mit Bedingung", conditions: [personalCondition] })]);
+    await openTab("channel.follow", [31, 32, 33]);
+    expect(warnings(32)).toEqual(["Wird nie erreicht, weil „Erste“ darüber für alle gilt. " + SHARED]);
+    expect(warnings(33)).toEqual(["Wird nie erreicht, weil „Erste“ darüber für alle gilt."]);
+    expect(warnings(31)).toEqual([]);
+  });
+
+  it("gives the shared-rule hint on the sub tab for a non-personal rule", async () => {
+    mountSub([makeRule({ id: 21, position: 0, name: "Alle" }), makeRule({ id: 22, position: 1, name: "Noch eine" })]);
+    await openTab("alertwerk.sub", [21, 22]);
+    expect(warnings(22)).toEqual(["Wird nie erreicht, weil „Alle“ darüber für alle gilt. " + SHARED]);
+  });
+
+  it("stays quiet under a disabled rule, at a Sonst and at a legacy Sonst", async () => {
+    const follow = (patch: Parameters<typeof makeRule>[0]) => makeRule({ event_type: "channel.follow", ...patch });
+    mountSub([follow({ id: 41, position: 0, enabled: false }), follow({ id: 42, position: 1 }),
+      follow({ id: 43, position: 2, is_fallback: true }), follow({ id: 44, position: 3, is_legacy_fallback: true })]);
+    await openTab("channel.follow", [41, 42, 43, 44]);
+    expect(warnings(42)).toEqual([]);
+    expect(warnings(43)).toEqual([]);
+    expect(warnings(44)).toEqual([]);
+  });
+
+  it("keeps the inherited rows on the gift tab without the shared-rule hint", async () => {
+    mountSub([gift({ id: 1, name: "Alle Geschenke" }), makeRule({ id: 11, include_gifts: true })]);
+    await openGiftTab();
+    expect(warnings(11)).toEqual(["Wird nie erreicht, weil „Alle Geschenke“ darüber für alle gilt."]);
+  });
+
+  it("words the add-choice button by Topfi support", async () => {
+    const follow = (patch: Parameters<typeof makeRule>[0]) => makeRule({ event_type: "channel.follow", ...patch });
+    mountSub([follow({ id: 51 }), makeRule({ id: 52, event_type: "channel.cheer" }), makeRule({ id: 53 })]);
+    const button = () => document.querySelector("[data-add-choice]")?.textContent;
+    await openTab("channel.follow", [51]);
+    fireEvent.click(row(51).querySelector(".rule-info") as HTMLButtonElement);
+    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert"));
+    await openTab("channel.cheer", [52]);
+    fireEvent.click(row(52).querySelector(".rule-info") as HTMLButtonElement);
+    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert oder Topfi"));
+    await openTab("alertwerk.sub", [53]);
+    fireEvent.click(row(53).querySelector(".rule-info") as HTMLButtonElement);
+    await vi.waitFor(() => expect(button()).toBe("+ Im Wechsel mit anderem Alert oder Topfi"));
+  });
+
   it("shows the sub-only hint on the inherited row", async () => {
     mountSub([gift({ id: 1, conditions: [{ field: "twitch.tier", op: "eq", value: "1000" }] }),
       makeRule({ id: 11, include_gifts: true, conditions: [{ field: "ctx.duration_months", op: "gte", value: 3 }] })]);
