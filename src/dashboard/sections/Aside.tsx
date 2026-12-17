@@ -155,7 +155,7 @@ function ObsHelp({ channelId }: { channelId: string }) {
   const size = useSavedSceneSize(channelId);
   const links = useConnectionLinks(channelId);
   const hasUrl = typeof links.data?.links?.overlay === "string";
-  const failed = links.isError;
+  const failed = links.isError && !hasUrl;
   const settled = !links.isPending && !failed;
   const field = "Overlay-Browserquelle";
   return <section className="card aside-card" data-obs-help>

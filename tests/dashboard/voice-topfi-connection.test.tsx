@@ -784,6 +784,18 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
     expect(help()).not.toHaveTextContent("nach der Freischaltung");
   });
 
+  it("keeps the link to the URL field when only a later reload failed", async () => {
+    const options = { links: { links: { overlay: "https://example.test/o/1" } }, linksFailure: false };
+    const view = await setup(options);
+    openConnection();
+    await waitFor(() => expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible());
+    options.linksFailure = true;
+    await view.client.refetchQueries({ queryKey: keys.links("1234"), exact: true });
+    await waitFor(() => expect(view.client.getQueryState(keys.links("1234"))?.status).toBe("error"), { timeout: 5000 });
+    expect(help()).not.toHaveTextContent("konnte nicht geladen werden");
+    expect(within(help()).getByRole("button", { name: "Overlay-Browserquelle" })).toBeVisible();
+  });
+
   it("shows the EventSub count only in the Twitch card", async () => {
     await setup({ subscriptions: { subscriptions: { ids: ["a", "b", "c"] } } });
     openConnection();
