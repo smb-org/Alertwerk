@@ -10,7 +10,6 @@ Stand 2026-12-16. Grundlage sind die Screenshot-Baselines aller Bereiche (360 ×
 | #98 | **Seitenspalte je Bereich** statt überall Standard-Vorschau, Testen und Status | Auf „Verbindung“ doppelt die Spalte den Status, auf „Topfi“ zeigt sie einen fremden Alert. Der Platz von 360 px kann zeigen, was zum Bereich gehört. | etwa 3 Std. |
 | #99 | **„Overlay getrennt“ anklickbar** | Das ist die wichtigste Warnung vor dem Stream, bisher ohne Weg zur Lösung. | etwa 1 Std. |
 | #100 | **Mobil kompakter:** Kartenköpfe, Reiter-Scrollhinweis, Speichern-Leiste | Bei 360 px bricht der Kartentitel um, die Reiter sind ohne Hinweis abgeschnitten, und die Speichern-Leiste frisst fast 10 % der Höhe. | etwa 2 Std. |
-| #101 | **Tokens zusammenführen** | Es gibt zwei Token-Sätze (`--ui-*`, `--color-*`), acht Hex-Werte in Selektoren, sechs Radien und sieben Schriftgrößen in 1-px-Schritten. Jede neue UI rät sonst weiter. | etwa 2 Std., optisch neutral |
 
 ## Ohne Issue (kleiner, bei Gelegenheit)
 

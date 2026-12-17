@@ -2045,9 +2045,9 @@ function formatCooldown(seconds: number): string {
 }
 
 function playbackColor(action: RuleAction, index: number): string {
-  if (action.type === "topfi") return "var(--ui-ok)";
-  if (action.type === "ignore") return "var(--ui-line)";
-  return ["var(--ui-accent)", "#8fa3ff", "#d98fd0", "#c9b27a"][index % 4]!;
+  if (action.type === "topfi") return "var(--color-ok)";
+  if (action.type === "ignore") return "var(--color-line)";
+  return ["var(--color-amber)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)"][index % 4]!;
 }
 
 function conditionSummary(condition: RuleCondition, fields: FieldDescriptor[], lists: RuleListItem[]): string {

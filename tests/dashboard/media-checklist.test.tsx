@@ -299,6 +299,6 @@ describe("Nachbesserungen", () => {
     const css = readFileSync("src/dashboard/styles/app.css", "utf8");
     const rule = /\.media-checklist-link\{[^}]*\}/u.exec(css)?.[0] ?? "";
     expect(rule).not.toBe("");
-    expect(rule).not.toContain("--ui-accent");
+    expect(rule).not.toContain("--color-amber");
   });
 });
