@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactNode, SelectHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RULE_EVENT_TYPES, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
+import { RULE_EVENT_TYPES, type AlertDocument, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
   type RuleCondition } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import type { FieldDescriptor } from "../../shared/catalog";
@@ -17,12 +17,14 @@ import { useDraft } from "../shell/drafts";
 import { useTabStrip } from "../shell/tab-strip";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
+import { RulePreview, type PreviewSource } from "./RulePreview";
+import { isPlaybackAction, previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { giftTestFields, hiddenRuleWarning, isPersonalRule, subOnlyConditionLabels, subOnlyWarning, unreachableBecause } from "./gift-rules-ui";
 import { revealRuleEditor } from "./reveal-editor";
 import { toast } from "../shell/toast";
 
 const eventTypes = RULE_EVENT_TYPES;
-interface AlertChoice { id: number; name: string }
+interface AlertChoice { id: number; name: string; revision?: number; doc?: AlertDocument }
 interface RuleList { rules: Rule[] }
 interface RuleCounts { counts: Record<string, number> }
 interface RuleListItem { id: number; name: string }
@@ -42,8 +44,8 @@ type MutationVariables =
       expectedRecordIds: Record<string, string | undefined> };
 interface MutationResult { saved?: Rule; rules?: Rule[] }
 
-export function RulesSection({ channelId, active = true, asideMount = null, onPreviewCaption, showInternalEvents = false }: {
-  channelId: string; active?: boolean; asideMount?: HTMLElement | null; onPreviewCaption?: (caption: string | null) => void;
+export function RulesSection({ channelId, active = true, asideMount = null, previewMount = null, showInternalEvents = false }: {
+  channelId: string; active?: boolean; asideMount?: HTMLElement | null; previewMount?: HTMLElement | null;
   showInternalEvents?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -84,7 +86,6 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const visibleEventTypes: readonly RuleEventType[] = showInternalEvents ? eventTypes
     : eventTypes.filter((type) => type !== "alertwerk.test");
 
-  useEffect(() => { onPreviewCaption?.(preview?.text ?? null); }, [onPreviewCaption, preview?.text]);
   useEffect(() => {
     if (!templateOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -289,6 +290,19 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
   const forcedChoiceIndex = Number(forceChoice);
   const forceChoiceIsValid = forceChoice !== "" && Number.isInteger(forcedChoiceIndex) &&
     forcedChoiceIndex >= 0 && forcedChoiceIndex < forceChoices.length;
+  // Ein Prüfergebnis gilt nur für den Stand der Regel, der geprüft wurde. Schalter, Löschen und Änderungen
+  // von anderswo laufen nicht über den Entwurf, deshalb zählt hier die gespeicherte Regel. Dazu gehört der
+  // Alert, den die Vorschau zeigt: Wurde er danach geändert, passt der geprüfte Text nicht mehr zum Bild.
+  const checkedAlertId = selectedSaved ? previewOfRule(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null) : null;
+  const checkedAlert = checkedAlertId?.kind === "alert" ? alerts.find((item) => item.id === checkedAlertId.alert_id) : undefined;
+  const checkedRuleKey = JSON.stringify([selectedSaved?.id, selectedSaved?.record_id, selectedSaved?.revision,
+    checkedAlert?.id, checkedAlert?.revision]);
+  const [seenCheckedRuleKey, setSeenCheckedRuleKey] = useState(checkedRuleKey);
+  if (seenCheckedRuleKey !== checkedRuleKey) {
+    setSeenCheckedRuleKey(checkedRuleKey);
+    clearPreview();
+  }
+  useLayoutEffect(() => { ruleCheckGeneration.current += 1; }, [checkedRuleKey]);
   function updateDraft(patch: Partial<Rule>): void {
     setDraft({ ...draft, ...patch });
   }
@@ -619,6 +633,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     setCustomCooldown(null);
     setCustomSceneModes(new Set());
     setTemplateOpen(false);
+    setForceChoice("");
     setDraft(next);
     setStatus("");
     return true;
@@ -675,6 +690,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
       discard();
     }
+    setForceChoice("");
     await runWrite({ kind: "delete", eventType, event_type: eventType, rule });
   }
 
@@ -688,7 +704,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     const generation = selectionGeneration.current;
     const checkGeneration = ++ruleCheckGeneration.current;
     const askedAsGift = giftTest;
-    const choice = forceChoiceIsValid ? { force_choice: forcedChoiceIndex } : {};
+    // Geprüft wird die Variante, die die Vorschau zeigt, sonst fiele der Text auf eine zufällige.
+    const shown = shownChoiceIndex(selectedSaved, forceChoiceIsValid ? forcedChoiceIndex : null);
+    const choice = shown === null ? {} : { force_choice: shown };
+    const severalChoices = selectedSaved.choices.length > 1;
     clearPreview();
     try {
       const result = await request<{ matched: boolean; delegated_to_topfi?: boolean;
@@ -699,7 +718,10 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
         });
       if (checkGeneration !== ruleCheckGeneration.current || generation !== selectionGeneration.current || currentEventType !== eventType || dirty ||
           selectedSaved?.id !== ruleId || askedAsGift !== giftTestRef.current) return;
-      setPreview({ conditions: result.conditions ?? [], text: result.text ?? "Keine passende Variante", matched: result.matched });
+      setPreview({ conditions: result.conditions ?? [], matched: result.matched,
+        text: result.text ?? (!result.matched ? "Die Bedingungen treffen nicht zu."
+          : result.delegated_to_topfi ? "Topfi spielt diesen Alert."
+          : severalChoices && forceChoiceIsValid ? "Diese Variante zeigt keinen Alert." : "Diese Regel zeigt keinen Alert.") });
       setStatus(result.matched ? result.delegated_to_topfi
         ? "Regel passt auf das Testereignis. Aktion wird an Topfi gegeben."
         : "Regel passt auf das Testereignis."
@@ -1312,7 +1334,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
       })}
     </div>
     <label>Variante erzwingen<select data-force-choice value={forceChoiceIsValid ? forceChoice : ""}
-      onChange={(event) => setForceChoice(event.currentTarget.value)}>
+      onChange={(event) => { setForceChoice(event.currentTarget.value); ruleCheckGeneration.current += 1; clearPreview(); }}>
       <option value="">Zufällig wählen</option>
       {forceChoices.map((choice, index) => <option key={index} value={index}>
         {"Variante " + String(index + 1) + " (" + String(choice.weight_pct) + " %)"}
@@ -1341,7 +1363,18 @@ export function RulesSection({ channelId, active = true, asideMount = null, onPr
     </div>
   </>;
 
-  return <>{form}{active && asideMount ? createPortal(ruleAside, asideMount) : null}</>;
+  // Eine neue Regel steht ganz im Entwurf, eine schon bekannte auch, wenn ihre Liste noch lädt.
+  const ruleSource: PreviewSource = creating || selectedSaved || rulesQuery.data ? "ready" : rulesQuery.isError ? "failed" : "loading";
+  const alertSource: PreviewSource = alertsQuery.data ? "ready" : alertsQuery.isError ? "failed" : "loading";
+  const rulePreview = <RulePreview channelId={channelId} rule={draft} ruleSource={ruleSource}
+    forcedIndex={forceChoiceIsValid ? forcedChoiceIndex : null} alerts={alerts} alertSource={alertSource}
+    checkedText={preview?.text ?? null} />;
+
+  return <>
+    {form}
+    {active && previewMount ? createPortal(rulePreview, previewMount) : null}
+    {active && asideMount ? createPortal(ruleAside, asideMount) : null}
+  </>;
 }
 
 /** The one-line description of a rule in the list. */
@@ -2181,10 +2214,6 @@ function makeSideEffect(type: string, counters: CounterItem[], targets: WebhookT
   if (type === "obs_scene") return { type, scene: sceneNames[0] ?? "" };
   if (type === "ignore") return { type, count_as: null };
   return { type: "webhook", target_id: targets[0]?.target_id ?? "", template: "" };
-}
-
-function isPlaybackAction(action: { type: string }): boolean {
-  return action.type === "alert" || action.type === "topfi";
 }
 
 function isNoopIgnore(action: RuleAction): boolean {

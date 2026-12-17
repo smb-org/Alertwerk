@@ -114,7 +114,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   const settings = draft.draft;
   const latestDraft = useRef(draft);
   useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
-  const settingsLocked = topfiWrite.isPending || secretAction === "remove";
+  // Vor dem Laden stehen hier nur Vorgaben. Ein Entwurf daraus schaltete beim Speichern eine aktive Delegation aus.
+  const settingsLocked = !topfiQuery.data || topfiWrite.isPending || secretAction === "remove";
   const status = statusQuery.data;
   const secretPlaceholder = status?.configured ? "••••••••" : "";
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");

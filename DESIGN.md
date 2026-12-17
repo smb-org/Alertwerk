@@ -201,6 +201,7 @@ Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`)
 - **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
 - **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung, liegt über der Szene). Versatz und Weichzeichnung stehen je Stelle im Selektor.
 - **Topfi-Vorschau:** `topfi-*` für Verlauf, Lichtschein, Ring, Avatar und Untertitel.
+- **Regel-Vorschau:** Die Spalte der Regeln zeigt die gewählte Regel mit ihrem Entwurf in der Szene (Alert mit Beispielwerten oder Topfi-Vorschau), darunter bei mehreren Varianten „Variante 2 von 3 · 25 %“ und den Namen oder, nach „Regel prüfen“, den geprüften Text. Sie benutzt die Klassen der Alert-Vorschau und fügt keine eigenen Farben oder Maße hinzu.
 - **Anteilsbalken der Regeln:** `share-2` bis `share-4` für die weiteren Varianten. Die erste nutzt `amber`.
 
 ### Named Rules

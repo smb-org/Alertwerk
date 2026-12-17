@@ -2,12 +2,6 @@
 
 Stand 2026-12-16. Grundlage sind die Screenshot-Baselines aller Bereiche (360 × 740 bis 1920 × 1080), `src/dashboard/styles/` und [DESIGN.md](../../DESIGN.md). Die Liste ist nach Wirkung im Streamalltag sortiert.
 
-## Mit Issue
-
-| # | Thema | Warum | Aufwand |
-|---|---|---|---|
-| #98 | **Vorschau der gewählten Regel in der Seitenspalte** statt des Standard-Alerts | Auf „Regeln“ zeigt die Spalte einen fremden Alert statt dessen, was die gewählte Regel auslöst. | etwa 3 Std. |
-
 ## Ohne Issue (kleiner, bei Gelegenheit)
 
 1. **Regelzeile entschlacken.** „Bearbeiten ↑ ↓ Löschen“ stehen gleich gewichtet nebeneinander, und Löschen liegt direkt neben den Pfeilen. Vorschlag: Die Zeile öffnet die Regel ohnehin. Die Pfeile bleiben für die Tastatur, und Löschen wandert in den geöffneten Editor mit einem Rückgängig-Toast.

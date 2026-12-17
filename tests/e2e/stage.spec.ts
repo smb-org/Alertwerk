@@ -234,6 +234,8 @@ test("aligns Shiny with the padded content box of a wrapping text_message preset
   await page.goto(`${baseURL}/__overlay-shiny-fixture`);
   const layer = page.locator('#canvas [data-layer-id="message"]');
   await expect(layer.locator('[data-fx-type="shiny"] span')).toHaveText(text);
+  // In der Ersatzschrift passt der Text in eine Zeile. Das Auslesen der Maße stößt das Laden der Schrift an.
+  await layer.evaluate(async (element) => { element.getBoundingClientRect(); await document.fonts.ready; });
   const layout = await layer.evaluate((element) => {
     const nativeText = element.querySelector(":scope > span") as HTMLElement;
     const highlight = element.querySelector('[data-fx-type="shiny"] span') as HTMLElement;

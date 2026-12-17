@@ -598,6 +598,23 @@ test.describe("tab strips on narrow windows", () => {
     });
   }
 
+  test("the last section tab stays visible when the fonts arrive late", async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 740 });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/fonts/**", async (route) => { await held; await route.continue(); });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await focusTab(page, "nav", 0);
+    await page.keyboard.press("ArrowLeft");
+    await expect(tabsOf(page, "nav").last()).toBeFocused();
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+    const before = await state(page, "nav");
+    release();
+    // Mit der richtigen Schrift werden die Reiter breiter, die Leiste muss nachziehen.
+    await expect.poll(() => state(page, "nav").then((s) => s.max)).not.toBe(before.max);
+    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
+  });
+
   for (const strip of ["nav", "events"] as const) {
     test(`the ${strip === "nav" ? "section" : "event"} tab stays visible while the window shrinks step by step`, async ({ page }) => {
       await page.setViewportSize({ width: 700, height: 740 });
@@ -1270,6 +1287,8 @@ test.describe("long lists", () => {
       await page.reload();
       await page.locator("[role=tab][data-section=lists]").click();
       await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
+      // Bis die Konfiguration da ist, sind die Blockbegriffe gesperrt und fehlen in der Tab-Reihenfolge.
+      await expect(page.locator("[data-block-term-input]")).toBeEnabled();
       const boxes = await page.evaluate(() => ["[data-member-logins]", "[data-member-add]", "[data-block-term-input]", "[data-block-term-add]",
         "[data-member-search]", "[data-member-next]", ".member-table"].map((selector) => {
         const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();

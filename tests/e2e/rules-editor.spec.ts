@@ -193,6 +193,147 @@ test("always and variant side-effect rows stay inside their cards at desktop and
   }
 });
 
+// Regel-Vorschau: Die Regeln stehen im gemeinsamen Testkanal, der Aufräumer in afterEach löscht sie
+// auch dann, wenn ein Schritt vorher scheitert, und wirft bei einem Fehler der Wiederherstellung.
+async function seedPreviewRules(page: import("@playwright/test").Page) {
+  return page.evaluate(async () => {
+    const { alerts } = await (await fetch("/api/c/4567/alerts")).json() as { alerts: Array<{ id: number; name: string }> };
+    if (alerts.length < 2) throw new Error("The test channel needs two alerts");
+    const first = alerts[0]!;
+    const second = alerts[1]!;
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const alert = (id: number) => ({ type: "alert", alert_id: id });
+    const nothing = { type: "ignore", count_as: null };
+    const topfi = { type: "topfi", fallback_alert_id: first.id, after_busy: "fallback" };
+    const make = async (key: string, choices: unknown[]): Promise<number> => {
+      const response = await fetch("/api/c/4567/rules", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.cheer", name: `Preview ${key} ${suffix}`, enabled: true, priority: 0,
+          conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+          always_actions: [], choices, expected_revision: 0 })
+      });
+      const rule = await response.json() as { id?: number; error?: string };
+      if (response.status !== 201 || rule.id === undefined) throw new Error(rule.error ?? `Could not create rule: ${response.status}`);
+      return rule.id;
+    };
+    return {
+      first: first.name, second: second.name, secondId: second.id,
+      single: await make("single", [{ weight_pct: 100, actions: [alert(first.id)] }]),
+      multi: await make("multi", [{ weight_pct: 0, actions: [alert(first.id)] }, { weight_pct: 75, actions: [alert(second.id)] },
+        { weight_pct: 25, actions: [nothing] }]),
+      topfi: await make("topfi", [{ weight_pct: 100, actions: [topfi] }]),
+      none: await make("none", [{ weight_pct: 100, actions: [nothing] }])
+    };
+  });
+}
+
+test("rule preview follows selection and variant", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const seeded = await seedPreviewRules(page);
+  await page.reload();
+  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+  const row = (id: number) => page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`);
+  const preview = page.locator("[data-rule-preview-mount]");
+  const caption = preview.locator("[data-sidebar-caption]");
+  const variant = preview.locator("[data-rule-preview-variant]");
+  const details = page.locator("[data-settings-aside] details");
+  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+
+  await row(seeded.single).click();
+  await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
+  await expect(variant).toHaveCount(0);
+
+  // Mehrere Varianten: die mit 0 % wird übersprungen, erzwungen zählt auch sie.
+  await row(seeded.multi).click();
+  await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
+  await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
+  await page.locator("[data-force-choice]").selectOption("0");
+  await expect(variant).toHaveText("Variante 1 von 3 · 0 %");
+  await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
+  await page.locator("[data-force-choice]").selectOption("2");
+  await expect(variant).toHaveText("Variante 3 von 3 · 25 %");
+  await expect(preview).toContainText("Diese Variante zeigt keinen Alert.");
+
+  // Der Entwurf zählt, nicht der gespeicherte Stand; Verwerfen stellt die Vorschau zurück.
+  await page.locator("[data-force-choice]").selectOption("");
+  await expect(variant).toHaveText("Variante 2 von 3 · 75 %");
+  const alertSelect = page.locator("[data-action-alert]").nth(1);
+  await expect(alertSelect).toHaveValue(String(seeded.secondId));
+  await alertSelect.selectOption({ label: seeded.first });
+  await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
+  await page.locator("[data-advanced-toggle]").click();
+  await page.getByLabel("Eigener Text").fill("Eigener Vorschautext");
+  await expect(preview.locator("[data-sidebar-preview-canvas]")).toContainText("Eigener Vorschautext");
+  await page.locator("[data-editor-discard]").click();
+  await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
+  await expect(preview.locator("[data-sidebar-preview-canvas]")).not.toContainText("Eigener Vorschautext");
+
+  await row(seeded.topfi).click();
+  await expect(caption).toHaveText("Topfi spielt diesen Alert.");
+  await row(seeded.none).click();
+  await expect(preview).toContainText("Diese Regel zeigt keinen Alert.");
+});
+
+test("rule preview note stays readable in a very flat scene", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const seeded = await seedPreviewRules(page);
+  const baseline = await page.evaluate(async () => {
+    const config = await (await fetch("/api/c/4567/config")).json() as { revision: number; config: { alert_box: unknown; scene_bg?: unknown; block_terms: unknown } };
+    return config;
+  });
+  try {
+    const status = await page.evaluate(async (revision) => {
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: revision, alert_box: { preset: "custom", w: 4096, h: 200 } }) });
+      return response.status;
+    }, baseline.revision);
+    expect(status).toBe(200);
+    await page.reload();
+    await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+    const details = page.locator("[data-settings-aside] details");
+    if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+    await page.locator(`#rules [data-rule-id="${String(seeded.none)}"] .rule-info`).click();
+    const frame = page.locator("[data-rule-preview-mount] .scene-ratio-preview");
+    const note = frame.locator("p");
+    await expect(note).toHaveText("Diese Regel zeigt keinen Alert.");
+    const [frameBox, noteBox] = await Promise.all([frame.boundingBox(), note.evaluate((element) => ({
+      client: element.scrollHeight, shown: element.clientHeight }))]);
+    expect(frameBox!.height).toBeGreaterThanOrEqual(noteBox.client);
+    expect(noteBox.client).toBe(noteBox.shown);
+    const clipped = await frame.evaluate((element) => element.scrollHeight - element.clientHeight);
+    expect(clipped).toBeLessThanOrEqual(0);
+  } finally {
+    const restored = await page.evaluate(async (state) => {
+      const current = await (await fetch("/api/c/4567/config")).json() as { revision: number };
+      const response = await fetch("/api/c/4567/config", { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected_revision: current.revision, alert_box: state.config.alert_box,
+          scene_bg: state.config.scene_bg ?? { kind: "checker" }, block_terms: state.config.block_terms }) });
+      return response.status;
+    }, baseline);
+    expect(restored, "restore of the shared test channel").toBe(200);
+  }
+});
+
+test("rule preview fits a 360 px wide window", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const seeded = await seedPreviewRules(page);
+  await page.reload();
+  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+  const details = page.locator("[data-settings-aside] details");
+  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+  const preview = page.locator("[data-rule-preview-mount]");
+  for (const id of [seeded.single, seeded.multi, seeded.topfi, seeded.none]) {
+    await page.locator(`#rules [data-rule-id="${String(id)}"] .rule-info`).click();
+    await expect(preview).toBeVisible();
+    await expect(preview).not.toContainText("geladen");
+    const overflow = await page.evaluate(() => ["html", ".workspace-main"].map((selector) => {
+      const element = document.querySelector(selector)!;
+      return element.scrollWidth - element.clientWidth;
+    }));
+    expect(overflow, `rule ${String(id)} must not scroll sideways`).toEqual([0, 0]);
+  }
+});
+
 test("the gift tab lists rules in the order a gift checks them", async ({ page }) => {
   const seeded = await page.evaluate(async () => {
     const create = async (body: Record<string, unknown>): Promise<number> => {

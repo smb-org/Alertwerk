@@ -93,10 +93,11 @@ export function examplePlaceholdersForType(type: string): Record<string, string>
 /**
  * Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft.
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
+ * `textOverride` is a rule's own text and replaces the main text.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
-  previewMedia?: EditorSnapshot["preview"]["media"]): ResolvedScene {
+  previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const placeholders = examplePlaceholdersForType(type);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
@@ -122,7 +123,7 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
     ? { ...chosenDoc, layers: chosenDoc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : chosenDoc;
   return resolveScene(visibleDoc, state, event, {
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null,
-    availableMediaIds: new Set(media.map((item) => item.id)),
+    availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
     ...(visualMs === undefined ? {} : { visualMs })
   });
 }

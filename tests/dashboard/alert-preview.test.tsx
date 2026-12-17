@@ -3,12 +3,18 @@ import { render, waitFor } from "@testing-library/react";
 import { resolveEditorScene } from "../../src/dashboard/editor/preview";
 import { ScenePreview } from "../../src/dashboard/editor/ScenePreview";
 import { AlertPreview } from "../../src/dashboard/sections/AlertPreview";
+import type { RuleEventType } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 import { sceneAlert } from "./scene-test-utils";
 
 let clientWidthDescriptor: PropertyDescriptor | undefined;
 let clientHeightDescriptor: PropertyDescriptor | undefined;
 let rectDescriptor: PropertyDescriptor | undefined;
+
+function preview(alert: ReturnType<typeof sceneAlert>, eventType: RuleEventType = "channel.raid") {
+  return <AlertPreview channelId="preview-channel" alert={alert} eventType={eventType}
+    conditions={{ v: 1, all: [] }} textOverride={null} />;
+}
 
 afterEach(() => {
   if (clientWidthDescriptor) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidthDescriptor);
@@ -43,7 +49,7 @@ it("fits framed alert previews inside their scene placement", async () => {
     return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
   } });
 
-  renderDashboard(<AlertPreview channelId="preview-channel" />);
+  renderDashboard(preview(alert));
   const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
   await waitFor(() => expect(document.querySelector("[data-sidebar-caption]")?.textContent).toContain("Raid"), { timeout: 1000 });
   await waitFor(() => expect(canvas.style.width).toBe("800px"), { timeout: 1000 });
@@ -78,7 +84,7 @@ it("fills name placeholders in the Follow-Welle sidebar preview", async () => {
     return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
   } });
 
-  const view = renderDashboard(<AlertPreview channelId="preview-channel" />);
+  const view = renderDashboard(preview(alert, "alertwerk.follow_wave"));
   const text = await waitFor(() => {
     const element = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas] [data-layer-id=main] span");
     expect(element?.textContent).toBe("12 neue Follower von Mara");
@@ -113,7 +119,7 @@ it("renders saved effects at the fixed frame and disposes them when the sidebar 
     return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
   } });
 
-  const view = renderDashboard(<AlertPreview channelId="preview-channel" />);
+  const view = renderDashboard(preview(alert));
   const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
   const shiny = await waitFor(() => {
     const effect = canvas.querySelector<HTMLElement>('[data-layer-id="main"] [data-fx-type="shiny"]');
@@ -192,7 +198,7 @@ it("shows the default list entry in the sidebar preview", async () => {
     return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
   } });
 
-  renderDashboard(<AlertPreview channelId="preview-channel" />);
+  renderDashboard(preview(alert));
   const video = await waitFor(() => {
     const element = document.querySelector<HTMLVideoElement>('[data-sidebar-preview-canvas] [data-layer-id="clip"] video');
     expect(element).not.toBeNull();
@@ -200,3 +206,95 @@ it("shows the default list entry in the sidebar preview", async () => {
   }, { timeout: 1000 });
   expect(video.getAttribute("src")).toBe("/m/3");
 });
+
+function stubPreviewApi(media: unknown[] = []): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "https://alertwerk.test").pathname;
+    if (path.endsWith("/media")) return Response.json({ media });
+    if (path.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+    return Response.json({});
+  }));
+}
+
+function stubFrameSize(width = 320, height = 180): void {
+  clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? width : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? height : 0;
+  } });
+}
+
+function videoAlert(id = 41) {
+  const alert = sceneAlert({ id });
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  alert.doc.layers.push({ id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 50, z: 0, opacity: 1,
+    enter: none, exit: none, states: ["normal"], media_id: 5, audio: false, loop: false, fit: "cover" });
+  return alert;
+}
+
+it("keeps the same video element while only the own text changes", async () => {
+  stubPreviewApi([{ id: 5, kind: "video", url: "/m/5", duration_ms: 1_000 }]);
+  stubFrameSize();
+  const alert = videoAlert();
+  const view = renderDashboard(<AlertPreview channelId="preview-channel" alert={alert} eventType="channel.raid"
+    conditions={{ v: 1, all: [] }} textOverride={null} />);
+  const video = await waitFor(() => {
+    const element = document.querySelector("[data-sidebar-preview-canvas] video");
+    expect(element).not.toBeNull();
+    return element;
+  }, { timeout: 1000 });
+  for (const text of ["E", "Ei", "Eig"]) {
+    view.rerender(<AlertPreview channelId="preview-channel" alert={alert} eventType="channel.raid"
+      conditions={{ v: 1, all: [] }} textOverride={text} />);
+    await waitFor(() => expect(document.querySelector("[data-layer-id=main] span")?.textContent).toBe(text));
+    expect(document.querySelector("[data-sidebar-preview-canvas] video")).toBe(video);
+  }
+});
+
+it("leaves nothing behind when another alert is shown or the preview unmounts", async () => {
+  stubPreviewApi([{ id: 5, kind: "video", url: "/m/5", duration_ms: 1_000 }]);
+  stubFrameSize();
+  const other = sceneAlert({ id: 42 });
+  const view = renderDashboard(preview(videoAlert()));
+  const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
+  await waitFor(() => expect(canvas.querySelector("video")).not.toBeNull(), { timeout: 1000 });
+  view.rerender(preview(other));
+  await waitFor(() => expect(canvas.querySelector("video")).toBeNull());
+  expect(canvas.querySelectorAll("[data-layer-id]")).toHaveLength(1);
+  view.unmount();
+  expect(canvas.childElementCount).toBe(0);
+});
+
+it("draws again only when the frame changes its size", async () => {
+  stubPreviewApi();
+  stubFrameSize();
+  const observers: Array<() => void> = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { observers.push(callback); }
+    observe(): void { /* der Test löst selbst aus */ }
+    disconnect(): void { /* nichts zu lösen */ }
+  });
+  renderDashboard(preview(sceneAlert()));
+  const canvas = document.querySelector<HTMLElement>("[data-sidebar-preview-canvas]")!;
+  const text = () => canvas.querySelector("[data-layer-id=main] span");
+  await waitFor(() => expect(text()).not.toBeNull(), { timeout: 1000 });
+  const first = text();
+  for (const callback of observers) callback();
+  expect(text()).toBe(first);
+  stubFrameSizeAgain(400, 225);
+  for (const callback of observers) callback();
+  expect(text()).not.toBe(first);
+  expect(canvas.style.width).toBe("1920px");
+});
+
+function stubFrameSizeAgain(width: number, height: number): void {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? width : 0;
+  } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+    return (this as HTMLElement).matches("[data-sidebar-preview]") ? height : 0;
+  } });
+}
