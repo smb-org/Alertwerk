@@ -1162,8 +1162,11 @@ test("the draft survives the way from Medien over other sections back to Alerts"
   await page.locator("[data-media-open]").click();
   await expect(page.locator("[data-panel=media]")).toBeVisible();
   await page.getByRole("tab", { name: "Medien" }).focus();
-  // Left over Zähler, Listen and Szene to Alerts: every tab is activated at once.
-  for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowLeft");
+  // Every tab on the way is activated at once. The focus follows in the next frame, so wait for it before the next key.
+  for (const name of ["Zähler", "Listen", "Szene", "Alerts"]) {
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByRole("tab", { name })).toBeFocused();
+  }
   await expect(page.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
   await expect(page.locator("[data-alert-name]")).toHaveValue(name);
