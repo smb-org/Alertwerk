@@ -418,6 +418,47 @@ describe("Medien previews", () => {
   });
 });
 
+describe("Medien trim", () => {
+  it("offers Zuschneiden only for videos and marks trimmed ones", async () => {
+    stubApi(() => Response.json({ media: [
+      clip({ duration_ms: 18_000, trim_start_ms: null, trim_end_ms: null }),
+      clip({ id: 15, name: "Kurz.webm", mime: "video/webm", duration_ms: 18_000, trim_start_ms: 2_000, trim_end_ms: 8_000 }),
+      clip({ id: 16, name: "Offen.webm", mime: "video/webm", duration_ms: 18_000, trim_start_ms: 2_500, trim_end_ms: null }),
+      clip({ id: 17, name: "Bild.png", kind: "image", mime: "image/png", url: "/bild", duration_ms: null }),
+      clip({ id: 18, name: "Ton.mp3", kind: "audio", mime: "audio/mpeg", url: "/ton", duration_ms: 4_000 })
+    ], usage: usage() }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    const trimButton = await screen.findByRole("button", { name: "Kurz.webm zuschneiden" });
+    expect(screen.getByRole("button", { name: "Clip.mp4 zuschneiden" })).toHaveTextContent("Zuschneiden");
+    expect(screen.getByRole("button", { name: "Offen.webm zuschneiden" })).toHaveClass("btn-small");
+    expect(screen.queryByRole("button", { name: "Bild.png zuschneiden" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ton.mp3 zuschneiden" })).toBeNull();
+
+    const card = (name: string) => screen.getByRole("button", { name: `Medium ${name} löschen` }).closest(".media-card")!;
+    expect(card("Kurz.webm").querySelector("[data-trim-label]")).toHaveTextContent("0:02–0:08 · zugeschnitten");
+    expect(card("Kurz.webm").querySelector("[data-trim-label] .mono")).toHaveTextContent("0:02–0:08");
+    expect(card("Kurz.webm").querySelector(".media-meta")).toHaveTextContent("6,0 s");
+    expect(card("Offen.webm").querySelector("[data-trim-label]")).toHaveTextContent("0:02,5–Ende · zugeschnitten");
+    expect(card("Offen.webm").querySelector(".media-meta")).toHaveTextContent("15,5 s");
+    expect(card("Clip.mp4").querySelector("[data-trim-label]")).toBeNull();
+    expect(card("Clip.mp4").querySelector(".media-meta")).toHaveTextContent("18,0 s");
+    expect(card("Ton.mp3").querySelector(".media-meta")).toHaveTextContent("4,0 s");
+    // The button sits below "Benutzt von", the label right above it.
+    const parts = [...card("Kurz.webm").children].map((element) => element.matches("[data-trim-label]") ? "label"
+      : element === trimButton ? "button" : element.textContent?.startsWith("Nicht verwendet") ? "used" : "");
+    expect(parts.filter(Boolean)).toEqual(["used", "label", "button"]);
+
+    trimButton.focus();
+    fireEvent.click(trimButton);
+    const dialog = screen.getByRole("dialog", { name: "Video zuschneiden" });
+    expect(dialog).toHaveTextContent("Kurz.webm");
+    expect(screen.getByRole("spinbutton", { name: "Start bei" })).toHaveValue(2);
+    fireEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trimButton).toHaveFocus();
+  });
+});
+
 describe("Medien names in the save bar", () => {
   const entry = () => getDraftSnapshot().get("media");
   const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };

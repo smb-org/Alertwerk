@@ -111,6 +111,19 @@ describe("media trim contract", () => {
     expect(validateMediaTrim(trim(null, null), known(500))).toEqual([]);
   });
 
+  it("checks against a real end of the file that the caller knows", () => {
+    // The dialog reads the end of a 90-s file from the video; the stored length only says "at least 60 s".
+    expect(validateMediaTrim(trim(null, 95_000), capped(), 90_000)).toEqual([{ field: "trim_end_ms", code: "range" }]);
+    expect(validateMediaTrim(trim(95_000, null), capped(), 90_000)).toEqual([{ field: "trim_start_ms", code: "range" }]);
+    expect(validateMediaTrim(trim(70_000, 80_000), capped(), 90_000)).toEqual([]);
+    expect(validateMediaTrim(trim(45_000, null), capped(), 90_000)).toEqual([]);
+    expect(validateMediaTrim(trim(89_500, null), unknown(), 90_000)).toEqual([{ field: "trim_start_ms", code: "too_short" }]);
+    // Without a usable value the stored length decides as before.
+    expect(validateMediaTrim(trim(45_000, null), capped(), null)).toEqual([{ field: "trim_end_ms", code: "end_required" }]);
+    expect(validateMediaTrim(trim(45_000, null), capped(), Number.POSITIVE_INFINITY))
+      .toEqual([{ field: "trim_end_ms", code: "end_required" }]);
+  });
+
   it("rejects a trim on anything but a video", () => {
     const image: TrimSource = { kind: "image", duration_ms: 6_000 };
     expect(validateMediaTrim(trim(2_000, null), image)).toEqual([{ field: "trim_start_ms", code: "not_video" }]);

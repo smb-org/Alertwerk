@@ -94,9 +94,11 @@ export function effectiveDurationMs(media: TrimSource): number | null {
 
 /**
  * Checks a trim against the row it is meant for, with the effective edges (an empty start counts as 0).
- * At most one error per field. Expects integers or `null`; type checks happen before.
+ * At most one error per field. Expects integers or `null`; type checks happen before. `fileEndMs` is the
+ * real end of the file when the caller knows it (the dashboard reads it from the video); it counts as a
+ * known length, also above the upload cap. Without it the stored length decides.
  */
-export function validateMediaTrim(input: MediaTrimInput, media: TrimSource): TrimFieldError[] {
+export function validateMediaTrim(input: MediaTrimInput, media: TrimSource, fileEndMs?: number | null): TrimFieldError[] {
   const errors: TrimFieldError[] = [];
   const failed = (field: TrimField) => errors.some((error) => error.field === field);
   const add = (field: TrimField, code: TrimErrorCode) => {
@@ -112,7 +114,9 @@ export function validateMediaTrim(input: MediaTrimInput, media: TrimSource): Tri
     return errors;
   }
 
-  const file = fileLength(media);
+  const file: FileLength = typeof fileEndMs === "number" && Number.isFinite(fileEndMs) && fileEndMs > 0
+    ? { state: "known", ms: fileEndMs }
+    : fileLength(media);
   if (file.state === "known") {
     if (start !== null && start >= file.ms) add("trim_start_ms", "range");
     if (end !== null && end > file.ms) add("trim_end_ms", "range");

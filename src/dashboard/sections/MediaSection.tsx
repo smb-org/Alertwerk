@@ -7,7 +7,9 @@ import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import type { MediaUsage as Usage } from "../../shared/media-limits";
+import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { MediaUsage } from "./MediaUsage";
+import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 
 interface MediaItem {
   id: number;
@@ -16,6 +18,8 @@ interface MediaItem {
   mime: string;
   bytes: number;
   duration_ms?: number | null;
+  trim_start_ms?: number | null;
+  trim_end_ms?: number | null;
   url: string;
   used_by?: Array<{ name: string }>;
 }
@@ -218,6 +222,7 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
   onDeleteSuccess: () => void;
 }) {
+  const [trimming, setTrimming] = useState(false);
   const deleteWrite = useWrite<DeleteVariables, DeleteResult>({
     channelId,
     resource: "media",
@@ -248,7 +253,10 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
   const size = item.bytes < bytesPerMb
     ? `${String(Math.max(1, Math.round(item.bytes / 1024)))} kB`
     : `${number(item.bytes / bytesPerMb)} MB`;
-  const duration = item.duration_ms ? ` · ${number(item.duration_ms / 1000)} s` : "";
+  // A trimmed video counts its clip.
+  const length = effectiveDurationMs(item);
+  const duration = length ? ` · ${number(length / 1000)} s` : "";
+  const trim = mediaTrim(item);
 
   return <article className="media-card" data-kind={item.kind}>
     {item.kind === "image" || item.kind === "video"
@@ -265,6 +273,10 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
     <p className="muted">{item.used_by?.length
       ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
       : "Nicht verwendet"}</p>
+    {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
+    {item.kind === "video" && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
+      onClick={() => setTrimming(true)}>Zuschneiden</button>}
+    {trimming && <VideoTrimDialog channelId={channelId} media={item} onClose={() => setTrimming(false)} />}
     <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
       aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>
   </article>;
