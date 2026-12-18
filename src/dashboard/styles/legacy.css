@@ -1200,3 +1200,5 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .layer-column .layer-menu-popover select,.layer-column .layer-menu-popover button{outline-offset:-2px}
 .layer-column .layer-menu-popover button:focus-visible,.layer-column .layer-menu-popover select:focus-visible{outline-offset:-2px}
 .layer-column:has(.layer-add-menu details[open]) [data-layer-list]{visibility:hidden}
+.layer-column:has(.layer-add-menu details[open]) .layer-action-toolbar{visibility:hidden}
+@media(max-height:899px){body[data-editor-open=true] .layer-row .layer-select{white-space:nowrap;text-overflow:ellipsis}}

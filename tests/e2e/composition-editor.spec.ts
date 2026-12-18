@@ -1515,7 +1515,7 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
 }
 
 for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
-  for (const name of ["Text", "Unterkante Verlauf", "Ein sehr langer Ebenenname der niemals in die Zeile passt und abgeschnitten werden muss"]) {
+  for (const name of ["Text", "Unterkante Verlauf", "Hinweis Rahmen Twitch", "Ein sehr langer Ebenenname der niemals in die Zeile passt und abgeschnitten werden muss"]) {
     test(`layer row content stays inside the row at ${String(size.width)} x ${String(size.height)} for "${name.slice(0, 20)}"`, async ({ page }) => {
       await page.setViewportSize(size);
       await createAlert(page);
@@ -1525,6 +1525,7 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
       await row.locator("input").fill(name);
       await row.locator("input").press("Enter");
       await expect(row.locator("[data-layer-action=select]")).toBeVisible();
+      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/zeile-${size.width}-${name.slice(0, 8).replace(/\W/g, "_")}.png`, clip: { x: 0, y: 100, width: 430, height: 140 } });
       const outside = await page.evaluate(() => {
         const rowElement = document.querySelector("[data-layer-list] .layer-row.is-selected")!;
         const list = document.querySelector("[data-layer-list]")!;
@@ -1533,7 +1534,8 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
         const problems = [...rowElement.children].flatMap((child) => {
           const rect = child.getBoundingClientRect();
           const inset = 4;
-          return rect.left >= bounds.left + inset - 0.5 && rect.right <= bounds.right - inset + 0.5 ? [] : [`${child.className || child.tagName}: ${rect.left}-${rect.right} vs ${bounds.left}-${bounds.right}`];
+          return rect.left >= bounds.left + inset - 0.5 && rect.right <= bounds.right - inset + 0.5
+            && rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? [] : [`${child.className || child.tagName}: ${rect.left}-${rect.right} / ${rect.top}-${rect.bottom} vs ${bounds.left}-${bounds.right} / ${bounds.top}-${bounds.bottom}`];
         });
         if (bounds.right > listBounds.right + 0.5 || bounds.left < listBounds.left - 0.5) problems.push("row outside list");
         if (list.scrollWidth > list.clientWidth + 1) problems.push("list scrolls horizontally");
@@ -1542,4 +1544,38 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
       expect(outside).toEqual([]);
     });
   }
+}
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the open "+ Ebene" menu leaves no hidden control focusable and closes with Escape and outside clicks at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await addLayer(page, "text");
+    const summary = page.locator(".layer-add-menu summary");
+    await summary.click();
+    const popover = page.locator(".layer-menu-popover");
+    await expect(popover).toBeVisible();
+    await summary.focus();
+    const stray: string[] = [];
+    for (let step = 0; step < 24; step += 1) {
+      await page.keyboard.press("Tab");
+      const where = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) return "body";
+        if (active.closest(".layer-menu-popover")) return "menu";
+        return active.closest(".layer-column") ? `column:${active.getAttribute("data-layer-action") ?? active.tagName}` : "outside";
+      });
+      if (where.startsWith("column:")) stray.push(where);
+    }
+    expect(stray).toEqual([]);
+    await summary.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(summary).toBeFocused();
+    await summary.click();
+    await expect(popover).toBeVisible();
+    await page.locator(".canvas-stage, .canvas-column").first().click({ position: { x: 5, y: 5 }, force: true });
+    await expect(popover).toBeHidden();
+  });
 }
