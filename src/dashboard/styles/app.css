@@ -648,6 +648,7 @@ body {
 /* Hinweis "Gespielt wird die gespeicherte Fassung": unten in der Leinwandspalte, umbrechend, nie abgeschnitten */
 /* Hinweise unter der Leinwand: übereinander, damit sich zwei nie verdecken */
 .editor-canvas-notes{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);z-index:5;display:grid;justify-items:center;gap:4px;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);pointer-events:none}
+.has-canvas-notes .canvas-hint{visibility:hidden}
 .editor-canvas-note{box-sizing:border-box;max-width:100%;padding:4px 9px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-surface-raised);color:var(--color-muted);font-size:11px;line-height:16px;text-align:center}
 .editor-canvas-note[data-editor-clip-hint]{border-color:var(--color-conflict-line);background:var(--color-conflict-bg);color:var(--color-ink)}
 

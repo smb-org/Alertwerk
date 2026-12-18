@@ -179,6 +179,38 @@ test("a toast does not cover the open overlay popover on a phone", async ({ page
   expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
 });
 
+async function expectHintClearOfToolbar(page: Page) {
+  const result = await page.evaluate(() => {
+    const hint = document.querySelector("[data-scene-size-draft-hint]")!.getBoundingClientRect();
+    const overlaps = [...document.querySelectorAll(".editor-toolbar button, .editor-toolbar select, .editor-toolbar input")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.left < hint.right && r.right > hint.left && r.top < hint.bottom && r.bottom > hint.top;
+    }).map((el) => el.getAttribute("aria-label") ?? el.textContent);
+    return { overlaps, left: hint.left, right: hint.right, top: hint.top, bottom: hint.bottom, vw: innerWidth, vh: innerHeight, textFits: (document.querySelector("[data-scene-size-draft-hint]") as HTMLElement).scrollWidth <= Math.ceil(hint.width) };
+  });
+  expect(result.overlaps).toEqual([]);
+  expect(result.left).toBeGreaterThanOrEqual(0);
+  expect(result.right).toBeLessThanOrEqual(result.vw);
+  expect(result.top).toBeGreaterThanOrEqual(0);
+  expect(result.bottom).toBeLessThanOrEqual(result.vh);
+  expect(result.textFits).toBe(true);
+}
+
+for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739]] as const) {
+  test(`scene size hint covers no toolbar button in the alert editor at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, { name: LONG_NAME });
+    await page.getByRole("tab", { name: "Szene" }).click();
+    await page.locator("[data-box-preset]").selectOption("9:16");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("[data-scene-open]").first().click();
+    await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
+    await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
+    await expectHintClearOfToolbar(page);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+  });
+}
+
 for (const [width, height] of [[390, 844], [1024, 768]] as const) {
   test(`toast and scene size hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
@@ -191,6 +223,7 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
     await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
     const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".side-nav");
     expect(hint!.top).toBeGreaterThanOrEqual(nav!.bottom);
+    await expectHintClearOfToolbar(page);
 
     await page.route("**/api/c/4567/test", (route) => route.fulfill({ json: {} }));
     await page.locator("[data-editor-test-send]").click();
