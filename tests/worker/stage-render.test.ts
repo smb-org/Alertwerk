@@ -401,7 +401,7 @@ describe("overlay rendering helpers", () => {
     expectAfterOrigin("seekEffects(playing)");
     expectAfterOrigin("animate(playing,layer.element,layer.geometry.enter,true");
     expectAfterOrigin("send({t:'started',id:message.id,delivery_id:message.delivery_id})");
-    expectAfterOrigin("timing.exitStartMs");
+    expectAfterOrigin("endVisibleAt(timing.visibleMs,false)");
     expect(body).toContain("playing.rendered.seekEffects(Math.max(0,timestamp-playing.playbackStartedAt))");
     expect(body).toContain("Math.max(0,atMs-(performance.now()-playing.playbackStartedAt))");
     expect(body).not.toContain("effectStartedAt");
@@ -440,8 +440,11 @@ describe("overlay rendering helpers", () => {
     // Only the layers the scene names end the visible phase early, never before min_ms, never a repeated one.
     expect(body).toContain("const early=scene.end_uncertain===true&&scene.early_end&&Array.isArray(scene.early_end.layers)?scene.early_end:null;");
     expect(body).toContain("watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})");
-    expect(body).toContain("const endAt=Math.min(visible,Math.max(elapsed,minMs,speech));");
-    expect(body).toContain("video.addEventListener('ended',onEnded)");
+    // The guard reports the end of a clip at its trim end and at the end of its file; the exit keeps its length.
+    expect(body).toContain("const endAt=Math.min(visible,Math.max(elapsed+timing.exitWindowMs,minMs,speech));");
+    expect(body).toContain("video.addEventListener('aw-clip-end',onEnded)");
+    expect(body).toContain("endVisibleAt(endAt,true);");
+    expect(body).toContain("endVisibleAt(timing.visibleMs,false);");
     // Ohne die neuen Felder bleibt der Ablauf wie bisher: der Ton endet nur an sound.ms.
     expect(body).toContain("const soundMs=scene.sound&&Number.isFinite(scene.sound.ms)?Math.max(0,Math.min(60000,scene.sound.ms)):null;");
   });

@@ -897,6 +897,92 @@ describe("trimmed videos in the shared renderer", () => {
     await window.happyDOM.abort();
   });
 
+  it("predicts the end only from samples during playback, not from scrubbing", async () => {
+    // Scrubbing a paused clip from 2 to 4 s: a jump from 3.8 to 3.9 s is no frame step, the target lies in the clip.
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: 4_000 }, true));
+    const element = video();
+    stubMedia(element, { readyState: 4, duration: 10 });
+    for (const seconds of [3.8, 3.9, 3.95]) {
+      element.currentTime = seconds;
+      fire("seeking");
+      fire("seeked");
+      expect(element.currentTime).toBe(seconds);
+    }
+    // A scrubbed target behind the end is checked against the end.
+    element.currentTime = 4;
+    fire("seeked");
+    expect(element.currentTime).toBe(2);
+
+    // A seek while playing starts a new chain of samples as well.
+    await element.play();
+    element.currentTime = 3.8;
+    fire("timeupdate");
+    element.currentTime = 3.9;
+    fire("seeking");
+    fire("seeked");
+    expect(element.currentTime).toBe(3.9);
+    await window.happyDOM.abort();
+  });
+
+  it("keeps the start as lower bound when the browser restarts an ended video", async () => {
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: null }));
+    const element = video();
+    const state = stubMedia(element, { readyState: 4, duration: 10 });
+    fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await element.play();
+    // At the end of the file the browser pauses and reports `ended`.
+    element.currentTime = 10;
+    element.pause();
+    fire("ended");
+    // `play()` on an ended video seeks to 0, before the clip. The guard jumps back to the start at once and keeps the
+    // video hidden until that seek has finished.
+    element.currentTime = 0;
+    state.seeking = true;
+    await element.play();
+    fire("timeupdate");
+    expect(element.style.visibility).toBe("hidden");
+    expect(element.currentTime).toBe(2);
+    state.seeking = false;
+    fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await window.happyDOM.abort();
+  });
+
+  it("reports the end of a clip that does not repeat", async () => {
+    // At the end of the trim and at the end of the file: the overlay counts both as the end of the clip.
+    const edge = mount(videoScene({ start_ms: 0, end_ms: 5_000 }));
+    stubMedia(edge.video(), { readyState: 4, duration: 10 });
+    let edgeEnds = 0;
+    edge.video().addEventListener("aw-clip-end", () => { edgeEnds += 1; });
+    await edge.video().play();
+    edge.video().currentTime = 5;
+    edge.fire("timeupdate");
+    edge.fire("timeupdate");
+    expect(edge.video().paused).toBe(true);
+    expect(edgeEnds).toBe(1);
+
+    const file = mount(videoScene({ start_ms: 0, end_ms: 25_000 }));
+    stubMedia(file.video(), { readyState: 4, duration: 8 });
+    let fileEnds = 0;
+    file.video().addEventListener("aw-clip-end", () => { fileEnds += 1; });
+    file.video().currentTime = 8;
+    file.fire("ended");
+    expect(fileEnds).toBe(1);
+
+    // A repeated clip never ends.
+    const looping = mount(videoScene({ start_ms: 0, end_ms: 5_000 }, true));
+    stubMedia(looping.video(), { readyState: 4, duration: 10 });
+    let loopEnds = 0;
+    looping.video().addEventListener("aw-clip-end", () => { loopEnds += 1; });
+    await looping.video().play();
+    looping.video().currentTime = 5;
+    looping.fire("timeupdate");
+    looping.fire("ended");
+    expect(loopEnds).toBe(0);
+    await Promise.all([edge, file, looping].map((item) => item.window.happyDOM.abort()));
+  });
+
   it("hides a trimmed video until it reached its start", async () => {
     const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
     const element = video();

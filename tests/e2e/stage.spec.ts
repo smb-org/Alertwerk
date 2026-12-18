@@ -985,6 +985,21 @@ test.describe("Zuschnitt im Overlay", () => {
     expect(doneAfter).toBeLessThan(3_800);
   });
 
+  test("counts a clip held at its trim end as ended", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    // `clip` hält an seiner Schnittkante bei 0,8 s, `extra` endet mit der Datei nach rund 1,5 s statt bei 8 s.
+    const scene = twoClipScene(8_000, false, { end_uncertain: true, early_end: { layers: ["clip", "extra"], min_ms: 0 } });
+    const [clip, ...rest] = scene.layers as Array<Record<string, unknown>>;
+    const held = { ...clip, media: { ...(clip!.media as Record<string, unknown>), trim: { start_ms: 0, end_ms: 800 } } };
+    stage.alert({ ...scene, layers: [held, ...rest] }, 12_000);
+    await expect.poll(() => stage.of("done"), { timeout: 6_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(video.durationMs - 300);
+    expect(doneAfter).toBeLessThan(video.durationMs + 1_000);
+  });
+
   test("never ends early without the named layers", async ({ page }) => {
     const video = await stageVideo(page);
     const stage = await openStage(page, rangeMedia(video.body));
