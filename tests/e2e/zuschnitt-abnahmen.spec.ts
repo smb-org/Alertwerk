@@ -160,9 +160,15 @@ interface OverlayProbe { socket: SocketEntry[]; frames: Frame[]; audio: Array<{ 
  * die Fähigkeiten, wie es eine Seite von vor dem Zuschnitt sendet. (Das HTML per Route umzuschreiben geht nicht:
  * Chromium sperrt dann den Socket zum lokalen Worker, `ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`.)
  */
-async function openOverlay(page: Page, options: { withoutCaps?: boolean } = {}): Promise<Page> {
+async function openOverlay(page: Page, options: { withoutCaps?: boolean;
+  media?: { path: string; handler: ReturnType<typeof rangeMedia> } } = {}): Promise<Page> {
   const url = await overlayUrl(page);
   const overlay = await page.context().newPage();
+  // Before the page loads: with events already waiting, the alert and its video follow the `hello` at once.
+  if (options.media) {
+    const { path, handler } = options.media;
+    await overlay.route((target) => target.pathname === path, handler);
+  }
   await overlay.addInitScript((withoutCaps) => {
     const probe = { socket: [] as Array<{ at: number; dir: string; value: unknown }>,
       frames: [] as Array<{ at: number; delivery: string | null; time: number; visible: boolean }>,
@@ -554,8 +560,7 @@ test("Queue-Fristen hinter einem Alert mit Startreserve und langsamem Sprung", a
   // 2 min nach dem ersten Ereignis: Das zweite verfällt dabei, das dritte hat noch Frist.
   await page.waitForTimeout(Math.max(0, t0 + 70_000 - Date.now()));
   const seek = slowSeek(recorded.body, 1_200);
-  const overlay = await openOverlay(page);
-  await overlay.route((url) => url.pathname === video.url, seek.handler);
+  const overlay = await openOverlay(page, { media: { path: video.url, handler: seek.handler } });
 
   const expired = await waitForStatus(page, expiring, "expired", 60_000);
   const expiredDetail = await eventDetail(page, expired.seq);
