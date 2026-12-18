@@ -330,6 +330,18 @@ describe("trimmed videos in previews", () => {
     return renderDashboard(preview(alert));
   }
 
+  it("still fills only the live placeholders of the event when the video is trimmed", () => {
+    const alert = clipAlert();
+    const main = alert.doc.layers[0]!;
+    if (main.type !== "text") throw new Error("Fixture must contain a text layer.");
+    main.text = "{viewers} Zuschauer, {amount} Bits";
+    const scene = resolveEditorScene(alert.doc, [video], { w: 1920, h: 1080 }, "channel.cheer", "normal", undefined, undefined,
+      null, true);
+    expect(scene.layers.find((layer) => layer.id === "main")?.text).toBe("Zuschauer, 100 Bits");
+    expect(scene.visible_ms).toBe(6_000);
+    expect(scene.layers.find((layer) => layer.id === "clip")?.media?.trim).toEqual({ start_ms: 2_000, end_ms: 8_000 });
+  });
+
   it("previews the trimmed length in the sidebar", async () => {
     const alert = clipAlert();
     const scene = resolveEditorScene(alert.doc, [video], { w: 1920, h: 1080 }, "channel.raid", "normal");

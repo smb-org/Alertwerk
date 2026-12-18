@@ -29,10 +29,20 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
   const hiddenLayers = useEditor(store, (snapshot) => snapshot.hiddenLayers);
   const lockedLayers = useEditor(store, (snapshot) => snapshot.lockedLayers);
   const listRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDetailsElement>(null);
   const [editingLayer, setEditingLayer] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const ordered = useMemo(() => orderLayersForEditor(doc?.layers ?? []), [doc?.layers]);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
+
+  useEffect(() => {
+    const close = (event: PointerEvent): void => {
+      const menu = menuRef.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    return () => { document.removeEventListener("pointerdown", close); };
+  }, []);
 
   useEffect(() => {
     if (!editorOpen || !selectedLayerId) return;
@@ -178,7 +188,11 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
 
   return <>
     <section className="editor-column layer-column">
-      <div className="layer-head"><h3>Ebenen</h3><div className="layer-add-menu"><details>
+      <div className="layer-head"><h3>Ebenen</h3><div className="layer-add-menu"><details ref={menuRef} onKeyDown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}>
         <summary>+ Ebene</summary><div className="layer-menu-popover"><h4>Ebenen</h4>
           {(["video", "image", "text", "avatar", "speaking", "shape"] as const).map((type) => <button type="button"
             key={type} data-add-layer={type} disabled={(type === "video" || type === "image") && !media.some((item) => item.kind === type)}

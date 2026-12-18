@@ -1260,7 +1260,7 @@ for (const width of [360, 1280]) {
     await expect(hint).toBeVisible();
     await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
     const box = (await hint.boundingBox())!;
-    const parent = (await page.locator(".canvas-column").boundingBox())!;
+    const parent = (await page.locator(".editor-top").boundingBox())!;
     const toolbar = (await page.locator(".editor-toolbar").boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(parent.x);
     expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);
@@ -1442,3 +1442,141 @@ test("Medienliste: Video zuschneiden, Vorschau und Liste folgen", async ({ page 
     await page.screenshot({ path: shot });
   }
 });
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the selected layer keeps its distance from the layer list head at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await addLayer(page, "text");
+    const row = page.locator("[data-layer-list] .layer-row.is-selected");
+    await expect(row).toBeVisible();
+    await row.scrollIntoViewIfNeeded();
+    const rects = await page.evaluate(() => {
+      const box = (element: Element | null) => {
+        const rect = element!.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      };
+      return {
+        add: box(document.querySelector(".layer-add-menu summary")),
+        head: box(document.querySelector(".layer-head")),
+        row: box(document.querySelector("[data-layer-list] .layer-row.is-selected")),
+        column: box(document.querySelector(".layer-column")),
+        list: box(document.querySelector("[data-layer-list]"))
+      };
+    });
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/ebenen-${size.width}.png`, clip: { x: 0, y: 0, width: Math.min(size.width, 700), height: size.height } });
+    // The selection frame must not touch the "+ Ebene" button or the head, and must not sit on the column edge.
+    expect(rects.row.top - rects.add.bottom).toBeGreaterThanOrEqual(8);
+    expect(rects.row.top - rects.head.bottom).toBeGreaterThanOrEqual(8);
+    expect(rects.row.left - rects.column.left).toBeGreaterThanOrEqual(8);
+    expect(rects.column.right - rects.row.right).toBeGreaterThanOrEqual(8);
+  });
+}
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the "+ Ebene" menu stays inside the layer column with one scroll area at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await page.locator(".layer-add-menu summary").click();
+    const popover = page.locator(".layer-menu-popover");
+    await expect(popover).toBeVisible();
+    await popover.locator("[data-editor-preset]").focus();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/menue-${size.width}.png` });
+    await popover.evaluate((element) => { element.scrollTop = 0; });
+    const result = await page.evaluate(() => {
+      const box = (element: Element) => element.getBoundingClientRect();
+      const pop = document.querySelector(".layer-menu-popover")!;
+      const column = document.querySelector(".layer-column")!;
+      const head = document.querySelector(".layer-head")!;
+      const p = box(pop), c = box(column), h = box(head);
+      const first = box(pop.querySelector("h4")!);
+      const select = box(pop.querySelector("[data-editor-preset]")!);
+      const scrollers = [column, ...column.querySelectorAll("*")].filter((element) => {
+        const style = getComputedStyle(element);
+        return /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 && element.getClientRects().length > 0
+          && getComputedStyle(element).display !== "none";
+      }).map((element) => element.className);
+      return {
+        insideColumn: p.left >= c.left && p.right <= c.right && p.top >= c.top && p.bottom <= c.bottom,
+        belowHead: p.top - h.bottom, firstHeading: first.top - p.top,
+        focusInside: select.left - 3 >= p.left && select.right + 3 <= p.right,
+        scrollers
+      };
+    });
+    expect(result.insideColumn).toBe(true);
+    expect(result.belowHead).toBeGreaterThanOrEqual(0);
+    expect(result.firstHeading).toBeGreaterThanOrEqual(0);
+    expect(result.focusInside).toBe(true);
+    expect(result.scrollers.filter((name) => !String(name).includes("layer-menu-popover"))).toEqual([]);
+    const bottom = await popover.evaluate((element) => { element.scrollTop = element.scrollHeight; return element.getBoundingClientRect().bottom; });
+    const columnBottom = (await page.locator(".layer-column").boundingBox())!;
+    expect(bottom).toBeLessThanOrEqual(columnBottom.y + columnBottom.height);
+    await expect(popover.getByRole("button", { name: "Importieren" })).toBeInViewport();
+  });
+}
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  for (const name of ["Text", "Unterkante Verlauf", "Hinweis Rahmen Twitch", "Ein sehr langer Ebenenname der niemals in die Zeile passt und abgeschnitten werden muss"]) {
+    test(`layer row content stays inside the row at ${String(size.width)} x ${String(size.height)} for "${name.slice(0, 20)}"`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await createAlert(page);
+      await addLayer(page, "text");
+      const row = page.locator("[data-layer-list] .layer-row.is-selected");
+      await row.locator("[data-layer-action=select]").dblclick();
+      await row.locator("input").fill(name);
+      await row.locator("input").press("Enter");
+      await expect(row.locator("[data-layer-action=select]")).toBeVisible();
+      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/zeile-${size.width}-${name.slice(0, 8).replace(/\W/g, "_")}.png`, clip: { x: 0, y: 100, width: 430, height: 140 } });
+      const outside = await page.evaluate(() => {
+        const rowElement = document.querySelector("[data-layer-list] .layer-row.is-selected")!;
+        const list = document.querySelector("[data-layer-list]")!;
+        const bounds = rowElement.getBoundingClientRect();
+        const listBounds = list.getBoundingClientRect();
+        const problems = [...rowElement.children].flatMap((child) => {
+          const rect = child.getBoundingClientRect();
+          const inset = 4;
+          return rect.left >= bounds.left + inset - 0.5 && rect.right <= bounds.right - inset + 0.5
+            && rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? [] : [`${child.className || child.tagName}: ${rect.left}-${rect.right} / ${rect.top}-${rect.bottom} vs ${bounds.left}-${bounds.right} / ${bounds.top}-${bounds.bottom}`];
+        });
+        if (bounds.right > listBounds.right + 0.5 || bounds.left < listBounds.left - 0.5) problems.push("row outside list");
+        if (list.scrollWidth > list.clientWidth + 1) problems.push("list scrolls horizontally");
+        return problems;
+      });
+      expect(outside).toEqual([]);
+    });
+  }
+}
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the open "+ Ebene" menu leaves no hidden control focusable and closes with Escape and outside clicks at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await addLayer(page, "text");
+    const summary = page.locator(".layer-add-menu summary");
+    await summary.click();
+    const popover = page.locator(".layer-menu-popover");
+    await expect(popover).toBeVisible();
+    await summary.focus();
+    const stray: string[] = [];
+    for (let step = 0; step < 24; step += 1) {
+      await page.keyboard.press("Tab");
+      const where = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) return "body";
+        if (active.closest(".layer-menu-popover")) return "menu";
+        return active.closest(".layer-column") ? `column:${active.getAttribute("data-layer-action") ?? active.tagName}` : "outside";
+      });
+      if (where.startsWith("column:")) stray.push(where);
+    }
+    expect(stray).toEqual([]);
+    await summary.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(summary).toBeFocused();
+    await summary.click();
+    await expect(popover).toBeVisible();
+    await page.locator(".canvas-stage, .canvas-column").first().click({ position: { x: 5, y: 5 }, force: true });
+    await expect(popover).toBeHidden();
+  });
+}

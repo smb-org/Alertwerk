@@ -267,7 +267,7 @@ body {
 }
 @media(min-width:900px) and (max-width:1279px){body[data-editor-open=true] .editor-layout{grid-template-columns:216px minmax(0,1fr) 300px}}
 @media(min-width:1280px) and (min-height:851px) and (max-height:950px){
-  body[data-editor-open=true] .editor-workspace{grid-template-rows:48px minmax(0,1fr) 144px}
+  body[data-editor-open=true] .editor-workspace{grid-template-rows:auto minmax(0,1fr) 144px}
   body[data-editor-open=true] .canvas-stage-area{padding:6px}
 }
 @media(max-width:899px){
@@ -645,11 +645,12 @@ body {
   .media-checklist-trim,.media-checklist-trim-gap,.media-checklist-row.is-trimmed .media-checklist-trim{grid-column:3;grid-row:1/span 2}
 }
 
-/* Hinweis "Gespielt wird die gespeicherte Fassung": unten in der Leinwandspalte, umbrechend, nie abgeschnitten */
-/* Hinweise unter der Leinwand: übereinander, damit sich zwei nie verdecken */
-.editor-canvas-notes{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);z-index:5;display:grid;justify-items:center;gap:4px;box-sizing:border-box;width:max-content;max-width:calc(100% - 16px);pointer-events:none}
-.editor-canvas-note{box-sizing:border-box;max-width:100%;padding:4px 9px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-surface-raised);color:var(--color-muted);font-size:11px;line-height:16px;text-align:center}
-.editor-canvas-note[data-editor-clip-hint]{border-color:var(--color-conflict-line);background:var(--color-conflict-bg);color:var(--color-ink)}
+/* Hinweise des Editors: fester Bereich unter der Werkzeugleiste, außerhalb der Scrollzone und nie über der Vorschau; die Mindesthöhe ist reserviert, damit das Einblenden nichts verschiebt */
+.editor-top{min-width:0}
+.editor-canvas-notes{box-sizing:border-box;display:flex;flex-wrap:wrap;align-content:center;gap:0 12px;min-height:24px;min-width:0;padding:4px 20px;border-bottom:1px solid var(--color-line)}
+.editor-canvas-note{min-width:0;color:var(--color-muted);font-size:11px;line-height:16px}
+.editor-canvas-note[data-editor-clip-hint]{color:var(--color-ink)}
+@media(max-width:600px){.editor-canvas-notes{min-height:40px;padding-inline:8px}}
 
 /* Unter 900 px: Die Spalten scrollen gemeinsam, die Liste scrollt nicht in sich selbst; nur Ebenen mit Anhakliste bekommen hohe Eigenschaften */
 @media(max-width:899px){
