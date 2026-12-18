@@ -573,7 +573,107 @@ test.describe("tab strips on narrow windows", () => {
     await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
-    await expect.poll(() => state(page, "events").then((s) => s.fade)).toBe("end");
+    await expect.poll(() => state(page, "events").then((s) => s.fade)).toBeNull();
+  });
+
+  // Fertiger Zustand: Schrift geladen, Reiter mit Daten da.
+  const settled = async (page: PageT) => {
+    await page.evaluate(async () => { await document.fonts.load("13px \"Schibsted Grotesk\""); await document.fonts.ready; });
+    await expect(page.locator(".event-tabs [role=tab]").first()).toBeVisible();
+  };
+  const rows = (page: PageT) => page.locator(".event-tabs").evaluate((element) => {
+    const tops = new Set([...element.querySelectorAll<HTMLElement>("[role=tab]")].map((tab) => Math.round(tab.getBoundingClientRect().top)));
+    return { rows: tops.size, scrolls: element.scrollWidth > element.clientWidth + 1, fade: element.getAttribute("data-scroll-fade"), overflowX: getComputedStyle(element).overflowX };
+  });
+
+  for (const [width, height] of [[1519, 739], [1024, 740], [900, 740]] as const) {
+    test(`event tabs wrap instead of scrolling at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await settled(page);
+      const result = await rows(page);
+      expect(result.scrolls).toBe(false);
+      expect(result.fade).toBeNull();
+      expect(result.overflowX).toBe("visible");
+      // Jeder Reiter liegt ganz in der Leiste.
+      const inside = await page.locator(".event-tabs").evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return [...element.querySelectorAll<HTMLElement>("[role=tab]")].every((tab) => {
+          const rect = tab.getBoundingClientRect();
+          return rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5;
+        });
+      });
+      expect(inside).toBe(true);
+      const events = tabsOf(page, "events");
+      await events.last().click();
+      await expect(events.last()).toHaveAttribute("aria-selected", "true");
+      expect((await rows(page)).scrolls).toBe(false);
+    });
+  }
+
+  test("event tabs use more than one row at 1024 px and keep arrow keys working", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 });
+    await settled(page);
+    expect((await rows(page)).rows).toBeGreaterThan(1);
+    const events = tabsOf(page, "events");
+    await focusTab(page, "events", 0);
+    await page.keyboard.press("ArrowLeft");
+    await expect(events.last()).toBeFocused();
+    await expect(events.last()).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("event tab widths do not change when the selection moves", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 });
+    await settled(page);
+    const widths = () => page.locator(".event-tabs [role=tab]").evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().width));
+    const before = await widths();
+    const events = tabsOf(page, "events");
+    for (const index of [1, before.length - 1, 0]) {
+      await events.nth(index).click();
+      await expect(events.nth(index)).toHaveAttribute("aria-selected", "true");
+      expect(await widths()).toEqual(before);
+    }
+  });
+
+  test("keyboard focus moving to another tab row is not hidden behind the navigation", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 });
+    await settled(page);
+    const events = tabsOf(page, "events");
+    expect((await rows(page)).rows).toBeGreaterThan(1);
+    await focusTab(page, "events", await events.count() - 1);
+    // Nur die zweite Reiterzeile liegt noch unter der klebenden Navigation im Bild.
+    await page.evaluate(() => {
+      const tabs = [...document.querySelectorAll<HTMLElement>(".event-tabs [role=tab]")];
+      const last = tabs.at(-1)!.getBoundingClientRect();
+      const edge = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      scrollTo({ top: scrollY + last.top - edge - 4, behavior: "instant" });
+    });
+    await page.keyboard.press("ArrowRight");
+    await expect(events.first()).toBeFocused();
+    await expect(events.first()).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => page.evaluate(() => {
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      return document.querySelector(".event-tabs [role=tab]")!.getBoundingClientRect().top >= nav;
+    })).toBe(true);
+  });
+
+  test("arrow keys on the single-row phone strip do not scroll the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await settled(page);
+    const events = tabsOf(page, "events");
+    await focusTab(page, "events", 0);
+    const top = await page.evaluate(() => scrollY);
+    await page.keyboard.press("ArrowLeft");
+    await expect(events.last()).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(top);
+  });
+
+  test("event tabs still scroll sideways on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await settled(page);
+    const result = await rows(page);
+    expect(result.rows).toBe(1);
+    expect(result.scrolls).toBe(true);
+    expect(result.overflowX).toBe("auto");
   });
 
   for (const width of [360, 700]) {
