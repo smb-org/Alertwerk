@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { validateUpload } from "../../editor";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { markDeleting, useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
@@ -239,7 +240,10 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
   async function deleteMedia(skipConfirm: boolean): Promise<void> {
     if (!skipConfirm && !window.confirm(`Medium „${item.name}“ löschen?`)) return;
     onDeletePending();
-    const result = await deleteWrite.run({ id: item.id });
+    const release = markDeleting(channelId, item.id);
+    let result: DeleteResult | undefined;
+    try { result = await deleteWrite.run({ id: item.id }); }
+    finally { release(); }
     if (!result) return;
     if (result.ok) {
       onDeleteSuccess();
@@ -300,6 +304,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   const renameWrite = useWrite<{ id: number; name: string }, { name: string }>({
     channelId,
     resource: "media",
+    parallel: true,
     fn: async ({ id, name }) => {
       const saved = await request<{ name: string }>(channelApi(channelId, `/media/${String(id)}`), {
         method: "PATCH", body: { name }
@@ -313,6 +318,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
     onSaved: () => toast("Medienname gespeichert.")
   });
   const saving = renameWrite.isPending;
+  const deleting = useIsDeleting(channelId, item.id);
   const editing = saving || draft !== null;
   const name = (draft ?? item.name).trim();
 
@@ -331,7 +337,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   }
 
   async function save(): Promise<void> {
-    if (!editing || saving || !name) return;
+    if (!editing || saving || deleting || !name) return;
     // Before the button disappears, so the focus never falls back to the page.
     inputRef.current?.focus();
     try { if (await renameWrite.run({ id: item.id, name })) setDraft(null); }
@@ -339,7 +345,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   }
 
   return <form className="media-name-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-    <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving}
+    <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving || deleting}
       data-editing={editing} placeholder="Name eingeben" aria-label={`Name von ${item.name}`} aria-invalid={editing && !name}
       onChange={(event) => {
         const value = withoutControlCharacters(event.currentTarget.value);
@@ -351,7 +357,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
     <div className="media-name-line" data-editing={editing}>
       {children}
       {editing && <div className="media-name-actions">
-        <button type="submit" disabled={saving || !name} aria-label={`${saving ? "Speichert …" : "Speichern"}: Name von ${item.name}`}>
+        <button type="submit" disabled={saving || deleting || !name} aria-label={`${saving ? "Speichert …" : "Speichern"}: Name von ${item.name}`}>
           {saving ? "Speichert …" : "Speichern"}</button>
         <button type="button" disabled={saving} aria-label={`Abbrechen: Name von ${item.name}`} onClick={cancel}>Abbrechen</button>
       </div>}
