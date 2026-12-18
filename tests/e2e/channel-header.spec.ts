@@ -179,6 +179,59 @@ test("a toast does not cover the open overlay popover on a phone", async ({ page
   expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
 });
 
+async function expectHintClearOfToolbar(page: Page) {
+  const result = await page.evaluate(() => {
+    const notes = [...document.querySelectorAll<HTMLElement>("[data-editor-notes] > *")];
+    const others = [...document.querySelectorAll(".editor-toolbar button, .editor-toolbar select, .editor-toolbar input, .canvas-tools button, .canvas-tools select, [data-canvas-stage]")];
+    // sichtbarer Teil: das Rechteck des Elements, beschnitten durch jeden scrollenden Vorfahren
+    const visible = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      let { left, right, top, bottom } = r;
+      for (let a = el.parentElement; a; a = a.parentElement) {
+        if (getComputedStyle(a).overflowY === "visible") continue;
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+      }
+      return right > left && bottom > top ? { left, right, top, bottom } : null;
+    };
+    const hit = (a: { left: number; right: number; top: number; bottom: number }, b: { left: number; right: number; top: number; bottom: number }) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    return notes.map((note) => {
+      const r = note.getBoundingClientRect();
+      const mid = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      let clipped = false;
+      for (let el = note.parentElement; el; el = el.parentElement) {
+        const overflow = getComputedStyle(el).overflowY;
+        if (overflow === "visible") continue;
+        const c = el.getBoundingClientRect();
+        if (r.top < c.top - 0.5 || r.bottom > c.bottom + 0.5) clipped = true;
+      }
+      return {
+        text: note.textContent, overlaps: others.filter((el) => { const v = visible(el); return v !== null && hit(r, v); }).map((el) => el.getAttribute("aria-label") ?? el.getAttribute("data-canvas-stage") ?? el.textContent),
+        inViewport: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, onTop: mid !== null && note.contains(mid), clipped, textFits: note.scrollWidth <= Math.ceil(r.width),
+      };
+    });
+  });
+  expect(result.map((r) => r.text)).toEqual(["Szenengröße noch nicht gespeichert", "Gespielt wird die gespeicherte Fassung"]);
+  for (const r of result) expect(r, r.text ?? "").toMatchObject({ overlaps: [], inViewport: true, onTop: true, clipped: false, textFits: true });
+}
+
+for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739], [390, 600]] as const) {
+  test(`scene size hint covers no toolbar button in the alert editor at ${width} × ${height} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, { name: LONG_NAME });
+    await page.getByRole("tab", { name: "Szene" }).click();
+    await page.locator("[data-box-preset]").selectOption("9:16");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("[data-scene-open]").first().click();
+    await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
+    await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
+    await page.locator("[data-alert-name]").fill("Standard 2");
+    await expect(page.locator("[data-editor-test-hint]")).toBeVisible();
+    await expectHintClearOfToolbar(page);
+    if (width >= 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+  });
+}
+
 for (const [width, height] of [[390, 844], [1024, 768]] as const) {
   test(`toast and scene size hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });

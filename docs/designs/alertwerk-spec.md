@@ -1279,20 +1279,20 @@ Ein Alert ist die **Komposition des Inhalts eines Alert-Rahmens**: eine Liste vo
 ### 7.2 Platzhalter
 
 
-Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalter ergeben leeren Text; der Editor bietet je Event-Typ nur gültige Chips an (aus `catalog.ts`). Ergebnisse werden getrimmt, doppelte Leerzeichen zusammengefasst.
+Platzhalter werden beim Rendern ersetzt; unbekannte und nicht belegte Platzhalter ergeben leeren Text; der Editor bietet je Event-Typ nur gültige Chips an. Die Liste je Event-Typ (`PLACEHOLDERS_BY_EVENT` in `catalog.ts`) ist die einzige Quelle für Chips und Regel-Vorschau; ein Test hält sie gegen `parseEvent`. Die Vorschau der gewählten Regel füllt nur diese Platzhalter, alle anderen bleiben leer wie live; Editor, Kacheln und Szene füllen zur Anschauung alle. Ergebnisse werden getrimmt, doppelte Leerzeichen zusammengefasst.
 
 | Typ | Platzhalter |
 |---|---|
 | alle | `{name}` (Anzeigename des Actors; leer bei blocked/anonym/ohne Actor), `{event}` (deutsche Phrase, siehe unten), `{channel}` (Kanal-Anzeigename) |
-| `channel.raid` | `{viewers}`, `{category}` (Kategorie des Raiders, aus Get Channel; leer, wenn unbekannt) |
+| `channel.raid` | `{viewers}` und `{amount}` (`viewers`), `{category}` (Kategorie des Raiders, aus Get Channel; leer, wenn unbekannt) |
 | `channel.subscribe` | `{tier}` ("Stufe 1/2/3"), `{previous_tier}` ("Stufe 1/2/3"), `{upgrade_kind}` ("Höhere Stufe"/"Prime zu bezahlt"/"Geschenk zu bezahlt"), `{duration_months}` |
-| `channel.subscription.gift` | `{amount}` (`total`), `{tier}`, `{total_gifted}` (`cumulative_total`) |
+| `channel.subscription.gift` | `{amount}` und `{total}` (`total`), `{tier}`, `{total_gifted}` (`cumulative_total`) |
 | `channel.subscription.message` | `{tier}`, `{months}` (`cumulative_months`), `{streak}`, `{message}` |
 | `channel.cheer` | `{amount}` (`bits`), `{message}` |
 | `channel.bits.use` | `{amount}`, `{message}`, `{type}` (cheer/power_up/custom_power_up, deutsch) |
 | `channel.channel_points_custom_reward_redemption.add` | `{reward}`, `{cost}`, `{message}` (`user_input`) |
 | `channel.shoutout.create` / `.receive` | `{viewers}` (`viewer_count`) |
-| `channel.hype_train.*` | `{level}`, `{total}`, `{goal}`, `{progress}` (`goal`/`progress` leer bei `end`) |
+| `channel.hype_train.*` | `{level}`, `{total}` und `{amount}` (`total`), `{type}`, `{goal}`, `{progress}` (`goal`/`progress` leer bei `end`) |
 | `channel.chat.message` | `{command}`, `{args}`, `{message}` |
 | `alertwerk.follow_wave` | `{count}` (ignorierte Follows der Welle) |
 

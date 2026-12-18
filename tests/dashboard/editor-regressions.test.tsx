@@ -958,7 +958,7 @@ describe("composition editor regression behavior", () => {
     expect(stage.style.height).toBe("423px");
     const hint = query<HTMLElement>(window.document, "[data-scene-size-draft-hint]")!;
     expect(hint.textContent).toContain("Szenengröße noch nicht gespeichert");
-    expect(hint.style.position).toBe("fixed");
+    expect(hint.closest(".editor-canvas-notes")).not.toBeNull();
     await window.happyDOM.abort();
   });
 

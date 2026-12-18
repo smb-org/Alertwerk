@@ -1259,7 +1259,7 @@ for (const width of [360, 1280]) {
     await expect(hint).toBeVisible();
     await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
     const box = (await hint.boundingBox())!;
-    const parent = (await page.locator(".canvas-column").boundingBox())!;
+    const parent = (await page.locator(".editor-top").boundingBox())!;
     const toolbar = (await page.locator(".editor-toolbar").boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(parent.x);
     expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);
