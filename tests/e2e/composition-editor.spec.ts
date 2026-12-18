@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { rangeMedia, recordWebm } from "./recorded-video";
 import { settingsPath, type E2ESession } from "./session";
 
 interface CompositionApiAlert {
@@ -1272,3 +1273,101 @@ for (const width of [360, 1280]) {
     expect(buttons).not.toBeNull();
   });
 }
+
+test("Vorschau wartet auf den Sprung", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const recorded = await recordWebm(page);
+  const uploaded = await page.evaluate(async ({ base64, durationMs }) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const upload = await fetch("/api/c/4567/media", { method: "POST", body: bytes,
+      headers: { "content-type": "video/webm", "x-aw-name": "e2e-sprung.webm", "x-aw-duration-ms": String(durationMs) } });
+    if (!upload.ok) throw new Error(`Upload failed: ${upload.status}`);
+    const media = await upload.json() as { id: number; url: string };
+    const trim = await fetch(`/api/c/4567/media/${String(media.id)}`, { method: "PATCH",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ trim_start_ms: 400, trim_end_ms: 1_400 }) });
+    if (!trim.ok) throw new Error(`Trim failed: ${trim.status}`);
+    return media;
+  }, { base64: recorded.body.toString("base64"), durationMs: recorded.durationMs });
+  uploadedMediaByPage.set(page, [uploaded.id]);
+  // Der Sprung an den Start (0,4 s) braucht Daten hinter dem ersten Viertel; sie kommen erst, wenn der Test es sagt.
+  let release!: () => void;
+  const released = new Promise<void>((done) => { release = done; });
+  await page.route((url) => url.pathname === uploaded.url, rangeMedia(recorded.body, {
+    firstBytes: Math.floor(recorded.body.length / 4), later: () => released
+  }));
+
+  await reopenEditor(page);
+  await createAlert(page);
+  const name = uniqueName("Sprung");
+  await page.locator("[data-alert-name]").fill(name);
+  await addLayer(page, "video");
+  await expect(page.locator("[data-timeline-readout]")).toContainText("sichtbar 1,0 s");
+  const canvasVideo = page.locator("[data-canvas] video");
+  await expect(canvasVideo).toHaveAttribute("data-trim-start-ms", "400");
+
+  // Abtasten je Bild: Uhr der Vorschau, Sichtbarkeit und Zeit des Videos.
+  await page.evaluate(() => {
+    const samples: Array<{ at: number; clock: number; visible: boolean; time: number }> = [];
+    (window as unknown as { previewSamples: typeof samples }).previewSamples = samples;
+    const sample = (): void => {
+      const video = document.querySelector<HTMLVideoElement>("[data-canvas] video");
+      const clock = Number(document.querySelector("[data-timeline-playhead]")?.getAttribute("aria-valuenow") ?? 0);
+      if (video) samples.push({ at: performance.now(), clock, visible: getComputedStyle(video).visibility === "visible",
+        time: video.currentTime });
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const clickedAt = await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click();
+    return performance.now();
+  });
+  // Länger als der Ausschnitt: Liefe die Uhr sofort los, wäre sie am Ende, bevor das Video an seinem Start steht.
+  await page.waitForTimeout(1_200);
+  release();
+  await expect(page.locator("[data-editor-play]")).toHaveText("Abspielen", { timeout: 6_000 });
+
+  const samples = await page.evaluate(() =>
+    (window as unknown as { previewSamples: Array<{ at: number; clock: number; visible: boolean; time: number }> }).previewSamples);
+  const afterClick = samples.filter((item) => item.at >= clickedAt);
+  // Die Uhr stand, solange der Sprung lief.
+  for (const item of afterClick.filter((entry) => entry.at < clickedAt + 1_000)) expect(item.clock).toBe(0);
+  // Der Ausschnitt war zu sehen, bevor die Uhr das Ende erreichte, und nie ein Bild außerhalb.
+  const shown = afterClick.filter((item) => item.visible);
+  expect(shown.some((item) => item.clock > 0 && item.clock < 1_000 && item.time >= 0.4 - 0.07 && item.time <= 1.4 + 0.07)).toBe(true);
+  for (const item of shown) {
+    expect(item.time).toBeGreaterThanOrEqual(0.4 - 0.07);
+    expect(item.time).toBeLessThanOrEqual(1.4 + 0.07);
+  }
+
+  // Alert-Vorschau einer Regel: zeigt das erste Bild des Ausschnitts.
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+  const ruleId = await page.evaluate(async (alertName) => {
+    const { alerts } = await (await fetch("/api/c/4567/alerts")).json() as { alerts: Array<{ id: number; name: string }> };
+    const alert = alerts.find((item) => item.name === alertName);
+    if (!alert) throw new Error("The saved alert is missing.");
+    const response = await fetch("/api/c/4567/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.cheer", name: `${alertName} Regel`, enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
+        always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alert.id }] }], expected_revision: 0 })
+    });
+    const rule = await response.json() as { id?: number; error?: string };
+    if (response.status !== 201 || rule.id === undefined) throw new Error(rule.error ?? `Could not create rule: ${response.status}`);
+    return rule.id;
+  }, name);
+  await page.reload();
+  await page.getByRole("tab", { name: "Regeln" }).click();
+  await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
+  const details = page.locator("[data-settings-aside] details");
+  if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();
+  await page.locator(`#rules [data-rule-id="${String(ruleId)}"] .rule-info`).click();
+  const sidebarVideo = page.locator("[data-rule-preview-mount] [data-sidebar-preview-canvas] video");
+  await expect(sidebarVideo).toHaveAttribute("data-trim-start-ms", "400");
+  await expect.poll(() => sidebarVideo.evaluate((video: HTMLVideoElement) => ({
+    visible: getComputedStyle(video).visibility === "visible",
+    inClip: video.currentTime >= 0.4 - 0.07 && video.currentTime <= 1.4 + 0.07
+  })), { timeout: 4_000 }).toEqual({ visible: true, inClip: true });
+});
+

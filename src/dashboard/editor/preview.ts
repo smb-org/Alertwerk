@@ -1,8 +1,9 @@
 import { eventPhrase, renderTemplate, resolveScene } from "../../shared/compose";
 import {
-  applyMediaChoice, defaultMediaChoice, exactVisualMs, findMediaListLayer,
+  applyMediaChoice, defaultMediaChoice, exactVisual, findMediaListLayer,
   type MediaChoice, type MediaKind
 } from "../../shared/media-list";
+import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
 import type { EditorSnapshot } from "./store";
@@ -14,6 +15,9 @@ export interface EditorMedia {
   mime: string;
   bytes: number;
   duration_ms: number | null;
+  /** Trim of a video (`GET /media`); missing or `null` means the edge is not set. */
+  trim_start_ms?: number | null;
+  trim_end_ms?: number | null;
   url: string;
   used_by?: Array<{ name: string }>;
 }
@@ -113,18 +117,34 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   // the default entry. The length always follows the list (or, without a list, the shown medium).
   const listChoice = listLayer ? (wanted && wanted.layer_id === listLayer.id ? wanted : defaultMediaChoice(doc, kinds)) : null;
   const otherChoice = wanted && wanted.layer_id !== listLayer?.id ? wanted : null;
-  // exactVisualMs ignores a choice on a layer without a list; there the length must follow the shown medium,
+  // exactVisual ignores a choice on a layer without a list; there the length must follow the shown medium,
   // so the choice is applied to a copy first.
   const lengthDoc = !listLayer && otherChoice ? applyMediaChoice(doc, otherChoice) : doc;
-  const visualMs = exactVisualMs(lengthDoc, listChoice, state, mediaDurations);
+  // The preview always shows the trimmed version, whatever overlay is connected; the times come from the same
+  // calculation as on the server (`composeAlertScene`). Without a trim everything stays as before.
+  const trims = new Map<number, MediaTrim>();
+  const clips = new Map<number, ClipLength>();
+  const clipDurations = new Map(mediaDurations);
+  for (const item of media) {
+    const clip = clipLength(item);
+    clips.set(item.id, clip);
+    const trim = mediaTrim(item);
+    if (!trim) continue;
+    trims.set(item.id, trim);
+    if (clip.state === "unknown") clipDurations.delete(item.id);
+    else clipDurations.set(item.id, clip.ms);
+  }
+  // Without a trim `clipLength` gives the stored lengths, so this equals `exactVisualMs` with them.
+  const visual = exactVisual(lengthDoc, listChoice, state, clips);
   let chosenDoc = listLayer ? applyMediaChoice(doc, listChoice) : doc;
   if (otherChoice) chosenDoc = applyMediaChoice(chosenDoc, otherChoice);
   const visibleDoc = hiddenLayers.size
     ? { ...chosenDoc, layers: chosenDoc.layers.filter((layer) => !hiddenLayers.has(layer.id)) } : chosenDoc;
   return resolveScene(visibleDoc, state, event, {
-    canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, mediaDurations, soundUrl: sound?.url ?? null,
+    canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, soundUrl: sound?.url ?? null,
     availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
-    ...(visualMs === undefined ? {} : { visualMs })
+    mediaDurations: clipDurations, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
+    ...(visual === undefined ? {} : { visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}) })
   });
 }
 

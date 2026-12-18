@@ -5,6 +5,7 @@ import { resolveEditorScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import type { EditorStore } from "./store";
+import { previewVideoSeconds, requestPreviewFrame } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -120,13 +121,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       for (const video of rendered.media) {
         if (!(video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement) || video.dataset.previewFrameRequested === "true") continue;
         video.dataset.previewFrameRequested = "true";
-        const seek = (): void => {
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            try { video.currentTime = Math.min(0.05, video.duration / 2); } catch { /* Seeking is optional. */ }
-          }
-        };
-        if (video.readyState >= video.HAVE_METADATA) seek();
-        else video.addEventListener("loadedmetadata", seek, { once: true });
+        requestPreviewFrame(video, media);
       }
       rendered.seekEffects(store.getTimeSnapshot());
     };
@@ -218,7 +213,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         layer.element.style.opacity = String(opacity);
         const video = layer.element.querySelector<HTMLVideoElement>("video");
         if (video && !store.getSnapshot().preview.playing) {
-          try { video.currentTime = Math.max(0, milliseconds) / 1_000; } catch { /* Metadata may not be ready. */ }
+          // A trimmed video stays inside its clip, like on the overlay.
+          try { video.currentTime = previewVideoSeconds(video, milliseconds, media); } catch { /* Metadata may not be ready. */ }
         }
       }
       rendered?.seekEffects(milliseconds);

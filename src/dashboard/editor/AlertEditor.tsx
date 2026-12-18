@@ -11,6 +11,7 @@ import type { SceneBackground } from "./SceneBackground";
 import { eventLabels, resolveEditorScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
+import { EMPTY_CLIP_HINT, previewStartWaitMs, previewVideoSeconds, useEmptyClip, waitForVideoStart } from "./video-clip";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -58,6 +59,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const cycleTimerRef = useRef<number | undefined>(undefined);
   const soundStopRef = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
+  const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
   function onEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
     if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== "z") return;
@@ -69,10 +71,15 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
 
   useEffect(() => {
     const root = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
-    const videos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
+    const videos = [...(root?.querySelectorAll<HTMLVideoElement>("video") ?? [])];
     const docWindow = root?.ownerDocument.defaultView;
-    const sceneDuration = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media).visible_ms : 0;
+    const scene = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media) : null;
+    const sceneDuration = scene?.visible_ms ?? 0;
+    const startWaitMs = scene ? previewStartWaitMs(scene) : null;
     const sound = doc?.sound_media_id === null ? undefined : media.find((item) => item.id === doc?.sound_media_id && item.kind === "audio");
+    // An empty clip stays hidden and still, like on the overlay.
+    const playable = (video: HTMLVideoElement): boolean => video.getAttribute("data-trim-error") !== "empty";
+    let cancelWait: (() => void) | undefined;
     const playCycle = (remainingMs: number): void => {
       if (!preview.sound || !sound?.url || !docWindow) return;
       const audio = root?.ownerDocument.createElement("audio");
@@ -87,15 +94,36 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         soundStopRef.current = docWindow.setTimeout(() => { audio.pause(); }, Math.max(1, remainingMs));
       }
     };
-    if (preview.playing) {
-      for (const video of videos) void video.play().catch(() => undefined);
+    if (preview.playing && preview.waiting) {
+      // Like the overlay: clock and sound start when every video stands at the start of its clip, at the latest after
+      // the start reserve. A repetition that waits starts from 0 again.
+      if (store.getTimeSnapshot() >= sceneDuration) store.actions.setPreviewTime(0);
+      for (const video of videos) {
+        video.pause();
+        const target = previewVideoSeconds(video, store.getTimeSnapshot(), media);
+        if (playable(video) && Math.abs(video.currentTime - target) > 0.001) {
+          try { video.currentTime = target; } catch { /* Metadata may not be ready. */ }
+        }
+      }
+      const start = (): void => store.actions.setPreview({ waiting: false });
+      if (docWindow) cancelWait = waitForVideoStart(videos, startWaitMs ?? 0, start, docWindow);
+      else start();
+    } else if (preview.playing) {
+      for (const video of videos) if (playable(video)) void video.play().catch(() => undefined);
       playCycle(sceneDuration - store.getTimeSnapshot());
       if (preview.loop && docWindow && sceneDuration > 0) {
         const repeat = (): void => {
+          if (startWaitMs !== null) {
+            soundRef.current?.pause();
+            store.actions.setPreviewTime(0);
+            store.actions.setPreview({ waiting: true });
+            return;
+          }
           const currentVideos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
           for (const video of currentVideos) {
-            try { video.currentTime = 0; } catch { /* Metadata may not be ready. */ }
-            void video.play().catch(() => undefined);
+            // Back to the start of the clip, 0 without a trim.
+            try { video.currentTime = previewVideoSeconds(video, 0, media); } catch { /* Metadata may not be ready. */ }
+            if (playable(video)) void video.play().catch(() => undefined);
           }
           if (preview.sound && sound?.url) {
             soundRef.current?.pause();
@@ -116,6 +144,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       soundStopRef.current = undefined;
     }
     return () => {
+      cancelWait?.();
       for (const video of videos) video.pause();
       soundRef.current?.pause();
       soundRef.current = null;
@@ -124,7 +153,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
       soundStopRef.current = undefined;
     };
-  }, [doc, media, preview.loop, preview.media, preview.playing, preview.sound, preview.state, preview.type, savedSceneSize, store]);
+  }, [doc, media, preview.loop, preview.media, preview.playing, preview.sound, preview.state, preview.type, preview.waiting, savedSceneSize, store]);
 
   useEffect(() => {
     if (!configConflict) return;
@@ -188,8 +217,11 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
-        {alertId !== null && unsavedChanges && <span className="editor-test-hint" id="editor-test-hint" data-editor-test-hint role="status">
-          Gespielt wird die gespeicherte Fassung</span>}
+        {(emptyClip || (alertId !== null && unsavedChanges)) && <div className="editor-canvas-notes">
+          {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
+          {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
+            data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}
+        </div>}
         <p className="canvas-hint">{canvasHint(selectedType)}</p>
       </section>
       <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}

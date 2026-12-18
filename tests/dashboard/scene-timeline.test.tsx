@@ -58,4 +58,23 @@ describe("Zeitleisten-Abspielkopf", () => {
     act(() => store.actions.setPreview({ media: { layerId: "gone", mediaId: 2 } }));
     expect(readout()).toContain("sichtbar 12,0 s");
   });
+
+  it("sizes the timeline by the clip", () => {
+    const alert = sceneAlert();
+    const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+    alert.doc.layers.push({ id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1,
+      enter: none, exit: none, states: ["normal"], media_id: 3, audio: true, loop: false, fit: "cover" });
+    alert.doc.duration = { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true };
+    const video = { id: 3, kind: "video" as const, name: "v", mime: "video/webm", bytes: 1, duration_ms: 12_000, url: "/m/3" };
+    const readout = (): string => document.querySelector("[data-timeline-readout]")?.textContent ?? "";
+
+    const trimmed = renderDashboard(<Timeline store={createEditorStore({ doc: alert.doc })}
+      media={[{ ...video, trim_start_ms: 2_000, trim_end_ms: 5_500 }]} savedSceneSize={{ w: 1920, h: 1080 }} />);
+    expect(readout()).toContain("sichtbar 3,5 s");
+    trimmed.unmount();
+
+    renderDashboard(<Timeline store={createEditorStore({ doc: alert.doc })}
+      media={[{ ...video, trim_start_ms: null, trim_end_ms: null }]} savedSceneSize={{ w: 1920, h: 1080 }} />);
+    expect(readout()).toContain("sichtbar 12,0 s");
+  });
 });

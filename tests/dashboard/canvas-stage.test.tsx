@@ -1,6 +1,8 @@
-import { act } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AlertEditor } from "../../src/dashboard/editor/AlertEditor";
 import { CanvasStage } from "../../src/dashboard/editor/CanvasStage";
+import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
 import type { AlertDocument } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
@@ -75,5 +77,204 @@ describe("CanvasStage preview animation", () => {
       if (previousOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", previousOffsetHeight);
       else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
     }
+  });
+});
+
+describe("CanvasStage with a trimmed video", () => {
+  type MediaState = { readyState: number; seeking: boolean; duration: number };
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+
+  function videoDoc(loop = false, duration: AlertDocument["duration"] = { mode: "fixed", min_ms: 20_000, max_ms: 20_000 }): AlertDocument {
+    return { ...animatedDoc, duration, layers: [{
+      id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1, states: ["normal", "neutral"],
+      enter: none, exit: none, media_id: 7, audio: false, loop, fit: "contain"
+    }] };
+  }
+
+  function clip(trim: { start: number | null; end: number | null }, durationMs: number | null = 12_000): EditorMedia {
+    return { id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: durationMs, url: "/m/clip.webm",
+      trim_start_ms: trim.start, trim_end_ms: trim.end };
+  }
+
+  /** happy-dom has no media pipeline: the test sets what the browser would report. */
+  function stubMedia(video: HTMLVideoElement, initial: Partial<MediaState> = {}): MediaState {
+    const state: MediaState = { readyState: 4, seeking: false, duration: Number.NaN, ...initial };
+    for (const key of ["readyState", "seeking", "duration"] as const) {
+      Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    }
+    return state;
+  }
+
+  function stage(doc: AlertDocument, media: EditorMedia[]) {
+    const store = createEditorStore({ doc });
+    const view = renderDashboard(<CanvasStage store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />);
+    const video = (): HTMLVideoElement => document.querySelector<HTMLVideoElement>("[data-canvas] video")!;
+    const at = (ms: number): number => { act(() => store.actions.setPreviewTime(ms)); return video().currentTime; };
+    return { store, view, video, at };
+  }
+
+  it("scrubs a trimmed video inside its clip", () => {
+    const once = stage(videoDoc(), [clip({ start: 2_000, end: 8_000 })]);
+    stubMedia(once.video(), { duration: 12 });
+    expect(once.at(3_000)).toBe(5);
+    expect(once.at(9_000)).toBe(8);
+    once.view.unmount();
+
+    const looping = stage(videoDoc(true), [clip({ start: 2_000, end: 8_000 })]);
+    stubMedia(looping.video(), { duration: 12 });
+    expect(looping.at(9_000)).toBe(5);
+    looping.view.unmount();
+
+    const plain = stage(videoDoc(), [clip({ start: null, end: null })]);
+    stubMedia(plain.video(), { duration: 12 });
+    expect(plain.at(3_000)).toBe(3);
+  });
+
+  it("repeats an open-ended clip like the overlay", () => {
+    // Offenes Ende bei bekannter Länge, und ein gespeichertes Ende hinter dem echten Dateiende (gekappte Länge).
+    for (const media of [clip({ start: 2_000, end: null }, 10_000), clip({ start: 2_000, end: 20_000 }, 60_000)]) {
+      const looping = stage(videoDoc(true), [media]);
+      stubMedia(looping.video(), { duration: 10 });
+      expect(looping.at(9_000)).toBe(3);
+      looping.view.unmount();
+
+      const once = stage(videoDoc(), [media]);
+      stubMedia(once.video(), { duration: 10 });
+      expect(once.at(9_000)).toBe(10);
+      once.view.unmount();
+    }
+  });
+
+  it("shows the first frame of the clip", () => {
+    const trimmed = stage(videoDoc(), [clip({ start: 2_000, end: 8_000 })]);
+    const video = trimmed.video();
+    stubMedia(video, { readyState: 1, duration: 12 });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBeCloseTo(2.05, 5);
+    trimmed.view.unmount();
+
+    const plain = stage(videoDoc(), [clip({ start: null, end: null })]);
+    stubMedia(plain.video(), { readyState: 1, duration: 12 });
+    plain.video().dispatchEvent(new Event("loadedmetadata"));
+    expect(plain.video().currentTime).toBeCloseTo(0.05, 5);
+  });
+});
+
+describe("AlertEditor preview with a trimmed video", () => {
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  const doc: AlertDocument = { ...animatedDoc, sound_media_id: 9, duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 }, layers: [{
+    id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1, states: ["normal", "neutral"],
+    enter: none, exit: none, media_id: 7, audio: false, loop: false, fit: "contain"
+  }] };
+  const sound: EditorMedia = { id: 9, kind: "audio", name: "Ton", mime: "audio/wav", bytes: 1, duration_ms: 3_000, url: "/m/ton.wav" };
+
+  function editor(media: EditorMedia[]) {
+    const store = createEditorStore({ doc });
+    store.actions.setPreview({ sound: true });
+    const view = renderDashboard(<AlertEditor store={store} media={media} voices={[]} onClose={() => undefined} onOpenScene={() => undefined}
+      onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
+      alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
+      savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false} onBackgroundChange={() => undefined} />);
+    const video = document.querySelector<HTMLVideoElement>("[data-canvas] video")!;
+    return { store, view, video };
+  }
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("holds clock and sound until the video reached its start", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const played: string[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      played.push(this.tagName.toLowerCase());
+      return Promise.resolve();
+    });
+    const trimmed: EditorMedia = { id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: 12_000,
+      url: "/m/clip.webm", trim_start_ms: 2_000, trim_end_ms: 8_000 };
+    const { store, view, video } = editor([trimmed, sound]);
+    const state = { readyState: 1, seeking: true };
+    for (const key of ["readyState", "seeking"] as const) Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    const playhead = (): string | null => document.querySelector("[data-timeline-playhead]")!.getAttribute("aria-valuenow");
+
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    act(() => { for (const frame of frames.splice(0)) frame(0); });
+    act(() => { for (const frame of frames.splice(0)) frame(1_000); });
+    // Uhr und Ton stehen, solange das Video nicht an seinem Start steht.
+    expect(playhead()).toBe("0");
+    expect(played).toEqual([]);
+    expect(store.getTimeSnapshot()).toBe(0);
+
+    state.readyState = 4;
+    state.seeking = false;
+    video.currentTime = 2;
+    act(() => { video.dispatchEvent(new Event("seeked")); });
+    expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+    act(() => { for (const frame of frames.splice(0)) frame(0); });
+    act(() => { for (const frame of frames.splice(0)) frame(500); });
+    expect(store.getTimeSnapshot()).toBe(500);
+    view.unmount();
+
+    // Steht das Video nach der Wartezeit noch nicht, laufen Uhr und Ton trotzdem.
+    played.length = 0;
+    frames.length = 0;
+    const late = editor([trimmed, sound]);
+    Object.defineProperty(late.video, "seeking", { configurable: true, get: () => true });
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    act(() => { vi.advanceTimersByTime(1_900); });
+    expect(played).toEqual([]);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+    act(() => { for (const frame of frames.splice(0)) frame(0); });
+    act(() => { for (const frame of frames.splice(0)) frame(300); });
+    expect(late.store.getTimeSnapshot()).toBe(300);
+  });
+
+  it("waits for the start again on every repetition", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const played: string[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      played.push(this.tagName.toLowerCase());
+      return Promise.resolve();
+    });
+    const trimmed: EditorMedia = { id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: 12_000,
+      url: "/m/clip.webm", trim_start_ms: 2_000, trim_end_ms: 8_000 };
+    const { store, video } = editor([trimmed, sound]);
+    const state = { readyState: 4, seeking: false };
+    for (const key of ["readyState", "seeking"] as const) Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    act(() => store.actions.setPreview({ loop: true }));
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    // Steht das Video schon am Start, beginnt die Vorschau sofort.
+    expect(store.getSnapshot().preview.waiting).toBe(false);
+    expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+
+    played.length = 0;
+    video.currentTime = 6;
+    state.seeking = true;
+    act(() => { vi.advanceTimersByTime(4_000); });
+    // Die Wiederholung springt an den Start des Ausschnitts und wartet wieder.
+    expect(video.currentTime).toBe(2);
+    expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: true });
+    expect(store.getTimeSnapshot()).toBe(0);
+    expect(played).toEqual([]);
+    state.seeking = false;
+    act(() => { video.dispatchEvent(new Event("seeked")); });
+    expect(store.getSnapshot().preview.waiting).toBe(false);
+    expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+  });
+
+  it("names an empty clip", async () => {
+    const trimmed: EditorMedia = { id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: null,
+      url: "/m/clip.webm", trim_start_ms: 5_000, trim_end_ms: 9_000 };
+    const { video } = editor([trimmed, sound]);
+    expect(document.querySelector("[data-editor-clip-hint]")).toBeNull();
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 3 });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 1 });
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+    await waitFor(() => expect(document.querySelector("[data-editor-clip-hint]")?.textContent)
+      .toBe("Der Ausschnitt liegt hinter dem Ende des Videos."));
   });
 });
