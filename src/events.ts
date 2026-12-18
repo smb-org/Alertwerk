@@ -1,5 +1,5 @@
 import { EVENT_TYPES, type EventType } from "./shared/types";
-import { fieldsForEvent } from "./shared/catalog";
+import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT, fieldsForEvent } from "./shared/catalog";
 
 export interface EventActor {
   id: string | null;
@@ -101,7 +101,7 @@ function subscriptionTierRank(tier: string): number {
   return tier === "1000" ? 1 : tier === "2000" ? 2 : tier === "3000" ? 3 : 0;
 }
 
-const EXPECTED_VERSIONS: Record<EventType, string> = {
+export const EXPECTED_VERSIONS: Record<EventType, string> = {
   "channel.raid": "1", "channel.follow": "2", "stream.online": "1", "stream.offline": "1",
   "channel.subscribe": "1", "channel.subscription.gift": "1", "channel.subscription.message": "1",
   "channel.cheer": "1", "channel.bits.use": "1",
@@ -331,7 +331,7 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   };
   return {
     name: actor?.name ?? actor?.login ?? "",
-    viewers: numeric(event.viewers),
+    viewers: numeric(event.viewers) ?? numeric(event.viewer_count),
     amount: numeric(event.total) ?? numeric(event.bits) ?? (type === "channel.raid" ? numeric(event.viewers) : null) ?? "",
     total_gifted: numeric(event.cumulative_total) ?? "",
     reward: text(reward.title) ?? "",
@@ -353,30 +353,9 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   };
 }
 
-const placeholderNamesByEvent: Record<EventType, string[]> = {
-  "channel.raid": ["name", "viewers", "amount"],
-  "channel.follow": ["name"],
-  "stream.online": ["type", "category"],
-  "stream.offline": [],
-  "channel.subscribe": ["name", "tier", "months", "message", "previous_tier", "upgrade_kind", "duration_months"],
-  "channel.subscription.gift": ["name", "amount", "total_gifted", "tier"],
-  "channel.subscription.message": ["name", "tier", "months", "streak", "message", "duration_months"],
-  "channel.cheer": ["name", "amount", "total"],
-  "channel.bits.use": ["name", "amount", "type", "message"],
-  "channel.channel_points_custom_reward_redemption.add": ["name", "reward", "cost", "message"],
-  "channel.shoutout.create": ["name"],
-  "channel.shoutout.receive": ["name"],
-  "channel.hype_train.begin": ["level", "goal"],
-  "channel.hype_train.progress": ["level", "goal", "progress"],
-  "channel.hype_train.end": ["level", "goal", "progress"],
-  "channel.chat.message": ["name", "message"],
-  "alertwerk.test": [],
-  "alertwerk.follow_wave": ["count"]
-};
-
+/** Die Platzhalter für Aktionen (Chat, Discord, Webhook): ohne die, die nur Alerts füllen. */
 export function eventPlaceholderNames(type: EventType): string[] {
-  const supported = new Set(Object.keys(eventPlaceholders(type, {})));
-  return placeholderNamesByEvent[type].filter((name) => supported.has(name));
+  return PLACEHOLDERS_BY_EVENT[type].filter((name) => !ALERT_ONLY_PLACEHOLDERS.includes(name));
 }
 
 export function readEventField(event: ParsedEvent, field: string): unknown {
