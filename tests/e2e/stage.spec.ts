@@ -431,6 +431,8 @@ interface StageProbe {
   shown: boolean;
   videoTime: number;
   played: HTMLMediaElement[];
+  /** Je Bild: Zeit des ersten Videos und ob es zu sehen ist. */
+  frames: Array<{ time: number; visible: boolean }>;
 }
 
 const stageBaseURL = process.env.E2E_PORT ? `http://localhost:${process.env.E2E_PORT}` : "http://localhost:22175";
@@ -515,11 +517,13 @@ function stageScene(visibleMs: number, extra: Record<string, unknown> = {}): Rec
 async function openStage(page: Page, onMedia: (route: Route, requestIndex: number) => Promise<void>) {
   const { body, contentSecurityPolicy } = renderOverlayHtml(`stage-${crypto.randomUUID()}`, stageBaseURL);
   const sent: StageMessage[] = [];
+  /** Empfangszeit jeder Nachricht in `sent`, nach der Uhr des Tests. */
+  const sentAt: number[] = [];
   const sockets: WebSocketRoute[] = [];
-  const stage = { sent, sockets, pageLoads: 0, hellos: 0, onHello: (): void => {} };
+  const stage = { sent, sentAt, sockets, pageLoads: 0, hellos: 0, onHello: (): void => {} };
   await page.addInitScript(() => {
     const probe = { builtAt: [] as number[], shownAt: [] as number[], shown: false, videoTime: 0,
-      played: [] as HTMLMediaElement[] };
+      played: [] as HTMLMediaElement[], frames: [] as Array<{ time: number; visible: boolean }> };
     (window as unknown as { stageProbe: typeof probe }).stageProbe = probe;
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) { probe.played.push(this); return play.call(this); };
@@ -533,6 +537,7 @@ async function openStage(page: Page, onMedia: (route: Route, requestIndex: numbe
       probe.shown = shown;
       const video = document.querySelector<HTMLVideoElement>("#canvas video");
       if (video) probe.videoTime = Math.max(probe.videoTime, video.currentTime);
+      if (video) probe.frames.push({ time: video.currentTime, visible: getComputedStyle(video).visibility === "visible" });
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -542,7 +547,7 @@ async function openStage(page: Page, onMedia: (route: Route, requestIndex: numbe
     socket.onMessage((message) => {
       if (typeof message !== "string" || message === "ping") return;
       const value = JSON.parse(message) as StageMessage;
-      if (value.t !== "hello") { sent.push(value); return; }
+      if (value.t !== "hello") { sent.push(value); sentAt.push(Date.now()); return; }
       stage.hellos += 1;
       stage.onHello();
     });
@@ -564,7 +569,10 @@ async function openStage(page: Page, onMedia: (route: Route, requestIndex: numbe
       const { builtAt, shownAt, videoTime } = (window as unknown as { stageProbe: StageProbe }).stageProbe;
       return { builtAt, shownAt, videoTime };
     }),
-    of: (type: string): StageMessage[] => sent.filter((message) => message.t === type)
+    of: (type: string): StageMessage[] => sent.filter((message) => message.t === type),
+    at: (type: string): number[] => sent.flatMap((message, index) => message.t === type ? [sentAt[index]!] : []),
+    frames: (): Promise<StageProbe["frames"]> => page.evaluate(() =>
+      (window as unknown as { stageProbe: StageProbe }).stageProbe.frames)
   });
 }
 
@@ -859,6 +867,186 @@ test.describe("gemeinsamer Start", () => {
       { url: "/__stage-media/sound.wav", kind: "audio" }] }));
     await expect.poll(() => preloads.evaluate((created) => created.map((element) => element.preload)))
       .toEqual(["auto", "metadata", "auto"]);
+  });
+});
+
+/**
+ * Beantwortet Medienanfragen wie ein Server mit Range-Unterstützung (206). `firstBytes` kürzt die erste Antwort, damit
+ * der Browser für den Sprung an den Start nachladen muss; `later` entscheidet, wann diese späteren Teile kommen.
+ */
+function rangeMedia(body: Buffer, options: { firstBytes?: number; later?: () => Promise<void> } = {}) {
+  return async (route: Route): Promise<void> => {
+    const range = /bytes=(\d+)-(\d*)/u.exec(route.request().headers().range ?? "");
+    const from = range ? Number(range[1]) : 0;
+    let to = range?.[2] ? Number(range[2]) : body.length - 1;
+    if (from === 0 && options.firstBytes) to = Math.min(to, options.firstBytes - 1);
+    if (from > 0 && options.later) await options.later();
+    await route.fulfill({ status: 206, contentType: "video/webm", body: body.subarray(from, to + 1),
+      headers: { "accept-ranges": "bytes", "content-range": `bytes ${String(from)}-${String(to)}/${String(body.length)}` } })
+      .catch(() => undefined);
+  };
+}
+
+function trimmedScene(visibleMs: number, trim: { start_ms: number; end_ms: number | null }, loop: boolean,
+  extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const [clip, name] = stageScene(visibleMs).layers as Array<Record<string, unknown>>;
+  return stageScene(visibleMs, {
+    layers: [{ ...clip, loop, media: { url: "/__stage-media/clip.webm", kind: "video", trim } }, name], ...extra
+  });
+}
+
+/** Bilder, in denen das Video zu sehen war. */
+const shownFrames = (frames: StageProbe["frames"]) => frames.filter((frame) => frame.visible);
+/** Eine Bildzeit gilt als im Ausschnitt, wenn sie höchstens zwei Bilder (30 fps) daneben liegt. */
+const frameSlack = 0.07;
+
+test.describe("Zuschnitt im Overlay", () => {
+  test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
+  test("plays only the trimmed range and loops inside it", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    stage.alert(trimmedScene(3_000, { start_ms: 400, end_ms: 1_100 }, true, { start_wait_ms: 2_000 }), 7_000);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const shown = shownFrames(await stage.frames());
+    expect(shown.length).toBeGreaterThan(20);
+    for (const frame of shown) {
+      expect(frame.time).toBeGreaterThanOrEqual(0.4 - frameSlack);
+      expect(frame.time).toBeLessThanOrEqual(1.1 + frameSlack);
+    }
+    expect(shown[0]!.time).toBeLessThan(0.4 + frameSlack);
+    // Drei Sekunden bei 0,7 s Ausschnitt: mindestens zwei Sprünge zurück an den Start.
+    const wraps = shown.filter((frame, index) => index > 0 && frame.time < shown[index - 1]!.time - 0.3);
+    expect(wraps.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("waits for a slow seek before the clock starts", async ({ page }) => {
+    const video = await stageVideo(page);
+    let releasedAt = 0;
+    const stage = await openStage(page, rangeMedia(video.body, {
+      firstBytes: Math.floor(video.body.length / 4),
+      // Der Sprung an den Start braucht 800 ms, die Startreserve 2 s reicht.
+      later: async () => { await new Promise((done) => setTimeout(done, 800)); releasedAt ||= Date.now(); }
+    }));
+    stage.alert(trimmedScene(1_500, { start_ms: 900, end_ms: 1_400 }, false, { start_wait_ms: 2_000 }), 5_500);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    expect(releasedAt).toBeGreaterThan(0);
+    expect(stage.at("started")[0]).toBeGreaterThan(releasedAt);
+    const shown = shownFrames(await stage.frames());
+    // Der Ausschnitt ist ganz zu sehen: vom Start bis an sein Ende, nichts davor oder dahinter.
+    expect(shown[0]!.time).toBeLessThan(0.9 + frameSlack);
+    expect(Math.max(...shown.map((frame) => frame.time))).toBeGreaterThan(1.4 - frameSlack);
+    for (const frame of shown) {
+      expect(frame.time).toBeGreaterThanOrEqual(0.9 - frameSlack);
+      expect(frame.time).toBeLessThanOrEqual(1.4 + frameSlack);
+    }
+  });
+
+  test("starts the clock when the wait runs out", async ({ page }) => {
+    const video = await stageVideo(page);
+    const gate = mediaGate();
+    const stage = await openStage(page, rangeMedia(video.body, {
+      firstBytes: Math.floor(video.body.length / 4), later: () => gate.opened
+    }));
+    const sentAt = Date.now();
+    stage.alert(trimmedScene(2_000, { start_ms: 900, end_ms: 1_400 }, true, { start_wait_ms: 2_000 }), 6_000);
+    await expect.poll(() => stage.of("started"), { timeout: 4_000 }).toHaveLength(1);
+    const startedAt = stage.at("started")[0]!;
+    expect(startedAt - sentAt).toBeGreaterThan(1_900);
+    expect(startedAt - sentAt).toBeLessThan(2_600);
+    // Die Uhr läuft, das Video bleibt unsichtbar, bis es an seinem Start steht.
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+    expect(shownFrames(await stage.frames())).toEqual([]);
+    gate.open();
+    await expect.poll(() => stage.of("done"), { timeout: 4_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - startedAt;
+    expect(doneAfter).toBeGreaterThan(1_900);
+    expect(doneAfter).toBeLessThan(2_600);
+    for (const frame of shownFrames(await stage.frames())) {
+      expect(frame.time).toBeGreaterThanOrEqual(0.9 - frameSlack);
+      expect(frame.time).toBeLessThanOrEqual(1.4 + frameSlack);
+    }
+  });
+
+  test("runs the scene without a video whose clip is empty", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    stage.alert(trimmedScene(1_500, { start_ms: 5_000, end_ms: null }, false, { start_wait_ms: 2_000 }), 5_500);
+    await expect(page.locator("#canvas video")).toHaveAttribute("data-trim-error", "empty");
+    await expect(page.locator('#canvas [data-layer-id="name"]')).toBeVisible();
+    await expect.poll(() => stage.of("done"), { timeout: 6_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(1_400);
+    expect(doneAfter).toBeLessThan(2_000);
+    expect(shownFrames(await stage.frames())).toEqual([]);
+  });
+
+  test("finishes early when the file ends before an estimated end", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    // Genaue Dauer mit unbekannter Dateilänge: 8 s sind nur die Obergrenze, die Datei endet nach rund 1,5 s.
+    stage.alert(trimmedScene(8_000, { start_ms: 0, end_ms: 8_000 }, false,
+      { start_wait_ms: 2_000, end_uncertain: true }), 12_000);
+    await expect.poll(() => stage.of("done"), { timeout: 6_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(video.durationMs - 300);
+    expect(doneAfter).toBeLessThan(video.durationMs + 1_000);
+  });
+
+  test("ends sound and speech at audio_end_ms", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, async (route) => {
+      if (route.request().url().includes("sound.wav")) {
+        await route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(5_000) });
+        return;
+      }
+      await rangeMedia(video.body)(route);
+    });
+    await page.mouse.click(5, 5);
+    // Start im Zuschnitt ohne genaue Dauer: der Sound hat keine Länge, `audio_end_ms` beendet ihn mit der Szene.
+    stage.alert(trimmedScene(1_500, { start_ms: 400, end_ms: null }, true, {
+      start_wait_ms: 2_000, audio_end_ms: 1_500, sound: { url: "/__stage-media/sound.wav" } }), 9_000);
+    await expect.poll(() => stage.of("done"), { timeout: 6_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeLessThan(2_000);
+    const sound = await page.evaluate(() => {
+      const element = (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+        .find((item) => item.tagName === "AUDIO")!;
+      return { paused: element.paused, time: element.currentTime };
+    });
+    expect(sound.paused).toBe(true);
+    expect(sound.time).toBeGreaterThan(1);
+    expect(sound.time).toBeLessThan(2);
+  });
+
+  test("lets a long sound finish after a pure end trim", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, async (route) => {
+      if (route.request().url().includes("sound.wav")) {
+        await route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(4_000) });
+        return;
+      }
+      await rangeMedia(video.body)(route);
+    });
+    await page.mouse.click(5, 5);
+    // Feste Dauer 2 s, Video auf 1 s gekürzt, Sound ohne Längenangabe: Die Frist kommt wie ohne Zuschnitt aus der
+    // Dateilänge des Videos (hier 30 s angenommen), der Sound läuft deshalb ganz.
+    stage.alert(trimmedScene(2_000, { start_ms: 0, end_ms: 1_000 }, false,
+      { sound: { url: "/__stage-media/sound.wav" } }), 32_000);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(3_700);
+    const sound = await page.evaluate(() => (window as unknown as { stageProbe: StageProbe }).stageProbe.played
+      .find((item) => item.tagName === "AUDIO")!.ended);
+    expect(sound).toBe(true);
+    for (const frame of shownFrames(await stage.frames())) expect(frame.time).toBeLessThanOrEqual(1 + frameSlack);
   });
 });
 

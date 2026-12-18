@@ -189,6 +189,34 @@ assert.equal(delayedExitLayer.style.opacity, "1", "allows an entrance before tha
 advanceTo(5200);
 assert.equal(delayedExitLayer.style.opacity, "0", "starts the layer's fade-out at its own exit time");
 assert.match(delayedExitLayer.style.transition, /300ms ease/u, "uses the delayed layer's configured exit duration");
+const trimScene = {
+  canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 3000, visible_ms: 3000,
+  volume: 0.5, sound: null, tts: null, start_wait_ms: 2000,
+  layers: [
+    { id: "trimmed", type: "video", x: 0, y: 0, w: 50, h: 100, z: 0, opacity: 1,
+      enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
+      media: { url: "/m/trimmed.webm", kind: "video", trim: { start_ms: 1500, end_ms: 4000 } },
+      fit: "contain", audio: false, loop: true }
+  ]
+};
+const startedBefore = linkSocket.sent.filter((value) => JSON.parse(value).t === "started").length;
+linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "bundle-trim", delivery_id: "trim-delivery",
+  deadline_ms: 7000, scene: trimScene }) });
+const trimmedVideo = canvas.querySelector('[data-layer-id="trimmed"] video');
+assert.ok(trimmedVideo, "bundled overlay renders the trimmed video layer");
+assert.equal(trimmedVideo.getAttribute("data-trim-start-ms"), "1500", "bundled renderer marks the start of the clip");
+assert.equal(trimmedVideo.getAttribute("data-trim-end-ms"), "4000", "bundled renderer marks the end of the clip");
+assert.equal(trimmedVideo.getAttribute("data-trim-loop"), "true", "bundled renderer marks a repeating clip");
+assert.equal(trimmedVideo.loop, false, "bundled renderer leaves repeating a clip to its guard");
+assert.equal(trimmedVideo.currentTime, 1.5, "bundled renderer moves the video to the start of the clip");
+const trimMedia = { readyState: 4, seeking: true };
+for (const key of Object.keys(trimMedia)) Object.defineProperty(trimmedVideo, key, { configurable: true, get: () => trimMedia[key] });
+trimmedVideo.dispatchEvent(new browserWindow.Event("canplay"));
+const startedNow = () => linkSocket.sent.filter((value) => JSON.parse(value).t === "started").length;
+assert.equal(startedNow(), startedBefore, "bundled overlay waits while the video still seeks to its start");
+trimMedia.seeking = false;
+trimmedVideo.dispatchEvent(new browserWindow.Event("seeked"));
+assert.equal(startedNow(), startedBefore + 1, "bundled overlay starts once the video stands at its start");
 linkSocket.dispatch("message", { data: JSON.stringify({ t: "obs", id: "bundle-check", scene: "Starting",
   return_scene: "Main", after_ms: 0 }) });
 const obsSocket = BrowserSocket.sockets.find((socket) => socket.url.startsWith("ws://127.0.0.1:4455"));
