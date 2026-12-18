@@ -14,6 +14,17 @@ interface SettingsState {
 
 const settingsStateByPage = new WeakMap<Page, SettingsState>();
 
+/** Hält alle Webschriften zurück, bis `release()` gerufen wird, damit die Ersatzschrift sicher zuerst gemessen wird. */
+async function holdFonts(page: Page): Promise<() => void> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/fonts/*.woff2", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
   const body = await response.text();
@@ -253,7 +264,8 @@ test("settings sections and composition editor do not cause horizontal page over
 
 test("channel picker fits 360 px without horizontal overflow or post-load jumps", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.goto(channelPickerPath());
+  const releaseFonts = await holdFonts(page);
+  await page.goto(channelPickerPath(), { waitUntil: "commit" });
   await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
   const settingsLink = page.getByRole("link", { name: "Einstellungen öffnen" });
   await expect(settingsLink).toBeVisible();
@@ -265,6 +277,7 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
     cardCount: document.querySelectorAll(".channel-card").length
   }));
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const after = await geometry();
 
@@ -356,6 +369,8 @@ test("logout stays on the current SPA page until the request succeeds", async ({
 
 test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
+  const releaseFonts = await holdFonts(page);
+  await page.reload({ waitUntil: "commit" });
   const header = page.locator(".global-header");
   const channels = page.getByRole("link", { name: "Kanäle" });
   await expect(channels).toBeVisible();
@@ -373,6 +388,7 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
     };
   });
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const afterFonts = await geometry();
 
