@@ -5,7 +5,7 @@ import { resolveEditorScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import type { EditorStore } from "./store";
-import { previewVideoSeconds, requestPreviewFrame } from "./video-clip";
+import { previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -118,6 +118,11 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       guides.dataset.guides = "true";
       guides.setAttribute("aria-hidden", "true");
       stage.appendChild(guides);
+      for (const video of rendered.media) {
+        if (video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement) {
+          syncTrimChange(video, store.getTimeSnapshot(), current.preview.playing, media);
+        }
+      }
       for (const video of rendered.media) {
         if (!(video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement) || video.dataset.previewFrameRequested === "true") continue;
         video.dataset.previewFrameRequested = "true";

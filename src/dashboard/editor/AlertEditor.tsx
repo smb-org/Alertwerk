@@ -11,7 +11,7 @@ import type { SceneBackground } from "./SceneBackground";
 import { eventLabels, resolveEditorScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
-import { EMPTY_CLIP_HINT, previewStartWaitMs, previewVideoSeconds, useEmptyClip, waitForVideoStart } from "./video-clip";
+import { EMPTY_CLIP_HINT, previewClipOver, previewStartWaitMs, previewVideoSeconds, useEmptyClip, waitForVideoStart } from "./video-clip";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -109,7 +109,11 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
       if (docWindow) cancelWait = waitForVideoStart(videos, startWaitMs ?? 0, start, docWindow);
       else start();
     } else if (preview.playing) {
-      for (const video of videos) if (playable(video)) void video.play().catch(() => undefined);
+      // A clip that is already over at the playhead holds its last frame.
+      const elapsed = store.getTimeSnapshot();
+      for (const video of videos) {
+        if (playable(video) && !previewClipOver(video, elapsed, media)) void video.play().catch(() => undefined);
+      }
       playCycle(sceneDuration - store.getTimeSnapshot());
       if (preview.loop && docWindow && sceneDuration > 0) {
         const repeat = (): void => {

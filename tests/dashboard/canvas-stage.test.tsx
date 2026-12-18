@@ -145,6 +145,38 @@ describe("CanvasStage with a trimmed video", () => {
     }
   });
 
+  it("moves the video to the playhead when its trim changes", () => {
+    const store = createEditorStore({ doc: videoDoc() });
+    const element = (media: EditorMedia[]) => <CanvasStage store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />;
+    const view = renderDashboard(element([clip({ start: 2_000, end: 8_000 })]));
+    const video = document.querySelector<HTMLVideoElement>("[data-canvas] video")!;
+    stubMedia(video, { duration: 12 });
+    expect(video.currentTime).toBe(2);
+
+    // Trim removed at the playhead 0: the freed beginning is shown again, as on a fresh preview.
+    view.rerender(element([clip({ start: null, end: null })]));
+    expect(document.querySelector("[data-canvas] video")).toBe(video);
+    expect(video.currentTime).toBeCloseTo(0.05, 5);
+
+    // Paused at 3 s: a new start or a removed trim follows the playhead.
+    act(() => store.actions.setPreviewTime(3_000));
+    view.rerender(element([clip({ start: 2_000, end: 8_000 })]));
+    expect(video.currentTime).toBe(5);
+    view.rerender(element([clip({ start: 1_000, end: 8_000 })]));
+    expect(video.currentTime).toBe(4);
+    view.rerender(element([clip({ start: null, end: null })]));
+    expect(video.currentTime).toBe(3);
+
+    // Playing: a changed start moves the running video as well.
+    act(() => store.actions.setPreview({ playing: true }));
+    view.rerender(element([clip({ start: 2_500, end: 8_000 })]));
+    expect(video.currentTime).toBe(5.5);
+    // Redrawing without a changed trim leaves the position alone.
+    video.currentTime = 6;
+    view.rerender(element([{ ...clip({ start: 2_500, end: 8_000 }) }]));
+    expect(video.currentTime).toBe(6);
+  });
+
   it("shows the first frame of the clip", () => {
     const trimmed = stage(videoDoc(), [clip({ start: 2_000, end: 8_000 })]);
     const video = trimmed.video();
@@ -263,6 +295,38 @@ describe("AlertEditor preview with a trimmed video", () => {
     state.seeking = false;
     act(() => { video.dispatchEvent(new Event("seeked")); });
     expect(store.getSnapshot().preview.waiting).toBe(false);
+    expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+  });
+
+  it("holds the last frame when the playhead already lies behind the clip", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const played: string[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      played.push(this.tagName.toLowerCase());
+      return Promise.resolve();
+    });
+    // The file ends at 3 s, one second behind the start of the clip; the timeline runs 4 s.
+    const trimmed: EditorMedia = { id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: 3_000,
+      url: "/m/clip.webm", trim_start_ms: 2_000, trim_end_ms: null };
+    const { store, video } = editor([trimmed, sound]);
+    const state = { readyState: 4, seeking: false, duration: 3 };
+    for (const key of ["readyState", "seeking", "duration"] as const) {
+      Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    }
+    // Stopped after the file had ended, resumed: `play()` on an ended video would start again at 0.
+    act(() => store.actions.setPreviewTime(2_500));
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
+    expect(video.currentTime).toBe(3);
+    expect(played).toEqual(["audio"]);
+
+    // Inside the clip it plays as before.
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    played.length = 0;
+    act(() => store.actions.setPreviewTime(500));
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
     expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
   });
 

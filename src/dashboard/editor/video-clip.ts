@@ -31,6 +31,19 @@ export function previewVideoSeconds(video: HTMLVideoElement, elapsedMs: number, 
 }
 
 /**
+ * Whether a trimmed video without repetition has played its whole clip at scene time `elapsedMs`. It then holds its
+ * last frame: `play()` would start an ended video again at 0, before its clip.
+ */
+export function previewClipOver(video: HTMLVideoElement, elapsedMs: number, media: readonly EditorMedia[]): boolean {
+  const trim = readVideoTrim(video);
+  if (!trim || trim.loop) return false;
+  const fileEnd = videoFileEndMs(video, media);
+  const ends = [trim.end_ms, fileEnd].filter((end): end is number => end !== null);
+  if (ends.length === 0) return video.ended;
+  return trim.start_ms + Math.max(0, elapsedMs) >= Math.min(...ends);
+}
+
+/**
  * Time of the still frame, shortly behind the start of the clip; `null` while it cannot be set yet (no metadata)
  * or for an empty clip.
  */
@@ -38,6 +51,23 @@ export function previewFrameSeconds(video: HTMLVideoElement, media: readonly Edi
   if (video.getAttribute("data-trim-error") === "empty") return null;
   if (!readVideoTrim(video)) return Number.isFinite(video.duration) && video.duration > 0 ? Math.min(0.05, video.duration / 2) : null;
   return previewVideoSeconds(video, 50, media);
+}
+
+/**
+ * Keeps a reused video on the playhead when its trim changed (new start or end, trim added or removed): paused at 0
+ * it shows the still frame like a fresh preview, otherwise the position of the playhead in the clip. The trim last
+ * seen is kept at the element; a new element and an unchanged trim are left alone.
+ */
+export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playing: boolean,
+  media: readonly EditorMedia[]): void {
+  const trim = readVideoTrim(video);
+  const mark = trim ? `${String(trim.start_ms)}:${String(trim.end_ms)}:${String(trim.loop)}` : "";
+  const previous = video.dataset.previewTrim;
+  video.dataset.previewTrim = mark;
+  if (previous === undefined || previous === mark || video.getAttribute("data-trim-error") === "empty") return;
+  const seconds = (elapsedMs <= 0 && !playing ? previewFrameSeconds(video, media) : null)
+    ?? previewVideoSeconds(video, elapsedMs, media);
+  try { video.currentTime = seconds; } catch { /* Metadata may not be ready. */ }
 }
 
 /** Sets the still frame once the metadata are there. */
