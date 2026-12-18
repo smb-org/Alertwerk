@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { recordWebm } from "./recorded-video";
 import { channelPickerPath, settingsPath, type E2ESession } from "./session";
 
@@ -670,8 +671,8 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
 });
 
 test.describe("media library length", () => {
-  // Läuft vor dem allgemeinen Aufräumen, das die echte Medienliste braucht.
   test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+  // Läuft vor dem allgemeinen Aufräumen, das die echte Medienliste braucht.
 
   const limits = { deleting: 0, max_count: 100, max_bytes: 500 * 1024 * 1024 };
   const item = (id: number, kind: "video" | "image" | "audio", url: string) => ({

@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import { rangeMedia, recordWebm } from "./recorded-video";
