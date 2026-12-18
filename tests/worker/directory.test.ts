@@ -1,4 +1,6 @@
-import { env } from "cloudflare:test";
+import { env, evictDurableObject } from "cloudflare:test";
+// @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
+import { runInDurableObject } from "cloudflare:test-internal";
 import { describe, expect, it } from "vitest";
 
 interface DirectoryRpc {
@@ -33,6 +35,7 @@ interface DirectoryRpc {
   consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
   schemaVersionForTest(): Promise<number>;
+  prepareSchema7ForTest(): Promise<void>;
 }
 
 let nextDirectoryName = 0;
@@ -42,6 +45,40 @@ function directory(): DirectoryRpc {
 }
 
 describe("DirectoryObject", () => {
+  it("starts on schema 7 without migrating or rewriting the version", async () => {
+    const name = `directory-test-${nextDirectoryName++}`;
+    const stub = env.DIRECTORY.getByName(name);
+    const store = stub as unknown as DirectoryRpc;
+    await store.addChannel({ broadcasterId: "3301", login: "fallback", displayName: "Fallback", createdBy: "9001", createdAt: 1 });
+    await store.prepareSchema7ForTest();
+    await evictDurableObject(stub);
+    expect(await store.schemaVersionForTest()).toBe(7);
+    expect(await store.setStatus("3301", "active")).toEqual({ ok: true });
+    expect((await store.allChannels()).find((row) => row.channelId === "3301")?.status).toBe("active");
+    expect(await store.schemaVersionForTest()).toBe(7);
+  });
+
+  it("still rejects a stored schema above 7", async () => {
+    const name = `directory-test-${nextDirectoryName++}`;
+    const stub = env.DIRECTORY.getByName(name);
+    const store = stub as unknown as DirectoryRpc;
+    await store.schemaVersionForTest();
+    await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec("UPDATE directory_meta SET value = '8' WHERE key = 'schema_version'"));
+    // Caught inside the object: a rejected RPC call would also surface as an unhandled error.
+    const outcome = await runInDurableObject(stub, (object: { runMigrations(): void }) => {
+      try {
+        object.runMigrations();
+        return "migrated";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }) as string;
+    expect(outcome).toBe("invalid_directory_schema_version");
+    await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec("UPDATE directory_meta SET value = '6' WHERE key = 'schema_version'"));
+  });
+
   it("consumes OAuth state once and rejects expired state", async () => {
     const store = directory();
 
