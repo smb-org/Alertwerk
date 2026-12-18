@@ -36,6 +36,7 @@ import {
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { EVENT_VERSIONS, type SuspensionResult } from "./channel";
 import type { LastDelegation } from "./channel/last-delegation";
+import { IMPORT_MAX_BYTES } from "./channel/config-transfer";
 
 export { ChannelObject } from "./channel";
 export { DirectoryObject } from "./directory";
@@ -109,6 +110,8 @@ interface ChannelRpc {
     warning?: { at: number; reason: string } | null; last_delegation: LastDelegation | null; error?: string;
     latency_ms?: number
   } }>;
+  exportConfig(): Promise<{ status: number; json: string }>;
+  importConfig(body: Record<string, unknown>, allowMissing: boolean): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
@@ -390,6 +393,33 @@ export async function handleRequest(
     }
     const result = await env.CHANNEL.getByName(channelId).topfiStatus();
     return Response.json(result.body, { status: result.status, headers: noStoreHeaders() });
+  }
+
+  const adminTransferMatch = url.pathname.match(/^\/admin\/c\/([0-9]{1,25})\/(export|import)$/u);
+  if (adminTransferMatch && request.method === (adminTransferMatch[2] === "export" ? "GET" : "POST")) {
+    const channelId = adminTransferMatch[1]!;
+    const admin = await adminRequest(request, env);
+    if (!admin) return errorResponse("unauthorized", 401);
+    if ("unconfigured" in admin) return errorResponse("admin_auth_unavailable", 503);
+    const importing = adminTransferMatch[2] === "import";
+    if (importing && (!validOrigin(request, env) || !isJsonContent(request))) return errorResponse("invalid_request", 403);
+    if (!(await directory(env).allChannels()).some((channel) => channel.channelId === channelId)) {
+      return errorResponse("channel_not_found", 404);
+    }
+    let payload: Record<string, unknown> = {};
+    if (importing) {
+      const parsed = await readJson(request, IMPORT_MAX_BYTES);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+      if (!isRecord(parsed.value)) return errorResponse("invalid_export", 400);
+      payload = parsed.value;
+    }
+    const stub = env.CHANNEL.getByName(channelId);
+    const result = importing
+      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1")
+      : await stub.exportConfig();
+    return new Response(result.json, { status: result.status, headers: {
+      ...noStoreHeaders(), "content-type": "application/json", ...(!importing && result.status === 200
+        ? { "content-disposition": 'attachment; filename="alertwerk-export.json"' } : {}) } });
   }
 
   if (url.pathname.startsWith("/stage/")) return new Response(null, { status: 404, headers: noStoreHeaders() });

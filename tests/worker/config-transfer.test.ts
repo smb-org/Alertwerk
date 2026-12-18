@@ -1,0 +1,380 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSessionCookie } from "../../src/crypto";
+import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import { fixtureFor } from "../../src/fixtures";
+import { uniqueTwitchId } from "./test-ids";
+import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
+
+interface DirectoryRpc {
+  touchUser(userId: string, login: string, now?: number): Promise<{ epoch: number }>;
+  storeIdentityToken(userId: string, accessToken: string, validatedAt?: number): Promise<boolean>;
+  identityTokenForValidation(userId: string): Promise<{ accessToken: string } | null>;
+  addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }):
+    Promise<{ ok: boolean; error?: string }>;
+  setStatus(channelId: string, status: "active" | "suspended" | "invited"): Promise<{ ok: boolean }>;
+  allChannels(): Promise<Array<{ channelId: string; status: string }>>;
+}
+
+interface ChannelRpc {
+  fetch(request: Request): Promise<Response>;
+  suppressAlarmsForTest(suppress: boolean): Promise<void>;
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }): Promise<{ ok: boolean }>;
+  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string }>;
+  createCounter(label: string): Promise<{ ok: boolean; counter?: { name: string } }>;
+  insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
+  ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
+}
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const testEnv = env as unknown as WorkerEnvironment;
+const stubs = new Set<ChannelAlarmStub>();
+let sequence = 0;
+
+const directory = (): DirectoryRpc => env.DIRECTORY.getByName("directory") as unknown as DirectoryRpc;
+const channelStub = (id: string): ChannelRpc => {
+  const stub = env.CHANNEL.getByName(id);
+  stubs.add(stub as unknown as ChannelAlarmStub);
+  return stub as unknown as ChannelRpc;
+};
+const adminHeaders = (): Record<string, string> => ({
+  authorization: `Bearer ${testEnv.ADMIN_TOKEN}`, origin: "https://alertwerk.test", "content-type": "application/json"
+});
+
+async function addChannel(): Promise<{ id: string; cookie: string }> {
+  const id = uniqueTwitchId();
+  sequence += 1;
+  const login = `transfer_${sequence}`;
+  const store = directory();
+  await store.touchUser(id, login);
+  await store.addChannel({ broadcasterId: id, login, displayName: login, createdBy: id });
+  const activated = await activateChannel(testEnv, id);
+  if (!activated.ok) throw new Error(`activation_failed:${activated.error}`);
+  await channelStub(id).suppressAlarmsForTest(true);
+  if (!(await store.identityTokenForValidation(id))) await store.storeIdentityToken(id, "fixture-identity-token", Date.now());
+  const now = Math.floor(Date.now() / 1_000);
+  const cookie = (await createSessionCookie(testEnv.SESSION_KEY!, { uid: id, login, epoch: 0, exp: now + 86_400 }, now))
+    .split(";")[0]!;
+  return { id, cookie };
+}
+
+function api(channel: { id: string; cookie: string }, path: string, method = "GET", body?: unknown): Promise<Response> {
+  return handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}${path}`, {
+    method, headers: { cookie: channel.cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  }), env as unknown as WorkerEnvironment);
+}
+
+async function apiJson(channel: { id: string; cookie: string }, path: string, method = "GET", body?: unknown,
+  status = 200): Promise<Json> {
+  const response = await api(channel, path, method, body);
+  expect(response.status, `${method} ${path}`).toBe(status);
+  return await response.json() as Json;
+}
+
+async function exportOf(id: string): Promise<{ response: Response; text: string }> {
+  const response = await handleRequest(new Request(`https://alertwerk.test/admin/c/${id}/export`, {
+    headers: { authorization: `Bearer ${testEnv.ADMIN_TOKEN}` }
+  }), testEnv);
+  return { response, text: await response.text() };
+}
+
+async function exportJson(id: string): Promise<Json> {
+  const { response, text } = await exportOf(id);
+  expect(response.status).toBe(200);
+  return JSON.parse(text) as Json;
+}
+
+function importInto(id: string, body: unknown, query = ""): Promise<Response> {
+  return handleRequest(new Request(`https://alertwerk.test/admin/c/${id}/import${query}`, {
+    method: "POST", headers: adminHeaders(), body: typeof body === "string" ? body : JSON.stringify(body)
+  }), testEnv);
+}
+
+/** Export with ids replaced by names, so two channels compare equal when only their internal ids differ. */
+function semantic(exported: Json): Json {
+  const names = (items: Json[]): Map<number, string> => new Map(items.map((item) => [item.id as number, item.name as string]));
+  const alerts = names(exported.alerts);
+  const lists = names(exported.lists);
+  const media = names(exported.media);
+  const webhooks = new Map<string, string>((exported.webhook_targets as Json[]).map((item) => [item.id, item.name]));
+  const walk = (value: unknown, key = ""): unknown => {
+    if (Array.isArray(value)) {
+      if (key === "ids") return value.map((id) => media.get(id as number));
+      return value.map((item) => walk(item));
+    }
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item, name)]));
+    }
+    if (key === "alert_id" || key === "fallback_alert_id") return alerts.get(value as number);
+    if (key === "list_id") return lists.get(value as number);
+    if (key === "media_id" || key === "sound_media_id") return typeof value === "number" ? media.get(value) : value;
+    if (key === "target_id") return webhooks.get(value as string);
+    return value;
+  };
+  const strip = (items: Json[]): unknown[] => items.map((item) => { const rest = { ...item }; delete rest.id; return walk(rest); });
+  return { ...exported, rules: strip(exported.rules), alerts: strip(exported.alerts), lists: strip(exported.lists),
+    media: strip(exported.media), webhook_targets: strip(exported.webhook_targets),
+    settings: walk(exported.settings) as Json };
+}
+
+const WEBHOOK_URL = "https://discord.com/api/webhooks/1/secret-hook-token";
+
+async function seedSource(source: { id: string; cookie: string }): Promise<void> {
+  const stub = channelStub(source.id);
+  await stub.addWebhookTarget("Discord", WEBHOOK_URL);
+  await stub.createCounter("Tode");
+  const spare = await apiJson(source, "/alerts", "POST", {
+    name: "Ersatz", doc: (await exportJson(source.id)).alerts[0].doc, expected_revision: 0 }, 201);
+  const fresh = await apiJson(source, "/alerts", "POST", {
+    name: "Frisch", doc: (await exportJson(source.id)).alerts[0].doc, expected_revision: 0 }, 201);
+  const removed = await api(source, `/alerts/${spare.id}`, "DELETE", {
+    expected_revision: spare.revision, expected_record_id: spare.record_id });
+  expect(removed.status).toBe(204);
+  const list = await apiJson(source, "/lists", "POST", { name: "Stammgäste", expected_revision: 0 }, 201);
+  await apiJson(source, `/lists/${list.id}/members`, "POST", {
+    user_id: "1234", login: "fixture_member", display_name: "Fixture Member",
+    expected_revision: list.revision, expected_record_id: list.record_id }, 201);
+  await apiJson(source, "/rules", "POST", {
+    event_type: "channel.follow", name: "Stammgast-Follow", enabled: true, priority: 0,
+    conditions: { v: 1, all: [{ field: "twitch.user_id", op: "in_list", value: { list_id: list.id } }] },
+    text_override: "Hallo {user}", cooldown_s: 5, cooldown_scope: "user", tts_user_text: true,
+    always_actions: [{ type: "webhook", target_id: (await exportJson(source.id)).webhook_targets[0].id, template: "neu" },
+      { type: "counter", counter: (await exportJson(source.id)).counters[0].name, delta: 1 }],
+    choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: fresh.id }] }],
+    expected_revision: 0 }, 201);
+  const config = await apiJson(source, "/config");
+  await apiJson(source, "/config", "PUT", { expected_revision: config.revision, timezone: "Europe/Vienna",
+    block_terms: ["spoiler"], alert_box: { preset: "custom", w: 1280, h: 720 }, queue_max: 7,
+    chat_global_cap_per_min: 33 });
+}
+
+beforeEach(async () => {
+  for (const channel of await directory().allChannels()) {
+    if (channel.status === "active") await directory().setStatus(channel.channelId, "suspended");
+  }
+});
+
+afterEach(async () => {
+  for (const channel of await directory().allChannels()) {
+    if (channel.status === "active") await directory().setStatus(channel.channelId, "suspended");
+  }
+  await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
+});
+
+describe("channel export and import", () => {
+  it("exports the configuration without secrets, files or runtime data", async () => {
+    const source = await addChannel();
+    const stub = channelStub(source.id);
+    await stub.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
+      api_url: "https://topfi.example", api_key: "api-secret" });
+    await seedSource(source);
+    const { response, text } = await exportOf(source.id);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    for (const secret of ["api-secret", "widget-secret", "topfi.example", "secret-hook-token", "discord.com",
+      "\"kid\"", "\"iv\"", "r2_key", "access_token"]) expect(text).not.toContain(secret);
+    const exported = JSON.parse(text) as Json;
+    expect(Object.keys(exported).sort()).toEqual(["alerts", "counters", "format", "lists", "media", "rules", "settings",
+      "version", "webhook_targets"]);
+    expect(exported).toMatchObject({ format: "alertwerk-channel-export", version: 1,
+      webhook_targets: [{ name: "Discord" }], counters: [{ label: "Tode" }] });
+    expect(Object.keys(exported.webhook_targets[0]).sort()).toEqual(["id", "name"]);
+    expect(exported.settings).toMatchObject({ timezone: "Europe/Vienna", block_terms: ["spoiler"],
+      alert_box: { w: 1280, h: 720 },
+      queue_max: 7, chat_global_cap_per_min: 33 });
+    expect(exported.settings).not.toHaveProperty("install_at");
+    expect(exported.lists.find((list: Json) => list.name === "Stammgäste").members).toEqual([
+      { user_id: "1234", login: "fixture_member", display_name: "Fixture Member" }]);
+    expect(exported.rules.some((rule: Json) => rule.name === "Stammgast-Follow")).toBe(true);
+  });
+
+  it("imports an export into another channel and remaps every internal id", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    await seedSource(source);
+    const targetStub = channelStub(target.id);
+    const targetHook = await targetStub.addWebhookTarget("Discord", "https://discord.com/api/webhooks/2/other-token");
+    const oldRules = await apiJson(target, "/rules?event_type=channel.follow");
+    const oldRule = oldRules.rules[0];
+    const oldSettings = await apiJson(target, "/config");
+    const sourceExport = await exportJson(source.id);
+    expect(sourceExport.alerts.map((alert: Json) => alert.id)).toContain(5);
+
+    const response = await importInto(target.id, sourceExport);
+    const result = await response.json() as Json;
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    expect(result).toMatchObject({ ok: true, missing_media: [], missing_webhook_targets: [] });
+
+    const targetExport = await exportJson(target.id);
+    expect(targetExport.alerts.map((alert: Json) => alert.id)).not.toEqual(sourceExport.alerts.map((alert: Json) => alert.id));
+    const comparable = semantic(targetExport);
+    const original = semantic(sourceExport);
+    expect(comparable.rules).toEqual(original.rules);
+    expect(comparable.alerts).toEqual(original.alerts);
+    expect(comparable.lists).toEqual(original.lists);
+    expect(comparable.counters).toEqual(original.counters);
+    expect(comparable.settings).toEqual(original.settings);
+    const imported = targetExport.rules.find((rule: Json) => rule.name === "Stammgast-Follow");
+    expect(imported.always_actions[0].target_id).toBe(targetHook.targetId);
+
+    // Open dashboards must hit a conflict instead of overwriting the import.
+    const stale = await api(target, `/rules/${oldRule.id}`, "PUT", { ...oldRule, expected_revision: oldRule.revision,
+      expected_record_id: oldRule.record_id });
+    expect(stale.status).toBe(409);
+    const staleSettings = await api(target, "/config", "PUT", { expected_revision: oldSettings.revision, timezone: "UTC" });
+    expect(staleSettings.status).toBe(409);
+    const refreshed = await apiJson(target, "/lists");
+    expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: 1 });
+  });
+
+  it("changes nothing when a single rule is invalid", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    await seedSource(source);
+    const before = (await exportOf(target.id)).text;
+    const broken = await exportJson(source.id);
+    broken.rules[broken.rules.length - 1].name = "";
+    broken.counters.push({ name: "neu", label: "Neu", value: 1, goal: null });
+
+    const response = await importInto(target.id, broken);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "validation_failed",
+      fields: [expect.objectContaining({ code: "text" })] });
+    expect((await exportOf(target.id)).text).toBe(before);
+
+    const brokenReference = await exportJson(source.id);
+    brokenReference.rules.find((rule: Json) => rule.name === "Stammgast-Follow").conditions.all[0].value.list_id = 999;
+    const referenceResponse = await importInto(target.id, brokenReference, "?allow_missing=1");
+    expect(referenceResponse.status).toBe(400);
+    expect((await exportOf(target.id)).text).toBe(before);
+  });
+
+  it("reports missing media and webhook targets and clears them only on request", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    await seedSource(source);
+    const sourceStub = channelStub(source.id);
+    const pictureId = await sourceStub.insertMediaForTest("image", "Hintergrund");
+    const config = await apiJson(source, "/config");
+    await apiJson(source, "/config", "PUT", { expected_revision: config.revision,
+      scene_bg: { kind: "image", media_id: pictureId } });
+    const before = (await exportOf(target.id)).text;
+    const sourceExport = await exportJson(source.id);
+
+    const rejected = await importInto(target.id, sourceExport);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ error: "missing_references",
+      missing_media: [{ id: pictureId, name: "Hintergrund", kind: "image", bytes: 1 }],
+      missing_webhook_targets: [{ name: "Discord" }] });
+    expect((await exportOf(target.id)).text).toBe(before);
+
+    const allowed = await importInto(target.id, sourceExport, "?allow_missing=1");
+    const allowedBody = await allowed.json() as Json;
+    expect(allowed.status, JSON.stringify(allowedBody)).toBe(200);
+    expect(allowedBody.missing_media).toHaveLength(1);
+    expect(allowedBody.missing_webhook_targets).toHaveLength(1);
+    const imported = await exportJson(target.id);
+    expect(imported.settings.scene_bg).toEqual({ kind: "checker" });
+    const rule = imported.rules.find((item: Json) => item.name === "Stammgast-Follow");
+    expect(rule.always_actions.map((action: Json) => action.type)).toEqual(["counter"]);
+  });
+
+  it("serves the routes to super admins only and rejects unknown channels and formats", async () => {
+    const source = await addChannel();
+    const stranger = await addChannel();
+    const anonymous = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/export`), testEnv);
+    expect(anonymous.status).toBe(401);
+    const wrongBearer = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/export`, {
+      headers: { authorization: "Bearer not-the-token" } }), testEnv);
+    expect(wrongBearer.status).toBe(401);
+    // A channel owner is not a super admin, neither for export nor for import.
+    const owner = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/export`, {
+      headers: { cookie: stranger.cookie } }), testEnv);
+    expect(owner.status).toBe(401);
+    const ownerImport = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/import`, {
+      method: "POST", headers: { cookie: stranger.cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+      body: "{}" }), testEnv);
+    expect(ownerImport.status).toBe(401);
+
+    const unknown = await handleRequest(new Request("https://alertwerk.test/admin/c/54321/export", {
+      headers: { authorization: `Bearer ${testEnv.ADMIN_TOKEN}` } }), testEnv);
+    expect(unknown.status).toBe(404);
+    const getByName = vi.fn(() => { throw new Error("unknown channel must not instantiate a ChannelObject"); });
+    const fakeEnv = { PUBLIC_BASE_URL: "https://alertwerk.test", ADMIN_TOKEN: "a-long-admin-secret-for-unknown-channel-tests-32",
+      DIRECTORY: { getByName: () => ({ allChannels: async () => [] }) }, CHANNEL: { getByName } } as unknown as WorkerEnvironment;
+    const unknownImport = await handleRequest(new Request("https://alertwerk.test/admin/c/54321/import", {
+      method: "POST", headers: { authorization: "Bearer a-long-admin-secret-for-unknown-channel-tests-32",
+        origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}" }), fakeEnv);
+    expect(unknownImport.status).toBe(404);
+    expect(getByName).not.toHaveBeenCalled();
+
+    const noOrigin = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/import`, {
+      method: "POST", headers: { authorization: `Bearer ${testEnv.ADMIN_TOKEN}`, "content-type": "application/json" },
+      body: "{}" }), testEnv);
+    expect(noOrigin.status).toBe(403);
+    const notJson = await importInto(source.id, "not json");
+    expect(notJson.status).toBe(400);
+
+    const exported = await exportJson(source.id);
+    const before = (await exportOf(source.id)).text;
+    for (const mutation of [{ version: 2 }, { version: undefined }, { format: "something-else" }, { extra: [] },
+      { rules: {} }]) {
+      const response = await importInto(source.id, { ...exported, ...mutation });
+      expect(response.status, JSON.stringify(mutation)).toBe(400);
+    }
+    const mismatch = await importInto(source.id, { ...exported, version: 2 });
+    expect(await mismatch.json()).toMatchObject({ error: "unsupported_version", supported: [1] });
+    const oversized = await handleRequest(new Request(`https://alertwerk.test/admin/c/${source.id}/import`, {
+      method: "POST", headers: { ...adminHeaders(), "content-length": String(9 * 1024 * 1024) }, body: "{}" }), testEnv);
+    expect(oversized.status).toBe(413);
+    expect((await exportOf(source.id)).text).toBe(before);
+  });
+
+  it("restores a channel from its own export", async () => {
+    const source = await addChannel();
+    await seedSource(source);
+    const exported = await exportJson(source.id);
+    const response = await importInto(source.id, exported);
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+    expect(semantic(await exportJson(source.id))).toEqual(semantic(exported));
+  });
+  it("rejects an import while an event is queued and changes nothing", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    const stub = channelStub(target.id);
+    const event = fixtureFor("channel.follow", { broadcasterId: target.id, actorId: "viewer-busy" });
+    expect(await stub.ingest("channel.follow", "2", "busy-import-event", Date.now(), event, { isTest: true }))
+      .toBe("accepted");
+    const before = (await exportOf(target.id)).text;
+    const response = await importInto(target.id, await exportJson(source.id));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "channel_busy" });
+    expect((await exportOf(target.id)).text).toBe(before);
+  });
+
+  it("schedules exactly one subscription reconcile when the import needs new subscriptions", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    const full = await exportJson(source.id);
+    // The seeded channel has no chat subscription; an enabled chat rule needs one.
+    full.rules.unshift({ id: 9_000, event_type: "channel.chat.message", position: -1, enabled: true, name: "Chat-Alert",
+      conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 60, cooldown_scope: "rule", priority: 0,
+      is_fallback: false, is_legacy_fallback: false, include_gifts: false,
+      always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: full.alerts[0].id }] }], tts_user_text: null });
+    const reconciles = await runInDurableObject(env.CHANNEL.getByName(target.id), async (instance) => {
+      const internals = instance as unknown as { queueEventSubReconcile(): Promise<void> };
+      const original = internals.queueEventSubReconcile.bind(instance);
+      let calls = 0;
+      internals.queueEventSubReconcile = () => { calls += 1; return original(); };
+      const result = (instance as unknown as { importConfig(body: unknown, allow: boolean): Promise<{ status: number }> })
+        .importConfig(full, false);
+      const outcome = await result;
+      expect(outcome.status, (outcome as { json?: string }).json).toBe(200);
+      return calls;
+    });
+    expect(reconciles).toBe(1);
+  });
+});
