@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
+import { useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { refreshConnectionStatus } from "./connection-data";
@@ -91,11 +92,13 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const normalized = body ? normalizeMediaTrim(body, source) : null;
   const changed = normalized !== null &&
     (normalized.trim_start_ms !== stored.trim_start_ms || normalized.trim_end_ms !== stored.trim_end_ms);
-  const problem: Problem = evaluation.errors.length > 0 ? { errors: evaluation.errors } : refused ?? { errors: [] };
+  const deleting = useIsDeleting(channelId, media.id);
+  const problem: Problem = evaluation.errors.length > 0 ? { errors: evaluation.errors }
+    : deleting ? { errors: [], message: "Das Video wird gerade gelöscht." } : refused ?? { errors: [] };
   const invalid = (field: TrimField) => problem.errors.some((error) => error.field === field);
   const errorText = problem.errors[0] ? errorMessage(problem.errors[0]) : problem.message ?? "";
   const fieldsInvalid = evaluation.errors.length > 0;
-  const canSave = !saving && !fieldsInvalid && changed && refused?.blocking !== true;
+  const canSave = !saving && !deleting && !fieldsInvalid && changed && refused?.blocking !== true;
 
   const write = useWrite<MediaTrimInput, SavedMedia>({
     channelId,

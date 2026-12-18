@@ -53,6 +53,9 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
       return { cancelled };
     },
     onSuccess: async (data, variables) => {
+      // A reload that started while this write waited in the queue (after an earlier write failed) may have read the
+      // state from before it; invalidating would adopt that fetch instead of starting a new one.
+      await queryClient.cancelQueries({ queryKey: key });
       if (resource === "config" && data !== undefined) {
         // GET and PUT /config share the same {config, block_terms, revision} shape.
         queryClient.setQueryData(key, data);

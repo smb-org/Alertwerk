@@ -161,6 +161,34 @@ describe("Medien usage", () => {
     expect(uploads).toHaveLength(1);
   });
 
+  it("keeps renaming and trimming away from a medium whose deletion is running", async () => {
+    vi.stubGlobal("confirm", () => true);
+    let finish!: (response: Response) => void;
+    const deletion = new Promise<Response>((resolve) => { finish = resolve; });
+    const patches: string[] = [];
+    stubApi((method, path) => {
+      if (method === "PATCH") { patches.push(path); return Response.json({ id: 14, name: "Neu" }); }
+      if (method === "DELETE") return deletion;
+      return Response.json({ media: [clip({ duration_ms: 18_000 })], usage: usage() });
+    });
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    const field = await screen.findByDisplayValue("Clip.mp4");
+    fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    await waitFor(() => expect(field).toHaveAttribute("readonly"));
+    fireEvent.change(field, { target: { value: "Neu" } });
+    fireEvent.submit(field.closest("form")!);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clip.mp4 zuschneiden" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Start bei" }), { target: { value: "0,5" } });
+    expect(document.querySelector("[data-trim-error-line]")).toHaveTextContent("Das Video wird gerade gelöscht.");
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+    expect(patches).toEqual([]);
+
+    finish(Response.json({ error: "unavailable" }, { status: 503 }));
+    await waitFor(() => expect(document.querySelector("[data-trim-error-line]")).toHaveTextContent(""));
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeEnabled();
+  });
+
   it("follows an upload and explains a refusal because of the quota", async () => {
     const uploads: Array<{ status: number; responseText: string; onload: (() => void) | null }> = [];
     vi.stubGlobal("XMLHttpRequest", class {

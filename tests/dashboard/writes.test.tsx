@@ -134,6 +134,48 @@ describe("useWrite", () => {
     expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
+  it("does not adopt a reload that an earlier failed write started before a later write saved", async () => {
+    let server = "old";
+    let calls = 0;
+    const lateReload = deferred<void>();
+    const failGate = deferred<void>();
+    const failing = async (): Promise<{ value: string; revision: number }> => {
+      await failGate.promise;
+      throw new ApiError(500, "boom");
+    };
+    const saving = async (): Promise<{ value: string; revision: number }> => { server = "new"; return { value: "new", revision: 2 }; };
+    function Reader() {
+      const result = useQuery({
+        queryKey: keys.channel("1234", "media"),
+        queryFn: async () => {
+          const call = ++calls;
+          const seen = server;
+          if (call === 1) return new Promise<{ value: string }>(() => undefined);
+          if (call === 2) { await lateReload.promise; return { value: seen }; }
+          return { value: server };
+        }
+      });
+      const first = useWrite({ channelId: "1234", resource: "media", queue: true, fn: failing });
+      const second = useWrite({ channelId: "1234", resource: "media", queue: true, fn: saving });
+      return <div>
+        <output data-testid="value">{result.data?.value ?? "loading"}</output>
+        <button type="button" onClick={() => {
+          void first.run({ value: "a" }).catch(() => undefined);
+          void second.run({ value: "b" }).catch(() => undefined);
+        }}>Both</button>
+      </div>;
+    }
+    renderDashboard(<Reader />);
+    await waitFor(() => expect(calls).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Both" }));
+    failGate.resolve();
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(server).toBe("new"));
+    lateReload.resolve();
+
+    await waitFor(() => expect(screen.getByTestId("value")).toHaveTextContent("new"));
+  });
+
   it("keeps drafts after a 409 until the reload toast is used", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const serverValue = { value: "initial", revision: 1 };
