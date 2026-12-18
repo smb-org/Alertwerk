@@ -15,6 +15,17 @@ interface SettingsState {
 
 const settingsStateByPage = new WeakMap<Page, SettingsState>();
 
+/** Hält alle Webschriften zurück, bis `release()` gerufen wird, damit die Ersatzschrift sicher zuerst gemessen wird. */
+async function holdFonts(page: Page): Promise<() => void> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/fonts/*.woff2", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
   const body = await response.text();
@@ -254,7 +265,8 @@ test("settings sections and composition editor do not cause horizontal page over
 
 test("channel picker fits 360 px without horizontal overflow or post-load jumps", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.goto(channelPickerPath());
+  const releaseFonts = await holdFonts(page);
+  await page.goto(channelPickerPath(), { waitUntil: "commit" });
   await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
   const settingsLink = page.getByRole("link", { name: "Einstellungen öffnen" });
   await expect(settingsLink).toBeVisible();
@@ -266,6 +278,7 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
     cardCount: document.querySelectorAll(".channel-card").length
   }));
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const after = await geometry();
 
@@ -273,6 +286,27 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
   expect(after.width).toBeLessThanOrEqual(after.viewport);
   expect(after.cardCount).toBe(beforeFonts.cardCount);
   expect(after.cardHeight).toBe(beforeFonts.cardHeight);
+});
+
+test("channel picker keeps the cards in place at 407 px when the fonts arrive", async ({ page }) => {
+  // Bei dieser Breite liegt die Einleitung knapp an der Umbruchkante: mit Ersatzschrift und mit Webschrift kann sie verschieden umbrechen.
+  for (const width of [380, 395, 407, 416, 430, 440]) {
+    await page.setViewportSize({ width, height: 800 });
+    const releaseFonts = await holdFonts(page);
+    await page.goto(channelPickerPath(), { waitUntil: "commit" });
+    await expect(page.locator(".channel-card").first()).toBeVisible();
+    const geometry = () => page.evaluate(() => {
+      const box = document.querySelector(".channel-card")!.getBoundingClientRect();
+      return { top: box.top, height: box.height, width: document.documentElement.scrollWidth, viewport: window.innerWidth };
+    });
+    const before = await geometry();
+    releaseFonts();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const after = await geometry();
+    expect(after, `Breite ${width} px`).toEqual(before);
+    expect(after.width).toBeLessThanOrEqual(after.viewport);
+    await page.unroute("**/fonts/*.woff2");
+  }
 });
 
 test("failed logout toasts do not block retry clicks on settings or the channel picker", async ({ page }) => {
@@ -357,6 +391,8 @@ test("logout stays on the current SPA page until the request succeeds", async ({
 
 test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
+  const releaseFonts = await holdFonts(page);
+  await page.reload({ waitUntil: "commit" });
   const header = page.locator(".global-header");
   const channels = page.getByRole("link", { name: "Kanäle" });
   await expect(channels).toBeVisible();
@@ -374,6 +410,7 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
     };
   });
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const afterFonts = await geometry();
 
