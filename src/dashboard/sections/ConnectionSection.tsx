@@ -1,10 +1,28 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { EVENT_TYPES } from "../../shared/types";
 import { ApiError, displayError, request } from "../data/api";
+import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
+import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { copyText } from "../shell/clipboard";
 import { OVERLAY_OUTDATED_HINT, overlayOutdated, useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
+
+interface LimitsDraft { queueMax: string; chatCap: string; revision: number }
+interface ConfigResponse { config?: Record<string, unknown>; revision?: number }
+
+const LIMITS = { queueMax: { min: 1, max: 100, fallback: 20 }, chatCap: { min: 1, max: 1000, fallback: 10 } } as const;
+
+function limitValid(value: string, limit: { min: number; max: number }): boolean {
+  return /^[0-9]{1,4}$/u.test(value.trim()) && Number(value) >= limit.min && Number(value) <= limit.max;
+}
+
+function limitsFrom(response: ConfigResponse | undefined): LimitsDraft {
+  const read = (value: unknown, limit: { fallback: number }) => String(typeof value === "number" ? value : limit.fallback);
+  return { queueMax: read(response?.config?.queue_max, LIMITS.queueMax),
+    chatCap: read(response?.config?.chat_global_cap_per_min, LIMITS.chatCap), revision: response?.revision ?? 1 };
+}
 
 export function ConnectionSection({ channelId }: { channelId: string }) {
   const status = useConnectionStatus(channelId);
@@ -22,6 +40,31 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
       : request(`/api/c/${encodeURIComponent(channelId)}/members/${encodeURIComponent(mutation.userId)}`, {
         method: "DELETE", body: {}
       })
+  });
+  const configQuery = useQuery({
+    queryKey: keys.config(channelId),
+    queryFn: ({ signal }) => request<ConfigResponse>(`/api/c/${encodeURIComponent(channelId)}/config`, { signal })
+  });
+  const configReady = configQuery.data?.revision !== undefined;
+  const serverLimits = useMemo(() => limitsFrom(configQuery.data), [configQuery.data]);
+  const configWrite = useWrite<Record<string, number>, ConfigResponse>({
+    channelId,
+    resource: "config",
+    fn: (body) => request<ConfigResponse>(`/api/c/${encodeURIComponent(channelId)}/config`, { method: "PUT", body })
+  });
+  const queueOk = (draft: LimitsDraft) => limitValid(draft.queueMax, LIMITS.queueMax);
+  const chatOk = (draft: LimitsDraft) => limitValid(draft.chatCap, LIMITS.chatCap);
+  const limits = useDraft("connection", serverLimits, {
+    validate: (draft) => configReady && !configWrite.isPending && queueOk(draft) && chatOk(draft),
+    save: async (draft) => {
+      const body: Record<string, number> = { expected_revision: draft.revision };
+      if (draft.queueMax.trim() !== serverLimits.queueMax) body.queue_max = Number(draft.queueMax);
+      if (draft.chatCap.trim() !== serverLimits.chatCap) body.chat_global_cap_per_min = Number(draft.chatCap);
+      const saved = await configWrite.run(body);
+      if (!saved) throw new Error("Die Änderungen konnten nicht gespeichert werden.");
+      toast("Änderungen gespeichert.");
+      return limitsFrom(saved);
+    }
   });
   const owner = session.data?.channels?.find((entry) => (entry.channelId ?? entry.channel_id) === channelId);
   const state = status.data;
@@ -130,6 +173,27 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
           </div>)}
           {urlRows}
         </div>
+      </section>
+      <section className="card" data-limits-card>
+        <div className="card-head"><h2>Grenzen</h2></div>
+        <label>Warteschlange: höchstens (Alerts)
+          <input type="number" min={1} max={100} step={1} data-queue-max disabled={!configReady}
+            aria-invalid={!queueOk(limits.draft)} aria-describedby="queue-max-help" value={limits.draft.queueMax}
+            onChange={(event) => limits.setDraft({ ...limits.draft, queueMax: event.currentTarget.value })} />
+        </label>
+        <p id="queue-max-help" className="section-state" data-kind={queueOk(limits.draft) ? "ok" : "error"}>
+          Ist die Warteschlange voll, verfällt der älteste wartende Alert mit normaler Priorität. Warten nur noch
+          priorisierte Alerts, wird der neue verworfen. {queueOk(limits.draft) ? "Erlaubt: 1 bis 100." : "Nur ganze Zahlen von 1 bis 100."}
+        </p>
+        <label>Chat-Regeln: höchstens (Auslösungen pro Minute)
+          <input type="number" min={1} max={1000} step={1} data-chat-cap disabled={!configReady}
+            aria-invalid={!chatOk(limits.draft)} aria-describedby="chat-cap-help" value={limits.draft.chatCap}
+            onChange={(event) => limits.setDraft({ ...limits.draft, chatCap: event.currentTarget.value })} />
+        </label>
+        <p id="chat-cap-help" className="section-state" data-kind={chatOk(limits.draft) ? "ok" : "error"}>
+          Chat-Nachrichten, die darüber hinaus eine Chat-Regel auslösen würden, bleiben in dieser Minute ohne Wirkung.
+          {" "}{chatOk(limits.draft) ? "Erlaubt: 1 bis 1000." : "Nur ganze Zahlen von 1 bis 1000."}
+        </p>
       </section>
       <section className="card manager-card">
         <div className="card-head">

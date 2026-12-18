@@ -9637,3 +9637,92 @@ async function openSocket(
   testSockets.add(socket);
   return socket;
 }
+
+describe("configurable queue and chat limits", () => {
+  const putConfig = (instance: ChannelTestStub, body: Record<string, unknown>) =>
+    instance.fetch(new Request("https://channel.internal/config", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+    }));
+
+  it("stores valid limits and keeps the rest of the config", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const read = async () => await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+      { config: Record<string, unknown>; revision: number };
+    const before = await read();
+    expect(before.config).toMatchObject({ queue_max: 20, chat_global_cap_per_min: 10 });
+    const response = await putConfig(instance, { expected_revision: before.revision, queue_max: 100,
+      chat_global_cap_per_min: 1_000 });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const after = await read();
+    expect(after.config).toMatchObject({ queue_max: 100, chat_global_cap_per_min: 1_000, timezone: before.config.timezone });
+    const low = await putConfig(instance, { expected_revision: after.revision, queue_max: 1, chat_global_cap_per_min: 1 });
+    expect(low.status).toBe(200);
+    expect((await read()).config).toMatchObject({ queue_max: 1, chat_global_cap_per_min: 1 });
+  });
+
+  it("rejects out-of-range and non-integer limits with field errors", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const { revision } = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+      { revision: number };
+    for (const [field, values] of [["queue_max", [0, 101, 2.5, "5", null, -1]],
+      ["chat_global_cap_per_min", [0, 1_001, 2.5, "5", null, -1]]] as const) {
+      for (const value of values) {
+        const response = await putConfig(instance, { expected_revision: revision, [field]: value });
+        expect(response.status, `${field}=${String(value)}`).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "validation_failed",
+          fields: [expect.objectContaining({ field, code: "range" })] });
+      }
+    }
+    const unknown = await putConfig(instance, { expected_revision: revision, something_else: 1 });
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toMatchObject({ fields: [expect.objectContaining({ field: "something_else", code: "unknown_key" })] });
+    const unchanged = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+      { config: Record<string, unknown>; revision: number };
+    expect(unchanged.revision).toBe(revision);
+    expect(unchanged.config).toMatchObject({ queue_max: 20, chat_global_cap_per_min: 10 });
+  });
+
+  it("applies a limit saved through PUT /config to the queue", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const { revision } = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+      { revision: number };
+    expect((await putConfig(instance, { expected_revision: revision, queue_max: 1 })).status).toBe(200);
+    expect((await instance.insertFixtureEvents({ count: 1, status: "queued", priority: 1 })).rejected).toBe(false);
+    const alerts = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
+      { alerts: Array<{ id: number }> };
+    const ruleId = await createFollowRule(instance, { name: "Queue limit via config", conditions: [],
+      actions: [{ type: "alert", alert_id: alerts.alerts[0]!.id }] });
+    await instance.ingest("channel.follow", "2", "limit-over-queue", Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      { isTest: true, forceRuleId: ruleId });
+    await expect(instance.eventByMessageIdForTest("limit-over-queue")).resolves.toMatchObject({ status: "expired" });
+  });
+
+  it("applies the chat cap saved through PUT /config", async () => {
+    const channelId = syntheticChannelId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const { revision } = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as
+      { revision: number };
+    expect((await putConfig(instance, { expected_revision: revision, chat_global_cap_per_min: 1 })).status).toBe(200);
+    const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Cap via config", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
+        always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hi" }], choices: [], expected_revision: 0 })
+    }));
+    expect(ruleResponse.status).toBe(201);
+    const chat = (messageId: string) => ({
+      ...fixtureFor("channel.chat.message", { broadcasterId: channelId, actorId: syntheticTwitchId() }),
+      message_id: messageId, badges: []
+    });
+    expect(await instance.ingest("channel.chat.message", "1", "cap-first", Date.now(), chat("cap-first"))).toBe("accepted");
+    expect(await instance.ingest("channel.chat.message", "1", "cap-second", Date.now() + 1, chat("cap-second"))).toBe("silent");
+  });
+});
