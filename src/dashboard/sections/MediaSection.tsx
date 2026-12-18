@@ -275,7 +275,11 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
       : "Nicht verwendet"}</p>
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
     {item.kind === "video" && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
-      onClick={() => setTrimming(true)}>Zuschneiden</button>}
+      onClick={(event) => {
+        // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
+        event.currentTarget.focus();
+        setTrimming(true);
+      }}>Zuschneiden</button>}
     {trimming && <VideoTrimDialog channelId={channelId} media={item} onClose={() => setTrimming(false)} />}
     <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
       aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>

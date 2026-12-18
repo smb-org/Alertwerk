@@ -448,7 +448,9 @@ describe("Medien trim", () => {
       : element === trimButton ? "button" : element.textContent?.startsWith("Nicht verwendet") ? "used" : "");
     expect(parts.filter(Boolean)).toEqual(["used", "label", "button"]);
 
-    trimButton.focus();
+    // A click does not focus the button in every browser (Safari); the dialog still hands the focus back to it.
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(trimButton).not.toHaveFocus();
     fireEvent.click(trimButton);
     const dialog = screen.getByRole("dialog", { name: "Video zuschneiden" });
     expect(dialog).toHaveTextContent("Kurz.webm");
