@@ -265,3 +265,29 @@ export function fieldForCondition(eventType: EventType | RuleEventType, fieldNam
   const fields = ruleType === "alertwerk.sub" ? fieldsForRuleEvent(ruleType) : fieldsForEvent(eventType as EventType);
   return fields.find((candidate) => candidate.field === fieldName);
 }
+
+/**
+ * Die Platzhalter, die ein Ereignis live füllt, ohne `{event}`, `{channel}` und `{ai}` (die gibt es immer).
+ * Einzige Quelle für die Chips im Editor und die Vorschau der Regel; ein Test hält sie gegen `parseEvent`.
+ * Alle anderen Platzhalter bleiben dort leer.
+ */
+export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
+  "channel.raid": ["name", "viewers", "amount", "category"],
+  "channel.follow": ["name"],
+  "stream.online": ["type"],
+  "stream.offline": [],
+  "channel.subscribe": ["name", "tier", "previous_tier", "upgrade_kind", "duration_months"],
+  "channel.subscription.gift": ["name", "amount", "total", "total_gifted", "tier"],
+  "channel.subscription.message": ["name", "tier", "months", "streak", "message"],
+  "channel.cheer": ["name", "amount", "message"],
+  "channel.bits.use": ["name", "amount", "type", "message"],
+  "channel.channel_points_custom_reward_redemption.add": ["name", "reward", "cost", "message"],
+  "channel.shoutout.create": ["name"],
+  "channel.shoutout.receive": ["name"],
+  "channel.hype_train.begin": ["amount", "level", "total", "goal", "progress", "type"],
+  "channel.hype_train.progress": ["amount", "level", "total", "goal", "progress", "type"],
+  "channel.hype_train.end": ["amount", "level", "total", "type"],
+  "channel.chat.message": ["name", "message", "command", "args"],
+  "alertwerk.test": [],
+  "alertwerk.follow_wave": ["count"]
+};

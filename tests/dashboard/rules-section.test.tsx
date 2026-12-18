@@ -2389,10 +2389,11 @@ describe("rules page editor", () => {
       { target: { value: "chat_reply" } });
     names = [...window.document.querySelectorAll<HTMLButtonElement>("[data-placeholder]")]
       .map((button) => button.dataset.placeholder);
-    expect(names).toEqual(expect.arrayContaining(["name", "tier", "months"]));
+    expect(names).toEqual(expect.arrayContaining(["name", "tier", "previous_tier"]));
+    expect(names).not.toContain("months");
     const text = window.document.querySelector("[data-action-text]") as HTMLInputElement;
-    fireEvent.change(text, { target: { value: "{tier} · {months}" } });
-    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Stufe 1 · 6");
+    fireEvent.change(text, { target: { value: "{tier} · {previous_tier}" } });
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Stufe 1 · Stufe 1");
   });
 
   it("applies a counter creation response to the latest draft", async () => {
@@ -3463,7 +3464,8 @@ describe("rules page editor", () => {
 
     const offeredNames = [...window.document.querySelectorAll<HTMLButtonElement>("[data-placeholder]")]
       .map((button) => button.dataset.placeholder);
-    expect(offeredNames).not.toContain("message");
+    expect(offeredNames).toContain("message");
+    expect(offeredNames).not.toContain("total");
     const template = window.document.querySelector("[data-action-text]") as HTMLInputElement;
     fireEvent.change(template, { target: { value: "{MESSAGE} {AMOUNT}" } });
     expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke 100");

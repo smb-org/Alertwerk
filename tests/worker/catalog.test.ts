@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseEvent, parsePersistedEvent, readEventField } from "../../src/events";
+import { eventPlaceholderNames, parseEvent, parsePersistedEvent, readEventField } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { evaluate, type EvalEnv } from "../../src/rules";
-import { EVENT_FIELDS, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
+import { EVENT_FIELDS, PLACEHOLDERS_BY_EVENT, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
 import { EVENT_TYPES, ruleEventTypeFor, type EventType, type Rule, type RuleEventType } from "../../src/shared/types";
 
 interface EventFixture { event_type: EventType; version: string; event: Record<string, unknown> }
@@ -303,3 +303,33 @@ describe("independent EventSub payload catalog", () => {
     expect(parseEvent("channel.channel_points_custom_reward_redemption.add", "1", unknownStatus))
       .toMatchObject({ ok: true });
   });
+
+describe("placeholder list per event type", () => {
+  const versions = Object.fromEntries(Object.values(fixtures).map((item) => [item.event_type, item.version])) as
+    Record<EventType, string>;
+  // Vom Ereignis nicht ableitbar: Die Kategorie des Raiders holt die Bühne erst beim Anzeigen (Get Channel).
+  const filledOutsideParse: Partial<Record<EventType, string[]>> = { "channel.raid": ["category"] };
+  // Was parseEvent füllt, ohne dass die Liste es nennt: `event` und `channel` gibt es immer, `ai` kommt von Claude.
+  const always = ["event", "channel"];
+
+  function liveFilled(type: EventType): string[] {
+    // Ein plain Text, damit nur Chat-Nachrichten `command` und `args` füllen; ein Abo trägt seinen Upgrade-Stempel.
+    const payload = fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Hallo" });
+    if (type === "channel.subscribe") {
+      payload.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 };
+    }
+    const parsed = parseEvent(type, versions[type], payload);
+    if (!parsed.ok) throw new Error(`fixture invalid: ${type}`);
+    return Object.entries(parsed.event.placeholders)
+      .filter(([key, value]) => value !== "" && value !== null && !always.includes(key)).map(([key]) => key);
+  }
+
+  it.each(EVENT_TYPES)("names exactly what %s fills live", (type) => {
+    const expected = [...liveFilled(type), ...(filledOutsideParse[type] ?? [])].sort();
+    expect([...PLACEHOLDERS_BY_EVENT[type]].sort()).toEqual(expected);
+  });
+
+  it("is the list the rule editor offers", () => {
+    for (const type of EVENT_TYPES) expect(eventPlaceholderNames(type)).toEqual(PLACEHOLDERS_BY_EVENT[type]);
+  });
+});

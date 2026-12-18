@@ -3,6 +3,7 @@ import {
   applyMediaChoice, defaultMediaChoice, exactVisualMs, findMediaListLayer,
   type MediaChoice, type MediaKind
 } from "../../shared/media-list";
+import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
 import type { EditorSnapshot } from "./store";
@@ -37,25 +38,6 @@ export const eventLabels: Record<string, string> = {
   "alertwerk.test": "Test", "alertwerk.follow_wave": "Follow-Welle"
 };
 
-const placeholdersByEvent: Record<string, string[]> = {
-  "channel.raid": ["name", "event", "channel", "viewers", "category", "ai"],
-  "channel.follow": ["name", "event", "channel", "ai"],
-  "channel.subscribe": ["name", "event", "channel", "tier", "previous_tier", "upgrade_kind", "duration_months", "ai"],
-  "channel.subscription.gift": ["name", "event", "channel", "amount", "tier", "total_gifted", "ai"],
-  "channel.subscription.message": ["name", "event", "channel", "tier", "months", "streak", "message", "ai"],
-  "channel.cheer": ["name", "event", "channel", "amount", "message", "ai"],
-  "channel.bits.use": ["name", "event", "channel", "amount", "message", "type", "ai"],
-  "channel.channel_points_custom_reward_redemption.add": ["name", "event", "channel", "reward", "cost", "message", "ai"],
-  "channel.shoutout.create": ["name", "event", "channel", "viewers", "ai"],
-  "channel.shoutout.receive": ["name", "event", "channel", "viewers", "ai"],
-  "channel.hype_train.begin": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
-  "channel.hype_train.progress": ["name", "event", "channel", "level", "total", "goal", "progress", "ai"],
-  "channel.hype_train.end": ["name", "event", "channel", "level", "total", "ai"],
-  "channel.chat.message": ["name", "event", "channel", "command", "args", "message", "ai"],
-  "alertwerk.test": ["name", "event", "channel", "ai"],
-  "alertwerk.follow_wave": ["event", "channel", "count", "ai"]
-};
-
 const examples: Record<string, string> = {
   name: "Mara", event: "folgt jetzt", channel: "Dein Kanal", viewers: "24", category: "Just Chatting",
   tier: "Stufe 1", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe", duration_months: "3",
@@ -78,15 +60,25 @@ export interface EditorPreviewRule {
   choices?: Array<{ actions?: PreviewRuleAction[] }>;
 }
 
+/** Always filled, whatever the event: the phrase, the channel name and the Claude text. */
+const alwaysPlaceholders = ["channel"] as const;
+const allPlaceholderNames = new Set<string>([...Object.values(PLACEHOLDERS_BY_EVENT).flat(), ...alwaysPlaceholders, "ai"]);
+
 export function placeholderNames(type: string): string[] {
-  return placeholdersByEvent[type] ?? ["name", "event", "channel", "ai"];
+  const own = PLACEHOLDERS_BY_EVENT[type as keyof typeof PLACEHOLDERS_BY_EVENT] ?? [];
+  return [...own.filter((name) => name === "name"), "event", "channel", ...own.filter((name) => name !== "name"), "ai"];
 }
 
-export function examplePlaceholdersForType(type: string): Record<string, string> {
-  const allNames = new Set(Object.values(placeholdersByEvent).flat());
-  const placeholders = Object.fromEntries([...allNames].filter((key) => key !== "event")
-    .map((key) => [key, examples[key] ?? ""]));
-  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; }
+/**
+ * Example values for the placeholders. `onlyLive` is the rule preview: it fills only what the event fills live
+ * (`PLACEHOLDERS_BY_EVENT`), the others stay empty. Editor, tiles and scene fill all of them (#39).
+ */
+export function examplePlaceholdersForType(type: string, onlyLive = false): Record<string, string> {
+  const live = new Set<string>([...(PLACEHOLDERS_BY_EVENT[type as keyof typeof PLACEHOLDERS_BY_EVENT] ?? []),
+    ...alwaysPlaceholders, "ai"]);
+  const placeholders = Object.fromEntries([...allPlaceholderNames]
+    .map((key) => [key, onlyLive && !live.has(key) ? "" : examples[key] ?? ""]));
+  if (type === "channel.raid") { placeholders.name = "Raider42"; placeholders.viewers = "24"; placeholders.amount = "24"; }
   return placeholders;
 }
 
@@ -94,12 +86,14 @@ export function examplePlaceholdersForType(type: string): Record<string, string>
  * Scene geometry always resolves against the persisted size; only BoxSettings reads the editable draft.
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
  * `textOverride` is a rule's own text and replaces the main text.
+ * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
-  previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null): ResolvedScene {
+  previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
+  onlyLivePlaceholders = false): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const placeholders = examplePlaceholdersForType(type);
+  const placeholders = examplePlaceholdersForType(type, onlyLivePlaceholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
     .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
