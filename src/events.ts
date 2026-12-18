@@ -331,7 +331,7 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   };
   return {
     name: actor?.name ?? actor?.login ?? "",
-    viewers: numeric(event.viewers),
+    viewers: numeric(event.viewers) ?? numeric(event.viewer_count),
     amount: numeric(event.total) ?? numeric(event.bits) ?? (type === "channel.raid" ? numeric(event.viewers) : null) ?? "",
     total_gifted: numeric(event.cumulative_total) ?? "",
     reward: text(reward.title) ?? "",
