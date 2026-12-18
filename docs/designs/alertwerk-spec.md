@@ -11,7 +11,7 @@ Diese Teile sind überholt oder nicht gebaut:
 
 | Abschnitt | Abweichung |
 |---|---|
-| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id` und `rule.include_gifts`; `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
+| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id`, `rule.include_gifts` und `media.trim_start_ms`/`media.trim_end_ms` (beide INTEGER, nullable, ab Migration 16); `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
 | 3.2 | `stats`, `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |

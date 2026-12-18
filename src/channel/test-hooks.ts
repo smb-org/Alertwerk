@@ -388,10 +388,27 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     if (columns.includes("include_gifts")) this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN include_gifts");
   }
 
+  private dropMediaTrimColumnsForTest(): void {
+    const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)").toArray()
+      .map((column) => column.name);
+    for (const name of ["trim_start_ms", "trim_end_ms"]) {
+      if (columns.includes(name)) this.ctx.storage.sql.exec(`ALTER TABLE media DROP COLUMN ${name}`);
+    }
+  }
+
+  async prepareSchema15ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      this.dropMediaTrimColumnsForTest();
+      this.writeKv("schema_version", "15");
+    });
+  }
+
   async prepareSchema14ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       this.writeKv("schema_version", "14");
     });
   }
@@ -424,6 +441,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       this.writeKv("schema_version", "13");
     });
   }
@@ -472,6 +490,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
@@ -492,6 +511,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
@@ -509,6 +529,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "10");
     });
@@ -841,6 +862,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
+      this.dropMediaTrimColumnsForTest();
       const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
       if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
         this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");
@@ -1103,6 +1125,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     soundMetadata: { mime: string; duration_ms: number | null } | null;
     eventColumns: string[];
     ruleColumns: string[];
+    mediaColumns: string[];
   }> {
     this.requireTestMode();
     const tables = this.ctx.storage.sql.exec<{ name: string }>(
@@ -1134,6 +1157,8 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       eventColumns: this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(event)")
         .toArray().map((row) => row.name),
       ruleColumns: this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)")
+        .toArray().map((row) => row.name),
+      mediaColumns: this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)")
         .toArray().map((row) => row.name)
     };
   }
