@@ -948,4 +948,41 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
       .map((heading) => heading.textContent);
     expect(headings).toEqual(["OBS einrichten", "Testen", "Status"]);
   });
+
+  it("edits the queue and chat limits through the page save bar", async () => {
+    const { calls } = await setup({ config: { config: { queue_max: 30 }, block_terms: [], revision: 4 } });
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    const queue = await screen.findByRole("spinbutton", { name: /Warteschlange/u });
+    const chat = screen.getByRole("spinbutton", { name: /Chat-Regeln/u });
+    await waitFor(() => expect(queue).toBeEnabled());
+    expect(queue).toHaveValue(30);
+    expect(chat).toHaveValue(10);
+    const save = screen.getByRole("button", { name: "Speichern" });
+    expect(save).toBeDisabled();
+
+    fireEvent.change(chat, { target: { value: "25" } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/config") && call.method === "PUT")).toBe(true));
+    expect(calls.find((call) => call.path.endsWith("/config") && call.method === "PUT")?.body)
+      .toEqual({ expected_revision: 4, chat_global_cap_per_min: 25 });
+  });
+
+  it("blocks saving out-of-range limits and explains it in the fixed hint line", async () => {
+    await setup({ config: { config: {}, block_terms: [], revision: 2 } });
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    const queue = await screen.findByRole("spinbutton", { name: /Warteschlange/u });
+    await waitFor(() => expect(queue).toBeEnabled());
+    const hint = document.getElementById("queue-max-help")!;
+    const save = screen.getByRole("button", { name: "Speichern" });
+    for (const bad of ["0", "101", "2.5", ""]) {
+      fireEvent.change(queue, { target: { value: bad } });
+      expect(queue, bad).toHaveAttribute("aria-invalid", "true");
+      expect(hint).toHaveTextContent("Nur ganze Zahlen von 1 bis 100.");
+      expect(save, bad).toBeDisabled();
+    }
+    fireEvent.change(queue, { target: { value: "100" } });
+    expect(queue).toHaveAttribute("aria-invalid", "false");
+    expect(save).toBeEnabled();
+  });
 });

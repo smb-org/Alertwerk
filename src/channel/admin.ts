@@ -941,7 +941,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
     const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms", "scene_bg",
-      "platform_gift_user_id", "suppress_anonymous_gifts"];
+      "platform_gift_user_id", "suppress_anonymous_gifts", "queue_max", "chat_global_cap_per_min"];
     const unknown = Object.keys(value).find((key) => !allowed.includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const currentRevision = Number(this.readKv("settings_revision") ?? 1);
@@ -1008,6 +1008,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
         return apiValidation([{ field: "suppress_anonymous_gifts", code: "boolean" }]);
       }
       next.suppress_anonymous_gifts = value.suppress_anonymous_gifts;
+    }
+    for (const [key, max] of [["queue_max", 100], ["chat_global_cap_per_min", 1_000]] as const) {
+      const limit = value[key];
+      if (limit === undefined) continue;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > max) {
+        return apiValidation([{ field: key, code: "range" }]);
+      }
+      next[key] = limit;
     }
     let terms: string[] | null = null;
     if (value.block_terms !== undefined) {
