@@ -500,7 +500,7 @@ body {
 .satz-remove:hover:not(:disabled){border-color:transparent;background:var(--color-surface-raised);color:var(--color-danger)}
 .satz-weight-status{display:flex;align-items:center;gap:12px;min-height:20px;color:var(--color-danger);font-size:13px;line-height:1.4}
 .satz-weight-status[data-valid=false]{color:var(--color-danger)}
-.satz-weight-status[data-empty=true]{color:var(--color-muted);font:13px/1.4 "Schibsted Grotesk",Arial,sans-serif}
+.satz-weight-status[data-empty=true]{color:var(--color-muted);font:13px/1.4 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .satz-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--color-line) 72%,transparent)}
 .satz-extras{display:grid;gap:10px}
 .satz-extra{display:grid;gap:4px;min-width:0}

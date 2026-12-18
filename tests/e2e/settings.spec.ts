@@ -287,6 +287,27 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
   expect(after.cardHeight).toBe(beforeFonts.cardHeight);
 });
 
+test("channel picker keeps the cards in place at 407 px when the fonts arrive", async ({ page }) => {
+  // Bei dieser Breite liegt die Einleitung knapp an der Umbruchkante: mit Ersatzschrift und mit Webschrift kann sie verschieden umbrechen.
+  for (const width of [380, 395, 407, 416, 430, 440]) {
+    await page.setViewportSize({ width, height: 800 });
+    const releaseFonts = await holdFonts(page);
+    await page.goto(channelPickerPath(), { waitUntil: "commit" });
+    await expect(page.locator(".channel-card").first()).toBeVisible();
+    const geometry = () => page.evaluate(() => {
+      const box = document.querySelector(".channel-card")!.getBoundingClientRect();
+      return { top: box.top, height: box.height, width: document.documentElement.scrollWidth, viewport: window.innerWidth };
+    });
+    const before = await geometry();
+    releaseFonts();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const after = await geometry();
+    expect(after, `Breite ${width} px`).toEqual(before);
+    expect(after.width).toBeLessThanOrEqual(after.viewport);
+    await page.unroute("**/fonts/*.woff2");
+  }
+});
+
 test("failed logout toasts do not block retry clicks on settings or the channel picker", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   let logoutPosts = 0;
