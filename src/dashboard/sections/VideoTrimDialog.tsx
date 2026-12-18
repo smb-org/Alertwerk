@@ -100,6 +100,7 @@ export function VideoTrimDialog({ channelId, media, onClose }: { channelId: stri
   const write = useWrite<MediaTrimInput, SavedMedia>({
     channelId,
     resource: "media",
+    parallel: true,
     fn: async (trim) => {
       const saved = await request<SavedMedia>(`/api/c/${encodeURIComponent(channelId)}/media/${String(media.id)}`, {
         method: "PATCH", body: trim

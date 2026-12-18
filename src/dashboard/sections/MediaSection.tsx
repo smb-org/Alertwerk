@@ -300,6 +300,7 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   const renameWrite = useWrite<{ id: number; name: string }, { name: string }>({
     channelId,
     resource: "media",
+    parallel: true,
     fn: async ({ id, name }) => {
       const saved = await request<{ name: string }>(channelApi(channelId, `/media/${String(id)}`), {
         method: "PATCH", body: { name }

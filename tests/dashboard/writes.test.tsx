@@ -74,6 +74,66 @@ describe("useWrite", () => {
     await waitFor(() => expect(screen.getByTestId("value")).toHaveTextContent("new"));
   });
 
+  it("lets a parallel write run while another write of the resource is pending", async () => {
+    const gate = deferred<{ value: string; revision: number }>();
+    const slow = vi.fn(() => gate.promise);
+    const quick = vi.fn(async () => ({ value: "quick", revision: 3 }));
+    function Parallel() {
+      const write = useWrite({ channelId: "1234", resource: "media", parallel: true, fn: quick });
+      return <button type="button" onClick={() => { void write.run({ value: "Quick" }); }}>Quick</button>;
+    }
+    renderDashboard(<>
+      <WriteButton label="Slow" fn={slow} resource="media" />
+      <Parallel />
+    </>);
+    fireEvent.click(screen.getByRole("button", { name: "Slow" }));
+    await waitFor(() => expect(slow).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Quick" }));
+
+    await waitFor(() => expect(quick).toHaveBeenCalledTimes(1));
+    gate.resolve({ value: "slow", revision: 2 });
+  });
+
+  it("reloads the list a failed write cancelled", async () => {
+    const reads = [deferred<{ value: string }>(), deferred<{ value: string }>()];
+    let read = 0;
+    const fn = vi.fn(async () => { throw new ApiError(500, "boom"); });
+    function Reader() {
+      const result = useQuery({ queryKey: keys.channel("1234", "media"), queryFn: () => reads[read++]!.promise });
+      const write = useWrite({ channelId: "1234", resource: "media", fn });
+      return <div>
+        <output data-testid="value">{result.data?.value ?? "loading"}</output>
+        <button type="button" onClick={() => { void write.run({ value: "x" }).catch(() => undefined); }}>Save</button>
+      </div>;
+    }
+    renderDashboard(<Reader />);
+    await waitFor(() => expect(read).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(read).toBe(2));
+    reads[1]!.resolve({ value: "fresh" });
+    await waitFor(() => expect(screen.getByTestId("value")).toHaveTextContent("fresh"));
+  });
+
+  it("does not reload after a failed write that cancelled nothing", async () => {
+    const fn = vi.fn(async () => { throw new ApiError(500, "boom"); });
+    const queryFn = vi.fn(async () => ({ value: "a" }));
+    function Reader() {
+      const result = useQuery({ queryKey: keys.channel("1234", "media"), queryFn });
+      const write = useWrite({ channelId: "1234", resource: "media", fn });
+      return <div>
+        <output data-testid="value">{result.data?.value ?? "loading"}</output>
+        <button type="button" onClick={() => { void write.run({ value: "x" }).catch(() => undefined); }}>Save</button>
+      </div>;
+    }
+    renderDashboard(<Reader />);
+    await waitFor(() => expect(screen.getByTestId("value")).toHaveTextContent("a"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fn).toHaveBeenCalled());
+    await new Promise((done) => setTimeout(done, 50));
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps drafts after a 409 until the reload toast is used", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const serverValue = { value: "initial", revision: 1 };

@@ -29,20 +29,28 @@ export interface UseWriteOptions<TVariables, TData> {
   channelId: string;
   resource: string;
   queue?: boolean;
+  /**
+   * Runs outside the resource queue, so it never waits for an upload or a delete. Only for writes that
+   * touch one existing record and need no ordering against the others (rename, trim).
+   */
+  parallel?: boolean;
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
-  const mutation = useMutation<TData, unknown, TVariables>({
-    scope: { id: `${channelId}:${resource}` },
+  const mutation = useMutation<TData, unknown, TVariables, { cancelled: readonly string[] }>({
+    scope: parallel ? undefined : { id: `${channelId}:${resource}` },
     mutationFn: fn,
     onMutate: async () => {
+      const cancelled = queryClient.getQueryCache().findAll({ queryKey: key, fetchStatus: "fetching" })
+        .map((query) => query.queryHash);
       await queryClient.cancelQueries({ queryKey: key });
+      return { cancelled };
     },
     onSuccess: async (data, variables) => {
       if (resource === "config" && data !== undefined) {
@@ -54,7 +62,11 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
       onSaved?.(data, variables);
       await invalidateWriteDependents(queryClient, channelId, resource);
     },
-    onError: (error, variables) => {
+    onError: (error, variables, context) => {
+      // A failed write cannot replace the reloads it cancelled, so those queries would stay stale.
+      if (context && context.cancelled.length > 0) {
+        void queryClient.invalidateQueries({ queryKey: key, predicate: (query) => context.cancelled.includes(query.queryHash) });
+      }
       if (onError) {
         onError(error, variables);
         return;

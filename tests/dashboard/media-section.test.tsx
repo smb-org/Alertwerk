@@ -132,6 +132,35 @@ describe("Medien usage", () => {
     expect(usageBox()).toHaveTextContent("500 MB frei");
   });
 
+  it("saves a name at once while an upload is still running", async () => {
+    const uploads: unknown[] = [];
+    vi.stubGlobal("XMLHttpRequest", class {
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      status = 0;
+      responseText = "";
+      open(): void {}
+      setRequestHeader(): void {}
+      send(): void { uploads.push(this); }
+    });
+    let name = "Clip.mp4";
+    stubApi((method, _path, body) => {
+      if (method === "PATCH") name = (body as { name: string }).name;
+      return method === "PATCH" ? Response.json({ id: 14, name }) : Response.json({ media: [clip({ name })], usage: usage() });
+    });
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    const field = await screen.findByDisplayValue("Clip.mp4");
+    fireEvent.change(document.querySelector("[data-media-upload]")!,
+      { target: { files: [new File(["a"], "a.png", { type: "image/png" })] } });
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    fireEvent.change(field, { target: { value: "Neu" } });
+    fireEvent.submit(field.closest("form")!);
+
+    await waitFor(() => expect(name).toBe("Neu"));
+    expect(uploads).toHaveLength(1);
+  });
+
   it("follows an upload and explains a refusal because of the quota", async () => {
     const uploads: Array<{ status: number; responseText: string; onload: (() => void) | null }> = [];
     vi.stubGlobal("XMLHttpRequest", class {
