@@ -1,3 +1,15 @@
+/* Ersatzschrift mit den Maßen von Schibsted Grotesk, damit beim Nachladen der Webschrift nichts springt.
+   Herleitung: size-adjust je Gewicht = Summe der Zeichenbreiten aller deutschen UI-Texte in src/dashboard,
+   Schibsted (variable Achse auf das Gewicht gesetzt) geteilt durch Arial bzw. Arial Bold:
+   400: 1,041 / 500: 1,057 / 600: 1,005 / 700: 1,026 / 800: 1,048 (700-900 gemeinsam: 1,03).
+   Ascent 2000 und Descent 528 von 2048 Einheiten, Gap 0, jeweils geteilt durch size-adjust. */
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:100 499;src:local("Arial"),local("Liberation Sans"),local("ArialMT");size-adjust:104.1%;ascent-override:93.81%;descent-override:24.77%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:500 599;src:local("Arial"),local("Liberation Sans"),local("ArialMT");size-adjust:105.7%;ascent-override:92.39%;descent-override:24.39%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:600 699;src:local("Arial Bold"),local("Liberation Sans Bold"),local("Arial-BoldMT");size-adjust:100.5%;ascent-override:97.17%;descent-override:25.65%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:700 900;src:local("Arial Bold"),local("Liberation Sans Bold"),local("Arial-BoldMT");size-adjust:103.0%;ascent-override:94.81%;descent-override:25.03%;line-gap-override:0%}
+/* Commit Mono hat 600/1000 Vorschub wie Courier New (size-adjust 100 %), Ascent 900 und Descent 200 von 1000. */
+@font-face{font-family:"Commit Mono Fallback";font-style:normal;font-weight:100 599;src:local("Courier New"),local("Liberation Mono"),local("CourierNewPSMT");size-adjust:100%;ascent-override:90%;descent-override:20%;line-gap-override:0%}
+@font-face{font-family:"Commit Mono Fallback";font-style:normal;font-weight:600 900;src:local("Courier New Bold"),local("Liberation Mono Bold"),local("CourierNewPS-BoldMT");size-adjust:100%;ascent-override:90%;descent-override:20%;line-gap-override:0%}
 @font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}
 @font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}
 @font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}
@@ -44,9 +56,9 @@ h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight
 .card-head{min-height:44px;margin:-4px 0 12px;padding:0 0 12px;border-bottom:1px solid var(--color-line);display:flex;align-items:center;justify-content:space-between;gap:12px}
 .card-head h2{font-size:16px;font-weight:700}
 .muted{color:var(--color-muted)}
-.mono,input[type=number],.mono-value{font-family:"Commit Mono",ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
+.mono,input[type=number],.mono-value{font-family:"Commit Mono","Commit Mono Fallback",ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
 label{display:grid;gap:6px;color:var(--color-muted);font-size:12px;font-weight:400;min-width:0}
-input,select,textarea,button{font:400 13px/1.2 "Schibsted Grotesk",Arial,sans-serif;color:var(--color-ink);background:var(--color-bg);border:1px solid var(--color-line);border-radius:4px;min-width:0;min-height:32px;padding:0 10px}
+input,select,textarea,button{font:400 13px/1.2 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;color:var(--color-ink);background:var(--color-bg);border:1px solid var(--color-line);border-radius:4px;min-width:0;min-height:32px;padding:0 10px}
 textarea{min-height:72px;padding:8px 10px;resize:vertical}
 input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--color-muted) 85%,transparent);font-weight:400}
 button{cursor:pointer;background:var(--color-surface-raised);transition:background-color .15s ease,color .15s ease,border-color .15s ease}
@@ -78,13 +90,13 @@ a{color:var(--color-amber);text-decoration:none}
 .event-log-table{width:100%;min-width:520px;border-collapse:collapse;text-align:left;font-size:12px}
 .event-log-table th{position:sticky;top:0;z-index:1;padding:9px 8px;background:var(--color-surface-raised);color:var(--color-muted);font-size:11px;font-weight:600;letter-spacing:.04em}
 .event-log-table td{padding:8px;border-top:1px solid var(--color-line);vertical-align:top;overflow-wrap:anywhere}
-.event-log-row{width:100%;min-height:32px;padding:4px 6px;border:0;background:transparent;text-align:left;font:12px "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.event-log-row{width:100%;min-height:32px;padding:4px 6px;border:0;background:transparent;text-align:left;font:12px "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;font-variant-numeric:tabular-nums}
 .event-log-row[aria-pressed=true]{color:var(--color-amber);background:color-mix(in srgb,var(--color-amber) 8%,transparent)}
 .event-log-row:focus-visible{outline:2px solid var(--color-amber);outline-offset:1px}
 .event-log-detail{display:grid;align-content:start;gap:16px;padding-right:4px}
 .event-log-detail section{display:grid;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--color-line)}
 .event-log-detail h3{margin:0;color:var(--color-ink);font-size:12px}
-.event-log-detail pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--color-bg);border:1px solid var(--color-line);border-radius:8px;padding:10px;font:11px/1.45 "Commit Mono",ui-monospace,monospace}
+.event-log-detail pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--color-bg);border:1px solid var(--color-line);border-radius:8px;padding:10px;font:11px/1.45 "Commit Mono","Commit Mono Fallback",ui-monospace,monospace}
 .event-log-detail dl{display:grid;grid-template-columns:minmax(100px,.7fr) minmax(0,1.3fr);gap:4px 10px;margin:0;font-size:12px}
 .event-log-detail dt{color:var(--color-muted)}
 .event-log-detail dd{margin:0;overflow-wrap:anywhere}
@@ -188,7 +200,7 @@ a{color:var(--color-amber);text-decoration:none}
 .weight-status{min-height:20px;display:flex;align-items:center;gap:12px;font:13px "Commit Mono",monospace}
 .weight-status[data-valid=true]{color:var(--color-ok)}
 .weight-status[data-valid=false]{color:var(--color-danger)}
-.weight-status button{font:12px "Schibsted Grotesk",Arial,sans-serif}
+.weight-status button{font:12px "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .editor-error{min-height:20px;font-size:12px;color:var(--color-danger)}
 .section-aside{display:grid;gap:16px}
 .aside-card{padding:16px}
@@ -314,7 +326,7 @@ body[data-editor-open=true] .section-aside{display:none}
 .layer-action-toolbar button{width:32px;height:32px;min-height:32px;padding:0}
 .layer-action-toolbar [data-layer-action=remove]{margin-left:auto;color:var(--color-danger)}
 .canvas-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:4px 20px;border-bottom:1px solid var(--color-line);font:12px "Commit Mono",monospace;color:var(--color-muted)}
-.canvas-tools label{display:flex;align-items:center;gap:8px;font:12px "Schibsted Grotesk",Arial,sans-serif}
+.canvas-tools label{display:flex;align-items:center;gap:8px;font:12px "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .canvas-tools select{width:84px;font:12px "Commit Mono",monospace}
 .canvas-stage-area{display:grid;place-items:center;min-width:0;min-height:0;padding:24px}
 .canvas-frame{position:relative;width:auto;height:auto;max-width:100%;max-height:100%;aspect-ratio:var(--canvas-ratio,16/9);min-width:0;overflow:hidden;background-color:var(--color-surface);background-image:linear-gradient(45deg,var(--color-surface-raised) 25%,transparent 25%,transparent 75%,var(--color-surface-raised) 75%),linear-gradient(45deg,var(--color-surface-raised) 25%,transparent 25%,transparent 75%,var(--color-surface-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px;outline:1px solid var(--color-line)}
@@ -371,7 +383,7 @@ body[data-editor-open=true] .section-aside{display:none}
 .media-preview{display:block;width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;background:var(--color-surface);border-radius:4px}
 .media-card p{margin:6px 0;font-size:12px}
 .media-meta{display:flex;align-items:center;gap:8px;font:12px "Commit Mono",monospace}
-.media-card .media-kind{font-family:"Schibsted Grotesk",Arial,sans-serif}
+.media-card .media-kind{font-family:"Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .media-card>p:nth-last-of-type(1){display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .list-layout{display:grid;grid-template-columns:minmax(260px,280px) minmax(0,1fr);gap:16px;align-items:start}
 .list-layout>.card:first-child .card-head,.list-layout>.card:nth-child(2) .card-head{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:8px;min-height:0;margin:0 0 12px;padding:0 0 12px}
@@ -456,7 +468,7 @@ a.btn-small{display:inline-flex;align-items:center;justify-content:center;backgr
 .composition-warning{min-height:20px;color:var(--color-muted);font-size:12px}
 .selection-label{position:absolute;z-index:60;max-width:240px;padding:2px 6px;transform:translateY(-100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px;background:var(--color-amber);color:var(--color-amber-ink);font:11px "Commit Mono",monospace;pointer-events:none}
 .alert-box-row .box-settings .box-copy-field button{white-space:nowrap}
-:root{--savebar-min:69px;--savebar-height:var(--savebar-min);color-scheme:dark;accent-color:var(--color-amber);font:14px/1.45 "Schibsted Grotesk",Arial,sans-serif;background:var(--color-bg);color:var(--color-ink)}
+:root{--savebar-min:69px;--savebar-height:var(--savebar-min);color-scheme:dark;accent-color:var(--color-amber);font:14px/1.45 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;background:var(--color-bg);color:var(--color-ink)}
 .savebar [data-page-save]:disabled{background:transparent;color:var(--color-muted);border-color:var(--color-line)}
 .rule-row .rule-info{display:grid;min-width:0;padding:0;border:0;background:transparent;text-align:left;width:100%}
 .fallback-row .rule-info{grid-column:3;width:100%}
@@ -877,7 +889,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .rule-section>[data-add-always],.rule-section>[data-add-choice]{justify-self:start;align-self:start;padding-inline:0;text-align:left}
 .action-list,.choice-list{display:grid;gap:8px}
 .action-list .action-chip{justify-content:flex-start;padding:0;background:transparent}
-.weight-status[data-empty=true]{color:var(--color-muted);font:13px/1.4 "Schibsted Grotesk",Arial,sans-serif}
+.weight-status[data-empty=true]{color:var(--color-muted);font:13px/1.4 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .weight-status[data-empty=true] [data-balance-weights]{display:none}
 .member-toolbar{align-items:end}
 .member-toolbar [data-member-page]{align-self:end;padding-bottom:8px}
@@ -906,9 +918,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .media-content,.voice-content{display:grid;align-content:start;gap:12px}
 .media-content .upload-drop{min-height:108px;margin-bottom:0;padding-block:12px}
 .media-usage{display:grid;gap:8px}
-.media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;font-variant-numeric:tabular-nums}
 .media-usage-text>span{white-space:pre-wrap}
-.media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk",Arial,sans-serif}
+.media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
 .media-usage-bar{height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
 .media-usage-bar>span{display:block;height:100%;background:var(--color-muted)}
 .media-usage:is([data-level=low],[data-level=full]) .media-usage-bar>span{background:var(--color-amber)}
@@ -1137,12 +1149,14 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .channel-picker-main{width:100%;max-width:920px;margin:0 auto;padding:32px 28px 72px}
 .channel-picker-main>header{margin-bottom:24px}
 .channel-picker-main .panel-intro{margin-top:8px;max-width:620px}
+/* Zwischen 380 und 440 px bricht die Einleitung je nach Schrift in einer oder zwei Zeilen um. Platz für zwei Zeilen, damit die Karten beim Laden der Webschrift nicht springen. */
+@media(min-width:380px) and (max-width:440px){.channel-picker-main .panel-intro{min-height:calc(2 * 1.45em)}}
 .channel-list{display:grid;gap:12px}
 .channel-card{min-width:0;padding:16px}
 .channel-card-row{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}
 .channel-info{min-width:0}
 .channel-name{margin:0;overflow-wrap:anywhere}
-.channel-login{margin:3px 0 12px;color:var(--color-muted);font:12px "Commit Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+.channel-login{margin:3px 0 12px;color:var(--color-muted);font:12px "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;overflow-wrap:anywhere}
 .channel-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .channel-action{display:inline-flex;min-height:44px;align-items:center;justify-content:center;padding:0 16px;border:1px solid var(--color-amber);border-radius:4px;background:var(--color-amber);color:var(--color-amber-ink);font-size:13px;font-weight:700;white-space:nowrap}
 .channel-action:hover{filter:brightness(1.08)}
