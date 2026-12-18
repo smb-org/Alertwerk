@@ -1,0 +1,74 @@
+import { isRecord } from "./helpers";
+
+/** Format of the channel export (`GET /admin/c/<id>/export`) and the matching import. */
+export const EXPORT_FORMAT = "alertwerk-channel-export";
+export const EXPORT_VERSION = 1;
+/** Upper bound for an import body: 100 alerts of 72 KiB each plus rules, lists and counters. */
+export const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
+
+export const EXPORT_KEYS = ["format", "version", "rules", "alerts", "lists", "counters", "webhook_targets", "media",
+  "settings"] as const;
+
+export interface TransferResult { status: number; body: Record<string, unknown> }
+
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+/** Media ids a single layer points to: its own id and every entry of its media list. */
+function layerMediaIds(layer: Record<string, unknown>): number[] {
+  const ids: number[] = [];
+  if (isPositiveInteger(layer.media_id)) ids.push(layer.media_id);
+  if (isRecord(layer.media_list) && Array.isArray(layer.media_list.ids)) {
+    for (const id of layer.media_list.ids) if (isPositiveInteger(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** All media ids a composition document refers to (sound and layers). */
+export function docMediaIds(doc: unknown): number[] {
+  if (!isRecord(doc)) return [];
+  const ids: number[] = isPositiveInteger(doc.sound_media_id) ? [doc.sound_media_id] : [];
+  if (Array.isArray(doc.layers)) {
+    for (const layer of doc.layers) if (isRecord(layer)) ids.push(...layerMediaIds(layer));
+  }
+  return ids;
+}
+
+/**
+ * Rewrites the media ids of a composition document with `map` (export id to target id).
+ * A reference without a target is cleared: the sound becomes `null`, a layer with such a media is dropped.
+ */
+export function remapDocMedia(doc: unknown, map: ReadonlyMap<number, number>): unknown {
+  if (!isRecord(doc)) return doc;
+  const out = structuredClone(doc);
+  if (isPositiveInteger(out.sound_media_id)) out.sound_media_id = map.get(out.sound_media_id) ?? null;
+  if (Array.isArray(out.layers)) {
+    out.layers = out.layers.flatMap((layer: unknown) => {
+      if (!isRecord(layer)) return [layer];
+      if (layerMediaIds(layer).some((id) => !map.has(id))) return [];
+      if (isPositiveInteger(layer.media_id)) layer.media_id = map.get(layer.media_id)!;
+      if (isRecord(layer.media_list) && Array.isArray(layer.media_list.ids)) {
+        layer.media_list.ids = layer.media_list.ids.map((id: unknown) => isPositiveInteger(id) ? map.get(id)! : id);
+      }
+      return [layer];
+    });
+  }
+  return out;
+}
+
+/** Applies `visit` to every action of a rule (always and per choice); `null` drops the action. */
+export function mapRuleActions(rule: { always_actions: unknown; choices: unknown },
+  visit: (action: Record<string, unknown>, path: string) => Record<string, unknown> | null): void {
+  const mapList = (actions: unknown, path: string): unknown => Array.isArray(actions)
+    ? actions.flatMap((action: unknown, index) => {
+      if (!isRecord(action)) return [action];
+      const next = visit(action, `${path}[${String(index)}]`);
+      return next ? [next] : [];
+    }) : actions;
+  rule.always_actions = mapList(rule.always_actions, "always_actions");
+  if (Array.isArray(rule.choices)) {
+    rule.choices = rule.choices.map((choice: unknown, index) => isRecord(choice)
+      ? { ...choice, actions: mapList(choice.actions, `choices[${String(index)}].actions`) } : choice);
+  }
+}

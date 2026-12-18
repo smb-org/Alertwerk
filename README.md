@@ -35,6 +35,8 @@ Voraussetzungen: Node.js 24 oder neuer, pnpm 12 oder neuer und ein Cloudflare-Ko
 2. Als Super-Admin lege den Kanal an: `POST /admin/channels` mit `Authorization: Bearer <ADMIN_TOKEN>`, `Origin: <PUBLIC_BASE_URL>`, `Content-Type: application/json` und JSON `{ "login": "kanalname" }`. Die Antwort enthält die Einstellungs-URL `/settings/<channel_id>`.
 3. Der eingeladene Broadcaster öffnet `PUBLIC_BASE_URL/auth/login` im Browser und meldet sich mit Twitch an. Nach dem Rücksprung öffnet er `PUBLIC_BASE_URL/auth/authorize?c=<channel_id>` und bestätigt die angeforderten EventSub-Scopes. Der Callback speichert das verschlüsselte Token, aktiviert den Kanal und gleicht die EventSub-Abos ab.
 
+Sicherung und Umzug: `GET /admin/c/<channel_id>/export` (Bearer `ADMIN_TOKEN`) liefert die Konfiguration eines Kanals ohne Secrets und Dateien als JSON; `POST /admin/c/<channel_id>/import` mit `Origin` und `Content-Type: application/json` ersetzt die Konfiguration eines anderen oder desselben Kanals vollständig. Fehlen Medien oder Webhook-Ziele im Zielkanal, lehnt der Import ab und listet sie; mit `?allow_missing=1` werden die Verweise geleert. Das Format steht in `docs/designs/alertwerk-spec.md`, Abschnitt 9.
+
 Für lokale Entwicklung setze `PUBLIC_BASE_URL` auf `http://localhost:22173` und verwende die lokale Redirect-URI in der Twitch-App. Der Identitätslogin fordert keine Scopes an; die Broadcaster-Autorisierung fordert die Scopes für die EventSub- und Helix-Funktionen an. Bei einer lokalen HTTP-Adresse schließt OAuth die Autorisierung ab, überspringt aber die Live-Webhook-Registrierung; der Status steht unter `/api/c/<channel_id>/subscriptions`. Für echte Webhooks ist eine öffentliche HTTPS-Adresse auf Port 443 erforderlich.
 
 | Port | Zweck |
