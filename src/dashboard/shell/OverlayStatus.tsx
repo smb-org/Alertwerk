@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useSavedSceneSize } from "../data/scene-size";
-import { overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
+import { OVERLAY_OUTDATED_HINT, overlayOutdated, overlayState, useConnectionLinks, useConnectionStatus } from "../sections/connection-data";
 import { copyText } from "./clipboard";
 
 interface OverlayWarningProps {
@@ -8,6 +8,8 @@ interface OverlayWarningProps {
   invited: boolean;
   /** Wechselt zu "Verbindung und Status" und meldet, ob der Bereich gewechselt wurde. */
   onOpenConnection: () => boolean;
+  /** Overlay verbunden, aber ohne Zuschnitt-Fähigkeit: Warnzustand statt Fehler. */
+  outdated?: boolean;
 }
 
 export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: OverlayWarningProps) {
@@ -17,6 +19,7 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
   const failed = status.isError || (status.isPending && status.errorUpdateCount > 0);
   const checking = status.isPending && !failed;
   const overlay = overlayState(socket, failed);
+  const outdated = overlayOutdated(socket, failed);
   const count = Number.isSafeInteger(socket?.count) ? socket?.count : null;
   const text = overlay === "ready" ? `Overlay verbunden${count === null ? "" : ` · ${String(count)}`}`
     : overlay === "disconnected" ? "Overlay getrennt" : "Overlay-Status nicht verfügbar";
@@ -26,8 +29,8 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
     ? `Live seit ${new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" }).format(liveSince)}` : "";
 
   return <>
-    {overlay === "disconnected" && !checking
-      ? <OverlayWarning channelId={channelId} invited={invited} onOpenConnection={onOpenConnection} />
+    {(overlay === "disconnected" || outdated) && !checking
+      ? <OverlayWarning channelId={channelId} invited={invited} onOpenConnection={onOpenConnection} outdated={outdated} />
       : <span className="status-chip" data-state={checking ? "muted" : state} data-shell-status>
         {checking ? "Verbindung wird geprüft" : text}
       </span>}
@@ -35,8 +38,8 @@ export function HeaderOverlayStatus({ channelId, invited, onOpenConnection }: Ov
   </>;
 }
 
-/** Nur eingehängt, solange das Overlay getrennt ist. Danach ist das Popover deshalb immer wieder zu. */
-function OverlayWarning({ channelId, invited, onOpenConnection }: OverlayWarningProps) {
+/** Nur eingehängt, solange das Overlay getrennt oder veraltet ist. Danach ist das Popover deshalb immer wieder zu. */
+function OverlayWarning({ channelId, invited, onOpenConnection, outdated = false }: OverlayWarningProps) {
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -100,15 +103,18 @@ function OverlayWarning({ channelId, invited, onOpenConnection }: OverlayWarning
   }, [open]);
 
   return <>
-    <button ref={chipRef} type="button" className="status-chip" data-state="error" data-shell-status data-overlay-warning
-      aria-expanded={open} aria-controls={popoverId} onClick={() => setOpen(!open)}>Overlay getrennt</button>
-    {open && <div ref={popoverRef} id={popoverId} className="overlay-popover" role="group" aria-label="Overlay verbinden"
-      data-overlay-popover tabIndex={-1}>
-      {invited ? <p>Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.</p>
-        : <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
-          if (focusInside.current) popoverRef.current?.focus({ preventScroll: true });
-        }} />}
-      <OverlaySizeHint channelId={channelId} />
+    <button ref={chipRef} type="button" className="status-chip" data-state={outdated ? "warning" : "error"} data-shell-status
+      data-overlay-warning aria-expanded={open} aria-controls={popoverId} onClick={() => setOpen(!open)}>
+      {outdated ? "Overlay veraltet" : "Overlay getrennt"}</button>
+    {open && <div ref={popoverRef} id={popoverId} className="overlay-popover" role="group"
+      aria-label={outdated ? "Overlay veraltet" : "Overlay verbinden"} data-overlay-popover tabIndex={-1}>
+      {outdated ? <p>{OVERLAY_OUTDATED_HINT}</p> : <>
+        {invited ? <p>Die Overlay-URL gibt es erst nach der Twitch-Autorisierung.</p>
+          : <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
+            if (focusInside.current) popoverRef.current?.focus({ preventScroll: true });
+          }} />}
+        <OverlaySizeHint channelId={channelId} />
+      </>}
       <a href="#connection" onClick={(event) => {
         event.preventDefault();
         if (onOpenConnection()) setOpen(false);

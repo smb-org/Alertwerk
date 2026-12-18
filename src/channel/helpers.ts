@@ -3,6 +3,7 @@ import { createStandardAlertDocument } from "../composition-presets";
 import { isCounterName } from "../actions/counter";
 import { getEventActor as parseEventActor, type SubUpgradeInfo } from "../events";
 import { boundDecisionTrace, type DecisionTrace } from "../rules";
+import { knownCaps } from "./overlay-caps";
 import type { SocketAttachment, EventActor, SubscriptionTier, SubscriptionNotice } from "./types";
 import { SOCKET_ROLES, ACCEPTED_EVENT_TYPES } from "./constants";
 
@@ -22,6 +23,7 @@ export function readAttachment(socket: WebSocket): SocketAttachment {
     helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
     ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
     counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null,
+    ...(Array.isArray(value?.caps) && knownCaps(value.caps).length > 0 ? { caps: knownCaps(value.caps) } : {}),
     ...(typeof value?.prefetchKey === "string" ? { prefetchKey: value.prefetchKey } : {})
   };
 }

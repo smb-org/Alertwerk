@@ -651,3 +651,6 @@ body {
 .voice-preview-row .aside-note{min-width:0}
 .obs-steps .no-break{white-space:nowrap}
 .aside-card[data-voice-test] input{width:100%;max-width:520px}
+
+/* Hinweis unter der Overlay-Zeile in "Verbindung und Status": Warnstreifen links, keine eigene Karte. */
+.connection-hint{margin:0;padding:2px 0 2px 10px;border-left:2px solid var(--color-amber);font-size:13px;line-height:1.45;color:var(--color-ink)}

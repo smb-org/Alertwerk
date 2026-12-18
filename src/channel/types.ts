@@ -16,6 +16,8 @@ export interface SocketAttachment {
   helloAt: number;
   ownerGen: number;
   counter?: string | null;
+  /** Known capabilities from the overlay `hello` (currently only `trim`). */
+  caps?: string[];
   /** `nextPrefetchKey` after the last prefetch attempt on this socket. */
   prefetchKey?: string;
 }
