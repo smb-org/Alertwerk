@@ -202,15 +202,17 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       try { video.currentTime = start / 1_000; } catch { guard.ownSeek = false; }
     };
     guard.seekStart = seekStart;
-    const markEmpty = () => {
-      video.setAttribute("data-trim-error", "empty");
-      video.style.visibility = "hidden";
-      if (!video.paused) video.pause();
-    };
-    // A clip without repetition is over: held at the end of the trim or at the end of the file.
+    // A clip is over: held at the end of the trim or at the end of the file, or found empty.
     const reportEnd = () => {
       const EventType = video.ownerDocument.defaultView?.Event;
       if (EventType) video.dispatchEvent(new EventType("aw-clip-end"));
+    };
+    const markEmpty = () => {
+      const marked = video.getAttribute("data-trim-error") === "empty";
+      video.setAttribute("data-trim-error", "empty");
+      video.style.visibility = "hidden";
+      if (!video.paused) video.pause();
+      if (!marked) reportEnd();
     };
     // Reads the attributes on every call, so a reused element follows a changed trim and an untrimmed one is left alone.
     guard.check = (mediaTime = video.currentTime) => {
@@ -295,6 +297,8 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
     if (!trim) {
       for (const name of ["data-trim-start-ms", "data-trim-end-ms", "data-trim-loop", "data-trim-error"]) video.removeAttribute(name);
       video.style.visibility = "";
+      // Like a changed start: a reused, paused video goes back to the start, which is now the start of the file.
+      if (reused && previousStart > 0 && video.paused) { try { video.currentTime = 0; } catch { /* Metadata may not be ready. */ } }
       return;
     }
     video.setAttribute("data-trim-start-ms", String(trim.start_ms));
@@ -1623,6 +1627,7 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
           ending=[later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,exitStart);},exitStart),
             later(playing,()=>{if(stopSound&&playing.stopSound)playing.stopSound();completeVisual(playing);},endMs)];
         };
+        let settleEarly=null;
         // Exact duration with an uncertain end: when the clips of the layers named in early_end end before the
         // estimated end, the visible phase ends one exit window later (the sound with it), no sooner than the other
         // deciding videos need (min_ms), instead of holding the stage up to the estimate. Speech keeps its own tail.
@@ -1633,23 +1638,26 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
         if(early&&earlyIds.length>0&&watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})){
           const minMs=Number.isSafeInteger(early.min_ms)?Math.max(0,early.min_ms):visible;
           // The guard reports the end of each clip: held at the end of its trim or at the end of its file.
+          // A load error or an empty clip counts as ended, too; the check runs on each of these and once at the start.
           const ended=new Set();
           const onEnded=(event)=>{
-            ended.add(event.target);
+            if(event)ended.add(event.target);
             if(active!==playing||playing.visualComplete)return;
             if(!watched.every(video=>ended.has(video)||video.error||video.getAttribute('data-trim-error')==='empty'))return;
             const elapsed=performance.now()-playing.playbackStartedAt;
             const speech=scene.tts&&scene.tts.url?Math.max(0,scene.tts.start_ms||0)+Math.max(0,scene.tts.ms||0)+2000:0;
             const endAt=Math.min(visible,Math.max(elapsed+timing.exitWindowMs,minMs,speech));
             if(endAt>=visible)return;
-            for(const video of watched)video.removeEventListener('aw-clip-end',onEnded);
+            for(const video of watched){video.removeEventListener('aw-clip-end',onEnded);video.removeEventListener('error',onEnded);}
             endVisibleAt(endAt,true);
           };
-          for(const video of watched)video.addEventListener('aw-clip-end',onEnded);
+          for(const video of watched){video.addEventListener('aw-clip-end',onEnded);video.addEventListener('error',onEnded);}
+          settleEarly=()=>onEnded(null);
         }
         const acknowledged=send({t:'started',id:message.id,delivery_id:message.delivery_id});
         if(startWait!==null&&!acknowledged){discard(playing);return;}
         endVisibleAt(timing.visibleMs,false);
+        if(settleEarly)settleEarly();
         if(startWait===null)later(playing,()=>finish(playing,'timeout'),deadline);
       };
       if(startWait===null){begin();return;}

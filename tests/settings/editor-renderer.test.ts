@@ -1075,6 +1075,23 @@ describe("trimmed videos in the shared renderer", () => {
     await window.happyDOM.abort();
   });
 
+  it("moves a reused, paused video back to the start of the file when its trim is removed", async () => {
+    const window = new Window();
+    const canvas = window.document.createElement("div") as unknown as HTMLElement;
+    renderScene(canvas, videoScene({ start_ms: 2_000, end_ms: 8_000 }), { autoplay: false });
+    const video = canvas.querySelector("video")!;
+    stubMedia(video, { readyState: 4, duration: 10 });
+    expect(video.currentTime).toBe(2);
+    renderScene(canvas, videoScene(), { autoplay: false });
+    expect(canvas.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(0);
+    // Without a trim before, a redraw leaves the position alone.
+    video.currentTime = 3;
+    renderScene(canvas, videoScene(), { autoplay: false });
+    expect(video.currentTime).toBe(3);
+    await window.happyDOM.abort();
+  });
+
   it("reads the trim back for previews", async () => {
     const looping = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
     expect(readVideoTrim(looping.video())).toEqual({ start_ms: 2_000, end_ms: 8_000, loop: true });

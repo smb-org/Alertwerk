@@ -137,10 +137,14 @@ export function exactDeadlineMs(visibleMs: number): number {
 /**
  * Deadline of a scene in ms. Exact durations follow the visible length. Otherwise it is counted from the
  * stored file lengths (`fileMs`, the longest of the alert's media) as before trimming existed, plus the start
- * reserve; a trim never shortens it. At most 60 s.
+ * reserve; a trim never shortens it. A scene with a start reserve gets at least what an exact duration gets
+ * (`visible_ms` + reserve + 2 s): the overlay counts the deadline from receipt, the regular end from the start of
+ * the clock. At most 60 s.
  */
 export function sceneDeadlineMs(scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms">,
   exact: boolean, fileMs: number): number {
   if (exact) return exactDeadlineMs(scene.visible_ms);
-  return Math.min(60_000, Math.max(scene.visual_ms, fileMs, 0) + (scene.tts?.ms ?? 0) + 2_000 + (scene.start_wait_ms ?? 0));
+  const wait = scene.start_wait_ms ?? 0;
+  const files = Math.max(scene.visual_ms, fileMs, 0) + (scene.tts?.ms ?? 0) + 2_000 + wait;
+  return Math.min(60_000, scene.start_wait_ms === undefined ? files : Math.max(files, scene.visible_ms + wait + 2_000));
 }

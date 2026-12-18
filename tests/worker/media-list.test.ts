@@ -204,6 +204,16 @@ describe("sceneDeadlineMs", () => {
     expect(sceneDeadlineMs(scene({ start_wait_ms: 2_000 }), false, 4_000)).toBe(10_000);
     expect(sceneDeadlineMs(scene({ visual_ms: 60_000, start_wait_ms: 2_000 }), false, 0)).toBe(60_000);
   });
+
+  it("leaves room for the regular end behind a full start reserve, at most 60 s", () => {
+    // 4 s sound, 3 s speech from 4 s, files of at most 4 s: 9 s visible. The clock may start only after the full
+    // 2 s reserve, so the deadline needs the reserve and 2 s like an exact duration behind the visible end.
+    const tts = { start_ms: 4_000, ms: 3_000 };
+    expect(sceneDeadlineMs(scene({ visual_ms: 4_000, visible_ms: 9_000, tts, start_wait_ms: 2_000 }), false, 4_000)).toBe(13_000);
+    // Without a reserve the regular end starts with the clock and needs no extra room.
+    expect(sceneDeadlineMs(scene({ visual_ms: 4_000, visible_ms: 9_000, tts }), false, 4_000)).toBe(9_000);
+    expect(sceneDeadlineMs(scene({ visual_ms: 56_000, visible_ms: 56_000, start_wait_ms: 2_000 }), false, 0)).toBe(60_000);
+  });
 });
 
 describe("resolveScene with exact", () => {
