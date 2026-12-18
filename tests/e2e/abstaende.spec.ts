@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
 
 const origin = () => `http://localhost:${process.env.E2E_PORT ?? 22175}`;

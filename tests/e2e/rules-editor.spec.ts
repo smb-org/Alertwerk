@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 
 interface RuleApiItem { id: number; record_id: string; revision: number }

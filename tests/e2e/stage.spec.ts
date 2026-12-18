@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
+import type { Locator, Page, Route, WebSocketRoute } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
 import { renderOverlayHtml, topfiFrameSource } from "../../src/stage";
 import { rangeMedia, recordWebm } from "./recorded-video";
