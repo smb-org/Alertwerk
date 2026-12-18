@@ -3,7 +3,7 @@
  * record of what the trim changes (`render.trim`); the version for an overlay page that can trim is derived from
  * both when it is sent, also for a replay.
  */
-import type { ResolvedLayer, ResolvedScene } from "./types";
+import type { ResolvedLayer, ResolvedScene, SceneEarlyEnd } from "./types";
 
 /** Trim of one video layer of the scene; `ms` is the effective length of the clip, `null` when unknown. */
 export interface SceneTrimLayer {
@@ -21,6 +21,8 @@ export interface SceneTrim {
   start_wait_ms: number | null;
   audio_end_ms: number | null;
   end_uncertain: true | null;
+  /** Missing in a record stored before the field existed; then the scene never ends early. */
+  early_end: SceneEarlyEnd | null;
   deadline_ms: number;
 }
 
@@ -43,6 +45,7 @@ export function sceneTrimFromScene(trimmed: ResolvedScene, deadlineMs: number,
     start_wait_ms: trimmed.start_wait_ms ?? null,
     audio_end_ms: trimmed.audio_end_ms ?? null,
     end_uncertain: trimmed.end_uncertain ?? null,
+    early_end: trimmed.early_end ? { layers: [...trimmed.early_end.layers], min_ms: trimmed.early_end.min_ms } : null,
     deadline_ms: deadlineMs
   };
 }
@@ -64,9 +67,13 @@ export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedS
   delete result.start_wait_ms;
   delete result.audio_end_ms;
   delete result.end_uncertain;
+  delete result.early_end;
   if (trim.start_wait_ms !== null) result.start_wait_ms = trim.start_wait_ms;
   if (trim.audio_end_ms !== null) result.audio_end_ms = trim.audio_end_ms;
   if (trim.end_uncertain !== null) result.end_uncertain = trim.end_uncertain;
+  if (trim.end_uncertain !== null && trim.early_end !== null) {
+    result.early_end = { layers: [...trim.early_end.layers], min_ms: trim.early_end.min_ms };
+  }
   if (scene.sound && scene.sound.ms !== undefined) result.sound = { ...scene.sound, ms: trim.visible_ms };
   return result;
 }
@@ -85,8 +92,18 @@ export function parseSceneTrim(value: unknown): SceneTrim | null {
   if (!wholeMs(visual) || !stageMs(visible) || !stageMs(deadline) || deadline === 0 ||
       !(wait === null || stageMs(wait)) || !(audioEnd === null || stageMs(audioEnd)) ||
       !(uncertain === null || uncertain === true)) return null;
+  const earlyEnd = value.early_end === undefined ? null : parseEarlyEnd(value.early_end);
+  if (earlyEnd === undefined) return null;
   return { layers, visual_ms: visual, visible_ms: visible, start_wait_ms: wait, audio_end_ms: audioEnd,
-    end_uncertain: uncertain, deadline_ms: deadline };
+    end_uncertain: uncertain, early_end: earlyEnd, deadline_ms: deadline };
+}
+
+/** `null` for none, `undefined` for a malformed value. */
+function parseEarlyEnd(value: unknown): SceneEarlyEnd | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value) || !Array.isArray(value.layers) || value.layers.length === 0 ||
+      !value.layers.every((id) => typeof id === "string") || !stageMs(value.min_ms)) return undefined;
+  return { layers: [...value.layers as string[]], min_ms: value.min_ms };
 }
 
 function wholeMs(value: unknown): value is number {

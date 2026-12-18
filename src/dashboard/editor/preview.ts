@@ -144,7 +144,9 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, soundUrl: sound?.url ?? null,
     availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
     mediaDurations: clipDurations, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
-    ...(visual === undefined ? {} : { visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}) })
+    ...(visual === undefined ? {} : {
+      visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}), ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {})
+    })
   });
 }
 

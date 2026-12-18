@@ -592,6 +592,18 @@ describe("trimmed videos in the scene", () => {
       .not.toHaveProperty("end_uncertain");
   });
 
+  it("names the layers that may end the visible phase early", () => {
+    const earlyEnd = { layers: ["clip"], min_ms: 4_000 };
+    const scene = resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, visualMs: 10_000, endUncertain: true, earlyEnd });
+    expect(scene).toMatchObject({ end_uncertain: true, early_end: earlyEnd });
+    // Only together with an uncertain end of an exact duration.
+    expect(resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, visualMs: 10_000, earlyEnd })).not.toHaveProperty("early_end");
+    expect(resolveScene(sceneDoc([clipLayer(1)], fixed(6_000)), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, endUncertain: true, earlyEnd })).not.toHaveProperty("early_end");
+  });
+
   describe("applySceneTrim", () => {
     interface Case {
       doc: AlertDocument;
@@ -619,7 +631,8 @@ describe("trimmed videos in the scene", () => {
       const choice = list ? { layer_id: list.id, media_id: list.media_id, kind: "video" as const } : null;
       const visual = exactVisual(test.doc, choice, "normal", clips);
       const options: ResolveSceneOptions = { mediaUrls: urls, mediaDurations: durations, mediaTrims: trims,
-        soundUrl: "/media/sound.mp3", ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain } : {}),
+        soundUrl: "/media/sound.mp3",
+        ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {}),
         ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts, ttsAt: 0 } : {}) };
       const scene = resolveScene(applyMediaChoice(test.doc, choice), "normal", { type: "channel.follow" }, options);
       const files = Math.max(0, ...Object.values(test.media).map((media) => media.duration_ms ?? 0));
@@ -630,6 +643,8 @@ describe("trimmed videos in the scene", () => {
     const cases: Array<[string, Case]> = [
       ["exact duration", { doc: sceneDoc([clipLayer(1)], exact), media: { 1: video(20_000, 2_000, 8_000) } }],
       ["exact duration with an uncertain end", { doc: sceneDoc([clipLayer(1)], exact), media: { 1: video(null, 0, 10_000) } }],
+      ["uncertain end next to a certain video", { doc: sceneDoc([clipLayer(1), { ...clipLayer(3), id: "other" }], exact),
+        media: { 1: video(null, 0, 10_000), 3: video(4_000) } }],
       ["fixed duration", { doc: sceneDoc([clipLayer(1)], fixed(60_000)), media: { 1: video(20_000, 2_000, null) } }],
       ["media list entry", { doc: sceneDoc([clipLayer(1, { media_list: { ids: [1, 3] } })], exact),
         media: { 1: video(20_000, 4_000, 9_000), 3: video(12_000) } }],
@@ -655,13 +670,29 @@ describe("trimmed videos in the scene", () => {
       expect(stored.scene.layers.every((layer) => layer.media?.trim === undefined)).toBe(true);
     });
 
+    it("keeps the layers that may end early in the stored record", () => {
+      const test = cases.find(([name]) => name === "uncertain end next to a certain video")![1];
+      const trimmed = build(test, true);
+      expect(trimmed.scene).toMatchObject({ end_uncertain: true, early_end: { layers: ["clip"], min_ms: 4_000 } });
+      const trim = sceneTrimFromScene(trimmed.scene, trimmed.deadlineMs, () => null)!;
+      expect(trim.early_end).toEqual({ layers: ["clip"], min_ms: 4_000 });
+      expect(build(test, false).scene).not.toHaveProperty("early_end");
+      // A record stored before the field existed keeps the uncertain end but names no layer: no early end.
+      const older: Partial<typeof trim> = { ...trim };
+      delete older.early_end;
+      const applied = applySceneTrim(build(test, false).scene, parseSceneTrim(JSON.parse(JSON.stringify(older)))!);
+      expect(applied.end_uncertain).toBe(true);
+      expect(applied).not.toHaveProperty("early_end");
+    });
+
     it("keeps speech, sound and every field it does not own", () => {
-      const test = cases[7]![1];
+      const test = cases.find(([name]) => name === "speech and sound without exact")![1];
       const untrimmed = build(test, false).scene;
       const trimmed = build(test, true);
       const trim = sceneTrimFromScene(trimmed.scene, trimmed.deadlineMs, () => 18_000)!;
       expect(trim).toEqual({ layers: [{ id: "clip", start_ms: 2_000, end_ms: null, ms: 18_000 }], visual_ms: 60_000,
-        visible_ms: 56_000, start_wait_ms: 2_000, audio_end_ms: 56_000, end_uncertain: null, deadline_ms: 60_000 });
+        visible_ms: 56_000, start_wait_ms: 2_000, audio_end_ms: 56_000, end_uncertain: null, early_end: null,
+        deadline_ms: 60_000 });
       const applied = applySceneTrim(untrimmed, trim);
       expect(applied.tts).toEqual(untrimmed.tts);
       expect(applied.sound).toEqual({ url: "/media/sound.mp3" });
@@ -676,8 +707,15 @@ describe("trimmed videos in the scene", () => {
     it("rejects a malformed stored trim", () => {
       const valid = { layers: [{ id: "clip", start_ms: 0, end_ms: 4_000, ms: 4_000 }], visual_ms: 4_000, visible_ms: 4_000,
         start_wait_ms: null, audio_end_ms: null, end_uncertain: null, deadline_ms: 6_000 };
-      expect(parseSceneTrim(valid)).toEqual(valid);
+      // A record without `early_end` (stored before the field existed) never ends early.
+      expect(parseSceneTrim(valid)).toEqual({ ...valid, early_end: null });
+      const uncertain = { ...valid, end_uncertain: true, early_end: { layers: ["clip"], min_ms: 2_000 } };
+      expect(parseSceneTrim(uncertain)).toEqual(uncertain);
+      expect(parseSceneTrim({ ...valid, early_end: null })).toEqual({ ...valid, early_end: null });
       for (const broken of [null, "x", [], { ...valid, layers: "x" }, { ...valid, layers: [] }, { ...valid, visible_ms: -1 },
+        { ...uncertain, early_end: { layers: [], min_ms: 0 } }, { ...uncertain, early_end: { layers: [3], min_ms: 0 } },
+        { ...uncertain, early_end: { layers: ["clip"], min_ms: -1 } }, { ...uncertain, early_end: { layers: ["clip"] } },
+        { ...uncertain, early_end: "clip" },
         { ...valid, visible_ms: 61_000 }, { ...valid, deadline_ms: 0 }, { ...valid, start_wait_ms: "2" },
         { ...valid, end_uncertain: false }, { ...valid, layers: [{ id: 3, start_ms: 0, end_ms: null, ms: null }] },
         { ...valid, layers: [{ id: "clip", start_ms: -1, end_ms: null, ms: null }] },

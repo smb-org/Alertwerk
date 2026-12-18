@@ -116,7 +116,7 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
   const visual = exactVisual(storedDoc, choice, lengthState, clips);
   const trimmed = resolveScene(doc, "normal", input.event, {
     ...base, mediaDurations: clipDurations, mediaTrims: trims,
-    ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain } : {})
+    ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {})
   });
   const trimmedDeadlineMs = sceneDeadlineMs(trimmed, visual !== undefined, fileMs);
   const layerMedia = new Map<string, number>();

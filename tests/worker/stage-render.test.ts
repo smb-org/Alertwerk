@@ -437,7 +437,10 @@ describe("overlay rendering helpers", () => {
     expect(body).toContain("const audioEnd=Number.isSafeInteger(scene.audio_end_ms)?Math.max(0,Math.min(60000,scene.audio_end_ms)):null;");
     expect(body).toContain("const soundEnd=soundMs===null?audioEnd:audioEnd===null?soundMs:Math.min(soundMs,audioEnd);");
     expect(body).toContain("audioEnd!==null?(stop)=>later(playing,stop,audioEnd):null");
-    expect(body).toContain("if(scene.end_uncertain===true)");
+    // Only the layers the scene names end the visible phase early, never before min_ms, never a repeated one.
+    expect(body).toContain("const early=scene.end_uncertain===true&&scene.early_end&&Array.isArray(scene.early_end.layers)?scene.early_end:null;");
+    expect(body).toContain("watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})");
+    expect(body).toContain("const endAt=Math.min(visible,Math.max(elapsed,minMs,speech));");
     expect(body).toContain("video.addEventListener('ended',onEnded)");
     // Ohne die neuen Felder bleibt der Ablauf wie bisher: der Ton endet nur an sound.ms.
     expect(body).toContain("const soundMs=scene.sound&&Number.isFinite(scene.sound.ms)?Math.max(0,Math.min(60000,scene.sound.ms)):null;");

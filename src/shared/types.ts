@@ -321,4 +321,18 @@ export interface ResolvedScene {
   audio_end_ms?: number;
   /** Exact duration whose deciding clip may end before `visual_ms`, because the end of the file is not known. */
   end_uncertain?: true;
+  /**
+   * Only with `end_uncertain`: the layers by which the visible phase may end early, and how long it lasts at least.
+   * Without it the overlay never ends early.
+   */
+  early_end?: SceneEarlyEnd;
+}
+
+/**
+ * Deciding video layers of an exact duration whose file may end before the visible length (not repeated, `at_most`),
+ * and `min_ms`, the length the other deciding videos need in any case.
+ */
+export interface SceneEarlyEnd {
+  layers: string[];
+  min_ms: number;
 }

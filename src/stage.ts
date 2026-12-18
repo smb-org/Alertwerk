@@ -1598,16 +1598,21 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
           },audioEnd!==null?Math.min(start,audioEnd):start);
           later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},audioEnd!==null?Math.min(end,audioEnd):end);
         }
-        // Exact duration with an uncertain end: when the file ends before the estimated end, the visible phase ends
-        // now (the sound with it) instead of holding the stage up to the estimate. Speech keeps its own tail.
-        if(scene.end_uncertain===true){
-          const watched=playing.media.filter(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;});
+        // Exact duration with an uncertain end: when the files of the layers named in early_end end before the
+        // estimated end, the visible phase ends then (the sound with it), no sooner than the other deciding videos
+        // need (min_ms), instead of holding the stage up to the estimate. Speech keeps its own tail. Without named
+        // layers, or when one of them is not shown or repeats, it never ends early.
+        const early=scene.end_uncertain===true&&scene.early_end&&Array.isArray(scene.early_end.layers)?scene.early_end:null;
+        const earlyIds=early?early.layers.filter(id=>typeof id==='string'):[];
+        const watched=playing.media.filter(video=>earlyIds.includes(video.parentElement&&video.parentElement.dataset.layerId));
+        if(early&&earlyIds.length>0&&watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})){
+          const minMs=Number.isSafeInteger(early.min_ms)?Math.max(0,early.min_ms):visible;
           const onEnded=()=>{
             if(active!==playing||playing.visualComplete)return;
             if(!watched.every(video=>video.ended||video.error||video.getAttribute('data-trim-error')==='empty'))return;
             const elapsed=performance.now()-playing.playbackStartedAt;
             const speech=scene.tts&&scene.tts.url?Math.max(0,scene.tts.start_ms||0)+Math.max(0,scene.tts.ms||0)+2000:0;
-            const endAt=Math.min(visible,Math.max(elapsed,speech));
+            const endAt=Math.min(visible,Math.max(elapsed,minMs,speech));
             if(endAt>=visible)return;
             later(playing,()=>{if(playing.stopSound)playing.stopSound();completeVisual(playing);},endAt);
           };

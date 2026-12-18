@@ -5,6 +5,7 @@ import type {
   RenderState,
   ResolvedLayer,
   ResolvedScene,
+  SceneEarlyEnd,
   TextLayer
 } from "./types";
 import { EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
@@ -33,6 +34,8 @@ export interface ResolveSceneOptions {
   mediaTrims?: ReadonlyMap<number, MediaTrim>;
   /** The clip that decides an exact duration may end earlier (see `exactVisual`). */
   endUncertain?: boolean;
+  /** With `endUncertain`: the layers that may end the visible phase early (see `exactVisual`). */
+  earlyEnd?: SceneEarlyEnd;
   soundUrl?: string | null;
   ttsUrl?: string | null;
   textOverride?: string | null;
@@ -317,7 +320,9 @@ export function resolveScene(
     layers: resolvedLayers,
     ...(timing.start_wait_ms !== undefined ? { start_wait_ms: timing.start_wait_ms } : {}),
     ...(timing.audio_end_ms !== undefined ? { audio_end_ms: timing.audio_end_ms } : {}),
-    ...(timing.end_uncertain ? { end_uncertain: true as const } : {})
+    ...(timing.end_uncertain ? { end_uncertain: true as const } : {}),
+    ...(timing.end_uncertain && options.earlyEnd
+      ? { early_end: { layers: [...options.earlyEnd.layers], min_ms: options.earlyEnd.min_ms } } : {})
   };
 }
 

@@ -945,12 +945,57 @@ test.describe("Zuschnitt im Overlay", () => {
     const stage = await openStage(page, rangeMedia(video.body));
     // Genaue Dauer mit unbekannter Dateilänge: 8 s sind nur die Obergrenze, die Datei endet nach rund 1,5 s.
     stage.alert(trimmedScene(8_000, { start_ms: 0, end_ms: 8_000 }, false,
-      { start_wait_ms: 2_000, end_uncertain: true }), 12_000);
+      { start_wait_ms: 2_000, end_uncertain: true, early_end: { layers: ["clip"], min_ms: 0 } }), 12_000);
     await expect.poll(() => stage.of("done"), { timeout: 6_000 })
       .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
     const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
     expect(doneAfter).toBeGreaterThan(video.durationMs - 300);
     expect(doneAfter).toBeLessThan(video.durationMs + 1_000);
+  });
+
+  /** Szene mit einem zweiten zugeschnittenen Video `extra`, das nach dem Dateiende (rund 1,5 s) stehen bleibt. */
+  function twoClipScene(visibleMs: number, clipLoop: boolean, extra: Record<string, unknown>): Record<string, unknown> {
+    const scene = trimmedScene(visibleMs, { start_ms: 0, end_ms: 8_000 }, clipLoop, { start_wait_ms: 2_000, ...extra });
+    const [clip, name] = scene.layers as Array<Record<string, unknown>>;
+    const other = { ...clip, id: "extra", x: 50, loop: false };
+    return { ...scene, layers: [clip, other, name] };
+  }
+
+  test("ends early only by the layers the scene names", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    // Das maßgebliche Video wiederholt sich und endet nie; das Ende des Zusatzvideos beendet den Alert nicht.
+    stage.alert(twoClipScene(4_000, true, { end_uncertain: true, early_end: { layers: ["clip"], min_ms: 0 } }), 8_000);
+    await expect.poll(() => stage.of("done"), { timeout: 7_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(3_800);
+    expect(doneAfter).toBeLessThan(4_600);
+  });
+
+  test("ends early no sooner than the other deciding videos need", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    stage.alert(twoClipScene(6_000, false, { end_uncertain: true, early_end: { layers: ["clip", "extra"], min_ms: 3_000 } }),
+      10_000);
+    await expect.poll(() => stage.of("done"), { timeout: 8_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(2_800);
+    expect(doneAfter).toBeLessThan(3_800);
+  });
+
+  test("never ends early without the named layers", async ({ page }) => {
+    const video = await stageVideo(page);
+    const stage = await openStage(page, rangeMedia(video.body));
+    // Eine Szene aus einem gespeicherten Stand ohne `early_end`: lieber bis zur Obergrenze als zu früh.
+    stage.alert(trimmedScene(4_000, { start_ms: 0, end_ms: 8_000 }, false, { start_wait_ms: 2_000, end_uncertain: true }),
+      8_000);
+    await expect.poll(() => stage.of("done"), { timeout: 7_000 })
+      .toEqual([{ t: "done", id: "alert-1", delivery_id: "delivery-1", reason: "ok" }]);
+    const doneAfter = stage.at("done")[0]! - stage.at("started")[0]!;
+    expect(doneAfter).toBeGreaterThan(3_800);
+    expect(doneAfter).toBeLessThan(4_600);
   });
 
   test("ends sound and speech at audio_end_ms", async ({ page }) => {

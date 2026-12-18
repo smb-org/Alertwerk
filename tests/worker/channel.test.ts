@@ -9361,7 +9361,7 @@ describe("ChannelObject fallback for schema 16", () => {
   type AlertMessage = { id: string; delivery_id: string; deadline_ms: number; scene: Record<string, unknown> };
   // Shape of `render.trim` as a later version stores it (see "replays by the capability of the current owner").
   const trimFixture = { layers: [{ id: "clip", start_ms: 1_000, end_ms: 3_000, ms: 2_000 }], visual_ms: 2_000,
-    visible_ms: 2_000, start_wait_ms: 2_000, audio_end_ms: null, end_uncertain: null, deadline_ms: 6_000 };
+    visible_ms: 2_000, start_wait_ms: 2_000, audio_end_ms: null, end_uncertain: null, early_end: null, deadline_ms: 6_000 };
 
   function sql(stub: TrackedStub, query: string, ...bindings: unknown[]): Promise<Array<Record<string, unknown>>> {
     return runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>

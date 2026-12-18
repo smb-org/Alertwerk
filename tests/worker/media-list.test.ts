@@ -139,7 +139,7 @@ describe("exactVisual with clip lengths", () => {
   it("marks an uncertain end only when an at_most clip decides the length", () => {
     const plain = makeDoc([video("main", 1, { loop: false })]);
     expect(exactVisual(plain, null, "normal", clips([[1, { state: "at_most", ms: 10_000 }]])))
-      .toEqual({ ms: 10_000, uncertain: true });
+      .toEqual({ ms: 10_000, uncertain: true, earlyEnd: { layers: ["main"], min_ms: 0 } });
     expect(exactVisual(plain, null, "normal", clips([[1, { state: "exact", ms: 10_000 }]])))
       .toEqual({ ms: 10_000, uncertain: false });
     expect(exactVisual(plain, null, "normal", clips([[1, { state: "at_least", ms: 60_000 }]])))
@@ -149,14 +149,45 @@ describe("exactVisual with clip lengths", () => {
     expect(exactVisual(two, null, "normal", clips([[1, { state: "at_most", ms: 9_000 }], [4, { state: "exact", ms: 9_000 }]])))
       .toEqual({ ms: 9_000, uncertain: false });
     expect(exactVisual(two, null, "normal", clips([[1, { state: "at_most", ms: 9_000 }], [4, { state: "exact", ms: 4_000 }]])))
-      .toEqual({ ms: 9_000, uncertain: true });
+      .toEqual({ ms: 9_000, uncertain: true, earlyEnd: { layers: ["a"], min_ms: 4_000 } });
   });
 
   it("repeats only clips of a certain length", () => {
     const looping = makeDoc([video("main", 1, { loop: true })]);
     expect(exactVisual(looping, null, "normal", clips([[1, { state: "exact", ms: 2_000 }]]))?.ms).toBe(6_000);
+    // A repeated clip never ends before its length, even when the end of the file may come earlier.
     expect(exactVisual(looping, null, "normal", clips([[1, { state: "at_most", ms: 2_000 }]])))
-      .toEqual({ ms: 2_000, uncertain: true });
+      .toEqual({ ms: 2_000, uncertain: false });
+  });
+
+  it("names the deciding clips that may end early and what the others need", () => {
+    const atMost = (ms: number): ClipLength => ({ state: "at_most", ms });
+    const exact = (ms: number): ClipLength => ({ state: "exact", ms });
+    // With a list only the chosen entry decides; a repeated one never ends early, whatever other videos do.
+    const loopingList = makeDoc([video("main", 1, { loop: true, media_list: { ids: [1, 2] } }), video("extra", 4)]);
+    expect(exactVisual(loopingList, choose(1, "video"), "normal", clips([[1, atMost(10_000)], [4, atMost(3_000)]])))
+      .toEqual({ ms: 10_000, uncertain: false });
+    const onceList = makeDoc([video("main", 1, { media_list: { ids: [1, 2] } }), video("extra", 4)]);
+    expect(exactVisual(onceList, choose(1, "video"), "normal", clips([[1, atMost(10_000)], [4, atMost(3_000)]])))
+      .toEqual({ ms: 10_000, uncertain: true, earlyEnd: { layers: ["main"], min_ms: 0 } });
+    // Without a list every visible video decides: clips that may end early are named, the others give the minimum.
+    const three = makeDoc([video("a", 1), video("b", 4), video("c", 5, { loop: true })]);
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(9_000)], [4, atMost(7_000)], [5, exact(2_000)]])))
+      .toEqual({ ms: 9_000, uncertain: true, earlyEnd: { layers: ["a", "b"], min_ms: 6_000 } });
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(9_000)], [4, exact(5_000)], [5, atMost(3_000)]])))
+      .toEqual({ ms: 9_000, uncertain: true, earlyEnd: { layers: ["a"], min_ms: 5_000 } });
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(9_000)], [4, atMost(9_000)]])))
+      .toEqual({ ms: 9_000, uncertain: true, earlyEnd: { layers: ["a", "b"], min_ms: 0 } });
+    // A repeated clip that may end early is as long as it counts.
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(9_000)], [5, atMost(8_000)]])))
+      .toEqual({ ms: 9_000, uncertain: true, earlyEnd: { layers: ["a"], min_ms: 8_000 } });
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(9_000)], [5, atMost(9_000)]])))
+      .toEqual({ ms: 9_000, uncertain: false });
+    // Above 30 s the cap decides: a certain clip that reaches it leaves nothing uncertain.
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(40_000)], [4, exact(35_000)]])))
+      .toEqual({ ms: 30_000, uncertain: false });
+    expect(exactVisual(three, null, "normal", clips([[1, atMost(40_000)], [4, exact(20_000)]])))
+      .toEqual({ ms: 30_000, uncertain: true, earlyEnd: { layers: ["a"], min_ms: 20_000 } });
   });
 });
 

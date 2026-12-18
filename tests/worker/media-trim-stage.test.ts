@@ -251,13 +251,33 @@ describe("length of a trimmed video", () => {
     await test.trim(known, null, 10_000);
     await test.instance.setAlertMediaStateForTest(alertId, known, unknown);
     expect(await test.play("at-most")).toMatchObject({ deadline_ms: 14_000,
-      scene: { visible_ms: 10_000, end_uncertain: true } });
-    expect((await test.render("at-most")).trim).toMatchObject({ end_uncertain: true });
+      scene: { visible_ms: 10_000, end_uncertain: true, early_end: { layers: ["clip"], min_ms: 0 } } });
+    expect((await test.render("at-most")).trim).toMatchObject({ end_uncertain: true,
+      early_end: { layers: ["clip"], min_ms: 0 } });
     await test.instance.setAlertMediaStateForTest(alertId, unknown, known);
     const exact = await test.play("exact");
     expect(exact.scene).toMatchObject({ visible_ms: 10_000 });
     expect(exact.scene).not.toHaveProperty("end_uncertain");
     expect((await test.render("exact")).trim).toMatchObject({ end_uncertain: null });
+  });
+
+  it("never ends a repeated deciding clip early", async () => {
+    const test = await setup();
+    const unknown = await test.video("unknown", null);
+    const short = await test.video("short", 3_000);
+    // The chosen entry repeats; a shorter extra video beside it must not end the alert when it stops.
+    const alertId = await test.createAlert(mediaDocument([
+      videoLayer(unknown, { loop: true, media_list: { ids: [unknown, short] } }),
+      videoLayer(short, { id: "extra", name: "Extra" })
+    ], { duration: exactDuration }));
+    await test.trim(unknown, null, 10_000);
+    await test.trim(short, null, 2_000);
+    await test.instance.setAlertMediaStateForTest(alertId, short, unknown);
+    const alert = await test.play("looping");
+    expect(alert.scene).toMatchObject({ visible_ms: 10_000 });
+    expect(alert.scene).not.toHaveProperty("end_uncertain");
+    expect(alert.scene).not.toHaveProperty("early_end");
+    expect((await test.render("looping")).trim).toMatchObject({ end_uncertain: null, early_end: null });
   });
 
   it("repeats a short looping video for the still duration on every overlay page", async () => {
@@ -485,7 +505,7 @@ describe("stored scene and trim", () => {
     // The stored record is the one the fallback version must tolerate (see the schema 16 tests).
     expect(parseSceneTrim((await test.render("original")).trim)).toEqual({
       layers: [{ id: "clip", start_ms: 2_000, end_ms: 8_000, ms: 6_000 }], visual_ms: 6_000, visible_ms: 6_000,
-      start_wait_ms: 2_000, audio_end_ms: null, end_uncertain: null, deadline_ms: 10_000 });
+      start_wait_ms: 2_000, audio_end_ms: null, end_uncertain: null, early_end: null, deadline_ms: 10_000 });
   });
 
   it.each([["cleared", null, null], ["changed", 3_000, 6_000]] as const)(

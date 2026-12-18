@@ -1,5 +1,5 @@
 import type { ClipLength } from "./media-trim";
-import type { AlertDocument, ImageLayer, RenderState, ResolvedScene, VideoLayer } from "./types";
+import type { AlertDocument, ImageLayer, RenderState, ResolvedScene, SceneEarlyEnd, VideoLayer } from "./types";
 
 export const MEDIA_LIST_MAX = 100;
 export const EXACT_MIN_MS = 1_000;
@@ -85,37 +85,46 @@ export function exactVisualMs(
 
 /**
  * Visible length for `exact` durations from the clip lengths (see `clipLength`), and whether the deciding video
- * may end earlier (`at_most`). A repeated video ("wiederholen") of certain length below the still duration
- * (`duration.min_ms`) counts with that duration. Undefined when the document does not use exact durations.
+ * may end earlier: it is `at_most` and not repeated (a repeated clip runs for its length in any case). A repeated
+ * video ("wiederholen") of certain length below the still duration (`duration.min_ms`) counts with that duration.
+ * With an uncertain end, `earlyEnd` names the deciding layers that may end early and the length the others need
+ * (`min_ms`); the overlay ends the visible phase early only by these. Undefined when the document does not use
+ * exact durations.
  */
 export function exactVisual(
   doc: AlertDocument,
   choice: MediaChoice | null,
   state: RenderState,
   lengths: ReadonlyMap<number, ClipLength>
-): { ms: number; uncertain: boolean } | undefined {
+): { ms: number; uncertain: boolean; earlyEnd?: SceneEarlyEnd } | undefined {
   if (doc.duration.exact !== true || doc.duration.mode !== "media") return undefined;
   const stillMs = doc.duration.min_ms;
-  let videoMs = 0;
-  let uncertain = false;
-  const consider = (id: number, loop: boolean): void => {
+  const deciding: Array<{ layerId: string; ms: number; early: boolean }> = [];
+  const consider = (layerId: string, id: number, loop: boolean): void => {
     const length = lengths.get(id);
     if (!length || length.state === "unknown" || length.ms <= 0) return;
     const ms = loop && length.state === "exact" && length.ms < stillMs ? stillMs : length.ms;
-    const atMost = length.state === "at_most";
-    // On a tie a video of certain length decides: it runs to the end in any case.
-    if (ms > videoMs) { videoMs = ms; uncertain = atMost; } else if (ms === videoMs) uncertain = uncertain && atMost;
+    deciding.push({ layerId, ms, early: length.state === "at_most" && !loop });
   };
   const list = findMediaListLayer(doc);
   if (list) {
     // A video chosen for an image layer plays without repeating (see `applyMediaChoice`).
-    if (choice && choice.kind === "video" && list.states.includes(state)) consider(choice.media_id, list.type === "video" && list.loop);
+    if (choice && choice.kind === "video" && list.states.includes(state)) consider(list.id, choice.media_id, list.type === "video" && list.loop);
   } else {
     for (const layer of doc.layers) {
-      if (layer.type === "video" && layer.states.includes(state)) consider(layer.media_id, layer.loop);
+      if (layer.type === "video" && layer.states.includes(state)) consider(layer.id, layer.media_id, layer.loop);
     }
   }
-  if (videoMs > 0) return { ms: Math.min(EXACT_MAX_MS, videoMs), uncertain };
+  const videoMs = Math.max(0, ...deciding.map((entry) => entry.ms));
+  if (videoMs > 0) {
+    // On a tie a video of certain length decides: it runs to the end in any case.
+    const ms = Math.min(EXACT_MAX_MS, videoMs);
+    const minMs = Math.min(EXACT_MAX_MS, Math.max(0, ...deciding.filter((entry) => !entry.early).map((entry) => entry.ms)));
+    if (minMs >= ms) return { ms, uncertain: false };
+    // A clip that is not longer than the certain ones cannot make the visible phase longer.
+    const layers = deciding.filter((entry) => entry.early && entry.ms > minMs).map((entry) => entry.layerId);
+    return { ms, uncertain: true, earlyEnd: { layers, min_ms: minMs } };
+  }
   const sound = doc.sound_media_id !== null ? lengths.get(doc.sound_media_id) : undefined;
   const soundMs = sound && sound.state !== "unknown" && sound.ms > 0 ? sound.ms : 0;
   return { ms: Math.min(EXACT_MAX_MS, Math.max(stillMs, soundMs)), uncertain: false };
