@@ -1441,3 +1441,75 @@ test("Medienliste: Video zuschneiden, Vorschau und Liste folgen", async ({ page 
     await page.screenshot({ path: shot });
   }
 });
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the selected layer keeps its distance from the layer list head at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await addLayer(page, "text");
+    const row = page.locator("[data-layer-list] .layer-row.is-selected");
+    await expect(row).toBeVisible();
+    await row.scrollIntoViewIfNeeded();
+    const rects = await page.evaluate(() => {
+      const box = (element: Element | null) => {
+        const rect = element!.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      };
+      return {
+        add: box(document.querySelector(".layer-add-menu summary")),
+        head: box(document.querySelector(".layer-head")),
+        row: box(document.querySelector("[data-layer-list] .layer-row.is-selected")),
+        column: box(document.querySelector(".layer-column")),
+        list: box(document.querySelector("[data-layer-list]"))
+      };
+    });
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/ebenen-${size.width}.png`, clip: { x: 0, y: 0, width: Math.min(size.width, 700), height: size.height } });
+    // The selection frame must not touch the "+ Ebene" button or the head, and must not sit on the column edge.
+    expect(rects.row.top - rects.add.bottom).toBeGreaterThanOrEqual(8);
+    expect(rects.row.top - rects.head.bottom).toBeGreaterThanOrEqual(8);
+    expect(rects.row.left - rects.column.left).toBeGreaterThanOrEqual(8);
+    expect(rects.column.right - rects.row.right).toBeGreaterThanOrEqual(8);
+  });
+}
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  test(`the "+ Ebene" menu stays inside the layer column with one scroll area at ${String(size.width)} x ${String(size.height)}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await createAlert(page);
+    await page.locator(".layer-add-menu summary").click();
+    const popover = page.locator(".layer-menu-popover");
+    await expect(popover).toBeVisible();
+    await popover.locator("[data-editor-preset]").focus();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/menue-${size.width}.png` });
+    await popover.evaluate((element) => { element.scrollTop = 0; });
+    const result = await page.evaluate(() => {
+      const box = (element: Element) => element.getBoundingClientRect();
+      const pop = document.querySelector(".layer-menu-popover")!;
+      const column = document.querySelector(".layer-column")!;
+      const head = document.querySelector(".layer-head")!;
+      const p = box(pop), c = box(column), h = box(head);
+      const first = box(pop.querySelector("h4")!);
+      const select = box(pop.querySelector("[data-editor-preset]")!);
+      const scrollers = [column, ...column.querySelectorAll("*")].filter((element) => {
+        const style = getComputedStyle(element);
+        return /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 && element.getClientRects().length > 0
+          && getComputedStyle(element).display !== "none";
+      }).map((element) => element.className);
+      return {
+        insideColumn: p.left >= c.left && p.right <= c.right && p.top >= c.top && p.bottom <= c.bottom,
+        belowHead: p.top - h.bottom, firstHeading: first.top - p.top,
+        focusInside: select.left - 3 >= p.left && select.right + 3 <= p.right,
+        scrollers
+      };
+    });
+    expect(result.insideColumn).toBe(true);
+    expect(result.belowHead).toBeGreaterThanOrEqual(0);
+    expect(result.firstHeading).toBeGreaterThanOrEqual(0);
+    expect(result.focusInside).toBe(true);
+    expect(result.scrollers.filter((name) => !String(name).includes("layer-menu-popover"))).toEqual([]);
+    const bottom = await popover.evaluate((element) => { element.scrollTop = element.scrollHeight; return element.getBoundingClientRect().bottom; });
+    const columnBottom = (await page.locator(".layer-column").boundingBox())!;
+    expect(bottom).toBeLessThanOrEqual(columnBottom.y + columnBottom.height);
+    await expect(popover.getByRole("button", { name: "Importieren" })).toBeInViewport();
+  });
+}

@@ -1191,3 +1191,11 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 }
 
 .rule-row.inherited-row .rule-info:hover{color:var(--color-muted)}
+
+/* Ebenenspalte: Abstand unter dem Kopf, Menü "+ Ebene" bleibt in der Spalte und scrollt als einziger Bereich */
+.layer-column{position:relative}
+.layer-column [data-layer-list]{padding:8px 4px 4px}
+.layer-column .layer-add-menu,.layer-column .layer-add-menu details{position:static}
+.layer-column .layer-menu-popover{top:52px;right:4px;bottom:4px;left:4px;width:auto;max-height:none;overflow-y:auto;overscroll-behavior:contain;align-content:start;scrollbar-width:thin}
+.layer-column .layer-menu-popover select,.layer-column .layer-menu-popover button{outline-offset:-2px}
+.layer-column .layer-menu-popover button:focus-visible,.layer-column .layer-menu-popover select:focus-visible{outline-offset:-2px}
