@@ -462,13 +462,14 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     return this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(alert)").toArray().map((c) => c.name);
   }
 
-  async insertMediaForTest(kind: "video" | "image", name: string): Promise<number> {
+  /** `durationMs` defaults to 1 s for a video and none for an image; `null` stores no length. */
+  async insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number> {
     this.requireTestMode();
     const mime = kind === "video" ? "video/mp4" : "image/png";
     return this.ctx.storage.sql.exec<{ id: number }>(
       `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
        VALUES (?, ?, ?, 1, ?, NULL, NULL, ?, ?) RETURNING id`,
-      `c/fixture/media/${name}`, kind, mime, kind === "video" ? 1_000 : null, name, Date.now()
+      `c/fixture/media/${name}`, kind, mime, durationMs !== undefined ? durationMs : kind === "video" ? 1_000 : null, name, Date.now()
     ).one().id;
   }
 

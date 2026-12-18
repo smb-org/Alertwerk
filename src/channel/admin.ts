@@ -33,11 +33,12 @@ import { getUsers } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
-  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys
+  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters
 } from "./helpers";
 import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
+import { updateMediaRecord } from "./media-update";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
@@ -1146,12 +1147,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const rows = this.ctx.storage.sql.exec<{
       id: number; r2_key: string; kind: "image" | "video" | "audio"; mime: string; bytes: number;
       duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
-    }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
+      trim_start_ms: number | null; trim_end_ms: number | null;
+    }>("SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms FROM media WHERE pending_deletion = 0 ORDER BY created_at DESC, id DESC")
       .toArray();
     const references = this.mediaReferences();
     return apiJson({ media: rows.map((row) => ({
       id: row.id, kind: row.kind, mime: row.mime, bytes: row.bytes, duration_ms: row.duration_ms,
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
+      trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
       url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
     })), usage: readMediaUsage(this.ctx.storage.sql) });
   }
@@ -1185,7 +1188,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       const row = this.ctx.storage.sql.exec<{
         id: number; kind: string; mime: string; bytes: number; duration_ms: number | null; name: string; created_at: number;
       }>("SELECT id, kind, mime, bytes, duration_ms, name, created_at FROM media WHERE r2_key = ?", result.media.key).one();
-      return apiJson({ ...row, url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
+      return apiJson({ ...row, trim_start_ms: null, trim_end_ms: null,
+        url: `/media/${encodeURIComponent(result.media.key)}`, used_by: [] }, 201);
     } finally {
       if (reservationId) this.ctx.storage.sql.exec(
         "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
@@ -1207,18 +1211,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     });
   }
 
-  private updateMedia(id: number, value: Record<string, unknown>): Response {
-    const unknown = Object.keys(value).find((key) => key !== "name");
-    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
-    const name = typeof value.name === "string" ? value.name.trim() : "";
-    if (!name || name.length > 120 || hasControlCharacters(name)) {
-      return apiValidation([{ field: "name", code: "name" }]);
-    }
-    const result = this.ctx.storage.sql.exec("UPDATE media SET name = ? WHERE id = ?", name, id);
-    if (result.rowsWritten === 0) return apiError("media_not_found", 404);
-    const row = this.ctx.storage.sql.exec<{ id: number; name: string; kind: string; bytes: number }>(
-      "SELECT id, name, kind, bytes FROM media WHERE id = ?", id).one();
-    return apiJson(row);
+  private async updateMedia(id: number, value: Record<string, unknown>): Promise<Response> {
+    const result = updateMediaRecord(this.ctx.storage.sql, id, value);
+    if (!result.ok) return result.status === 404 ? apiError(result.error, 404) : apiValidation(result.fields);
+    if (result.trimChanged) await this.nextWake();
+    return apiJson(result.media);
   }
 
   private async deleteMedia(id: number, value: Record<string, unknown>): Promise<Response> {
@@ -1837,12 +1834,6 @@ function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string
 }
 
 function isLogin(value: string): boolean { return /^[a-z0-9_]{1,25}$/iu.test(value); }
-function hasControlCharacters(value: string): boolean {
-  return Array.from(value).some((character) => {
-    const code = character.codePointAt(0)!;
-    return code <= 31 || code === 127;
-  });
-}
 function isDisplayName(value: string): boolean { return value.trim().length > 0 && value.length <= 50; }
 function isListName(value: string): boolean { return /^[\p{L}\p{N}_ -]{1,40}$/u.test(value); }
 

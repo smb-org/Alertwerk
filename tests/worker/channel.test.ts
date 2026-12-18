@@ -9467,12 +9467,11 @@ describe("ChannelObject fallback for schema 16", () => {
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ id: imageId, name: "Umbenannt", kind: "image" });
     const trimPatch = await instance.fetch(new Request(`https://channel.internal/media/${String(videoId)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ trim_start_ms: 2_000 })
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ trim_start_ms: 2_000, trim_end_ms: 5_000 })
     }));
-    expect(trimPatch.status).toBe(400);
-    expect(await trimPatch.text()).toContain("unknown_key");
-
-    await sql(stub, "UPDATE media SET trim_start_ms = 2000, trim_end_ms = 5000 WHERE id = ?", videoId);
+    expect(trimPatch.status, await trimPatch.clone().text()).toBe(200);
+    expect(await trimPatch.json()).toMatchObject({ id: videoId, trim_start_ms: 2_000, trim_end_ms: 5_000 });
     const secondSocket = await connect();
     expect(await instance.ingest("channel.cheer", "1", "schema-16-video", Date.now(), cheer(channelId),
       { isTest: true })).toBe("accepted");

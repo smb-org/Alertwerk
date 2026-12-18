@@ -172,3 +172,10 @@ export function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+export function hasControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.codePointAt(0)!;
+    return code <= 31 || code === 127;
+  });
+}
