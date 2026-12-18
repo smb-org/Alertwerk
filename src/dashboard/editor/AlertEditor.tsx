@@ -165,9 +165,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     if (details) details.open = true;
   }, [configConflict, editorOpen]);
 
-  const hasCanvasNotes = emptyClip || sceneSizeDraft || (alertId !== null && unsavedChanges);
-
   return <div ref={rootRef} className="editor-workspace" data-editor-workspace hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
+    <div className="editor-top">
     <div className="editor-toolbar">
       <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>← Alerts</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
@@ -189,13 +188,20 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
         onClick={() => onSendTest(preview.type)}>Test senden</button>
     </div>
+    <div className="editor-canvas-notes" data-editor-notes>
+          {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
+          {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
+          {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
+            data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}
+        </div>
+    </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>
       <span>Dieser Alert wurde zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
       <button type="button" disabled={alertReloading} onClick={onReloadAlert}>Neu laden und vergleichen</button>
     </div>
     <div className="editor-layout">
       <LayerList store={store} media={media} savedSceneSize={savedSceneSize} onPreviewTypeChange={onPreviewTypeChange} />
-      <section className={`editor-column canvas-column${hasCanvasNotes ? " has-canvas-notes" : ""}`}>
+      <section className="editor-column canvas-column">
         <div className="canvas-tools"><span data-canvas-dimensions>{doc?.frame
           ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
           : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
@@ -220,12 +226,6 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
           savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
-        {hasCanvasNotes && <div className="editor-canvas-notes">
-          {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
-          {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
-          {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
-            data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}
-        </div>}
         <p className="canvas-hint">{canvasHint(selectedType)}</p>
       </section>
       <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}

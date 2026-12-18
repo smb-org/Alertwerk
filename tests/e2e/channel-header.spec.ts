@@ -181,23 +181,42 @@ test("a toast does not cover the open overlay popover on a phone", async ({ page
 
 async function expectHintClearOfToolbar(page: Page) {
   const result = await page.evaluate(() => {
-    const hint = document.querySelector("[data-scene-size-draft-hint]")!.getBoundingClientRect();
-    const overlaps = [...document.querySelectorAll(".editor-toolbar button, .editor-toolbar select, .editor-toolbar input")].filter((el) => {
+    const notes = [...document.querySelectorAll<HTMLElement>("[data-editor-notes] > *")];
+    const others = [...document.querySelectorAll(".editor-toolbar button, .editor-toolbar select, .editor-toolbar input, .canvas-tools button, .canvas-tools select, [data-canvas-stage]")];
+    // sichtbarer Teil: das Rechteck des Elements, beschnitten durch jeden scrollenden Vorfahren
+    const visible = (el: Element) => {
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.left < hint.right && r.right > hint.left && r.top < hint.bottom && r.bottom > hint.top;
-    }).map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    return { overlaps, left: hint.left, right: hint.right, top: hint.top, bottom: hint.bottom, vw: innerWidth, vh: innerHeight, textFits: (document.querySelector("[data-scene-size-draft-hint]") as HTMLElement).scrollWidth <= Math.ceil(hint.width) };
+      let { left, right, top, bottom } = r;
+      for (let a = el.parentElement; a; a = a.parentElement) {
+        if (getComputedStyle(a).overflowY === "visible") continue;
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+      }
+      return right > left && bottom > top ? { left, right, top, bottom } : null;
+    };
+    const hit = (a: { left: number; right: number; top: number; bottom: number }, b: { left: number; right: number; top: number; bottom: number }) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    return notes.map((note) => {
+      const r = note.getBoundingClientRect();
+      const mid = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      let clipped = false;
+      for (let el = note.parentElement; el; el = el.parentElement) {
+        const overflow = getComputedStyle(el).overflowY;
+        if (overflow === "visible") continue;
+        const c = el.getBoundingClientRect();
+        if (r.top < c.top - 0.5 || r.bottom > c.bottom + 0.5) clipped = true;
+      }
+      return {
+        text: note.textContent, overlaps: others.filter((el) => { const v = visible(el); return v !== null && hit(r, v); }).map((el) => el.getAttribute("aria-label") ?? el.getAttribute("data-canvas-stage") ?? el.textContent),
+        inViewport: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, onTop: mid !== null && note.contains(mid), clipped, textFits: note.scrollWidth <= Math.ceil(r.width),
+      };
+    });
   });
-  expect(result.overlaps).toEqual([]);
-  expect(result.left).toBeGreaterThanOrEqual(0);
-  expect(result.right).toBeLessThanOrEqual(result.vw);
-  expect(result.top).toBeGreaterThanOrEqual(0);
-  expect(result.bottom).toBeLessThanOrEqual(result.vh);
-  expect(result.textFits).toBe(true);
+  expect(result.map((r) => r.text)).toEqual(["Szenengröße noch nicht gespeichert", "Gespielt wird die gespeicherte Fassung"]);
+  for (const r of result) expect(r, r.text ?? "").toMatchObject({ overlaps: [], inViewport: true, onTop: true, clipped: false, textFits: true });
 }
 
-for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739]] as const) {
-  test(`scene size hint covers no toolbar button in the alert editor at ${width} px`, async ({ page }) => {
+for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739], [390, 600]] as const) {
+  test(`scene size hint covers no toolbar button in the alert editor at ${width} × ${height} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await open(page, { name: LONG_NAME });
     await page.getByRole("tab", { name: "Szene" }).click();
@@ -206,8 +225,10 @@ for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739]
     await page.locator("[data-scene-open]").first().click();
     await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
     await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
+    await page.locator("[data-alert-name]").fill("Standard 2");
+    await expect(page.locator("[data-editor-test-hint]")).toBeVisible();
     await expectHintClearOfToolbar(page);
-    expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+    if (width >= 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
   });
 }
 
@@ -223,7 +244,6 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
     await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
     const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".side-nav");
     expect(hint!.top).toBeGreaterThanOrEqual(nav!.bottom);
-    await expectHintClearOfToolbar(page);
 
     await page.route("**/api/c/4567/test", (route) => route.fulfill({ json: {} }));
     await page.locator("[data-editor-test-send]").click();

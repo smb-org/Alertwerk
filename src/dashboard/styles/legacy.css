@@ -461,7 +461,7 @@ a.btn-small{display:inline-flex;align-items:center;justify-content:center;backgr
 .upload-drop:focus-within{outline:2px solid var(--color-amber);outline-offset:2px}
 .upload-drop{min-height:120px;padding:16px;border:1px dashed var(--color-line);border-radius:8px;display:grid;place-items:center;text-align:center;position:relative;cursor:pointer}
 .upload-drop small{font-size:12px;color:var(--color-muted)}
-.editor-workspace{height:100%;min-height:0;display:grid;grid-template-rows:48px minmax(0,1fr) 176px;overflow:hidden;background:var(--color-bg);position:relative}
+.editor-workspace{height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) 176px;overflow:hidden;background:var(--color-bg);position:relative}
 .editor-conflict{position:absolute;top:96px;left:0;right:0;z-index:9;min-height:40px;padding:8px 16px;background:var(--color-conflict-bg);border-bottom:1px solid var(--color-conflict-line);display:flex;align-items:center;gap:12px}
 .editor-conflict::before{content:"⚠";color:var(--color-amber)}
 .editor-conflict button{background:transparent;border:0;color:var(--color-amber);padding:0;text-decoration:underline}
@@ -670,7 +670,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .canvas-stage-area{padding:16px}
 }
 /* Round 3: the editor keeps all four working areas in one viewport. */
-.editor-workspace{grid-template-rows:48px minmax(0,1fr) 176px}
+.editor-workspace{grid-template-rows:auto minmax(0,1fr) 176px}
 .editor-toolbar .alert-name-field{display:block;flex:0 0 200px;width:200px;min-height:32px;color:var(--color-muted);font-size:12px}
 .editor-toolbar .alert-name-field input{width:100%;height:32px;min-height:32px;font-size:14px;font-weight:500}
 .editor-toolbar .back-button{flex:none}
@@ -747,7 +747,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 }
 @media(max-width:1279px){
   body[data-editor-open=true] .workspace-main{height:100%;padding:0;overflow:hidden}
-  body[data-editor-open=true] .editor-workspace{height:100%;grid-template-rows:48px minmax(0,1fr) 132px;min-height:0}
+  body[data-editor-open=true] .editor-workspace{height:100%;grid-template-rows:auto minmax(0,1fr) 132px;min-height:0}
   body[data-editor-open=true] .editor-layout{grid-template-columns:192px minmax(0,1fr) 264px;grid-template-rows:minmax(0,1fr);height:100%;min-height:0}
   body[data-editor-open=true] .editor-layout>.editor-column:first-child{grid-column:1;grid-row:1}
   body[data-editor-open=true] .editor-layout>.canvas-column{grid-column:2;grid-row:1}
@@ -764,7 +764,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 }
 @media(max-width:899px){
   body[data-editor-open=true] .workspace-main{height:100%;overflow:hidden}
-  body[data-editor-open=true] .editor-workspace{grid-template-rows:48px minmax(0,1fr) 132px;overflow:hidden}
+  body[data-editor-open=true] .editor-workspace{grid-template-rows:auto minmax(0,1fr) 132px;overflow:hidden}
   body[data-editor-open=true] .editor-toolbar{height:48px;min-height:48px;padding:6px 8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
   body[data-editor-open=true] .editor-toolbar>button{flex:0 0 auto;white-space:nowrap}
   body[data-editor-open=true] .editor-toolbar .back-button{font-size:12px;padding-inline:8px}
@@ -789,7 +789,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   body[data-editor-open=true] .timeline-row-label{font-size:11px}
 }
 @media(max-width:480px){
-  body[data-editor-open=true] .editor-workspace{grid-template-rows:80px minmax(0,1fr) 116px}
+  body[data-editor-open=true] .editor-workspace{grid-template-rows:auto minmax(0,1fr) 116px}
   body[data-editor-open=true] .editor-layout{grid-template-rows:minmax(216px,2fr) minmax(74px,.8fr) minmax(132px,1fr)}
   body[data-editor-open=true] .editor-toolbar{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:32px 32px;gap:4px;height:80px;min-height:80px;padding:4px 8px;overflow:hidden}
   body[data-editor-open=true] .box-settings-editor>[data-box-settings-slot]{position:fixed;top:var(--box-settings-top,120px);right:12px;left:12px;width:auto}
