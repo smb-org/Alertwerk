@@ -895,11 +895,14 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
             const index = visibleEventTypes.indexOf(type);
             const offset = event.key === "ArrowRight" ? 1 : -1;
             const next = visibleEventTypes[(index + offset + visibleEventTypes.length) % visibleEventTypes.length]!;
-            document.querySelector<HTMLButtonElement>('[data-rule-tabs] [data-event="' + next + '"]')?.focus({ preventScroll: true });
+            // Brechen die Reiter um (ab 900 px), kann die Zielzeile unter der klebenden Navigation liegen: dann scrollt der Browser
+            // den Fokus mit `scroll-padding` ins Sichtbare. Auf der einzeiligen Leiste kümmert sich `useTabStrip` nur um die Waagerechte.
+            document.querySelector<HTMLButtonElement>('[data-rule-tabs] [data-event="' + next + '"]')
+              ?.focus({ preventScroll: !window.matchMedia("(min-width: 900px)").matches });
             switchType(next);
             event.preventDefault();
           }}
-        >{eventLabels[type] ?? "Ereignis"}<span className="mono">
+        ><span className="tab-label" data-label={eventLabels[type] ?? "Ereignis"}>{eventLabels[type] ?? "Ereignis"}</span><span className="mono">
           {countsQuery.data?.counts ? String(countsQuery.data.counts[type] ?? 0) : "—"}
         </span></button>)}
       </div>

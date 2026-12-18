@@ -1083,6 +1083,10 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .event-tabs button:focus-visible{outline-offset:-2px}
 /* Ab 900 px (wie die Seitenleiste) brechen die Ereignis-Reiter um, statt zu scrollen; darunter wischt die Leiste. */
 @media(min-width:900px){.event-tabs{flex-wrap:wrap;row-gap:4px;overflow:visible}}
+/* Breite stabil: Der unsichtbare fette Doppelgänger gibt dem Text die Breite der gewählten Schrift, der Zähler hat Platz für zwei Ziffern. */
+.event-tabs .tab-label{display:inline-flex;flex-direction:column}
+.event-tabs .tab-label::after{content:attr(data-label);font-weight:500;height:0;overflow:hidden;visibility:hidden}
+.event-tabs .mono{display:inline-block;min-width:2ch;font-weight:400;font-variant-numeric:tabular-nums}
 .rule-fields{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr)}
 .rule-section h3{margin:20px 0 8px}
 .rule-section{gap:8px}

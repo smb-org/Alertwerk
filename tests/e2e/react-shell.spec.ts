@@ -621,6 +621,52 @@ test.describe("tab strips on narrow windows", () => {
     await expect(events.last()).toHaveAttribute("aria-selected", "true");
   });
 
+  test("event tab widths do not change when the selection moves", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 });
+    await settled(page);
+    const widths = () => page.locator(".event-tabs [role=tab]").evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().width));
+    const before = await widths();
+    const events = tabsOf(page, "events");
+    for (const index of [1, before.length - 1, 0]) {
+      await events.nth(index).click();
+      await expect(events.nth(index)).toHaveAttribute("aria-selected", "true");
+      expect(await widths()).toEqual(before);
+    }
+  });
+
+  test("keyboard focus moving to another tab row is not hidden behind the navigation", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 });
+    await settled(page);
+    const events = tabsOf(page, "events");
+    expect((await rows(page)).rows).toBeGreaterThan(1);
+    await focusTab(page, "events", await events.count() - 1);
+    // Nur die zweite Reiterzeile liegt noch unter der klebenden Navigation im Bild.
+    await page.evaluate(() => {
+      const tabs = [...document.querySelectorAll<HTMLElement>(".event-tabs [role=tab]")];
+      const last = tabs.at(-1)!.getBoundingClientRect();
+      const edge = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      scrollTo({ top: scrollY + last.top - edge - 4, behavior: "instant" });
+    });
+    await page.keyboard.press("ArrowRight");
+    await expect(events.first()).toBeFocused();
+    await expect(events.first()).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => page.evaluate(() => {
+      const nav = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      return document.querySelector(".event-tabs [role=tab]")!.getBoundingClientRect().top >= nav;
+    })).toBe(true);
+  });
+
+  test("arrow keys on the single-row phone strip do not scroll the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await settled(page);
+    const events = tabsOf(page, "events");
+    await focusTab(page, "events", 0);
+    const top = await page.evaluate(() => scrollY);
+    await page.keyboard.press("ArrowLeft");
+    await expect(events.last()).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(top);
+  });
+
   test("event tabs still scroll sideways on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 740 });
     await settled(page);
