@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { topfiStatusState } from "../../src/dashboard/editor/topfi-status";
@@ -19,6 +20,7 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, "clipboard");
   clipboardDescriptor = undefined;
   window.history.replaceState(null, "", "/");
+  onlineManager.setOnline(true);
 });
 
 describe("Stimme, Topfi und Verbindung", () => {
@@ -123,6 +125,70 @@ describe("Stimme, Topfi und Verbindung", () => {
     app.finishTopfiLoad();
     await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
     expect(document.querySelector("[data-topfi-load-state]")).toBe(slot);
+  });
+
+  it("says that a paused Topfi load waits for the connection and blocks further clicks", async () => {
+    const app = await setup({ topfiLoadFailure: true });
+    // Der erste Abruf scheitert, der Wiederholungsversuch pausiert, weil der Browser offline ist.
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const notice = await waitFor(() => document.querySelector("[data-topfi-load-error]")!);
+    expect(notice).toHaveTextContent("Topfi-Einstellungen warten auf die Verbindung.");
+    const button = within(notice as HTMLElement).getByRole("button", { name: "Lädt …" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    const gets = () => app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "GET").length;
+    const before = gets();
+    fireEvent.click(button);
+    expect(gets()).toBe(before);
+  });
+
+  it("shows a retry paused by going offline as waiting", async () => {
+    const app = await setup({ topfiLoadFailure: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const retry = await screen.findByRole("button", { name: "Erneut laden" });
+    onlineManager.setOnline(false);
+    app.failTopfiLoad(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]"))
+      .toHaveTextContent("Topfi-Einstellungen warten auf die Verbindung."));
+    expect(screen.getByRole("button", { name: "Lädt …" })).toHaveAttribute("aria-disabled", "true");
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
+  });
+
+  it("gives both labels of the retry button the same width", async () => {
+    await setup({ topfiLoadFailure: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const retry = await screen.findByRole("button", { name: "Erneut laden" });
+    const texts = [...retry.querySelectorAll("[data-label]")].map((node) => node.textContent);
+    expect(texts).toEqual(["Erneut laden", "Lädt …"]);
+  });
+
+  it("moves the focus to the first usable setting when Erneut laden succeeds", async () => {
+    const app = await setup({ topfiLoadFailure: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const retry = await screen.findByRole("button", { name: "Erneut laden" });
+    retry.focus();
+    app.failTopfiLoad(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Untertitel" })).toBeEnabled());
+    expect(document.activeElement?.closest("[data-topfi-load-state]")).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("leaves the focus alone when the user moved on during the retry", async () => {
+    const app = await setup({ topfiLoadFailure: true, deferTopfi: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const retry = await screen.findByRole("button", { name: "Erneut laden" });
+    retry.focus();
+    app.failTopfiLoad(false);
+    fireEvent.click(retry);
+    const url = document.querySelector<HTMLInputElement>("[data-topfi-overlay-url]")!;
+    url.focus();
+    app.finishTopfiLoad();
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
+    expect(url).toHaveFocus();
   });
 
   it("allows disabling delegation when Topfi status retrieval fails", async () => {

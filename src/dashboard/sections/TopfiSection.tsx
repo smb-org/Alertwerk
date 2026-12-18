@@ -47,6 +47,8 @@ const HINT_READY = "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle 
 
 const LOAD_ERROR = "Topfi-Einstellungen konnten nicht geladen werden.";
 
+const LOAD_PAUSED = "Topfi-Einstellungen warten auf die Verbindung.";
+
 function delegationHint(status: TopfiStatusResponse | undefined, failed: boolean): string {
   if (failed) return "Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.";
   if (!status?.configured) return status?.credentials_stored
@@ -119,7 +121,23 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   // Vor dem Laden stehen hier nur Vorgaben. Ein Entwurf daraus schaltete beim Speichern eine aktive Delegation aus.
   const settingsLocked = !topfiQuery.data || topfiWrite.isPending || secretAction === "remove";
   // Der Hinweis bleibt während des erneuten Abrufs stehen, bis Daten da sind oder ein neuer Fehler kommt.
-  const loadFailed = !topfiQuery.data && topfiQuery.errorUpdateCount > 0;
+  const loadNotice = !topfiQuery.data && (topfiQuery.errorUpdateCount > 0 || topfiQuery.isPaused);
+  const retryBusy = topfiQuery.isFetching || topfiQuery.isPaused;
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const retryHadFocus = useRef(false);
+  const settingsCard = useRef<HTMLDivElement>(null);
+  // Der Fokus des Knopfs gilt, bis er woandershin wandert. Fällt der Knopf weg, hat `body` den Fokus.
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => { if (event.target !== retryButton.current) retryHadFocus.current = false; };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+  useEffect(() => {
+    if (loadNotice || !topfiQuery.data || !retryHadFocus.current) return;
+    retryHadFocus.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    settingsCard.current?.querySelector<HTMLElement>("input:not(:disabled), select:not(:disabled)")?.focus();
+  }, [loadNotice, topfiQuery.data]);
   const status = statusQuery.data;
   const secretPlaceholder = status?.configured ? "••••••••" : "";
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
@@ -221,7 +239,7 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
       <p className="panel-intro">Delegation an Topfi einrichten. Platziert wird das Widget in der Szene.</p>
     </div>
     <div className="panel-body">
-      <div className="card topfi-settings">
+      <div className="card topfi-settings" ref={settingsCard}>
         <div className="card-head">
           <h2>Topfi</h2>
           <span className="status-chip" data-topfi-status
@@ -232,13 +250,16 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
         <p className="topfi-load-state muted" data-topfi-load-state>
         {/* Unsichtbare Kopie als Platzhalter, damit nichts springt, auch nicht bei Zeilenumbruch. */}
         <span className="topfi-load-reserve" aria-hidden="true" inert>{LOAD_ERROR} {" "}
-          <button type="button" className="btn-small" tabIndex={-1}>Erneut laden</button></span>
-          {loadFailed && <span role="alert" data-topfi-load-error>
-            {LOAD_ERROR} {" "}
-            <button type="button" className="btn-small" aria-busy={topfiQuery.isFetching}
-              aria-disabled={topfiQuery.isFetching || undefined}
-              onClick={() => { if (!topfiQuery.isFetching) void topfiQuery.refetch(); }}>
-              {topfiQuery.isFetching ? "Lädt …" : "Erneut laden"}</button></span>}
+          <button type="button" className="btn-small topfi-retry" tabIndex={-1}>
+            <span data-label data-on>Erneut laden</span><span data-label>Lädt …</span></button></span>
+          {loadNotice && <span role="alert" data-topfi-load-error>
+            {topfiQuery.isPaused ? LOAD_PAUSED : LOAD_ERROR} {" "}
+            <button type="button" className="btn-small topfi-retry" ref={retryButton} aria-busy={retryBusy}
+              aria-disabled={retryBusy || undefined}
+              onFocus={() => { retryHadFocus.current = true; }}
+              onClick={() => { if (!retryBusy) void topfiQuery.refetch(); }}>
+              <span data-label data-on={!retryBusy} aria-hidden={retryBusy}>Erneut laden</span>
+              <span data-label data-on={retryBusy} aria-hidden={!retryBusy}>Lädt …</span></button></span>}
         </p>
         <label className="property-check topfi-switch">
           <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
