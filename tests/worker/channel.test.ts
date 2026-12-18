@@ -2,7 +2,8 @@ import { createExecutionContext, env, evictDurableObject } from "cloudflare:test
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RULE_EVENT_TYPES, type Rule, type RuleEventType } from "../../src/shared/types";
+import { RULE_EVENT_TYPES, type AlertDocument, type Rule, type RuleEventType, type VideoLayer } from "../../src/shared/types";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -67,6 +68,8 @@ interface ChannelTestStub {
   prepareSchema10ForTest(): Promise<void>;
   prepareSchema13ForTest(): Promise<void>;
   prepareSchema14ForTest(): Promise<void>;
+  prepareSchema16ForTest(): Promise<void>;
+  setEventJsonRawForTest(messageId: string, column: "plan" | "render", value: string | null): Promise<void>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   setAlertMediaStateForTest(alertId: number, lastId: number | null, nextId: number | null): Promise<void>;
   alertColumnsForTest(): Promise<string[]>;
@@ -9322,6 +9325,262 @@ async function overlayStatusFixture() {
   };
   return { channelId, stub, instance, connect, settle };
 }
+
+describe("ChannelObject fallback for schema 16", () => {
+  type TrackedStub = ReturnType<typeof trackedChannelStub>;
+  type AlertMessage = { id: string; delivery_id: string; deadline_ms: number; scene: Record<string, unknown> };
+  const trimFixture = { clip: { start_ms: 1_000, end_ms: 3_000 } };
+
+  function sql(stub: TrackedStub, query: string, ...bindings: unknown[]): Promise<Array<Record<string, unknown>>> {
+    return runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec(query, ...bindings as SqlStorageValue[]).toArray());
+  }
+
+  function cheer(channelId: string): Record<string, unknown> {
+    return fixtureFor("channel.cheer", { broadcasterId: channelId, actorId: "viewer-schema-fallback" });
+  }
+
+  async function overlayFixture() {
+    const channelId = syntheticTwitchId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.suppressAlarmsForTest(true);
+    await instance.activate(channelId);
+    const messages: Array<Record<string, unknown>> = [];
+    const alerts = (): AlertMessage[] => messages.filter((message) => message.t === "alert") as unknown as AlertMessage[];
+    const connect = async (): Promise<WebSocket> => {
+      const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
+      socket.addEventListener("message", (message) => {
+        messages.push(JSON.parse(String(message.data)) as Record<string, unknown>);
+      });
+      const before = await instance.ownerHelloAtForTest("overlay") ?? 0;
+      socket.send(JSON.stringify({ t: "hello", v: 1, w: 1920, h: 1080 }));
+      await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(before));
+      return socket;
+    };
+    /** Delivers the head of the queue, acknowledges it and returns what the overlay received. */
+    const deliver = async (socket: WebSocket, messageId: string): Promise<AlertMessage> => {
+      const before = alerts().length;
+      await instance.processQueuedAlertForTest();
+      await vi.waitFor(() => expect(alerts()).toHaveLength(before + 1));
+      const alert = alerts().at(-1)!;
+      expect(alert.id).toBe(String((await instance.eventByMessageIdForTest(messageId))?.seq));
+      socket.send(JSON.stringify({ t: "started", id: alert.id, delivery_id: alert.delivery_id }));
+      socket.send(JSON.stringify({ t: "done", id: alert.id, delivery_id: alert.delivery_id, reason: "ok" }));
+      await vi.waitFor(async () => expect(await instance.eventByMessageIdForTest(messageId))
+        .toMatchObject({ status: "done" }));
+      return alert;
+    };
+    return { channelId, stub, instance, alerts, connect, deliver };
+  }
+
+  async function listEvents(instance: ChannelTestStub, query = ""): Promise<{
+    events: Array<Record<string, unknown>>; next_before: number | null;
+  }> {
+    const response = await instance.fetch(new Request(`https://channel.internal/events${query}`));
+    expect(response.status).toBe(200);
+    return await response.json() as { events: Array<Record<string, unknown>>; next_before: number | null };
+  }
+
+  async function ingestDoneFollow(instance: ChannelTestStub, channelId: string, messageId: string): Promise<number> {
+    expect(await instance.ingest("channel.follow", "2", messageId, Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-event-list" }), { isTest: true }))
+      .toBe("accepted");
+    await instance.setEventStatusForTest(messageId, "done");
+    const row = await instance.eventByMessageIdForTest(messageId);
+    if (!row) throw new Error("event_fixture_missing");
+    return Number(row.seq);
+  }
+
+  it("starts on schema 16 and behaves as before", async () => {
+    const { channelId, stub, instance, connect, deliver } = await overlayFixture();
+    const videoId = await instance.insertMediaForTest("video", "clip");
+    await sql(stub, "UPDATE media SET duration_ms = 8000 WHERE id = ?", videoId);
+    const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+    const clip: VideoLayer = { id: "clip", type: "video", name: "Clip", media_id: videoId, audio: false, loop: false,
+      fit: "cover", x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still,
+      states: ["normal", "neutral"] };
+    const standard = createStandardAlertDocument();
+    const doc: AlertDocument = { ...standard, layers: [...standard.layers, clip],
+      duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true } };
+    const created = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Schema-16-Video", doc, expected_revision: 0 })
+    }));
+    expect(created.status, await created.clone().text()).toBe(201);
+    const alertId = (await created.json() as { id: number }).id;
+    await setFallbackActions(instance, "channel.cheer", [{ type: "alert", alert_id: alertId }]);
+    const firstSocket = await connect();
+    expect(await instance.ingest("channel.cheer", "1", "schema-15-video", Date.now(), cheer(channelId),
+      { isTest: true })).toBe("accepted");
+    const onFifteen = await deliver(firstSocket, "schema-15-video");
+    const mediaOnFifteen = await (await instance.fetch(new Request("https://channel.internal/media"))).json();
+
+    await instance.prepareSchema16ForTest();
+    await evictDurableObject(stub);
+    await instance.suppressAlarmsForTest(true);
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+
+    const media = await instance.fetch(new Request("https://channel.internal/media"));
+    expect(media.status).toBe(200);
+    expect(await media.json()).toEqual(mediaOnFifteen);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
+    const uploaded = await instance.fetch(new Request("https://channel.internal/media", {
+      method: "POST", body: png as BodyInit,
+      headers: { "content-type": "image/png", "content-length": String(png.byteLength), "x-aw-name": "bild.png" }
+    }));
+    expect(uploaded.status, await uploaded.clone().text()).toBe(201);
+    const imageId = (await uploaded.json() as { id: number }).id;
+    const renamed = await instance.fetch(new Request(`https://channel.internal/media/${String(imageId)}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Umbenannt" })
+    }));
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ id: imageId, name: "Umbenannt", kind: "image" });
+    const trimPatch = await instance.fetch(new Request(`https://channel.internal/media/${String(videoId)}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ trim_start_ms: 2_000 })
+    }));
+    expect(trimPatch.status).toBe(400);
+    expect(await trimPatch.text()).toContain("unknown_key");
+
+    await sql(stub, "UPDATE media SET trim_start_ms = 2000, trim_end_ms = 5000 WHERE id = ?", videoId);
+    const secondSocket = await connect();
+    expect(await instance.ingest("channel.cheer", "1", "schema-16-video", Date.now(), cheer(channelId),
+      { isTest: true })).toBe("accepted");
+    const onSixteen = await deliver(secondSocket, "schema-16-video");
+    expect(onSixteen.scene).toEqual(onFifteen.scene);
+    expect(onSixteen.deadline_ms).toBe(onFifteen.deadline_ms);
+    expect(JSON.stringify(onSixteen)).not.toContain("trim");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect(await sql(stub, "SELECT trim_start_ms, trim_end_ms FROM media WHERE id = ?", videoId))
+      .toEqual([{ trim_start_ms: 2_000, trim_end_ms: 5_000 }]);
+  });
+
+  it("still rejects versions above the tolerated one", async () => {
+    const channelId = syntheticTwitchId();
+    const stub = trackedChannelStub(channelId);
+    const instance = stub as unknown as ChannelTestStub;
+    await instance.activate(channelId);
+    await instance.prepareSchema16ForTest();
+    await instance.runMigrationsForTest(false);
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+
+    await sql(stub, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
+    // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
+    const outcome = await runInDurableObject(stub, async (object: ChannelTestStub) => {
+      try {
+        await object.runMigrationsForTest(false);
+        return "migrated";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }) as string;
+    expect(outcome).toBe("invalid_schema_version");
+    await sql(stub, "UPDATE kv SET value = '16' WHERE key = 'schema_version'");
+  });
+
+  it("replays the stored scene and ignores its trim", async () => {
+    const { channelId, instance, alerts, connect } = await overlayFixture();
+    const scene = { canvas: { w: 1920, h: 1080 }, layers: [], visible_ms: 4_000 };
+    const source = await replaySource(instance, channelId, "trim-replay-source", "viewer-trim-replay", "Replay Viewer",
+      scene);
+    const stored = JSON.parse(String(source.render)) as Record<string, unknown>;
+    await instance.setEventJsonRawForTest("trim-replay-source", "render",
+      JSON.stringify({ ...stored, deadline_ms: 7_000, trim: trimFixture }));
+    await connect();
+    const response = await instance.fetch(new Request(
+      `https://channel.internal/events/${String(source.seq)}/replay`, { method: "POST" }));
+    expect(response.status).toBe(202);
+    const replay = await response.json() as { seq: number };
+    await instance.processQueuedAlertForTest();
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+
+    const alert = alerts()[0]!;
+    expect(alert.id).toBe(String(replay.seq));
+    expect(alert.scene).toEqual(scene);
+    expect(alert.deadline_ms).toBe(7_000);
+    expect(JSON.stringify(alert)).not.toContain("trim");
+  });
+
+  it("drops a stale trim when an event is delivered again", async () => {
+    const { channelId, instance, connect, deliver } = await overlayFixture();
+    expect(await instance.ingest("channel.cheer", "1", "trim-stale", Date.now(), cheer(channelId), { isTest: true }))
+      .toBe("accepted");
+    const queued = await instance.eventByMessageIdForTest("trim-stale");
+    expect(queued).toMatchObject({ status: "queued" });
+    const stored = queued?.render ? JSON.parse(String(queued.render)) as Record<string, unknown> : {};
+    await instance.setEventJsonRawForTest("trim-stale", "render", JSON.stringify({ ...stored, trim: trimFixture }));
+
+    await deliver(await connect(), "trim-stale");
+
+    const render = JSON.parse(String((await instance.eventByMessageIdForTest("trim-stale"))?.render)) as
+      Record<string, unknown>;
+    expect(render).toHaveProperty("scene");
+    expect(render).not.toHaveProperty("trim");
+  });
+
+  it("lists events without reading whole rows", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const plainSeq = await ingestDoneFollow(instance, channelId, "list-plain");
+    const mediaSeq = await ingestDoneFollow(instance, channelId, "list-media");
+    const replaySeq = await ingestDoneFollow(instance, channelId, "list-replay");
+    const bigScene = { canvas: { w: 1920, h: 1080 }, visible_ms: 5_000,
+      layers: [{ id: "big", type: "text", text: "x".repeat(1_500_000) }] };
+    await instance.setEventJsonRawForTest("list-media", "render", JSON.stringify({ scene: bigScene, deadline_ms: 5_000,
+      media_choice: { media_id: 7, name: "Clip", kind: "video" } }));
+    await instance.setReplayOfForTest("list-replay", mediaSeq);
+
+    const { events, next_before } = await listEvents(instance);
+    expect(next_before).toBeNull();
+    expect(events.map((entry) => entry.seq)).toEqual([replaySeq, mediaSeq, plainSeq]);
+    for (const entry of events) {
+      expect(Object.keys(entry)).toEqual(["seq", "message_id", "type", "version", "user_id", "user_login", "user_name",
+        "summary", "received_at", "occurred_at", "status", "phase", "rule_id", "rule_name", "choice_index", "blocked",
+        "is_test", "delivery_id", "replay_of"]);
+      const detail = await (await instance.fetch(new Request(`https://channel.internal/events/${String(entry.seq)}`)))
+        .json() as { event: Record<string, unknown>; trace: { rules?: Array<{ id: unknown; name?: unknown }> } | null };
+      const fields = Object.fromEntries(Object.entries(detail.event)
+        .filter(([key]) => key !== "payload" && key !== "replayed_by"));
+      expect(entry).toMatchObject(fields);
+      const matched = detail.trace?.rules?.find((rule) => rule.id === detail.event.rule_id);
+      expect(entry.rule_name).toBe(typeof matched?.name === "string" ? matched.name : null);
+    }
+    const [replay, withMedia, plain] = events as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    expect(plain.summary).not.toContain("Clip");
+    expect(withMedia.summary).toBe(`${String(plain.summary)} · Clip`);
+    expect(replay.summary).toBe(plain.summary);
+    expect([plain.replay_of, withMedia.replay_of, replay.replay_of]).toEqual([null, null, mediaSeq]);
+  });
+
+  it("lists events next to a broken row", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const ids = ["broken-valid-old", "broken-render", "broken-plan", "broken-valid-new"];
+    const seqs: number[] = [];
+    for (const id of ids) seqs.push(await ingestDoneFollow(instance, channelId, id));
+    await instance.setEventJsonRawForTest("broken-render", "render", "{\"scene\":");
+    await instance.setEventJsonRawForTest("broken-plan", "plan", "{\"replay_of\":");
+    const newestFirst = [...seqs].reverse();
+
+    const { events } = await listEvents(instance);
+    expect(events.map((entry) => entry.seq)).toEqual(newestFirst);
+    const summaries = new Set(events.map((entry) => entry.summary));
+    expect(summaries.size).toBe(1);
+    expect(events.map((entry) => entry.replay_of)).toEqual([null, null, null, null]);
+    for (const limit of [1, 2, 3]) {
+      const listed: unknown[] = [];
+      let before: number | null = null;
+      do {
+        const page = await listEvents(instance, `?limit=${String(limit)}${before === null ? "" : `&before=${String(before)}`}`);
+        listed.push(...page.events.map((entry) => entry.seq));
+        before = page.next_before;
+      } while (before !== null);
+      expect(listed).toEqual(newestFirst);
+    }
+  });
+});
 
 async function openSocket(
   stub: { fetch(request: Request): Promise<Response>; activate(channelId: string): Promise<unknown>;

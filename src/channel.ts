@@ -22,7 +22,7 @@ import {
   PENDING_EVAL_TTL_MS, LIVE_STATE_REFRESH_MS, SEEN_ID_TTL_MS, USER_CACHE_TTL_MS, ROLE_CACHE_TTL_MS
 } from "./channel/constants";
 import {
-  MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_VERSION,
+  MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
 import { findLatestAlert } from "./channel/latest-alert";
@@ -425,7 +425,7 @@ export class ChannelObject extends ChannelTestHooks {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'"
     ).toArray().length > 0;
     const storedVersion = Number(kvExists ? this.readKv("schema_version") ?? 0 : 0);
-    if (!Number.isSafeInteger(storedVersion) || storedVersion < 0 || storedVersion > SCHEMA_VERSION) {
+    if (!Number.isSafeInteger(storedVersion) || storedVersion < 0 || storedVersion > SCHEMA_TOLERATED_VERSION) {
       throw new Error("invalid_schema_version");
     }
     let versionTenApplied = false;

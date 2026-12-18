@@ -51,6 +51,11 @@ function slugCounterLabel(label: string): string {
   return slug || "zaehler";
 }
 
+/** A row of the event list: the scalar columns, payload and trace, and two fields from plan and render as JSON. */
+type EventListRow = Pick<EventSqlRow, "seq" | "message_id" | "event_type" | "event_version" | "user_id" | "user_login" |
+  "user_name" | "received_at" | "occurred_at" | "status" | "phase" | "rule_id" | "choice_index" | "blocked" |
+  "is_test" | "delivery_id" | "payload" | "trace"> & { replay_of: string | null; media_choice: string | null };
+
 interface StoredWebhookTarget {
   id: string;
   name: string;
@@ -307,9 +312,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
         from !== null && to !== null && from > to || user.length > 80) return apiError("invalid_event_filter", 400);
     const completed = "status NOT IN ('queued','playing','pending_eval','delegating') " +
       "AND deadline_at IS NULL AND next_try_at IS NULL AND fx_pending = 0";
-    const where = [`(seq IN (SELECT seq FROM event WHERE ${completed} AND json_extract(plan, '$.replay_of') IS NULL
+    const replayOf = "(CASE WHEN json_valid(plan) THEN json_extract(plan, '$.replay_of') END)";
+    const where = [`(seq IN (SELECT seq FROM event WHERE ${completed} AND ${replayOf} IS NULL
       ORDER BY seq DESC LIMIT 500) OR seq IN (SELECT seq FROM event WHERE ${completed} AND
-      json_extract(plan, '$.replay_of') IS NOT NULL ORDER BY seq DESC LIMIT 50) OR
+      ${replayOf} IS NOT NULL ORDER BY seq DESC LIMIT 50) OR
       status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL OR next_try_at IS NOT NULL OR fx_pending = 1)`];
     const values: Array<string | number> = [];
     if (type) { where.push("event_type = ?"); values.push(type); }
@@ -325,8 +331,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
         `OR lower(COALESCE(user_name, '')) LIKE lower(?) ESCAPE '\\')`);
       values.push(user, like, like);
     }
-    const rows = this.ctx.storage.sql.exec<EventSqlRow>(
-      `SELECT * FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
+    // Only the fields of the list: a stored scene can be large, and broken JSON in plan or render yields NULL.
+    const rows = this.ctx.storage.sql.exec<EventListRow>(
+      `SELECT seq, message_id, event_type, event_version, user_id, user_login, user_name, received_at, occurred_at,
+         status, phase, rule_id, choice_index, blocked, is_test, delivery_id, payload, trace,
+         CASE WHEN json_valid(plan) THEN plan -> '$.replay_of' END AS replay_of,
+         CASE WHEN json_valid(render) THEN render -> '$.media_choice' END AS media_choice
+       FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...values, limit + 1
     ).toArray();
     const hasMore = rows.length > limit;
     const visible = rows.slice(0, limit);
@@ -334,20 +345,21 @@ export abstract class ChannelAdmin extends ChannelIngest {
       next_before: hasMore ? visible.at(-1)?.seq ?? null : null, limit });
   }
 
-  private eventListItem(row: EventSqlRow): Record<string, unknown> {
-    const plan = parseJson(row.plan);
+  private eventListItem(row: EventListRow): Record<string, unknown> {
+    const replayOf = parseJson(row.replay_of);
     const trace = parseJson(row.trace);
     const matched = isRecord(trace) && Array.isArray(trace.rules)
       ? trace.rules.filter(isRecord).find((rule) => rule.id === row.rule_id) : null;
     return {
       seq: row.seq, message_id: row.message_id, type: row.event_type, version: row.event_version,
       user_id: row.user_id, user_login: row.user_login, user_name: row.user_name,
-      summary: summaryWithMedia(eventLogSummary(row.event_type, row.event_version, row.payload), parseJson(row.render)),
+      summary: summaryWithMedia(eventLogSummary(row.event_type, row.event_version, row.payload),
+        { media_choice: parseJson(row.media_choice) }),
       received_at: row.received_at, occurred_at: row.occurred_at,
       status: row.status, phase: row.phase, rule_id: row.rule_id,
       rule_name: isRecord(matched) && typeof matched.name === "string" ? matched.name : null,
       choice_index: row.choice_index, blocked: row.blocked === 1, is_test: row.is_test === 1,
-      delivery_id: row.delivery_id, replay_of: isRecord(plan) && Number.isSafeInteger(plan.replay_of) ? plan.replay_of : null
+      delivery_id: row.delivery_id, replay_of: Number.isSafeInteger(replayOf) ? replayOf : null
     };
   }
 
