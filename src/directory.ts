@@ -49,7 +49,14 @@ interface IdentityTokenForValidation {
 
 export const MAX_ACTIVE_CHANNELS = 3;
 export const MAX_CHAT_RULE_CHANNELS = 2;
+/** Version the migrations of this state lead to. */
 const DIRECTORY_SCHEMA_VERSION = 6;
+/**
+ * Highest stored version this state starts on without migrating or writing the version back. Tolerated is exactly
+ * version 6 plus one nullable column `channel.profile_image_url`, which this state does not read. This is not a
+ * general rule that one version more is always fine.
+ */
+const DIRECTORY_SCHEMA_TOLERATED_VERSION = 7;
 const CHAT_SLOT_RESERVATION_TTL_MS = 60_000;
 
 export class DirectoryObject extends DurableObject<Env> {
@@ -498,6 +505,22 @@ export class DirectoryObject extends DurableObject<Env> {
     ).toArray()[0]?.value ?? 0);
   }
 
+  /** The state a later version leaves behind: a nullable profile image column on channel and version 7. */
+  prepareSchema7ForTest(): void {
+    if (this.env.TEST_MODE !== "1") throw new Error("Unavailable");
+    this.ctx.storage.transactionSync(() => {
+      const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(channel)").toArray()
+        .map((column) => column.name);
+      if (!columns.includes("profile_image_url")) {
+        this.ctx.storage.sql.exec("ALTER TABLE channel ADD COLUMN profile_image_url TEXT");
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO directory_meta (key, value) VALUES ('schema_version', '7')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      );
+    });
+  }
+
   private isCurrentSession(userId: string, epoch: number): boolean {
     if (!isChannelId(userId) || !Number.isSafeInteger(epoch) || epoch < 0) return false;
     return this.readUserEpoch(userId) === epoch;
@@ -510,7 +533,7 @@ export class DirectoryObject extends DurableObject<Env> {
     let version = Number(this.ctx.storage.sql.exec<{ value: string }>(
       "SELECT value FROM directory_meta WHERE key = 'schema_version'"
     ).toArray()[0]?.value ?? 0);
-    if (!Number.isSafeInteger(version) || version < 0 || version > DIRECTORY_SCHEMA_VERSION) {
+    if (!Number.isSafeInteger(version) || version < 0 || version > DIRECTORY_SCHEMA_TOLERATED_VERSION) {
       throw new Error("invalid_directory_schema_version");
     }
     const migrations: ReadonlyArray<() => void> = [
