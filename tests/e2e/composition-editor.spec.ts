@@ -1513,3 +1513,33 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
     await expect(popover.getByRole("button", { name: "Importieren" })).toBeInViewport();
   });
 }
+
+for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) {
+  for (const name of ["Text", "Unterkante Verlauf", "Ein sehr langer Ebenenname der niemals in die Zeile passt und abgeschnitten werden muss"]) {
+    test(`layer row content stays inside the row at ${String(size.width)} x ${String(size.height)} for "${name.slice(0, 20)}"`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await createAlert(page);
+      await addLayer(page, "text");
+      const row = page.locator("[data-layer-list] .layer-row.is-selected");
+      await row.locator("[data-layer-action=select]").dblclick();
+      await row.locator("input").fill(name);
+      await row.locator("input").press("Enter");
+      await expect(row.locator("[data-layer-action=select]")).toBeVisible();
+      const outside = await page.evaluate(() => {
+        const rowElement = document.querySelector("[data-layer-list] .layer-row.is-selected")!;
+        const list = document.querySelector("[data-layer-list]")!;
+        const bounds = rowElement.getBoundingClientRect();
+        const listBounds = list.getBoundingClientRect();
+        const problems = [...rowElement.children].flatMap((child) => {
+          const rect = child.getBoundingClientRect();
+          const inset = 4;
+          return rect.left >= bounds.left + inset - 0.5 && rect.right <= bounds.right - inset + 0.5 ? [] : [`${child.className || child.tagName}: ${rect.left}-${rect.right} vs ${bounds.left}-${bounds.right}`];
+        });
+        if (bounds.right > listBounds.right + 0.5 || bounds.left < listBounds.left - 0.5) problems.push("row outside list");
+        if (list.scrollWidth > list.clientWidth + 1) problems.push("list scrolls horizontally");
+        return problems;
+      });
+      expect(outside).toEqual([]);
+    });
+  }
+}
