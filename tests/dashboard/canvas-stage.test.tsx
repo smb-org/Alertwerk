@@ -200,15 +200,17 @@ describe("AlertEditor preview with a trimmed video", () => {
   }] };
   const sound: EditorMedia = { id: 9, kind: "audio", name: "Ton", mime: "audio/wav", bytes: 1, duration_ms: 3_000, url: "/m/ton.wav" };
 
-  function editor(media: EditorMedia[]) {
-    const store = createEditorStore({ doc });
+  function editor(media: EditorMedia[], alertDoc: AlertDocument = doc) {
+    const store = createEditorStore({ doc: alertDoc });
     store.actions.setPreview({ sound: true });
-    const view = renderDashboard(<AlertEditor store={store} media={media} voices={[]} onClose={() => undefined} onOpenScene={() => undefined}
+    const element = (next: EditorMedia[]) => <AlertEditor store={store} media={next} voices={[]} onClose={() => undefined}
+      onOpenScene={() => undefined}
       onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined} onReloadConfig={() => undefined}
       alertReloading={false} configReloading={false} testSending={false} onSendTest={() => undefined}
-      savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false} onBackgroundChange={() => undefined} />);
+      savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false} onBackgroundChange={() => undefined} />;
+    const view = renderDashboard(element(media));
     const video = document.querySelector<HTMLVideoElement>("[data-canvas] video")!;
-    return { store, view, video };
+    return { store, view, video, rerender: (next: EditorMedia[]) => view.rerender(element(next)) };
   }
 
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -328,6 +330,33 @@ describe("AlertEditor preview with a trimmed video", () => {
     act(() => store.actions.setPreviewTime(500));
     act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
     expect(played).toEqual(expect.arrayContaining(["video", "audio"]));
+  });
+
+  it("moves the video to the restarted playhead when a trim shortens the running preview", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    // The length follows the clip: 2 to 8 s gives 6 s, 2 to 5 s gives 3 s.
+    const lengthDoc: AlertDocument = { ...doc, duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true } };
+    const clip = (end: number): EditorMedia => ({ id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1,
+      duration_ms: 12_000, url: "/m/clip.webm", trim_start_ms: 2_000, trim_end_ms: end });
+    const { store, video, rerender } = editor([clip(8_000), sound], lengthDoc);
+    const state = { readyState: 4, seeking: false, duration: 12 };
+    for (const key of ["readyState", "seeking", "duration"] as const) {
+      Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    }
+    act(() => store.actions.setPreviewTime(5_500));
+    video.currentTime = 7.5;
+    act(() => { document.querySelector<HTMLButtonElement>("[data-editor-play]")!.click(); });
+    expect(store.getSnapshot().preview).toMatchObject({ playing: true, waiting: false });
+
+    // The saved trim ends the scene before the playhead: the preview starts again at 0, the video with it.
+    rerender([clip(5_000), sound]);
+    expect(store.getTimeSnapshot()).toBe(0);
+    expect(video.currentTime).toBe(2);
+    expect(store.getSnapshot().preview.playing).toBe(true);
   });
 
   it("names an empty clip", async () => {

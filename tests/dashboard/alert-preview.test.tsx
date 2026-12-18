@@ -396,6 +396,18 @@ describe("trimmed videos in previews", () => {
       expect(element.currentTime).toBeCloseTo(expected, 5);
       view.unmount();
     }
+
+    // The same element after the trim was removed: the still frame of the whole file, without loading it again.
+    const view = render(<ScenePreview scene={scene} canvasSize={scene.canvas} />);
+    const element = view.container.querySelector("video")!;
+    Object.defineProperty(element, "duration", { configurable: true, get: () => 12 });
+    Object.defineProperty(element, "readyState", { configurable: true, get: () => 1 });
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBeCloseTo(2.05, 5);
+    view.rerender(<ScenePreview scene={plainScene} canvasSize={plainScene.canvas} />);
+    expect(view.container.querySelector("video")).toBe(element);
+    expect(element.currentTime).toBeCloseTo(0.05, 5);
+    view.unmount();
   });
 });
 

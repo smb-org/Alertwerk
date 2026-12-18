@@ -55,8 +55,9 @@ export function previewFrameSeconds(video: HTMLVideoElement, media: readonly Edi
 
 /**
  * Keeps a reused video on the playhead when its trim changed (new start or end, trim added or removed): paused at 0
- * it shows the still frame like a fresh preview, otherwise the position of the playhead in the clip. The trim last
- * seen is kept at the element; a new element and an unchanged trim are left alone.
+ * it shows the still frame like a fresh preview (once the metadata are there), otherwise the position of the
+ * playhead in the clip. The trim last seen is kept at the element; a new element and an unchanged trim are left
+ * alone. Static previews pass 0 and `playing: false`.
  */
 export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playing: boolean,
   media: readonly EditorMedia[]): void {
@@ -65,9 +66,14 @@ export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playi
   const previous = video.dataset.previewTrim;
   video.dataset.previewTrim = mark;
   if (previous === undefined || previous === mark || video.getAttribute("data-trim-error") === "empty") return;
-  const seconds = (elapsedMs <= 0 && !playing ? previewFrameSeconds(video, media) : null)
-    ?? previewVideoSeconds(video, elapsedMs, media);
-  try { video.currentTime = seconds; } catch { /* Metadata may not be ready. */ }
+  if (elapsedMs <= 0 && !playing) {
+    // Without metadata the still frame follows once they are there.
+    const frame = previewFrameSeconds(video, media);
+    if (frame === null) requestPreviewFrame(video, media);
+    else try { video.currentTime = frame; } catch { /* Preview seeking is optional. */ }
+    return;
+  }
+  try { video.currentTime = previewVideoSeconds(video, elapsedMs, media); } catch { /* Metadata may not be ready. */ }
 }
 
 /** Sets the still frame once the metadata are there. */

@@ -46,8 +46,12 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     let frame = 0;
     let started: number | null = null;
     if (store.getTimeSnapshot() >= visibleMs) {
+      // A shorter scene ends before the playhead: it starts again at 0 through the start phase, which also moves
+      // the videos to the new playhead (see AlertEditor).
       store.actions.setPreviewTime(0);
       updatePlayheadDom(0);
+      store.actions.setPreview({ waiting: true });
+      return;
     }
     const initial = store.getTimeSnapshot();
     const tick = (time: number): void => {
