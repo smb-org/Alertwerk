@@ -1154,6 +1154,8 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .channel-list{display:grid;gap:12px}
 .channel-card{min-width:0;padding:16px}
 .channel-card-row{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}
+.channel-lead{min-width:0;display:flex;align-items:center;gap:12px}
+.channel-lead .channel-initial{width:40px;height:40px;font-size:16px}
 .channel-info{min-width:0}
 .channel-name{margin:0;overflow-wrap:anywhere}
 .channel-login{margin:3px 0 12px;color:var(--color-muted);font:12px "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;overflow-wrap:anywhere}

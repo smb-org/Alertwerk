@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { roleLabels } from "../labels";
+import { ChannelAvatar } from "./ChannelAvatar";
 
 export interface ChannelSummary {
   channelId: string;
@@ -7,6 +8,7 @@ export interface ChannelSummary {
   displayName: string;
   status: string;
   role: string;
+  profileImageUrl?: string | null;
 }
 
 export interface ChannelListResponse {
@@ -17,6 +19,7 @@ export interface ChannelListResponse {
 export interface ChannelIdentity {
   name: string;
   role: string;
+  profileImageUrl: string | null;
   /** Nur "foreign" und "own" behaupten etwas, "unknown" bleibt neutral. */
   ownership: "own" | "foreign" | "unknown";
   /** Der eigene Kanal, wenn man gerade in einem fremden ist und ihn öffnen kann. */
@@ -41,6 +44,7 @@ export function channelIdentity(data: ChannelListResponse | undefined, channelId
   return {
     name: channel.displayName || channel.login,
     role: channel.role,
+    profileImageUrl: channel.profileImageUrl ?? null,
     ownership,
     ownHref: own && canOpenChannel(own) ? `/settings/${encodeURIComponent(own.channelId)}` : null
   };
@@ -66,7 +70,7 @@ export function ChannelHeader({ identity, currentSection, children }: {
   return <header className="global-header channel-header" tabIndex={-1}>
     <strong className="channel-header-brand">Alertwerk</strong>
     <div className="channel-identity" data-channel-identity>
-      <span className="channel-initial" aria-hidden="true">{[...name][0]?.toLocaleUpperCase("de-DE")}</span>
+      <ChannelAvatar name={name} src={identity.profileImageUrl} />
       <div className="channel-identity-text">
         {ownership === "own" && <span className="channel-ownership">Dein Kanal</span>}
         {ownership === "foreign" && <span className="channel-ownership"><b>Fremder Kanal</b>

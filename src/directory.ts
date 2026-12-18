@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope } from "./crypto";
 import { isConfiguredSuperAdmin } from "./shared/auth";
+import { safeAvatarUrl } from "./channel/helpers";
 
 export type DirectoryChannelStatus = "invited" | "active" | "suspended";
 export type DirectoryMemberRole = "owner" | "manager";
@@ -12,6 +13,8 @@ export interface DirectoryChannelInput {
   displayName: string;
   createdBy: string;
   createdAt?: number;
+  /** Undefined: not looked up yet. Null: looked up, no usable image. */
+  profileImageUrl?: string | null;
 }
 
 export interface DirectoryChannelRow {
@@ -20,6 +23,8 @@ export interface DirectoryChannelRow {
   displayName: string;
   status: DirectoryChannelStatus;
   role: DirectoryRole;
+  /** Twitch CDN address of the profile picture, null while unknown or missing. */
+  profileImageUrl?: string | null;
 }
 
 interface ChannelSqlRow extends Record<string, string | number | null> {
@@ -28,6 +33,8 @@ interface ChannelSqlRow extends Record<string, string | number | null> {
   display_name: string;
   status: DirectoryChannelStatus;
   role: string | null;
+  /** NULL: not looked up yet. Empty string: looked up, no usable image. */
+  profile_image_url: string | null;
 }
 
 interface UserSqlRow extends Record<string, string | number | null> {
@@ -50,13 +57,16 @@ interface IdentityTokenForValidation {
 export const MAX_ACTIVE_CHANNELS = 3;
 export const MAX_CHAT_RULE_CHANNELS = 2;
 /** Version the migrations of this state lead to. */
-const DIRECTORY_SCHEMA_VERSION = 6;
+const DIRECTORY_SCHEMA_VERSION = 7;
 /**
- * Highest stored version this state starts on without migrating or writing the version back. Tolerated is exactly
- * version 6 plus one nullable column `channel.profile_image_url`, which this state does not read. This is not a
- * general rule that one version more is always fine.
+ * Highest stored version this state starts on without migrating or writing the version back. Never lower this below
+ * the current version: a revert of a later migration must still start on the state that migration left behind. Tolerated
+ * is exactly the current version plus what the next migration adds as nullable columns this state does not read; it is
+ * not a general rule that one version more is always fine.
  */
 const DIRECTORY_SCHEMA_TOLERATED_VERSION = 7;
+/** Back-off after a lookup of profile pictures; a successful one ends it. */
+const PROFILE_IMAGE_RETRY_MS = 5 * 60_000;
 const CHAT_SLOT_RESERVATION_TTL_MS = 60_000;
 
 export class DirectoryObject extends DurableObject<Env> {
@@ -105,17 +115,18 @@ export class DirectoryObject extends DurableObject<Env> {
     if (!this.isCurrentSession(userId, epoch)) return [];
     if (isConfiguredSuperAdmin(userId, this.env.SUPER_ADMIN_IDS)) {
       return this.ctx.storage.sql.exec<ChannelSqlRow>(
-        "SELECT broadcaster_id, login, display_name, status FROM channel ORDER BY login COLLATE NOCASE"
+        "SELECT broadcaster_id, login, display_name, status, profile_image_url FROM channel ORDER BY login COLLATE NOCASE"
       ).toArray().map((row) => ({
         channelId: row.broadcaster_id,
         login: row.login,
         displayName: row.display_name,
         status: row.status,
-        role: "admin"
+        role: "admin",
+        profileImageUrl: storedImage(row.profile_image_url)
       }));
     }
     return this.ctx.storage.sql.exec<ChannelSqlRow>(
-      `SELECT c.broadcaster_id, c.login, c.display_name, c.status, m.role
+      `SELECT c.broadcaster_id, c.login, c.display_name, c.status, c.profile_image_url, m.role
        FROM channel c JOIN member m ON m.channel_id = c.broadcaster_id
        WHERE m.user_id = ? AND c.status != 'suspended'
        ORDER BY c.login COLLATE NOCASE`, userId
@@ -124,7 +135,8 @@ export class DirectoryObject extends DurableObject<Env> {
       login: row.login,
       displayName: row.display_name,
       status: row.status,
-      role: row.role as DirectoryMemberRole
+      role: row.role as DirectoryMemberRole,
+      profileImageUrl: storedImage(row.profile_image_url)
     }));
   }
 
@@ -213,13 +225,14 @@ export class DirectoryObject extends DurableObject<Env> {
 
   allChannels(): DirectoryChannelRow[] {
     return this.ctx.storage.sql.exec<ChannelSqlRow>(
-      "SELECT broadcaster_id, login, display_name, status FROM channel ORDER BY login COLLATE NOCASE"
+      "SELECT broadcaster_id, login, display_name, status, profile_image_url FROM channel ORDER BY login COLLATE NOCASE"
     ).toArray().map((row) => ({
       channelId: row.broadcaster_id,
       login: row.login,
       displayName: row.display_name,
       status: row.status,
-      role: "admin"
+      role: "admin",
+      profileImageUrl: storedImage(row.profile_image_url)
     }));
   }
 
@@ -236,9 +249,10 @@ export class DirectoryObject extends DurableObject<Env> {
       ).toArray()[0];
       if (duplicate) return { ok: false, error: "channel_exists" };
       this.ctx.storage.sql.exec(
-        `INSERT INTO channel (broadcaster_id, login, display_name, status, created_by, created_at)
-         VALUES (?, ?, ?, 'invited', ?, ?)`,
-        input.broadcasterId, input.login, input.displayName, input.createdBy, createdAt
+        `INSERT INTO channel (broadcaster_id, login, display_name, status, created_by, created_at, profile_image_url)
+         VALUES (?, ?, ?, 'invited', ?, ?, ?)`,
+        input.broadcasterId, input.login, input.displayName, input.createdBy, createdAt,
+        input.profileImageUrl === undefined ? null : safeAvatarUrl(input.profileImageUrl) ?? ""
       );
       this.ctx.storage.sql.exec(
         `INSERT INTO member (channel_id, user_id, login, role, added_by, added_at)
@@ -246,6 +260,41 @@ export class DirectoryObject extends DurableObject<Env> {
         input.broadcasterId, input.broadcasterId, input.login, input.createdBy, createdAt
       );
       return { ok: true };
+    });
+  }
+
+  /**
+   * Hands out the channels whose picture has not been looked up yet, at most once per back-off window: the claim is
+   * written before the caller asks Helix, so a failing lookup is not repeated on every request.
+   */
+  claimProfileImageLookup(now = Date.now()): string[] {
+    const until = Number(this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM directory_meta WHERE key = 'profile_image_retry_at'"
+    ).toArray()[0]?.value ?? 0);
+    if (until > now) return [];
+    const ids = this.ctx.storage.sql.exec<{ broadcaster_id: string }>(
+      "SELECT broadcaster_id FROM channel WHERE profile_image_url IS NULL LIMIT 100"
+    ).toArray().map((row) => row.broadcaster_id);
+    if (ids.length > 0) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO directory_meta (key, value) VALUES ('profile_image_retry_at', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`, String(now + PROFILE_IMAGE_RETRY_MS)
+      );
+    }
+    return ids;
+  }
+
+  /** Stores looked-up pictures; an address that is not a Twitch CDN address counts as looked up without image. */
+  setProfileImages(entries: Array<{ channelId: string; url: string | null }>): void {
+    this.ctx.storage.transactionSync(() => {
+      for (const entry of entries) {
+        if (!isChannelId(entry.channelId)) continue;
+        this.ctx.storage.sql.exec(
+          "UPDATE channel SET profile_image_url = ? WHERE broadcaster_id = ?",
+          safeAvatarUrl(entry.url) ?? "", entry.channelId
+        );
+      }
+      this.ctx.storage.sql.exec("DELETE FROM directory_meta WHERE key = 'profile_image_retry_at'");
     });
   }
 
@@ -587,7 +636,8 @@ export class DirectoryObject extends DurableObject<Env> {
         reservation_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL,
         PRIMARY KEY (channel_id, reservation_id)
-      ) WITHOUT ROWID`)
+      ) WITHOUT ROWID`),
+      () => this.ctx.storage.sql.exec("ALTER TABLE channel ADD COLUMN profile_image_url TEXT")
     ];
     while (version < DIRECTORY_SCHEMA_VERSION) {
       const next = version + 1;
@@ -624,6 +674,10 @@ function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid: strin
     } catch { /* A usable earlier key may still decrypt older rows. */ }
   }
   return keys;
+}
+
+function storedImage(value: string | null): string | null {
+  return safeAvatarUrl(value || null);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

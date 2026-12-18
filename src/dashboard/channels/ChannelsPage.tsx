@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { roleLabels } from "../labels";
+import { ChannelAvatar } from "../shell/ChannelAvatar";
 import { LoginScreen } from "../shell/LoginScreen";
 import { LogoutButton } from "../shell/LogoutButton";
 import { Toasts } from "../shell/Toasts";
@@ -13,6 +14,7 @@ interface Channel {
   displayName: string;
   status: "active" | "invited" | "suspended";
   role: "owner" | "manager" | "admin";
+  profileImageUrl?: string | null;
 }
 
 interface ChannelListResponse { user_id: string; super_admin?: boolean; channels: Channel[] }
@@ -95,7 +97,9 @@ function ChannelCard({ channel, currentUserId }: { channel: Channel; currentUser
 
   return <article className="card channel-card">
     <div className="channel-card-row">
-      <div className="channel-info">
+      <div className="channel-lead">
+        <ChannelAvatar name={displayName} src={channel.profileImageUrl} lazy />
+        <div className="channel-info">
         <h2 className="channel-name">{displayName}</h2>
         <p className="channel-login">@{channel.login}</p>
         <div className="channel-meta">
@@ -103,6 +107,7 @@ function ChannelCard({ channel, currentUserId }: { channel: Channel; currentUser
           <span className="status-chip" data-state={state}>{statusLabel}</span>
         </div>
         {note && <p className="channel-note">{note}</p>}
+        </div>
       </div>
       {action && <div className="channel-actions">{action}</div>}
     </div>

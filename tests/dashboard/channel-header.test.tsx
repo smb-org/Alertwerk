@@ -177,3 +177,27 @@ describe("Topfi secrets in a foreign channel", () => {
     expect(await screen.findByText("Zugangsdaten gespeichert.")).toBeInTheDocument();
   });
 });
+
+describe("profile picture in the header", () => {
+  const src = "https://static-cdn.jtvnw.net/jtv_user_pictures/fixture-300x300.png";
+
+  it("shows the picture in the circle of the initial and returns to the letter if it breaks", async () => {
+    mount([{ ...own, profileImageUrl: src } as Row, target], "42", "42");
+    await screen.findByText("Dein Kanal");
+    const circle = identity().querySelector<HTMLElement>(".channel-initial")!;
+    const image = circle.querySelector("img")!;
+    expect(image).toHaveAttribute("src", src);
+    expect(image).toHaveAttribute("alt", "");
+    expect(circle).toHaveAttribute("aria-hidden", "true");
+    fireEvent.error(image);
+    expect(identity().querySelector(".channel-initial img")).toBeNull();
+    expect(identity().querySelector(".channel-initial")).toHaveTextContent("D");
+  });
+
+  it("keeps the letter when the channel has no picture", async () => {
+    mount([own, target], "42", "42");
+    await screen.findByText("Dein Kanal");
+    expect(identity().querySelector("img")).toBeNull();
+    expect(identity().querySelector(".channel-initial")).toHaveTextContent("D");
+  });
+});
