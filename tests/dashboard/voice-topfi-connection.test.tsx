@@ -91,15 +91,38 @@ describe("Stimme, Topfi und Verbindung", () => {
   it("explains a failed Topfi settings load and retries it with Erneut laden", async () => {
     const app = await setup({ topfiLoadFailure: true });
     fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
-    const notice = await screen.findByText(/Topfi-Einstellungen konnten nicht geladen werden/u);
-    expect(notice.closest("[role=alert]")).not.toBeNull();
+    const notice = await waitFor(() => document.querySelector("[data-topfi-load-error]")!);
+    expect(notice).toHaveAttribute("role", "alert");
+    expect(notice).toHaveTextContent("Topfi-Einstellungen konnten nicht geladen werden.");
     expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: "Untertitel" })).toBeDisabled();
 
     app.failTopfiLoad(false);
     fireEvent.click(screen.getByRole("button", { name: "Erneut laden" }));
-    await waitFor(() => expect(screen.queryByText(/Topfi-Einstellungen konnten nicht geladen werden/u)).toBeNull());
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Untertitel" })).toBeEnabled());
+  });
+
+  it("keeps the load notice, its slot and the keyboard focus while Erneut laden retries", async () => {
+    const app = await setup({ topfiLoadFailure: true, deferTopfi: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const slot = document.querySelector("[data-topfi-load-state]")!;
+    expect(slot).not.toBeNull();
+    const retry = await screen.findByRole("button", { name: "Erneut laden" });
+    retry.focus();
+    app.failTopfiLoad(false);
+    fireEvent.click(retry);
+    const busy = await screen.findByRole("button", { name: "Lädt …" });
+    expect(busy).toBe(retry);
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-topfi-load-error]")).toBeVisible();
+    const before = app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "GET").length;
+    fireEvent.click(busy);
+    expect(app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "GET").length).toBe(before);
+    app.finishTopfiLoad();
+    await waitFor(() => expect(document.querySelector("[data-topfi-load-error]")).toBeNull());
+    expect(document.querySelector("[data-topfi-load-state]")).toBe(slot);
   });
 
   it("allows disabling delegation when Topfi status retrieval fails", async () => {

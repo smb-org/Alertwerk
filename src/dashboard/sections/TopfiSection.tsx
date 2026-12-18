@@ -45,6 +45,8 @@ const outcomes: Record<string, { label: string; state: string }> = {
 /** Der längste der Hinweise unter dem Schalter. Er steht als unsichtbare Reserve im Rahmen, damit nichts springt. */
 const HINT_READY = "Topfi läuft im Alert-Overlay. Eine zusätzliche OBS-Quelle ist nicht erforderlich.";
 
+const LOAD_ERROR = "Topfi-Einstellungen konnten nicht geladen werden.";
+
 function delegationHint(status: TopfiStatusResponse | undefined, failed: boolean): string {
   if (failed) return "Status nicht abrufbar. Ob Zugangsdaten gespeichert sind, ist unbekannt.";
   if (!status?.configured) return status?.credentials_stored
@@ -116,6 +118,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
   useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
   // Vor dem Laden stehen hier nur Vorgaben. Ein Entwurf daraus schaltete beim Speichern eine aktive Delegation aus.
   const settingsLocked = !topfiQuery.data || topfiWrite.isPending || secretAction === "remove";
+  // Der Hinweis bleibt während des erneuten Abrufs stehen, bis Daten da sind oder ein neuer Fehler kommt.
+  const loadFailed = !topfiQuery.data && topfiQuery.errorUpdateCount > 0;
   const status = statusQuery.data;
   const secretPlaceholder = status?.configured ? "••••••••" : "";
   const previewImages = (mediaQuery.data?.media ?? []).filter((item) => item.kind === "image");
@@ -225,10 +229,17 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
             {check.checking ? "Verbindung wird geprüft …" : topfiStatusLabel(status, statusQuery.loading, statusQuery.failed)}
           </span>
         </div>
-        {topfiQuery.isError && !topfiQuery.data && <p className="muted" role="alert" data-topfi-load-error>
-          Topfi-Einstellungen konnten nicht geladen werden. {" "}
-          <button type="button" className="btn-small" disabled={topfiQuery.isFetching}
-            onClick={() => { void topfiQuery.refetch(); }}>Erneut laden</button></p>}
+        <p className="topfi-load-state muted" data-topfi-load-state>
+        {/* Unsichtbare Kopie als Platzhalter, damit nichts springt, auch nicht bei Zeilenumbruch. */}
+        <span className="topfi-load-reserve" aria-hidden="true" inert>{LOAD_ERROR} {" "}
+          <button type="button" className="btn-small" tabIndex={-1}>Erneut laden</button></span>
+          {loadFailed && <span role="alert" data-topfi-load-error>
+            {LOAD_ERROR} {" "}
+            <button type="button" className="btn-small" aria-busy={topfiQuery.isFetching}
+              aria-disabled={topfiQuery.isFetching || undefined}
+              onClick={() => { if (!topfiQuery.isFetching) void topfiQuery.refetch(); }}>
+              {topfiQuery.isFetching ? "Lädt …" : "Erneut laden"}</button></span>}
+        </p>
         <label className="property-check topfi-switch">
           <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
             disabled={settingsLocked || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}
