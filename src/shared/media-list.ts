@@ -1,4 +1,5 @@
-import type { AlertDocument, ImageLayer, RenderState, VideoLayer } from "./types";
+import type { ClipLength } from "./media-trim";
+import type { AlertDocument, ImageLayer, RenderState, ResolvedScene, VideoLayer } from "./types";
 
 export const MEDIA_LIST_MAX = 100;
 export const EXACT_MIN_MS = 1_000;
@@ -77,25 +78,60 @@ export function exactVisualMs(
   state: RenderState,
   durations: ReadonlyMap<number, number>
 ): number | undefined {
+  const lengths = new Map<number, ClipLength>();
+  for (const [id, ms] of durations) if (ms > 0) lengths.set(id, { state: "exact", ms });
+  return exactVisual(doc, choice, state, lengths)?.ms;
+}
+
+/**
+ * Visible length for `exact` durations from the clip lengths (see `clipLength`), and whether the deciding video
+ * may end earlier (`at_most`). A repeated video ("wiederholen") of certain length below the still duration
+ * (`duration.min_ms`) counts with that duration. Undefined when the document does not use exact durations.
+ */
+export function exactVisual(
+  doc: AlertDocument,
+  choice: MediaChoice | null,
+  state: RenderState,
+  lengths: ReadonlyMap<number, ClipLength>
+): { ms: number; uncertain: boolean } | undefined {
   if (doc.duration.exact !== true || doc.duration.mode !== "media") return undefined;
-  const known = (id: number): number => {
-    const ms = durations.get(id);
-    return ms !== undefined && ms > 0 ? ms : 0;
-  };
+  const stillMs = doc.duration.min_ms;
   let videoMs = 0;
+  let uncertain = false;
+  const consider = (id: number, loop: boolean): void => {
+    const length = lengths.get(id);
+    if (!length || length.state === "unknown" || length.ms <= 0) return;
+    const ms = loop && length.state === "exact" && length.ms < stillMs ? stillMs : length.ms;
+    const atMost = length.state === "at_most";
+    // On a tie a video of certain length decides: it runs to the end in any case.
+    if (ms > videoMs) { videoMs = ms; uncertain = atMost; } else if (ms === videoMs) uncertain = uncertain && atMost;
+  };
   const list = findMediaListLayer(doc);
   if (list) {
-    if (choice && choice.kind === "video" && list.states.includes(state)) videoMs = known(choice.media_id);
+    // A video chosen for an image layer plays without repeating (see `applyMediaChoice`).
+    if (choice && choice.kind === "video" && list.states.includes(state)) consider(choice.media_id, list.type === "video" && list.loop);
   } else {
     for (const layer of doc.layers) {
-      if (layer.type === "video" && layer.states.includes(state)) videoMs = Math.max(videoMs, known(layer.media_id));
+      if (layer.type === "video" && layer.states.includes(state)) consider(layer.media_id, layer.loop);
     }
   }
-  if (videoMs > 0) return Math.min(EXACT_MAX_MS, videoMs);
-  const soundMs = doc.sound_media_id !== null ? known(doc.sound_media_id) : 0;
-  return Math.min(EXACT_MAX_MS, Math.max(doc.duration.min_ms, soundMs));
+  if (videoMs > 0) return { ms: Math.min(EXACT_MAX_MS, videoMs), uncertain };
+  const sound = doc.sound_media_id !== null ? lengths.get(doc.sound_media_id) : undefined;
+  const soundMs = sound && sound.state !== "unknown" && sound.ms > 0 ? sound.ms : 0;
+  return { ms: Math.min(EXACT_MAX_MS, Math.max(stillMs, soundMs)), uncertain: false };
 }
 
 export function exactDeadlineMs(visibleMs: number): number {
   return Math.min(60_000, visibleMs + 4_000);
+}
+
+/**
+ * Deadline of a scene in ms. Exact durations follow the visible length. Otherwise it is counted from the
+ * stored file lengths (`fileMs`, the longest of the alert's media) as before trimming existed, plus the start
+ * reserve; a trim never shortens it. At most 60 s.
+ */
+export function sceneDeadlineMs(scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms">,
+  exact: boolean, fileMs: number): number {
+  if (exact) return exactDeadlineMs(scene.visible_ms);
+  return Math.min(60_000, Math.max(scene.visual_ms, fileMs, 0) + (scene.tts?.ms ?? 0) + 2_000 + (scene.start_wait_ms ?? 0));
 }

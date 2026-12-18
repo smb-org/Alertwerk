@@ -1,4 +1,5 @@
 import type { LayerFx, ShapeFx, TextFx } from "./effects";
+import type { MediaTrim } from "./media-trim";
 
 export const EVENT_TYPES = [
   "channel.raid",
@@ -289,7 +290,8 @@ export interface ResolvedLayer {
   exit: LayerAnimation;
   fx?: LayerFx;
   fit?: LayerFit;
-  media?: { url: string; kind: "image" | "video" } | null;
+  /** `trim` only on a video layer, and only in the scene for an overlay page that can trim. */
+  media?: { url: string; kind: "image" | "video"; trim?: MediaTrim } | null;
   text?: string;
   style?: Pick<TextLayer, "font" | "weight" | "size_pct" | "color" | "stroke" | "shadow" | "align" | "valign" | "max_lines" | "bg">;
   avatar_url?: string;
@@ -315,4 +317,8 @@ export interface ResolvedScene {
   tts: { url: string; start_ms: number; ms: number } | null;
   layers: ResolvedLayer[];
   start_wait_ms?: number;
+  /** Scene time at which sound and speech end at the latest; only for a start reserve outside the exact duration. */
+  audio_end_ms?: number;
+  /** Exact duration whose deciding clip may end before `visual_ms`, because the end of the file is not known. */
+  end_uncertain?: true;
 }
