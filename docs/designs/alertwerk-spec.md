@@ -576,11 +576,13 @@ Seed läuft einmal, geschützt durch `kv.seeded`, und legt `config.install_at = 
 
 | Tabelle | Spalten und Schlüssel | Zweck |
 |---|---|---|
-| `channel` | `broadcaster_id` PK, `login`, `display_name`, `status` (`invited\|active\|suspended`), `created_by`, `created_at` | Einladung, Aktivierung und Sperre je Kanal |
+| `channel` | `broadcaster_id` PK, `login`, `display_name`, `status` (`invited\|active\|suspended`), `created_by`, `created_at`, `profile_image_url` | Einladung, Aktivierung und Sperre je Kanal; Profilbild (Migration 7) |
 | `member` | `channel_id`, `user_id`, `login`, `role` (`owner\|manager`), `added_by`, `added_at`; PK (`channel_id`,`user_id`) | Eigentümer und Manager |
 | `user` | `user_id` PK, `login`, `epoch`, `last_login_at` | Sitzungsepoch und letzter Login |
 
 `authorize(user_id, epoch, channel_id)` prüft aktuelle Epoche, Kanalstatus und Mitgliedsrolle; Super-Admins erhalten `admin` für alle Kanäle. Eingeladene Kanäle sind für den Besitzer sichtbar und autorisierbar; Super-Admins erhalten `admin` auch dort, Manager ihre Rolle `manager`; Fremde bleiben ausgesperrt, und Manager sehen eingeladene Kanäle in der Kanalliste. Der Worker ruft für `invited`-Kanäle bei jeder Kanal-API-Anfrage `prepare(channel_id)` im Channel-DO auf: idempotent, speichert nur `channel_id` und `channel_active=false` (für Medien-Schlüssel und Overlay-Medien-Token), kein EventSub, keine Token-Nutzung. `activate` bei der Autorisierung behält Regeln, Alerts, Medien, Listen und Zähler unverändert; Seeds werden nicht erneut angelegt. Chat-Ausgaben in Regeln, Links und EventSub-Abgleich liefern bis dahin `409 channel_not_active`. D15: `active`-Übergänge werden transaktional auf höchstens drei Kanäle begrenzt; die Funktion für Chat-Regeln erlaubt höchstens zwei Kanäle und zählt eine bereits aktivierte Kanal-ID idempotent.
+
+Profilbild (Schema 7): `channel.profile_image_url` ist `NULL`, solange nicht nachgeschlagen wurde, `''` nach einem Nachschlag ohne brauchbares Bild, sonst eine `https://static-cdn.jtvnw.net`-Adresse (geprüft mit `safeAvatarUrl`; die Kanalliste liefert `profileImageUrl` oder `null`). Beim Anlegen eines Kanals kommt die Adresse aus der Helix-Antwort, die den Kanal ohnehin auflöst. Bestehende Kanäle füllt `GET /api/channels` mit einem gebündelten Helix-Aufruf (App-Token, höchstens 100 IDs, drei Sekunden Frist) nach; Fehler oder Zeitüberschreitung lassen die Antwort unverändert, der Dashboard-Kopf zeigt dann den Anfangsbuchstaben. Die Sperre `directory_meta.profile_image_retry_at` hält wiederholte Aufrufe fünf Minuten zurück, ein erfolgreicher Nachschlag hebt sie auf. Das Verzeichnis startet zusätzlich auf gespeicherter Version 7 ohne Rückschreiben (`DIRECTORY_SCHEMA_TOLERATED_VERSION`), damit ein Revert migrierte Verzeichnisse nicht lahmlegt. Die Dashboard-CSP erlaubt `img-src` für `https://static-cdn.jtvnw.net`.
 
 ### 3.7 Event-Log, Entscheidungsspur und Replay
 

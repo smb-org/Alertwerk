@@ -5,7 +5,7 @@ import type {
 import { matchesBlockTerms } from "../text-policy";
 import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope, type LinkRole } from "../crypto";
 import {
-  createAppAccessToken, getUserByLogin, getUsersByLogins, refreshUserToken, validateUserToken,
+  createAppAccessToken, getUserByLogin, getUsers, getUsersByLogins, refreshUserToken, validateUserToken,
   OAUTH_REQUIRED_SCOPES, type UserToken
 } from "../twitch";
 import type {
@@ -245,6 +245,11 @@ export abstract class ChannelBase extends DurableObject<Env> {
   async getUsersByLogins(logins: string[]): Promise<unknown[]> {
     if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
     return this.withAppAccessToken((token) => getUsersByLogins(token, this.env.TWITCH_CLIENT_ID!, logins, this.fetcher));
+  }
+
+  async getUsersByIds(ids: string[]): Promise<unknown[]> {
+    if (!this.env.TWITCH_CLIENT_ID) throw new Error("twitch_credentials_missing");
+    return this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!, ids, this.fetcher));
   }
 
   async invalidateAppAccessToken(accessToken: string): Promise<boolean> {

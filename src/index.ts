@@ -15,6 +15,7 @@ import {
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
+import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
 import {
@@ -45,6 +46,8 @@ export interface HelixUser {
   id: string;
   login: string;
   displayName: string;
+  /** Twitch CDN address as Helix delivered it; null if none, undefined if the resolver does not know. */
+  profileImageUrl?: string | null;
 }
 
 export type HelixLoginResolver = (login: string) => Promise<HelixUser | null>;
@@ -58,8 +61,10 @@ interface DirectoryRpc {
   channelsFor(userId: string, epoch: number): Promise<DirectoryChannelRow[]>;
   sessionIsCurrent(userId: string, epoch: number): Promise<boolean>;
   allChannels(): Promise<DirectoryChannelRow[]>;
+  claimProfileImageLookup(now?: number): Promise<string[]>;
+  setProfileImages(entries: Array<{ channelId: string; url: string | null }>): Promise<void>;
   addChannel(input: {
-    broadcasterId: string; login: string; displayName: string; createdBy: string
+    broadcasterId: string; login: string; displayName: string; createdBy: string; profileImageUrl?: string | null
   }): Promise<{ ok: boolean; error?: string }>;
   setStatus(channelId: string, status: "invited" | "active" | "suspended", resuming?: boolean):
     Promise<{ ok: boolean; error?: string }>;
@@ -135,6 +140,7 @@ interface ChannelRpc {
   eventSubTypes(): Promise<string[]>;
   chatRuleState(): Promise<{ enabled: boolean; revision: number }>;
   getUsersByLogins(logins: string[]): Promise<unknown[]>;
+  getUsersByIds(ids: string[]): Promise<unknown[]>;
   getEventSubSyncStatus(): Promise<Record<string, unknown>>;
   setEventSubSyncStatus(status: Record<string, unknown>): Promise<void>;
   scheduleEventSubPartialRetry(): Promise<void>;
@@ -295,7 +301,7 @@ export async function handleRequest(
       user_id: session.uid,
       // Display hint only; /admin/channels re-checks the session on every call.
       super_admin: isConfiguredSuperAdmin(session.uid, env.SUPER_ADMIN_IDS),
-      channels: await directory(env).channelsFor(session.uid, session.epoch)
+      channels: await withProfileImages(env, await directory(env).channelsFor(session.uid, session.epoch))
     }, {
       headers: noStoreHeaders()
     });
@@ -334,7 +340,8 @@ export async function handleRequest(
       broadcasterId: resolved.id,
       login: resolved.login.toLowerCase(),
       displayName: resolved.displayName,
-      createdBy: admin.session?.uid ?? "admin-token"
+      createdBy: admin.session?.uid ?? "admin-token",
+      profileImageUrl: resolved.profileImageUrl
     });
     if (!created.ok) return errorResponse(created.error ?? "channel_create_failed", created.error === "channel_exists" ? 409 : 400);
     return Response.json({
@@ -1576,7 +1583,45 @@ async function resolveTwitchLogin(login: string, env: WorkerEnvironment): Promis
   if (typeof id !== "string" || typeof resolvedLogin !== "string" || typeof displayName !== "string") {
     throw new Error("helix_unavailable");
   }
-  return { id, login: resolvedLogin, displayName };
+  return {
+    id, login: resolvedLogin, displayName,
+    profileImageUrl: safeAvatarUrl(typeof user.profile_image_url === "string" ? user.profile_image_url : null)
+  };
+}
+
+const PROFILE_IMAGE_LOOKUP_TIMEOUT_MS = 3_000;
+
+/**
+ * Fills missing profile pictures with one batched Helix call and returns the rows read again. Never throws and never
+ * waits longer than the timeout: without a picture the dashboard shows the first letter.
+ */
+async function withProfileImages(env: WorkerEnvironment, channels: DirectoryChannelRow[]): Promise<DirectoryChannelRow[]> {
+  // Without Twitch app credentials there is nothing to look up; the dashboard shows the first letter.
+  if (!env.TWITCH_CLIENT_ID) return channels;
+  const store = directory(env);
+  let missing: string[];
+  try {
+    // The claim also covers channels of other users; the lookup stays one call for up to 100 channels.
+    missing = await store.claimProfileImageLookup();
+  } catch { return channels; }
+  if (missing.length < 1) return channels;
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const users = await Promise.race([
+      env.CHANNEL.getByName("application").getUsersByIds(missing),
+      new Promise<unknown[]>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), PROFILE_IMAGE_LOOKUP_TIMEOUT_MS); })
+    ]).finally(() => clearTimeout(timer));
+    const urls = new Map<string, string | null>(missing.map((id) => [id, null]));
+    for (const user of users) {
+      if (isRecord(user) && typeof user.id === "string" && urls.has(user.id)) {
+        urls.set(user.id, safeAvatarUrl(typeof user.profile_image_url === "string" ? user.profile_image_url : null));
+      }
+    }
+    await store.setProfileImages([...urls].map(([channelId, url]) => ({ channelId, url })));
+    const images = new Map(urls);
+    return channels.map((channel) => images.has(channel.channelId)
+      ? { ...channel, profileImageUrl: images.get(channel.channelId) ?? null } : channel);
+  } catch { return channels; }
 }
 
 function htmlResponse(body: string, contentSecurityPolicy: string): Response {
@@ -1605,7 +1650,7 @@ async function serveShell(request: Request, env: WorkerEnvironment): Promise<Res
 function settingsShellContentSecurityPolicy(): string {
   const development = import.meta.env.MODE === "development";
   return `default-src 'none'; script-src 'self'${development ? " 'unsafe-inline'" : ""}; ` +
-    `style-src 'self'${development ? " 'unsafe-inline'" : ""}; img-src 'self' data:; font-src 'self'; ` +
+    `style-src 'self'${development ? " 'unsafe-inline'" : ""}; img-src 'self' data: https://static-cdn.jtvnw.net; font-src 'self'; ` +
     `media-src 'self' blob:; connect-src 'self'${development ? " ws:" : ""}; base-uri 'none'; ` +
     "object-src 'none'; form-action 'self'; frame-ancestors 'none'";
 }

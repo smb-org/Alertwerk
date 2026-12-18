@@ -199,4 +199,26 @@ describe("add channel form", () => {
     release(created());
     await screen.findByText(/\/settings\/5555/u);
   });
+
+  it("shows the profile picture of a channel and falls back to the letter when it fails to load", async () => {
+    const src = "https://static-cdn.jtvnw.net/jtv_user_pictures/fixture-300x300.png";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "1111", channels: [
+      channel({ channelId: "1111", profileImageUrl: src }),
+      channel({ channelId: "2222", login: "no_image", displayName: "No Image", profileImageUrl: null })
+    ] })));
+
+    const view = renderDashboard(<ChannelsPage />);
+    await screen.findByRole("heading", { name: "Fixture Channel" });
+
+    const images = view.container.querySelectorAll("img");
+    expect(images).toHaveLength(1);
+    expect(images[0]).toHaveAttribute("src", src);
+    expect(images[0]).toHaveAttribute("alt", "");
+    expect(images[0]).toHaveAttribute("loading", "lazy");
+    const circles = view.container.querySelectorAll(".channel-initial");
+    expect([...circles].map((circle) => circle.textContent)).toEqual(["F", "N"]);
+    fireEvent.error(images[0]!);
+    expect(view.container.querySelectorAll("img")).toHaveLength(0);
+    expect(view.container.querySelectorAll(".channel-initial")[0]).toHaveTextContent("F");
+  });
 });

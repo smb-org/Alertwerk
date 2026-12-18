@@ -16,8 +16,11 @@ interface DirectoryRpc {
     channelId: string; login: string; displayName: string; status: string; role: "owner" | "manager" | "admin"
   }>>;
   addChannel(input: {
-    broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number
+    broadcasterId: string; login: string; displayName: string; createdBy: string; createdAt?: number;
+    profileImageUrl?: string | null
   }): Promise<{ ok: boolean; error?: string }>;
+  claimProfileImageLookup(now?: number): Promise<string[]>;
+  setProfileImages(entries: Array<{ channelId: string; url: string | null }>): Promise<void>;
   setStatus(channelId: string, status: "invited" | "active" | "suspended", resuming?: boolean):
     Promise<{ ok: boolean; error?: string }>;
   addMember(channelId: string, userId: string, login: string, role: "owner" | "manager", addedBy: string,
@@ -33,7 +36,7 @@ interface DirectoryRpc {
   commitChatSlotReservation(channelId: string, reservationId: string, revision: number): Promise<boolean>;
   cancelChatSlotReservation(channelId: string, reservationId: string): Promise<boolean>;
   consumeOAuthState(state: string, expiresAt: number, now?: number): Promise<boolean>;
-  allChannels(): Promise<Array<{ channelId: string; status: string }>>;
+  allChannels(): Promise<Array<{ channelId: string; status: string; profileImageUrl?: string | null }>>;
   schemaVersionForTest(): Promise<number>;
   prepareSchema7ForTest(): Promise<void>;
 }
@@ -56,6 +59,43 @@ describe("DirectoryObject", () => {
     expect(await store.setStatus("3301", "active")).toEqual({ ok: true });
     expect((await store.allChannels()).find((row) => row.channelId === "3301")?.status).toBe("active");
     expect(await store.schemaVersionForTest()).toBe(7);
+  });
+
+  it("migrates a stored schema 6 to 7 and adds the empty profile image column", async () => {
+    const stub = env.DIRECTORY.getByName(`directory-test-${nextDirectoryName++}`);
+    const store = stub as unknown as DirectoryRpc;
+    await store.addChannel({ broadcasterId: "3401", login: "before", displayName: "Before", createdBy: "9001", createdAt: 1 });
+    await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec("ALTER TABLE channel DROP COLUMN profile_image_url");
+      state.storage.sql.exec("UPDATE directory_meta SET value = '6' WHERE key = 'schema_version'");
+    });
+    await evictDurableObject(stub);
+
+    expect(await store.schemaVersionForTest()).toBe(7);
+    expect(await store.claimProfileImageLookup(0)).toEqual(["3401"]);
+    expect(await store.allChannels()).toMatchObject([{ channelId: "3401", profileImageUrl: null }]);
+  });
+
+  it("stores only Twitch CDN pictures and looks missing ones up once per back-off window", async () => {
+    const store = directory();
+    const good = "https://static-cdn.jtvnw.net/jtv_user_pictures/fixture-300x300.png";
+    await store.addChannel({ broadcasterId: "3411", login: "with_image", displayName: "With", createdBy: "9001",
+      profileImageUrl: good });
+    await store.addChannel({ broadcasterId: "3412", login: "foreign_image", displayName: "Foreign", createdBy: "9001",
+      profileImageUrl: "https://example.com/avatar.png" });
+    await store.addChannel({ broadcasterId: "3413", login: "no_image", displayName: "None", createdBy: "9001",
+      profileImageUrl: null });
+    await store.addChannel({ broadcasterId: "3414", login: "unknown", displayName: "Unknown", createdBy: "9001" });
+    const byId = async () => Object.fromEntries((await store.allChannels()).map((row) => [row.channelId, row.profileImageUrl]));
+
+    expect(await byId()).toEqual({ "3411": good, "3412": null, "3413": null, "3414": null });
+    expect(await store.claimProfileImageLookup(1_000)).toEqual(["3414"]);
+    expect(await store.claimProfileImageLookup(2_000)).toEqual([]);
+    expect(await store.claimProfileImageLookup(1_000 + 5 * 60_000)).toEqual(["3414"]);
+    await store.setProfileImages([{ channelId: "3414", url: "https://evil.example/x.png" }]);
+    expect(await store.claimProfileImageLookup(1_000 + 5 * 60_000)).toEqual([]);
+    await store.setProfileImages([{ channelId: "3414", url: good }]);
+    expect((await byId())["3414"]).toBe(good);
   });
 
   it("still rejects a stored schema above 7", async () => {
@@ -159,7 +199,7 @@ describe("DirectoryObject", () => {
       { ok: true }, { ok: true }, { ok: true }
     ]);
     expect(await store.setStatus(ids[3]!, "active")).toEqual({ ok: false, error: "active_channel_limit" });
-    expect(await store.schemaVersionForTest()).toBe(6);
+    expect(await store.schemaVersionForTest()).toBe(7);
 
     expect(await store.claimChatSlot(ids[0]!)).toBe(true);
     expect(await store.claimChatSlot(ids[1]!)).toBe(true);
