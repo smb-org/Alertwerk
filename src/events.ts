@@ -1,5 +1,5 @@
 import { EVENT_TYPES, type EventType } from "./shared/types";
-import { PLACEHOLDERS_BY_EVENT, fieldsForEvent } from "./shared/catalog";
+import { ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT, fieldsForEvent } from "./shared/catalog";
 
 export interface EventActor {
   id: string | null;
@@ -101,7 +101,7 @@ function subscriptionTierRank(tier: string): number {
   return tier === "1000" ? 1 : tier === "2000" ? 2 : tier === "3000" ? 3 : 0;
 }
 
-const EXPECTED_VERSIONS: Record<EventType, string> = {
+export const EXPECTED_VERSIONS: Record<EventType, string> = {
   "channel.raid": "1", "channel.follow": "2", "stream.online": "1", "stream.offline": "1",
   "channel.subscribe": "1", "channel.subscription.gift": "1", "channel.subscription.message": "1",
   "channel.cheer": "1", "channel.bits.use": "1",
@@ -353,8 +353,9 @@ export function eventPlaceholders(type: EventType, event: Record<string, unknown
   };
 }
 
+/** Die Platzhalter für Aktionen (Chat, Discord, Webhook): ohne die, die nur Alerts füllen. */
 export function eventPlaceholderNames(type: EventType): string[] {
-  return [...PLACEHOLDERS_BY_EVENT[type]];
+  return PLACEHOLDERS_BY_EVENT[type].filter((name) => !ALERT_ONLY_PLACEHOLDERS.includes(name));
 }
 
 export function readEventField(event: ParsedEvent, field: string): unknown {

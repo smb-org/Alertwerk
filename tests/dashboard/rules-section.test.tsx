@@ -3470,6 +3470,27 @@ describe("rules page editor", () => {
     fireEvent.change(template, { target: { value: "{MESSAGE} {AMOUNT}" } });
     expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Danke 100");
   });
+
+  it("previews the placeholders of the parsed event, command and hype train included, but no raid category", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [] });
+    });
+    const window = await mountRules(fetchMock);
+    const preview = async (event: string, text: string): Promise<string> => {
+      fireEvent.click(window.document.querySelector(`[data-rule-tabs] [data-event="${event}"]`) as HTMLButtonElement);
+      await vi.waitFor(() => expect(window.document.querySelector(`[data-event="${event}"]`)).toHaveAttribute("aria-selected", "true"));
+      fireEvent.click(window.document.querySelector("[data-add-always]") as HTMLButtonElement);
+      fireEvent.change(window.document.querySelector("[data-extra-kind]") as unknown as HTMLSelectElement,
+        { target: { value: "chat_reply" } });
+      fireEvent.change(window.document.querySelector("[data-action-text]") as HTMLInputElement, { target: { value: text } });
+      return window.document.querySelector("[data-text-preview]")!.textContent ?? "";
+    };
+    expect(await preview("channel.chat.message", "{command}|{args}")).toContain("!hallo|an alle");
+    expect(await preview("channel.hype_train.progress", "{amount}|{total}")).toMatch(/\d+\|\d+/);
+    expect(await preview("channel.raid", "{category}|{viewers}")).not.toContain("Spiel");
+  });
 });
 
 describe("rule preview in the side column", () => {

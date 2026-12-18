@@ -6,7 +6,8 @@ import { RULE_EVENT_TYPES, type AlertDocument, type ConditionOperator, type Even
   type RuleCondition } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
 import type { FieldDescriptor } from "../../shared/catalog";
-import { eventPlaceholderNames, eventPlaceholders } from "../../events";
+import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../events";
+import { fixtureFor } from "../../fixtures";
 import { renderActionTemplate } from "../../actions/template";
 import { TOPFI_TYPES } from "../../topfi";
 import { ApiError, request } from "../data/api";
@@ -1783,9 +1784,7 @@ function TextTemplateEditor({ eventType, conditions, ariaLabel, value, onChange,
   const previewEventType: EventType = eventType === "alertwerk.sub"
     ? concreteSubType({ conditions }) : eventType;
   const placeholders = eventPlaceholderNames(previewEventType);
-  const previewValues = eventPlaceholders(previewEventType, samplePlaceholderEvent(previewEventType), {
-    id: "sample-user", login: "mara", name: "Mara"
-  });
+  const previewValues = samplePlaceholders(previewEventType);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
     <input ref={inputRef} className="satz-control" aria-label={ariaLabel} data-action-text={dataActionText ? "" : undefined}
@@ -1801,20 +1800,28 @@ function TextTemplateEditor({ eventType, conditions, ariaLabel, value, onChange,
   </div>;
 }
 
-function samplePlaceholderEvent(type: EventType): Record<string, unknown> {
-  const shared: Record<string, unknown> = {
-    reward: { title: "Belohnung", cost: 50 }, message: { text: "Danke" }, user_input: "Danke",
-    tier: "1000", cumulative_months: 6, streak_months: 3, goal: 10, progress: 5, count: 7,
-    category_name: "Spiel", level: 1,
-    alertwerk_sub: { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 }
-  };
+/**
+ * Beispielwerte für die Textvorschau, aus einem geparsten Beispielereignis: So füllt sich genau, was live
+ * gefüllt wird. Nur der Chat trägt eine Befehlsnachricht, bei den anderen bleiben `{command}` und `{args}` leer
+ * wie bei einer Nachricht ohne `!`. Die Raid-Kategorie fehlt, denn sie füllen nur Alerts.
+ */
+function samplePlaceholders(type: EventType): Record<string, string | number | null> {
+  const event: Record<string, unknown> = { ...fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Danke" }) };
   switch (type) {
-    case "channel.raid": return { ...shared, type: "live", viewers: 42 };
-    case "channel.cheer": return { ...shared, type: "cheer", bits: 100 };
-    case "channel.bits.use": return { ...shared, type: "power_up", bits: 100 };
-    case "channel.subscription.gift": return { ...shared, type: "subscription_gift", total: 12, cumulative_total: 24 };
-    default: return { ...shared, type: "live", viewers: 42 };
+    case "channel.raid": event.viewers = 42; break;
+    case "channel.subscribe": event.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 }; break;
+    case "channel.subscription.gift": event.total = 12; event.cumulative_total = 24; break;
+    case "channel.channel_points_custom_reward_redemption.add":
+      event.reward = { id: "reward", title: "Belohnung", prompt: "", cost: 50 }; break;
+    case "channel.hype_train.begin": case "channel.hype_train.progress": case "channel.hype_train.end":
+      event.level = 1; event.goal = 10; event.progress = 5; break;
+    default: break;
   }
+  const parsed = parseEvent(type, EXPECTED_VERSIONS[type], event);
+  if (!parsed.ok) return {};
+  const values = { ...parsed.event.placeholders };
+  if (values.name) values.name = "Mara";
+  return values;
 }
 
 async function performRuleWrite(api: string, variables: MutationVariables): Promise<MutationResult> {

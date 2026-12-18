@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { eventPlaceholderNames, parseEvent, parsePersistedEvent, readEventField } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
 import { evaluate, type EvalEnv } from "../../src/rules";
-import { EVENT_FIELDS, PLACEHOLDERS_BY_EVENT, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
+import { EVENT_FIELDS, ALERT_ONLY_PLACEHOLDERS, PLACEHOLDERS_BY_EVENT, fieldForCondition, fieldsForEvent, uncoveredLeaves } from "../../src/shared/catalog";
 import { EVENT_TYPES, ruleEventTypeFor, type EventType, type Rule, type RuleEventType } from "../../src/shared/types";
 
 interface EventFixture { event_type: EventType; version: string; event: Record<string, unknown> }
@@ -313,8 +313,8 @@ describe("placeholder list per event type", () => {
   const always = ["event", "channel"];
 
   function liveFilled(type: EventType): string[] {
-    // Ein plain Text, damit nur Chat-Nachrichten `command` und `args` füllen; ein Abo trägt seinen Upgrade-Stempel.
-    const payload = fixtureFor(type, { message: type === "channel.chat.message" ? "!hallo an alle" : "Hallo" });
+    // Beginnt die Nachricht mit `!`, füllt parseEvent `command` und `args` für jeden Typ mit Nachricht.
+    const payload = fixtureFor(type, { message: "!hallo an alle" });
     if (type === "channel.subscribe") {
       payload.alertwerk_sub = { v: 1, previous_tier: "1000", kind: "tier", duration_months: 6 };
     }
@@ -329,7 +329,11 @@ describe("placeholder list per event type", () => {
     expect([...PLACEHOLDERS_BY_EVENT[type]].sort()).toEqual(expected);
   });
 
-  it("is the list the rule editor offers", () => {
-    for (const type of EVENT_TYPES) expect(eventPlaceholderNames(type)).toEqual(PLACEHOLDERS_BY_EVENT[type]);
+  it("offers actions only what they fill live, so not the raid category of an alert", () => {
+    expect(PLACEHOLDERS_BY_EVENT["channel.raid"]).toContain("category");
+    expect(eventPlaceholderNames("channel.raid")).not.toContain("category");
+    for (const type of EVENT_TYPES) {
+      expect(eventPlaceholderNames(type)).toEqual(PLACEHOLDERS_BY_EVENT[type].filter((name) => !ALERT_ONLY_PLACEHOLDERS.includes(name)));
+    }
   });
 });

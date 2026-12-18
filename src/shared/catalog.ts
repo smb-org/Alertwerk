@@ -269,7 +269,8 @@ export function fieldForCondition(eventType: EventType | RuleEventType, fieldNam
 /**
  * Die Platzhalter, die ein Ereignis live füllt, ohne `{event}`, `{channel}` und `{ai}` (die gibt es immer).
  * Einzige Quelle für die Chips im Editor und die Vorschau der Regel; ein Test hält sie gegen `parseEvent`.
- * Alle anderen Platzhalter bleiben dort leer.
+ * Alle anderen Platzhalter bleiben dort leer. `command` und `args` stehen bei jedem Typ mit Nachricht: Beginnt sie
+ * mit `!`, füllt `parseEvent` beide.
  */
 export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
   "channel.raid": ["name", "viewers", "amount", "category"],
@@ -278,10 +279,10 @@ export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
   "stream.offline": [],
   "channel.subscribe": ["name", "tier", "previous_tier", "upgrade_kind", "duration_months"],
   "channel.subscription.gift": ["name", "amount", "total", "total_gifted", "tier"],
-  "channel.subscription.message": ["name", "tier", "months", "streak", "message"],
-  "channel.cheer": ["name", "amount", "message"],
-  "channel.bits.use": ["name", "amount", "type", "message"],
-  "channel.channel_points_custom_reward_redemption.add": ["name", "reward", "cost", "message"],
+  "channel.subscription.message": ["name", "tier", "months", "streak", "message", "command", "args"],
+  "channel.cheer": ["name", "amount", "message", "command", "args"],
+  "channel.bits.use": ["name", "amount", "type", "message", "command", "args"],
+  "channel.channel_points_custom_reward_redemption.add": ["name", "reward", "cost", "message", "command", "args"],
   "channel.shoutout.create": ["name", "viewers"],
   "channel.shoutout.receive": ["name", "viewers"],
   "channel.hype_train.begin": ["amount", "level", "total", "goal", "progress", "type"],
@@ -291,3 +292,6 @@ export const PLACEHOLDERS_BY_EVENT: Record<EventType, readonly string[]> = {
   "alertwerk.test": [],
   "alertwerk.follow_wave": ["count"]
 };
+
+/** Nur in Alerts gefüllt, nicht in Aktionen: Die Bühne holt die Kategorie des Raiders erst beim Anzeigen. */
+export const ALERT_ONLY_PLACEHOLDERS: readonly string[] = ["category"];
