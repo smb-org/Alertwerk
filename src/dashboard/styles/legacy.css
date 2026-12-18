@@ -1128,18 +1128,18 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .member-empty{padding:8px!important;color:var(--color-muted);font-size:13px;font-weight:400}
 .selection-label{transform:translateY(calc(-100% - 2px))}
 @media(min-width:1280px){
-  body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(100px,1fr) 22px 22px;column-gap:4px;padding-inline:4px}
+  body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(0,1fr) 22px 22px;column-gap:4px;padding-inline:4px}
   body[data-editor-open=true] .layer-row>[data-layer-action=visibility],
   body[data-editor-open=true] .layer-row>[data-layer-action=lock]{width:22px;height:22px;min-height:22px}
 }
 @media(min-width:900px) and (max-width:1279px){
-  body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(78px,1fr) 22px 22px;column-gap:4px;padding-inline:4px}
+  body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(0,1fr) 22px 22px;column-gap:4px;padding-inline:4px}
   body[data-editor-open=true] .layer-row>[data-layer-action=visibility],
   body[data-editor-open=true] .layer-row>[data-layer-action=lock]{width:22px;height:22px;min-height:22px}
 }
 @media(max-width:899px){
   body[data-editor-open=true] .canvas-stage-area{place-content:center;padding:8px}
-  body[data-editor-open=true] .layer-row{grid-template-columns:14px 12px minmax(65px,1fr) 18px 18px;column-gap:3px;padding-inline:3px}
+  body[data-editor-open=true] .layer-row{grid-template-columns:14px 12px minmax(0,1fr) 18px 18px;column-gap:3px;padding-inline:3px}
   body[data-editor-open=true] .layer-type-icon{width:12px;height:14px;font-size:11px}
   body[data-editor-open=true] .layer-row>[data-layer-action=visibility],
   body[data-editor-open=true] .layer-row>[data-layer-action=lock]{width:18px;height:20px;min-height:20px}
@@ -1190,3 +1190,14 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 }
 
 .rule-row.inherited-row .rule-info:hover{color:var(--color-muted)}
+
+/* Ebenenspalte: Abstand unter dem Kopf, Menü "+ Ebene" bleibt in der Spalte und scrollt als einziger Bereich */
+.layer-column{position:relative}
+.layer-column [data-layer-list]{padding:8px 4px 4px}
+.layer-column .layer-add-menu,.layer-column .layer-add-menu details{position:static}
+.layer-column .layer-menu-popover{top:52px;right:0;bottom:0;left:0;width:auto;max-height:none;overflow-y:auto;overscroll-behavior:contain;align-content:start;scrollbar-width:thin}
+.layer-column .layer-menu-popover select,.layer-column .layer-menu-popover button{outline-offset:-2px}
+.layer-column .layer-menu-popover button:focus-visible,.layer-column .layer-menu-popover select:focus-visible{outline-offset:-2px}
+.layer-column:has(.layer-add-menu details[open]) [data-layer-list]{visibility:hidden}
+.layer-column:has(.layer-add-menu details[open]) .layer-action-toolbar{visibility:hidden}
+@media(max-height:899px){body[data-editor-open=true] .layer-row .layer-select{white-space:nowrap;text-overflow:ellipsis}}
