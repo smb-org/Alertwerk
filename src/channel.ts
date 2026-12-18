@@ -25,6 +25,7 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
+import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
@@ -248,6 +249,8 @@ export class ChannelObject extends ChannelTestHooks {
     const wasOwner = this.isOwner(socket, attachment.role);
     const previousOverlayOwner = attachment.role === "overlay" && !wasOwner ? this.getOwner("overlay") : null;
     attachment.helloAt = Math.max(Date.now(), latestHello + 1);
+    const caps = attachment.role === "overlay" ? knownCaps(value.caps) : [];
+    if (caps.length > 0) attachment.caps = caps; else delete attachment.caps;
     const persistedGeneration = Number(this.readKv(`${attachment.role}_owner_gen`)) || 0;
     if (!wasOwner) {
       attachment.ownerGen = Math.max(latestGeneration, persistedGeneration) + 1;
@@ -338,7 +341,7 @@ export class ChannelObject extends ChannelTestHooks {
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean };
+    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean };
     queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
@@ -374,7 +377,8 @@ export class ChannelObject extends ChannelTestHooks {
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
       overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
-        ready: this.findOwner("overlay") !== null },
+        ready: this.findOwner("overlay") !== null,
+        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, this.findOwner("overlay")) },
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };
@@ -870,6 +874,7 @@ function isAllowedSocketMessage(role: SocketAttachment["role"], value: unknown):
 function isValidHello(role: SocketAttachment["role"], value: Record<string, unknown>): boolean {
   if (value.v !== 1) return false;
   if (role === "goal") return value.w === undefined && value.h === undefined;
+  if (value.caps !== undefined && !isValidCaps(value.caps)) return false;
   if (!Number.isSafeInteger(value.w) || !Number.isSafeInteger(value.h) ||
       (value.w as number) < 1 || (value.w as number) > 4_096 ||
       (value.h as number) < 1 || (value.h as number) > 4_096) return false;

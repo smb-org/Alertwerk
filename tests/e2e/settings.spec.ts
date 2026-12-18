@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { expect, test, type Page } from "@playwright/test";
+import { recordWebm } from "./recorded-video";
 import { channelPickerPath, settingsPath, type E2ESession } from "./session";
 
 let e2eSession: E2ESession;
@@ -13,6 +14,17 @@ interface SettingsState {
 }
 
 const settingsStateByPage = new WeakMap<Page, SettingsState>();
+
+/** Hält alle Webschriften zurück, bis `release()` gerufen wird, damit die Ersatzschrift sicher zuerst gemessen wird. */
+async function holdFonts(page: Page): Promise<() => void> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/fonts/*.woff2", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
 
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", { headers: { origin: `http://localhost:${process.env.E2E_PORT ?? 22175}` } });
@@ -253,7 +265,8 @@ test("settings sections and composition editor do not cause horizontal page over
 
 test("channel picker fits 360 px without horizontal overflow or post-load jumps", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.goto(channelPickerPath());
+  const releaseFonts = await holdFonts(page);
+  await page.goto(channelPickerPath(), { waitUntil: "commit" });
   await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
   const settingsLink = page.getByRole("link", { name: "Einstellungen öffnen" });
   await expect(settingsLink).toBeVisible();
@@ -265,6 +278,7 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
     cardCount: document.querySelectorAll(".channel-card").length
   }));
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const after = await geometry();
 
@@ -272,6 +286,27 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
   expect(after.width).toBeLessThanOrEqual(after.viewport);
   expect(after.cardCount).toBe(beforeFonts.cardCount);
   expect(after.cardHeight).toBe(beforeFonts.cardHeight);
+});
+
+test("channel picker keeps the cards in place at 407 px when the fonts arrive", async ({ page }) => {
+  // Bei dieser Breite liegt die Einleitung knapp an der Umbruchkante: mit Ersatzschrift und mit Webschrift kann sie verschieden umbrechen.
+  for (const width of [380, 395, 407, 416, 430, 440]) {
+    await page.setViewportSize({ width, height: 800 });
+    const releaseFonts = await holdFonts(page);
+    await page.goto(channelPickerPath(), { waitUntil: "commit" });
+    await expect(page.locator(".channel-card").first()).toBeVisible();
+    const geometry = () => page.evaluate(() => {
+      const box = document.querySelector(".channel-card")!.getBoundingClientRect();
+      return { top: box.top, height: box.height, width: document.documentElement.scrollWidth, viewport: window.innerWidth };
+    });
+    const before = await geometry();
+    releaseFonts();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const after = await geometry();
+    expect(after, `Breite ${width} px`).toEqual(before);
+    expect(after.width).toBeLessThanOrEqual(after.viewport);
+    await page.unroute("**/fonts/*.woff2");
+  }
 });
 
 test("failed logout toasts do not block retry clicks on settings or the channel picker", async ({ page }) => {
@@ -356,6 +391,8 @@ test("logout stays on the current SPA page until the request succeeds", async ({
 
 test("settings header links to Kanäle and fits 360 px without a layout jump", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
+  const releaseFonts = await holdFonts(page);
+  await page.reload({ waitUntil: "commit" });
   const header = page.locator(".global-header");
   const channels = page.getByRole("link", { name: "Kanäle" });
   await expect(channels).toBeVisible();
@@ -373,6 +410,7 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
     };
   });
   const beforeFonts = await geometry();
+  releaseFonts();
   await page.evaluate(async () => { await document.fonts.ready; });
   const afterFonts = await geometry();
 
@@ -556,6 +594,79 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   await expect(page.getByRole("textbox", { name: "Name von mit-enter.png" })).toHaveValue("mit-enter.png");
   expect(await storedName()).toBe("mit-enter.png");
   expect(patches).toHaveLength(2);
+});
+
+test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openMedia(page);
+  // Das Aufräumen nach jedem Test löscht das hochgeladene Video wieder.
+  const { body } = await recordWebm(page);
+  await page.locator("[data-media-upload]").setInputFiles({ name: "zuschnitt.webm", mimeType: "video/webm", buffer: body });
+  await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
+  const trigger = page.getByRole("button", { name: "zuschnitt.webm zuschneiden" });
+  const card = page.locator(".media-card").filter({ has: trigger });
+  const label = card.locator("[data-trim-label]");
+  const stored = () => page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
+    { media: Array<{ name: string; trim_start_ms: number | null; trim_end_ms: number | null }> }).media
+    .filter((item) => item.name === "zuschnitt.webm").map(({ trim_start_ms, trim_end_ms }) => ({ trim_start_ms, trim_end_ms })));
+  await expect(label).toHaveCount(0);
+
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Video zuschneiden" });
+  const start = dialog.getByRole("spinbutton", { name: "Start bei" });
+  const end = dialog.getByRole("spinbutton", { name: "Ende bei" });
+  await expect(dialog).toBeVisible();
+  await expect(start).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Aktuelle Stelle als Start übernehmen" })).toBeEnabled();
+  expect(await dialog.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
+      innerScroll: element.scrollHeight - element.clientHeight, page: document.documentElement.scrollWidth - innerWidth };
+  }), "Dialog ganz sichtbar, ohne eigenen Scroll").toEqual({ inside: true, innerScroll: 0, page: 0 });
+
+  await dialog.locator("video").evaluate(async (video: HTMLVideoElement) => {
+    const seeked = new Promise((done) => { video.addEventListener("seeked", done, { once: true }); });
+    video.currentTime = 0.3;
+    await seeked;
+  });
+  await dialog.getByRole("button", { name: "Aktuelle Stelle als Start übernehmen" }).click();
+  await expect(start).toHaveValue("0.3");
+  // Das Video nennt seine Länge; ein offenes Ende läuft bis dorthin.
+  await expect(dialog).toContainText("Video: 1,5 s");
+  await expect(dialog).toContainText("Ausschnitt: 1,2 s");
+  await end.fill("0.8");
+  await expect(dialog.locator("[data-trim-error-line]")).toHaveText("Der Ausschnitt muss mindestens 1 Sekunde lang sein.");
+  await expect(dialog.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  await end.fill("1.3");
+  await expect(dialog).toContainText("Ausschnitt: 1,0 s");
+  await expect(dialog.locator("[data-trim-error-line]")).toHaveText("");
+  await end.press("Enter");
+  await expect(page.locator("[data-toast]")).toContainText("Zuschnitt gespeichert.");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(label).toHaveText("0:00,3–0:01,3 · zugeschnitten");
+  expect(await stored()).toEqual([{ trim_start_ms: 300, trim_end_ms: 1_300 }]);
+
+  // Escape bricht ab, ohne etwas zu speichern.
+  await trigger.click();
+  await expect(start).toHaveValue("0.3");
+  await end.fill("1.2");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(await stored()).toEqual([{ trim_start_ms: 300, trim_end_ms: 1_300 }]);
+
+  await trigger.click();
+  await dialog.getByRole("button", { name: "Zurücksetzen" }).click();
+  await expect(start).toHaveValue("");
+  await expect(end).toHaveValue("");
+  await expect(dialog).toContainText("Ausschnitt: ganzes Video");
+  expect(await stored(), "Zurücksetzen wirkt erst mit „Speichern“").toEqual([{ trim_start_ms: 300, trim_end_ms: 1_300 }]);
+  await dialog.getByRole("button", { name: "Speichern" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Zuschnitt entfernt.");
+  await expect(dialog).toHaveCount(0);
+  await expect(label).toHaveCount(0);
+  expect(await stored()).toEqual([{ trim_start_ms: null, trim_end_ms: null }]);
 });
 
 test.describe("media library length", () => {

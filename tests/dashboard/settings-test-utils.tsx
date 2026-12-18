@@ -33,6 +33,7 @@ export async function setup(options: {
   deferTopfi?: boolean;
   deferTopfiPut?: boolean;
   topfiStatusFailure?: boolean;
+  topfiLoadFailure?: boolean;
   topfiNotConfigured?: boolean;
   topfiCheckFailure?: "rate_limited" | "network";
   topfiSecretsFailure?: string;
@@ -60,6 +61,7 @@ export async function setup(options: {
   };
   let latestVoice = "de-DE-Neural2-B";
   let topfiStatusFailure = options.topfiStatusFailure === true;
+  let topfiLoadFailure = options.topfiLoadFailure === true;
   let topfiNotConfigured = options.topfiNotConfigured === true;
   let topfiSecretsFailure = options.topfiSecretsFailure;
   const releaseTopfiSecrets: Array<() => void> = [];
@@ -146,6 +148,7 @@ export async function setup(options: {
         if (options.deferTopfiPut) return holdTopfiResponse(releaseTopfiPut, saveTopfi, init.signal);
         return saveTopfi();
       }
+      if (topfiLoadFailure) return Response.json({ error: "internal" }, { status: 500 });
       if (options.deferTopfi) return holdTopfiResponse(releaseTopfiLoad, () => Response.json(latestTopfi), init.signal);
       return Response.json(latestTopfi);
     }
@@ -177,7 +180,7 @@ export async function setup(options: {
   window.history.replaceState(null, "", options.path ?? "/settings/1234");
   const view = renderDashboard(<SettingsPage channelId="1234" />);
   await waitFor(() => expect(document.querySelector('[data-section="rules"]')).toBeInTheDocument());
-  if (!options.deferTopfi && !options.deferConfig) await waitFor(() => {
+  if (!options.deferTopfi && !options.deferConfig && !options.topfiLoadFailure) await waitFor(() => {
     expect(view.client.getQueryData(keys.alerts("1234"))).toBeDefined();
     expect(view.client.getQueryData(keys.config("1234"))).toBeDefined();
     expect(view.client.getQueryData(keys.topfi("1234"))).toBeDefined();
@@ -192,6 +195,7 @@ export async function setup(options: {
     /** Beantwortet die älteste wartende Vorhör-Anfrage. */
     finishVoicePreview() { releaseVoicePreview.shift()?.(); },
     finishTopfiPut() { for (const release of releaseTopfiPut.splice(0)) release(); },
+    failTopfiLoad(value: boolean) { topfiLoadFailure = value; },
     failTopfiStatus(value: boolean) { topfiStatusFailure = value; },
     failTopfiSecrets(value: string | undefined) { topfiSecretsFailure = value; },
     finishTopfiSecrets() { for (const release of releaseTopfiSecrets.splice(0)) release(); },

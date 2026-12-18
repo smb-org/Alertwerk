@@ -37,12 +37,24 @@ export function nextPrefetchKey(sql: SqlStorage): string | null {
   const stored = isRecord(head.plan.media_choice) && head.plan.media_choice.alert_id === head.alertId
     ? head.plan.media_choice.media_id : null;
   const choice = Number.isSafeInteger(stored) ? stored as number : alert?.media_next_id ?? "none";
+  // The effective start of the chosen video: a changed trim start loads it again from the new position.
+  const start = typeof choice === "number" ? trimStart(sql, choice) : 0;
   return [head.seq, head.alertId ?? "none", alert?.revision ?? "none", choice,
-    head.topfiPending ? "metadata" : "full"].join(":");
+    head.topfiPending ? "metadata" : "full", start].join(":");
 }
 
-/** Media of the next alert, the chosen list entry first. Reserves that entry if the event has no choice of its own. */
-export function planNextPrefetch(ctx: MediaChoiceContext): Array<{ media_id: number; kind: MediaKind; full?: true }> {
+function trimStart(sql: SqlStorage, mediaId: number): number {
+  const row = sql.exec<{ kind: string; trim_start_ms: number | null }>(
+    "SELECT kind, trim_start_ms FROM media WHERE id = ?", mediaId).toArray()[0];
+  return row?.kind === "video" && Number.isSafeInteger(row.trim_start_ms) && row.trim_start_ms! > 0 ? row.trim_start_ms! : 0;
+}
+
+/**
+ * Media of the next alert, the chosen list entry first. Reserves that entry if the event has no choice of its own.
+ * With `trim` (the owner can trim) the fully loaded video carries its trimmed start as `start_ms`.
+ */
+export function planNextPrefetch(ctx: MediaChoiceContext, options: { trim: boolean } = { trim: false }):
+Array<{ media_id: number; kind: MediaKind; full?: true; start_ms?: number }> {
   const head = readQueueHead(ctx.sql);
   // A replay plays its stored scene, not the alert document.
   if (!head || head.alertId === null || Number.isSafeInteger(head.plan.replay_of)) return [];
@@ -61,6 +73,7 @@ export function planNextPrefetch(ctx: MediaChoiceContext): Array<{ media_id: num
     const media = ctx.sql.exec<{ kind: MediaKind }>("SELECT kind FROM media WHERE id = ?", id).toArray()[0];
     if (!media) return [];
     const full = id === choice?.media_id && media.kind === "video" && !head.topfiPending;
-    return [{ media_id: id, kind: media.kind, ...(full ? { full: true as const } : {}) }];
+    const start = full && options.trim ? trimStart(ctx.sql, id) : 0;
+    return [{ media_id: id, kind: media.kind, ...(full ? { full: true as const } : {}), ...(start > 0 ? { start_ms: start } : {}) }];
   });
 }

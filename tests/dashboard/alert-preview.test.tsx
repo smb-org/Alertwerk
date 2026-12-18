@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, waitFor } from "@testing-library/react";
 import { resolveEditorScene } from "../../src/dashboard/editor/preview";
 import { ScenePreview } from "../../src/dashboard/editor/ScenePreview";
@@ -298,3 +298,128 @@ function stubFrameSizeAgain(width: number, height: number): void {
     return (this as HTMLElement).matches("[data-sidebar-preview]") ? height : 0;
   } });
 }
+
+describe("trimmed videos in previews", () => {
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  const video = { id: 7, kind: "video" as const, name: "Clip", mime: "video/webm", bytes: 1, duration_ms: 12_000,
+    url: "/m/clip.webm", trim_start_ms: 2_000 as number | null, trim_end_ms: 8_000 as number | null };
+
+  function clipAlert() {
+    const alert = sceneAlert();
+    alert.doc.layers.push({ id: "clip", name: "Clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1,
+      enter: none, exit: none, states: ["normal"], media_id: 7, audio: false, loop: false, fit: "contain" });
+    alert.doc.duration = { mode: "media", min_ms: 4_000, max_ms: 30_000, exact: true };
+    return alert;
+  }
+
+  function sidebar(alert: ReturnType<typeof sceneAlert>, media: unknown[]) {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path.endsWith("/media")) return Response.json({ media });
+      if (path.endsWith("/config")) return Response.json({ config: { alert_box: { w: 1920, h: 1080 } } });
+      return Response.json({});
+    }));
+    clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+      return (this as HTMLElement).matches("[data-sidebar-preview]") ? 320 : 0;
+    } });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+      return (this as HTMLElement).matches("[data-sidebar-preview]") ? 180 : 0;
+    } });
+    return renderDashboard(preview(alert));
+  }
+
+  it("still fills only the live placeholders of the event when the video is trimmed", () => {
+    const alert = clipAlert();
+    const main = alert.doc.layers[0]!;
+    if (main.type !== "text") throw new Error("Fixture must contain a text layer.");
+    main.text = "{viewers} Zuschauer, {amount} Bits";
+    const scene = resolveEditorScene(alert.doc, [video], { w: 1920, h: 1080 }, "channel.cheer", "normal", undefined, undefined,
+      null, true);
+    expect(scene.layers.find((layer) => layer.id === "main")?.text).toBe("Zuschauer, 100 Bits");
+    expect(scene.visible_ms).toBe(6_000);
+    expect(scene.layers.find((layer) => layer.id === "clip")?.media?.trim).toEqual({ start_ms: 2_000, end_ms: 8_000 });
+  });
+
+  it("previews the trimmed length in the sidebar", async () => {
+    const alert = clipAlert();
+    const scene = resolveEditorScene(alert.doc, [video], { w: 1920, h: 1080 }, "channel.raid", "normal");
+    expect(scene.visible_ms).toBe(6_000);
+    expect(scene.layers.find((layer) => layer.id === "clip")?.media?.trim).toEqual({ start_ms: 2_000, end_ms: 8_000 });
+    const plain = resolveEditorScene(alert.doc, [{ ...video, trim_start_ms: null, trim_end_ms: null }], { w: 1920, h: 1080 },
+      "channel.raid", "normal");
+    expect(plain.visible_ms).toBe(12_000);
+    expect(plain.layers.find((layer) => layer.id === "clip")?.media).not.toHaveProperty("trim");
+
+    sidebar(alert, [video]);
+    const element = await waitFor(() => {
+      const found = document.querySelector<HTMLVideoElement>("[data-sidebar-preview-canvas] video");
+      expect(found).not.toBeNull();
+      return found!;
+    }, { timeout: 1000 });
+    expect(element.getAttribute("data-trim-start-ms")).toBe("2000");
+    expect(element.getAttribute("data-trim-end-ms")).toBe("8000");
+    expect(element.currentTime).toBe(2);
+  });
+
+  it("names an empty clip in the sidebar", async () => {
+    sidebar(clipAlert(), [{ ...video, duration_ms: null, trim_start_ms: 5_000, trim_end_ms: 9_000 }]);
+    const element = await waitFor(() => {
+      const found = document.querySelector<HTMLVideoElement>("[data-sidebar-preview-canvas] video");
+      expect(found).not.toBeNull();
+      return found!;
+    }, { timeout: 1000 });
+    expect(document.querySelector("[data-sidebar-clip-hint]")).toBeNull();
+    Object.defineProperty(element, "duration", { configurable: true, get: () => 3 });
+    Object.defineProperty(element, "readyState", { configurable: true, get: () => 1 });
+    element.dispatchEvent(new Event("loadedmetadata"));
+    await waitFor(() => expect(document.querySelector("[data-sidebar-clip-hint]")?.textContent)
+      .toBe("Der Ausschnitt liegt hinter dem Ende des Videos."));
+  });
+
+  it("shows the first frame of the clip in scene previews", () => {
+    const alert = clipAlert();
+    const scene = resolveEditorScene(alert.doc, [video], { w: 1920, h: 1080 }, "channel.raid", "normal");
+    const plainScene = resolveEditorScene(alert.doc, [{ ...video, trim_start_ms: null, trim_end_ms: null }], { w: 1920, h: 1080 },
+      "channel.raid", "normal");
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    rectDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+    Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value(this: HTMLElement) {
+      if (this.classList.contains("alert-preview")) {
+        return { x: 0, y: 0, left: 0, top: 0, right: 320, bottom: 180, width: 320, height: 180, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    } });
+    clientWidthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() {
+      return (this as HTMLElement).matches(".alert-preview") ? 320 : 0;
+    } });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() {
+      return (this as HTMLElement).matches(".alert-preview") ? 180 : 0;
+    } });
+    for (const [item, expected] of [[scene, 2.05], [plainScene, 0.05]] as const) {
+      const view = render(<ScenePreview scene={item} canvasSize={item.canvas} />);
+      const element = view.container.querySelector("video")!;
+      Object.defineProperty(element, "duration", { configurable: true, get: () => 12 });
+      Object.defineProperty(element, "readyState", { configurable: true, get: () => 1 });
+      element.dispatchEvent(new Event("loadedmetadata"));
+      expect(element.currentTime).toBeCloseTo(expected, 5);
+      view.unmount();
+    }
+
+    // The same element after the trim was removed: the still frame of the whole file, without loading it again.
+    const view = render(<ScenePreview scene={scene} canvasSize={scene.canvas} />);
+    const element = view.container.querySelector("video")!;
+    Object.defineProperty(element, "duration", { configurable: true, get: () => 12 });
+    Object.defineProperty(element, "readyState", { configurable: true, get: () => 1 });
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBeCloseTo(2.05, 5);
+    view.rerender(<ScenePreview scene={plainScene} canvasSize={plainScene.canvas} />);
+    expect(view.container.querySelector("video")).toBe(element);
+    expect(element.currentTime).toBeCloseTo(0.05, 5);
+    view.unmount();
+  });
+});
+

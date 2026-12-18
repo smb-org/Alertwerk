@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { EXACT_MAX_MS, EXACT_MIN_MS, MEDIA_LIST_MAX } from "../../shared/media-list";
+import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import type { ImageLayer, VideoLayer } from "../../shared/types";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
@@ -7,6 +8,7 @@ import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selecti
 import { PropertyInput } from "./PropertyInput";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
+import { trimRangeLabel, VideoTrimDialog } from "../sections/VideoTrimDialog";
 
 type Filter = "all" | "video" | "image";
 
@@ -50,6 +52,8 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
   const previewMedia = useEditor(store, (snapshot) => snapshot.preview.media);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  // Id of the video whose trim dialog is open; the dialog saves at the medium, never in the alert.
+  const [trimming, setTrimming] = useState<number | null>(null);
   const ids = useId();
   const rootRef = useRef<HTMLElement>(null);
   const focusAfter = useRef<number | null | undefined>(undefined);
@@ -100,17 +104,23 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
     store.actions.setPreview({ media: active ? null : { layerId: layer.id, mediaId: id } });
   }
 
+  /** Hints go by the length that plays: the clip of a trimmed video, otherwise the file. */
   function note(item: EditorMedia): string | null {
     if (item.kind !== "video") return null;
-    if (item.duration_ms === null || item.duration_ms <= 0) return `Länge unbekannt, läuft ${stillText} s`;
+    const length = effectiveDurationMs(item);
+    if (length === null) return `Länge unbekannt, läuft ${stillText} s`;
     const cut = exactMedia || (mayCreateList && !selectedSet.has(item.id));
-    return cut && item.duration_ms > EXACT_MAX_MS ? `wird nach ${String(EXACT_MAX_MS / 1000)} s abgeschnitten` : null;
+    return cut && length > EXACT_MAX_MS ? `wird nach ${String(EXACT_MAX_MS / 1000)} s abgeschnitten` : null;
   }
 
   function meta(item: EditorMedia): string {
-    const length = item.kind === "video" && item.duration_ms !== null && item.duration_ms > 0 ? ` · ${seconds(item.duration_ms)} s` : "";
-    return `${kindLabel(item)}${length}`;
+    const trim = mediaTrim(item);
+    if (trim) return `${kindLabel(item)} · ${trimRangeLabel(trim)}`;
+    const length = item.kind === "video" ? effectiveDurationMs(item) : null;
+    return `${kindLabel(item)}${length !== null && length > 0 ? ` · ${seconds(length)} s` : ""}`;
   }
+
+  const trimmingMedia = trimming === null ? undefined : media.find((item) => item.id === trimming && item.kind === "video");
 
   return <section className="media-checklist" data-media-checklist aria-label="Medien" ref={rootRef}>
     <div className="media-checklist-head">
@@ -144,7 +154,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
           const text = note(item);
           const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
           const describedBy = `${ids}-meta-${String(item.id)}${text ? ` ${ids}-note-${String(item.id)}` : ""}`;
-          return <li key={item.id} className="media-checklist-row">
+          return <li key={item.id} className={`media-checklist-row${mediaTrim(item) ? " is-trimmed" : ""}`}>
             <label className="media-checklist-pick">
               <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
                 disabled={full && !selectedSet.has(item.id)}
@@ -155,6 +165,15 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
             <button type="button" className="media-checklist-preview" data-media-preview={item.id} aria-pressed={previewing}
               aria-label={`${item.name} in der Vorschau zeigen`} title="In der Vorschau zeigen"
               onClick={() => togglePreview(item.id)}><Icon name="play" /></button>
+            {item.kind === "video"
+              ? <button type="button" className="media-checklist-trim" data-media-trim={item.id}
+                aria-label={`${item.name} zuschneiden`} title="Zuschneiden"
+                onClick={(event) => {
+                  // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
+                  event.currentTarget.focus();
+                  setTrimming(item.id);
+                }}><Icon name="scissors" /></button>
+              : <span className="media-checklist-trim-gap" data-media-trim-gap aria-hidden="true" />}
             {text && <span className="media-checklist-note" data-media-note id={`${ids}-note-${String(item.id)}`}>{text}</span>}
           </li>;
         })}
@@ -173,5 +192,6 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
       onClick={(event) => { if (!onOpenMedia) return; event.preventDefault(); onOpenMedia(); }}>
       Neue Dateien in der Mediathek hochladen →
     </a>
+    {trimmingMedia && <VideoTrimDialog channelId={channelId} media={trimmingMedia} onClose={() => setTrimming(null)} />}
   </section>;
 }

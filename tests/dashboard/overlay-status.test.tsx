@@ -9,7 +9,7 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
-type Socket = { connected?: boolean; count?: number; ready?: boolean } | undefined;
+type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean } | undefined;
 
 interface Call { path: string; signal: AbortSignal | null | undefined }
 
@@ -102,6 +102,41 @@ describe("header overlay status", () => {
     await advance(0);
     expect(chip()).toHaveTextContent("Overlay getrennt");
     expect(chip()).toHaveAttribute("data-state", "error");
+  });
+
+  it("calls a connected overlay outdated only when the worker says so", async () => {
+    statusSocket = { connected: true, count: 1, ready: true, trim_outdated: true };
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Overlay veraltet");
+    expect(chip()).toHaveAttribute("data-state", "warning");
+    expect(chip().tagName).toBe("BUTTON");
+
+    statusSocket = { connected: true, count: 1, ready: true, trim_outdated: false };
+    await advance(15_100);
+    expect(chip()).toHaveTextContent("Overlay verbunden · 1");
+    expect(chip()).toHaveAttribute("data-state", "ok");
+  });
+
+  it("does not mark an older worker without the field or a disconnected overlay as outdated", async () => {
+    statusSocket = { connected: true, count: 1, ready: true };
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Overlay verbunden · 1");
+    statusSocket = { connected: true, count: 1, ready: false, trim_outdated: true };
+    await advance(15_100);
+    expect(chip()).toHaveTextContent("Overlay getrennt");
+    expect(chip()).toHaveAttribute("data-state", "error");
+  });
+
+  it("explains the outdated overlay in a popover that leads to the connection view", async () => {
+    statusSocket = { connected: true, count: 1, ready: true, trim_outdated: true };
+    mount();
+    await advance(0);
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(popover).toHaveTextContent("bis dahin laufen zugeschnittene Videos in voller Länge");
+    expect(within(popover).getByRole("link", { name: "Verbindung und Status" })).toBeInTheDocument();
   });
 
   it("stays undecided while an older worker omits ready", async () => {

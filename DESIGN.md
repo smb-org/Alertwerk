@@ -198,8 +198,8 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`). Sie sind nach Zweck gruppiert:
 - **Status-Nebenfarben:** `ok-line` (Rahmen des Status-Chips „ok“), `conflict-bg` und `conflict-line` (Konflikte).
 - **Zeitleiste und Medien:** `conflict-line` (Eingangsbalken), `track-exit` (Ausgangsbalken), `ok-line` (Sprachausgabe-Spur), `media-wave` (Wellenform der Audio-Vorschau).
-- **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
-- **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung, liegt über der Szene). Versatz und Weichzeichnung stehen je Stelle im Selektor.
+- **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf, Schleier hinter einem Dialog), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
+- **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung über der Szene, Dialog). Versatz und Weichzeichnung stehen je Stelle im Selektor.
 - **Topfi-Vorschau:** `topfi-*` für Verlauf, Lichtschein, Ring, Avatar und Untertitel.
 - **Regel-Vorschau:** Die Spalte der Regeln zeigt die gewählte Regel mit ihrem Entwurf in der Szene (Alert mit Beispielwerten oder Topfi-Vorschau), darunter bei mehreren Varianten „Variante 2 von 3 · 25 %“ und den Namen oder, nach „Regel prüfen“, den geprüften Text. Sie benutzt die Klassen der Alert-Vorschau und fügt keine eigenen Farben oder Maße hinzu.
 - **Anteilsbalken der Regeln:** `share-2` bis `share-4` für die weiteren Varianten. Die erste nutzt `amber`.
@@ -257,11 +257,11 @@ Das Pult ist flach. Tiefe entsteht über vier Flächenstufen: `rail` → `bg` �
 ### Shadow Vocabulary
 - **Schwebend** (`box-shadow: 0 8px 30px var(--color-shadow-toast)`): nur für den Toast.
 - **Popover** (`box-shadow: 0 12px 28px var(--color-shadow-popover)`): Menüs und Einstellungs-Popover im Editor (Rahmen, Box, Ebene hinzufügen) sowie das Overlay-Popover im Kopf.
-- **Dialog** (`--color-shadow-dialog`): nur die Warnung beim Zuschneiden, sie liegt über der Szene und braucht den kräftigeren Schatten.
+- **Dialog** (`box-shadow: 0 12px 28px var(--color-shadow-dialog)`): die Warnung beim Zuschneiden des Rahmens über der Szene und modale Dialoge wie „Video zuschneiden“. Beide liegen über allem und brauchen den kräftigeren Schatten.
 - **Auswahlkante** (`box-shadow: inset 3px 0 var(--color-amber)`): ausgewählte Regelzeile. Mobil wird daraus der Reiter-Unterstrich `inset 0 -2px`.
 
 ### Named Rules
-**Die Flach-Regel.** Ruhende Flächen haben keinen Schatten. Schatten bekommt nur, was über anderem schwebt (Toast, Popover). Auswahl wird über eine Bernstein-Kante gezeigt, nicht über einen Schatten.
+**Die Flach-Regel.** Ruhende Flächen haben keinen Schatten. Schatten bekommt nur, was über anderem schwebt (Toast, Popover, Dialog). Auswahl wird über eine Bernstein-Kante gezeigt, nicht über einen Schatten.
 
 ## Shapes
 
@@ -318,6 +318,9 @@ Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bern
 
 ### Belegung
 Eine Zeile in Mono nennt Belegtes, Grenze und Freies mit Einheit, darunter liegt ein Balken von 6 px auf `line`. Er ist `muted` gefüllt. Ab 90 % wird er Bernstein, und ein Hinweis sagt dasselbe in Worten.
+
+### Dialog
+Ein modaler Dialog (natives `<dialog>`) für eine abgeschlossene Aufgabe, die sofort speichert, etwa „Video zuschneiden“. Fläche `surface`, Rahmen 1 px `line`, Radius 8 px, Innenabstand 16 px, Schatten „Dialog“, dahinter ein Schleier in `scrim`. Breite `min(640px, calc(100vw - 32px))`, Höhe höchstens das Fenster minus 32 px; bei 1519 × 739 passt er ohne eigenen Scroll, nur in sehr niedrigen Fenstern scrollt er in sich. Oben Titel (16 px) und darunter der Gegenstand in `muted`, unten links eine Nebenaktion („Zurücksetzen“), rechts „Abbrechen“ und die einzige gefüllte Bernstein-Schaltfläche. Fehler stehen in einer reservierten Zeile über den Knöpfen, damit nichts springt. Der Fokus beginnt im ersten Feld und kehrt beim Schließen zum auslösenden Knopf zurück; Escape schließt wie „Abbrechen“, Tastendrücke verlassen den Dialog nicht. Unter 600 px Breite stehen Feldgruppen untereinander.
 
 ### Toggle
 Ein Schalter von 36 × 20 px. Aus heißt `line`-Grund mit hellem Knopf, an heißt Bernstein-Grund mit dunklem Knopf. Der Knopf gleitet in 150 ms.

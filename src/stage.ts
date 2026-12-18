@@ -1,4 +1,5 @@
 import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
+import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
@@ -109,6 +110,50 @@ export interface LayerEffectController {
   dispose: () => void;
 }
 
+/** State of the trim guard that `renderScene` keeps on a trimmed `<video>`; it lives as long as the element. */
+interface VideoTrimGuard {
+  /**
+   * Start the video reached last; the video is visible only while it equals the current start. A position before the
+   * start (a restart from 0, a scrubbed or changed start) clears it.
+   */
+  reachedStart: number | null;
+  /** A seek to the start that `renderScene` set and that has not finished yet. */
+  ownSeek: boolean;
+  /** A frame behind the end of the clip was shown; the video stays hidden until the seek back has finished. */
+  behindEnd: boolean;
+  frameHandle: number | null;
+  /** Last position sampled during playback; a seek, `pause` or `play` starts a new chain, scrubbing never samples. */
+  lastMediaTime: number | null;
+  check: (mediaTime?: number) => void;
+  seekStart: (startMs: number) => void;
+}
+
+/**
+ * Trim of a video as `renderScene` marked it at the element, or `null` for an untrimmed video. Reads only the
+ * attributes. Self-contained: it is copied into the overlay script with `toString()`.
+ */
+export function readVideoTrim(video: HTMLVideoElement): (MediaTrim & { loop: boolean }) | null {
+  const start = video.getAttribute("data-trim-start-ms");
+  if (start === null) return null;
+  const startMs = Number(start);
+  const end = video.getAttribute("data-trim-end-ms");
+  const endMs = end === null ? null : Number(end);
+  if (!Number.isFinite(startMs) || startMs < 0 || (endMs !== null && !(Number.isFinite(endMs) && endMs > startMs))) return null;
+  return { start_ms: startMs, end_ms: endMs, loop: video.getAttribute("data-trim-loop") === "true" };
+}
+
+/**
+ * The one start rule for overlay and editor: a video is ready when it can play, no seek runs and it stands at the
+ * start of its clip (0 without a trim). A video with an error or an empty clip counts as ready, so it never holds
+ * the scene. Self-contained: it is copied into the overlay script with `toString()`.
+ */
+export function videoStartReady(video: HTMLVideoElement): boolean {
+  if (video.error || video.getAttribute("data-trim-error") === "empty") return true;
+  if (video.readyState < 3 || video.seeking) return false;
+  const start = Number(video.getAttribute("data-trim-start-ms") ?? 0);
+  return !(start > 0) || video.currentTime * 1_000 >= start - 1;
+}
+
 export interface RenderSceneEffects {
   factory: typeof createLayerEffectFactory;
   catalogue: typeof EFFECT_RENDERER_CATALOGUE;
@@ -129,6 +174,144 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   const existingVideos = new Map([...canvasEl.querySelectorAll<HTMLVideoElement>(".aw-layer[data-layer-id] video")]
     .map((video) => [video.parentElement?.dataset.layerId ?? "", video]));
   canvasEl.replaceChildren();
+  // Trim of a video layer. Everything up to `markTrim` is inline on purpose: this function is copied into the overlay
+  // script with `toString()` and may not call other module functions.
+  function validTrim(value: unknown): MediaTrim | null {
+    if (typeof value !== "object" || value === null) return null;
+    const { start_ms: start, end_ms: end } = value as { start_ms?: unknown; end_ms?: unknown };
+    if (typeof start !== "number" || !Number.isFinite(start) || start < 0) return null;
+    if (end === null || end === undefined) return { start_ms: start, end_ms: null };
+    if (typeof end !== "number" || !Number.isFinite(end) || end <= start) return null;
+    return { start_ms: start, end_ms: end };
+  }
+  function trimGuard(video: HTMLVideoElement): VideoTrimGuard {
+    const host = video as HTMLVideoElement & { awTrimGuard?: VideoTrimGuard };
+    if (host.awTrimGuard) return host.awTrimGuard;
+    const guard: VideoTrimGuard = { reachedStart: null, ownSeek: false, behindEnd: false, frameHandle: null, lastMediaTime: null,
+      check: () => undefined, seekStart: () => undefined };
+    host.awTrimGuard = guard;
+    const edges = () => {
+      const start = video.getAttribute("data-trim-start-ms");
+      if (start === null) return null;
+      const end = video.getAttribute("data-trim-end-ms");
+      return { start: Number(start), end: end === null ? null : Number(end), loop: video.getAttribute("data-trim-loop") === "true" };
+    };
+    const seekStart = (start: number) => {
+      guard.ownSeek = true;
+      guard.lastMediaTime = null;
+      try { video.currentTime = start / 1_000; } catch { guard.ownSeek = false; }
+    };
+    guard.seekStart = seekStart;
+    // A clip is over: held at the end of the trim or at the end of the file, or found empty.
+    const reportEnd = () => {
+      const EventType = video.ownerDocument.defaultView?.Event;
+      if (EventType) video.dispatchEvent(new EventType("aw-clip-end"));
+    };
+    const markEmpty = () => {
+      const marked = video.getAttribute("data-trim-error") === "empty";
+      video.setAttribute("data-trim-error", "empty");
+      video.style.visibility = "hidden";
+      if (!video.paused) video.pause();
+      if (!marked) reportEnd();
+    };
+    // Reads the attributes on every call, so a reused element follows a changed trim and an untrimmed one is left alone.
+    guard.check = (mediaTime = video.currentTime) => {
+      const clip = edges();
+      if (!clip) { video.style.visibility = ""; return; }
+      const fileEnd = Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1_000 : null;
+      if (fileEnd !== null && clip.start >= fileEnd) markEmpty();
+      if (video.getAttribute("data-trim-error") === "empty") { markEmpty(); return; }
+      const ms = mediaTime * 1_000;
+      // The start is the lower bound at all times: before it the video is hidden, and a playing one goes back to it.
+      if (ms < clip.start - 1) {
+        guard.reachedStart = null;
+        if (!video.paused && !guard.ownSeek && video.readyState >= 1) seekStart(clip.start);
+      } else if (guard.reachedStart !== clip.start && !video.seeking && video.readyState >= 2) {
+        guard.reachedStart = clip.start;
+      }
+      video.style.visibility = guard.reachedStart === clip.start && !guard.behindEnd ? "" : "hidden";
+      if (clip.end === null || video.seeking) return;
+      // Frame-exact where the browser reports frames: act before a frame behind the end would be shown. The step
+      // comes only from consecutive samples during playback; a scrubbed position is checked as it is.
+      const sampling = !video.paused;
+      const last = sampling ? guard.lastMediaTime : null;
+      const step = last !== null && mediaTime > last && mediaTime - last < 0.25 ? (mediaTime - last) * 1_000 : 0;
+      guard.lastMediaTime = sampling ? mediaTime : null;
+      if (ms + step < clip.end) return;
+      if (!clip.loop && !video.paused) { video.pause(); reportEnd(); }
+      // A late callback: the shown frame already lies behind the end. It is hidden until the seek has finished, and a
+      // held video goes back to a frame just before the end, so the still frame comes from inside the clip.
+      const behind = Math.max(ms, video.currentTime * 1_000) >= clip.end;
+      if (behind) {
+        guard.behindEnd = true;
+        video.style.visibility = "hidden";
+      }
+      if (clip.loop) {
+        seekStart(clip.start);
+        if (!guard.ownSeek) guard.behindEnd = false;
+      } else if (behind) {
+        guard.lastMediaTime = null;
+        try { video.currentTime = Math.max(clip.start, clip.end - 1) / 1_000; } catch { guard.behindEnd = false; }
+      }
+    };
+    const requestFrame = () => {
+      if (typeof video.requestVideoFrameCallback !== "function") return;
+      if (guard.frameHandle !== null) video.cancelVideoFrameCallback(guard.frameHandle);
+      guard.frameHandle = video.requestVideoFrameCallback((_now, metadata) => {
+        guard.frameHandle = null;
+        guard.check(metadata.mediaTime);
+        if (!video.paused && !video.ended) requestFrame();
+      });
+    };
+    video.addEventListener("loadedmetadata", () => {
+      const clip = edges();
+      // Some browsers drop a seek that was set before the metadata; set it once more.
+      if (clip && Math.abs(video.currentTime * 1_000 - clip.start) > 1 && !(guard.reachedStart === clip.start)) seekStart(clip.start);
+      guard.check();
+    });
+    video.addEventListener("seeked", () => {
+      const clip = edges();
+      // A seek to the start that lands before it hit the end of a file whose length was not known.
+      if (clip && guard.ownSeek && video.currentTime * 1_000 < clip.start - 1) markEmpty();
+      guard.ownSeek = false;
+      guard.behindEnd = false;
+      guard.check();
+    });
+    video.addEventListener("ended", () => {
+      const clip = edges();
+      if (!clip || video.getAttribute("data-trim-error") === "empty") return;
+      // The end of the file is the end of the clip: open end, or an end behind the end of the file.
+      if (!clip.loop) { reportEnd(); return; }
+      seekStart(clip.start);
+      try { void video.play().catch(() => undefined); } catch { /* Playback restarts with the next play. */ }
+    });
+    video.addEventListener("play", () => { guard.lastMediaTime = null; requestFrame(); guard.check(); });
+    for (const type of ["seeking", "pause"]) video.addEventListener(type, () => { guard.lastMediaTime = null; });
+    for (const type of ["durationchange", "loadeddata", "canplay", "timeupdate", "playing"]) {
+      video.addEventListener(type, () => { guard.check(); });
+    }
+    return guard;
+  }
+  function markTrim(video: HTMLVideoElement, trim: MediaTrim | null, loop: boolean, reused: boolean): void {
+    const previousStart = Number(video.getAttribute("data-trim-start-ms") ?? 0);
+    if (!trim) {
+      for (const name of ["data-trim-start-ms", "data-trim-end-ms", "data-trim-loop", "data-trim-error"]) video.removeAttribute(name);
+      video.style.visibility = "";
+      // Like a changed start: a reused, paused video goes back to the start, which is now the start of the file.
+      if (reused && previousStart > 0 && video.paused) { try { video.currentTime = 0; } catch { /* Metadata may not be ready. */ } }
+      return;
+    }
+    video.setAttribute("data-trim-start-ms", String(trim.start_ms));
+    if (trim.end_ms === null) video.removeAttribute("data-trim-end-ms");
+    else video.setAttribute("data-trim-end-ms", String(trim.end_ms));
+    video.setAttribute("data-trim-loop", loop ? "true" : "false");
+    const guard = trimGuard(video);
+    if (previousStart !== trim.start_ms) video.removeAttribute("data-trim-error");
+    // A new element starts at the start of its clip; a reused one (editor) jumps only for a changed start while paused.
+    const seek = reused ? previousStart !== trim.start_ms && video.paused : trim.start_ms > 0;
+    if (seek) guard.seekStart(trim.start_ms);
+    guard.check();
+  }
   const supportedTypes = new Set(["video", "image", "text", "avatar", "speaking", "shape"]);
   const validLayers = (scene.layers as unknown[]).filter((layer): layer is ResolvedLayer =>
     typeof layer === "object" && layer !== null && supportedTypes.has((layer as { type?: unknown }).type as string));
@@ -163,14 +346,18 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       if (!layer.media?.url) continue;
       const previousVideo = existingVideos.get(layer.id);
       const video = previousVideo?.getAttribute("src") === layer.media.url ? previousVideo : doc.createElement("video");
-      if (video !== previousVideo) video.src = layer.media.url;
+      const reused = video === previousVideo;
+      if (!reused) video.src = layer.media.url;
       video.playsInline = true;
       video.autoplay = clock.autoplay !== false;
-      video.loop = layer.loop === true;
+      const trim = validTrim(layer.media.trim);
+      // A trimmed video repeats only its clip: the native loop would jump to 0, the guard repeats instead.
+      video.loop = layer.loop === true && trim === null;
       video.muted = clock.muted === true || layer.audio !== true;
       video.volume = scene.volume;
       video.preload = clock.videoPreload ?? "auto";
       Object.assign(video.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain" });
+      markTrim(video, trim, layer.loop === true, reused);
       element.appendChild(video);
       media.push(video);
     } else if (layer.type === "text") {
@@ -1230,6 +1417,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const overlayTiming=${overlayTiming.toString()};
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
+    const videoStartReady=${videoStartReady.toString()};
+    const readVideoTrim=${readVideoTrim.toString()};
     const overlayPlacement=${overlayPlacement.toString()};
     const overlaySceneFit=${overlaySceneFit.toString()};
     const createLayerEffectFactory=${createLayerEffectFactory.toString()};
@@ -1361,9 +1550,10 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       },startAtMs+animation.delay_ms);
       if(entering)state.pendingEntranceTimer=delayed;
     };
+    const readyEvents=['canplay','error','seeked','loadedmetadata','durationchange'];
     const endWait=(playing)=>{
       if(!playing.waiting)return false;playing.waiting=false;clearTimeout(playing.waitTimer);
-      for(const video of playing.media){video.removeEventListener('canplay',playing.onReady);video.removeEventListener('error',playing.onReady);}
+      for(const video of playing.media)for(const type of readyEvents)video.removeEventListener(type,playing.onReady);
       canvas.style.visibility='';return true;
     };
     const teardown=(playing)=>{
@@ -1381,6 +1571,11 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     };
     const discard=(playing)=>{if(active!==playing)return;teardown(playing);attemptDeferredReload();};
     const maybeFinish=(playing)=>{if(overlayCanFinish(playing.visualComplete,playing.pendingAudio))finish(playing,'ok');};
+    const completeVisual=(playing)=>{
+      if(playing.visualComplete)return;
+      for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
+      if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);
+    };
     const playAudio=(url,volume,onFinish,limit)=>{
       const audio=new Audio(url);let settled=false;const complete=()=>{if(settled)return;settled=true;onFinish();};
       audio.volume=Math.max(0,Math.min(1,volume));audio.preload='auto';audio.addEventListener('ended',complete,{once:true});audio.addEventListener('error',complete,{once:true});audio.play().catch(complete);if(limit)limit(()=>{try{audio.pause();}catch{}complete();});return audio;
@@ -1401,44 +1596,85 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const playAlert=(message)=>{
       if(active)finish(active,'stopped');const scene=message.scene;if(!scene||!scene.canvas||!Array.isArray(scene.layers))return;
       const startWait=Number.isFinite(scene.start_wait_ms)?Math.max(0,Math.min(2000,scene.start_wait_ms)):null;
-      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
+      sizeCanvas(scene.canvas,scene.place);const playing={id:message.id,deliveryId:message.delivery_id,scene,media:[],layers:[],timers:[],sound:null,stopSound:null,tts:null,rendered:null,effectFrame:0,lastEffectFrame:-Infinity,visualComplete:false,waiting:false,waitTimer:null,onReady:null,pendingAudio:(scene.sound&&scene.sound.url?1:0)+(scene.tts&&scene.tts.url?1:0)};active=playing;
       const rendered=renderScene(canvas,scene,{canvasHeight:canvasSize.h,autoplay:startWait===null},effectOptions);playing.rendered=rendered;playing.media=rendered.media;playing.layers=rendered.layers;playing.animationStates=new Map(playing.layers.map(layer=>[layer.element,{exitStarted:false,pendingEntranceTimer:null,pendingEntranceFrame:null}]));
       const visible=Number.isSafeInteger(scene.visible_ms)?Math.max(0,Math.min(60000,scene.visible_ms)):Math.max(0,scene.visual_ms||0);
       const deadline=Number.isSafeInteger(message.deadline_ms)?Math.max(0,Math.min(60000,message.deadline_ms)):visible;
+      // Scene time at which sound and speech end at the latest and count as finished; only scenes with a start reserve.
+      const audioEnd=Number.isSafeInteger(scene.audio_end_ms)?Math.max(0,Math.min(60000,scene.audio_end_ms)):null;
+      const soundMs=scene.sound&&Number.isFinite(scene.sound.ms)?Math.max(0,Math.min(60000,scene.sound.ms)):null;
+      const soundEnd=soundMs===null?audioEnd:audioEnd===null?soundMs:Math.min(soundMs,audioEnd);
       const begin=()=>{
         playing.playbackStartedAt=performance.now();seekEffects(playing);
         for(const layer of playing.layers)animate(playing,layer.element,layer.geometry.enter,true,layer.opacity,layer.geometry,0);
-        for(const video of playing.media)if(startWait!==null||!video.muted)video.play().catch(()=>{});
+        for(const video of playing.media){if(video.getAttribute('data-trim-error')==='empty')continue;if(startWait!==null||!video.muted)video.play().catch(()=>{});}
         if(scene.sound&&scene.sound.url)playing.sound=playAudio(scene.sound.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);},
-          Number.isFinite(scene.sound.ms)?(stop)=>later(playing,stop,Math.max(0,Math.min(60000,scene.sound.ms))):null);
+          (stop)=>{playing.stopSound=stop;if(soundEnd!==null)later(playing,stop,soundEnd);});
         if(scene.tts&&scene.tts.url){
           const start=Math.max(0,scene.tts.start_ms||0),end=start+Math.max(0,scene.tts.ms||0);
-          later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='visible';playing.tts=playAudio(scene.tts.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);});},start);
-          later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},end);
+          later(playing,()=>{
+            if(audioEnd!==null&&start>=audioEnd){playing.pendingAudio--;maybeFinish(playing);return;}
+            for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='visible';playing.tts=playAudio(scene.tts.url,scene.volume,()=>{playing.pendingAudio--;maybeFinish(playing);},audioEnd!==null?(stop)=>later(playing,stop,audioEnd):null);
+          },audioEnd!==null?Math.min(start,audioEnd):start);
+          later(playing,()=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility='hidden';},audioEnd!==null?Math.min(end,audioEnd):end);
+        }
+        const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
+        // The exit window ends with the visible phase; an early end schedules both again, the exit in its full length.
+        let ending=[];
+        const endVisibleAt=(endMs,stopSound)=>{
+          for(const timer of ending){clearTimeout(timer);playing.timers=playing.timers.filter(item=>item!==timer);}
+          const exitStart=Math.max(0,endMs-timing.exitWindowMs);
+          ending=[later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,exitStart);},exitStart),
+            later(playing,()=>{if(stopSound&&playing.stopSound)playing.stopSound();completeVisual(playing);},endMs)];
+        };
+        let settleEarly=null;
+        // Exact duration with an uncertain end: when the clips of the layers named in early_end end before the
+        // estimated end, the visible phase ends one exit window later (the sound with it), no sooner than the other
+        // deciding videos need (min_ms), instead of holding the stage up to the estimate. Speech keeps its own tail.
+        // Without named layers, or when one of them is not shown or repeats, it never ends early.
+        const early=scene.end_uncertain===true&&scene.early_end&&Array.isArray(scene.early_end.layers)?scene.early_end:null;
+        const earlyIds=early?early.layers.filter(id=>typeof id==='string'):[];
+        const watched=playing.media.filter(video=>earlyIds.includes(video.parentElement&&video.parentElement.dataset.layerId));
+        if(early&&earlyIds.length>0&&watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})){
+          const minMs=Number.isSafeInteger(early.min_ms)?Math.max(0,early.min_ms):visible;
+          // The guard reports the end of each clip: held at the end of its trim or at the end of its file.
+          // A load error or an empty clip counts as ended, too; the check runs on each of these and once at the start.
+          const ended=new Set();
+          const onEnded=(event)=>{
+            if(event)ended.add(event.target);
+            if(active!==playing||playing.visualComplete)return;
+            if(!watched.every(video=>ended.has(video)||video.error||video.getAttribute('data-trim-error')==='empty'))return;
+            const elapsed=performance.now()-playing.playbackStartedAt;
+            const speech=scene.tts&&scene.tts.url?Math.max(0,scene.tts.start_ms||0)+Math.max(0,scene.tts.ms||0)+2000:0;
+            const endAt=Math.min(visible,Math.max(elapsed+timing.exitWindowMs,minMs,speech));
+            if(endAt>=visible)return;
+            for(const video of watched){video.removeEventListener('aw-clip-end',onEnded);video.removeEventListener('error',onEnded);}
+            endVisibleAt(endAt,true);
+          };
+          for(const video of watched){video.addEventListener('aw-clip-end',onEnded);video.addEventListener('error',onEnded);}
+          settleEarly=()=>onEnded(null);
         }
         const acknowledged=send({t:'started',id:message.id,delivery_id:message.delivery_id});
         if(startWait!==null&&!acknowledged){discard(playing);return;}
-        const timing=overlayTiming(visible,scene.layers.map(layer=>layer.exit||{delay_ms:0,duration_ms:0}));
-        later(playing,()=>{for(const layer of playing.layers)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,timing.exitStartMs);},timing.exitStartMs);
-        later(playing,()=>{
-          for(const media of playing.media){try{media.pause();media.removeAttribute('src');media.load();}catch{}}
-          if(active===playing){playing.rendered.disposeEffects();canvas.replaceChildren();}playing.visualComplete=true;maybeFinish(playing);
-        },timing.visibleMs);
+        endVisibleAt(timing.visibleMs,false);
+        if(settleEarly)settleEarly();
         if(startWait===null)later(playing,()=>finish(playing,'timeout'),deadline);
       };
       if(startWait===null){begin();return;}
       const start=()=>{if(active===playing&&endWait(playing))begin();};
       playing.waiting=true;canvas.style.visibility='hidden';
       playing.timers.push(setTimeout(()=>finish(playing,'timeout'),deadline));
-      playing.onReady=()=>{if(playing.media.every(video=>video.error||video.readyState>=3))start();};
-      for(const video of playing.media){video.addEventListener('canplay',playing.onReady);video.addEventListener('error',playing.onReady);}
+      // Clock, sound and speech start when every video stands at the start of its clip, at the latest after the wait;
+      // a video that is still seeking then appears as soon as it reaches its start.
+      playing.onReady=()=>{if(playing.media.every(video=>videoStartReady(video)))start();};
+      for(const video of playing.media)for(const type of readyEvents)video.addEventListener(type,playing.onReady);
       playing.waitTimer=setTimeout(start,startWait);playing.onReady();
     };
     let heldPrefetch=[];
-    const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full)held.push(media);}}catch{}}heldPrefetch=held;};
+    const prefetch=(items)=>{const held=[];for(const item of items.slice(0,10)){try{const parsed=new URL(item.url,location.href);if(parsed.origin!==location.origin)continue;const kind=item.kind;if(kind==='image'){const image=new Image();image.src=parsed.href;}else if(kind==='video'||kind==='audio'){const full=kind==='video'&&item.full===true;const media=document.createElement(kind);media.preload=kind==='audio'||full?'auto':'metadata';media.src=parsed.href;if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}if(full)held.push(media);}}catch{}}heldPrefetch=held;};
     client=createSocketClient(token,'overlay',{
       onOpen:(socket,sendSocket)=>{
-        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h});
+        sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim']});
         if(active&&!active.waiting)sendSocket({t:'started',id:active.id,delivery_id:active.deliveryId});
         if(pendingDone&&sendSocket(pendingDone))pendingDone=null;
       },

@@ -4,7 +4,7 @@ import { ApiError, displayError, request } from "../data/api";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { copyText } from "../shell/clipboard";
-import { useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
+import { OVERLAY_OUTDATED_HINT, overlayOutdated, useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
 
 export function ConnectionSection({ channelId }: { channelId: string }) {
   const status = useConnectionStatus(channelId);
@@ -90,9 +90,11 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
     await copyText(url, { success: `${label}-Browserquellen-URL kopiert.`, failure: "Die URL konnte nicht kopiert werden." });
   }
 
+  const outdatedHint = overlayOutdated(state?.overlay_socket, status.isError)
+    ? <p className="connection-hint" data-overlay-outdated key="overlay-outdated">{OVERLAY_OUTDATED_HINT}</p> : null;
   const urlRows = (["overlay", "goal"] as const).flatMap((key) => {
     const url = linksByKind[key];
-    if (typeof url !== "string") return [];
+    if (typeof url !== "string") return key === "overlay" && outdatedHint ? [outdatedHint] : [];
     const label = key === "overlay" ? "Overlay" : "Goal";
     const inputAttributes = key === "overlay" ? { "data-connection-overlay-url": "" } : { [`data-${key}-url`]: "" };
     const copyAttributes = key === "overlay" ? { "data-copy-connection-overlay-url": "" } : { [`data-copy-${key}-url`]: "" };
@@ -103,7 +105,7 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
         <button type="button" className="btn-small" {...copyAttributes}
           onClick={() => { void copyUrl(url, label); }}>URL kopieren</button>
       </div>
-    </div>];
+    </div>, ...(key === "overlay" && outdatedHint ? [outdatedHint] : [])];
   });
 
   return <>

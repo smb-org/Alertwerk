@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { fitCanvasPreview } from "../../composition-editor-utils";
 import { renderStaticScenePreview } from "../../stage";
 import type { CanvasSize, ResolvedScene } from "../../shared/types";
+import { requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 export interface ScenePreviewProps {
   scene: ResolvedScene;
@@ -39,14 +40,11 @@ export function ScenePreview({ scene, canvasSize, className = "alert-preview", c
     renderedRef.current = renderStaticScenePreview(canvas, scene,
       { canvasHeight: canvasSize.h, muted, autoplay, videoPreload, ttsActive });
     for (const video of canvas.querySelectorAll<HTMLVideoElement>("video")) {
+      // A changed trim of a reused video asks for the still frame again.
+      syncTrimChange(video, 0, false, []);
       if (video.dataset.previewFrameRequested === "true") continue;
       video.dataset.previewFrameRequested = "true";
-      const seek = (): void => {
-        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
-        try { video.currentTime = Math.min(0.05, video.duration / 2); } catch { /* Preview seeking is optional. */ }
-      };
-      if (video.readyState >= video.HAVE_METADATA) seek();
-      else video.addEventListener("loadedmetadata", seek, { once: true });
+      requestPreviewFrame(video, []);
     }
     delete preview.dataset.previewDeferred;
   }, [autoplay, canvasSize.h, canvasSize.w, muted, scene, ttsActive, videoPreload]);

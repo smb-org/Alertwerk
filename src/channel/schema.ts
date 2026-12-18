@@ -1,9 +1,10 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 /**
  * Highest stored version this state starts on without migrating. Tolerated is exactly version 15 plus the two
- * nullable columns `media.trim_start_ms` and `media.trim_end_ms`, which this state does not read. This is not a
- * general rule that one version more is always fine.
+ * nullable columns `media.trim_start_ms` and `media.trim_end_ms`, which is what migration 16 creates. A state
+ * from before that migration reads neither column. This is not a general rule that one version more is always
+ * fine.
  */
 export const SCHEMA_TOLERATED_VERSION = 16;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
@@ -325,6 +326,10 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
   ] },
   { version: 15, statements: [
     "ALTER TABLE rule ADD COLUMN include_gifts INTEGER NOT NULL DEFAULT 0"
+  ] },
+  { version: 16, statements: [
+    "ALTER TABLE media ADD COLUMN trim_start_ms INTEGER",
+    "ALTER TABLE media ADD COLUMN trim_end_ms INTEGER"
   ] }
 ];
 
