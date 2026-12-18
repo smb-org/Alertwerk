@@ -5,6 +5,7 @@ import type { CanvasSize } from "../../shared/types";
 import { resolveEditorScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
+import { previewStartWaitMs } from "./video-clip";
 
 interface TimelineProps {
   store: EditorStore;
@@ -21,6 +22,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const scene = useMemo(() => doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media) : null,
     [doc, media, preview.media, preview.state, preview.type, savedSceneSize]);
   const visibleMs = scene?.visible_ms ?? 0;
+  const waitsForStart = scene !== null && previewStartWaitMs(scene) !== null;
   const scaleMs = Math.max(1, visibleMs);
   const soundDuration = doc?.sound_media_id === null ? 0 : media.find((item) => item.id === doc?.sound_media_id)?.duration_ms ?? 0;
   const ttsAt = doc?.tts.enabled ? (soundDuration > 0 ? Math.min(4_000, soundDuration) : 1_200) : null;
@@ -39,19 +41,26 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   }, [scaleMs, ttsAt, visibleMs]);
 
   useEffect(() => {
-    if (!preview.playing || !visibleMs) return;
+    // While the preview waits for a trimmed video to reach its start, the clock holds (see AlertEditor).
+    if (!preview.playing || preview.waiting || !visibleMs) return;
     let frame = 0;
     let started: number | null = null;
     if (store.getTimeSnapshot() >= visibleMs) {
+      // A shorter scene ends before the playhead: it starts again at 0 through the start phase, which also moves
+      // the videos to the new playhead (see AlertEditor).
       store.actions.setPreviewTime(0);
       updatePlayheadDom(0);
+      store.actions.setPreview({ waiting: true });
+      return;
     }
     const initial = store.getTimeSnapshot();
     const tick = (time: number): void => {
       started ??= time;
       let next = initial + time - started;
       if (next >= visibleMs) {
-        if (preview.loop) next %= visibleMs;
+        // A repetition that waits for the start again is restarted by AlertEditor; until then the clock holds at the end.
+        if (preview.loop && waitsForStart) next = visibleMs;
+        else if (preview.loop) next %= visibleMs;
         else { next = visibleMs; store.actions.setPreview({ playing: false }); }
       }
       store.actions.setPreviewTime(next);
@@ -60,7 +69,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [preview.loop, preview.playing, store, updatePlayheadDom, visibleMs]);
+  }, [preview.loop, preview.playing, preview.waiting, store, updatePlayheadDom, visibleMs, waitsForStart]);
 
   function setPlayhead(value: number): void {
     const next = Math.max(0, Math.min(visibleMs, Math.round(value / 50) * 50));
@@ -145,7 +154,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         if (preview.playing) store.actions.setPreview({ playing: false });
         else {
           if (milliseconds >= visibleMs) { store.actions.setPreviewTime(0); updatePlayheadDom(0); }
-          store.actions.setPreview({ playing: true });
+          store.actions.setPreview({ playing: true, waiting: waitsForStart });
         }
       }}>{preview.playing ? "Stoppen" : "Abspielen"}</button>
       <button type="button" className="icon-toggle" data-preview-sound aria-label={preview.sound ? "Ton ausschalten" : "Ton einschalten"}

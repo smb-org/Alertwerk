@@ -559,6 +559,26 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
 
+  it("explains an outdated overlay at the overlay line, and only then", async () => {
+    const hint = "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
+    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
+      overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: true } },
+    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveTextContent(hint);
+  });
+
+  it("shows no outdated hint for an older worker or an up-to-date overlay", async () => {
+    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
+      overlay_socket: { connected: true, count: 1, ready: true } },
+    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    await screen.findByLabelText("Overlay-Browserquellen-URL");
+    expect(screen.queryByText(/älter als der Zuschnitt/)).not.toBeInTheDocument();
+  });
+
   it("shows Goal and Overlay browser-source URLs without a separate Topfi source", async () => {
     const { calls } = await setup({ links: { links: {
       overlay: "https://alertwerk.test/o?signed=o", stage: "https://alertwerk.test/stage?signed=s",

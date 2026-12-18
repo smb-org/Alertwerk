@@ -107,6 +107,7 @@ Die genaue Länge gilt für **neue Alerts** und für bestehende, **sobald dort e
 - Nur TTS kann darüber hinaus verlängern, mit der heutigen Formel. Die sichtbare Länge ist bei `exact` auf 56 s begrenzt, damit die Frist in 60 s passt. Ohne `exact` bleibt es bei 60 s.
 - Der feste Sound endet bei `exact` mit dem sichtbaren Ende **(F)**: Ist ein Video zu sehen, bestimmt es die Länge, und der Sound endet mit dem Bild. Dafür bekommt die Szene ein optionales Feld für die Abspiellänge des Sounds, und das Overlay wertet das Abschneiden als normales Ende. Ohne diese Änderung liefe ein langer Sound in die Frist, und das Ereignis stünde als fehlgeschlagen im Log.
 - `duration_ms` ist beim Upload auf 60 s gekappt und kann `NULL` sein, etwa bei WebM ohne Längenangabe.
+- Ist ein Video zugeschnitten, zählt überall in dieser Tabelle die Länge seines Ausschnitts statt der Dateilänge; ein kurzes Video mit „Video wiederholen“ läuft so lange wie „Bilder und GIFs zeigen“ (Spec 7.1).
 
 **Startzeit (F):** Heute startet das Overlay die Uhr beim Empfang des Alerts, die Ladezeit ginge also vom Ende des Videos ab. Bei `exact` mit sichtbarem Video starten Uhr, Eingangsanimationen, Sound und TTS gemeinsam, sobald das Video abspielbar ist, spätestens nach 2 s. Bis dahin ist nichts zu sehen. Ein Ladefehler beendet das Warten sofort. Ohne `exact` bleibt der Start wie heute.
 

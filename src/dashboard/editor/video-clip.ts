@@ -1,0 +1,135 @@
+import { useEffect, useState, type RefObject } from "react";
+import { clipTimeSeconds, fileLength } from "../../shared/media-trim";
+import type { ResolvedScene } from "../../shared/types";
+import { readVideoTrim, videoStartReady } from "../../stage";
+import type { EditorMedia } from "./preview";
+
+/**
+ * Previews follow the overlay for trimmed videos: scrubbing, still frame, start readiness and the hint for an empty
+ * clip. Free functions on the `<video>` elements that `renderScene` marked; without a trim they behave as before.
+ */
+
+/** The same events the overlay checks readiness on. */
+export const VIDEO_READY_EVENTS = ["canplay", "error", "seeked", "loadedmetadata", "durationchange"] as const;
+
+/**
+ * Real end of the file in ms: the video metadata, else the known stored length of the shown medium, else `null`.
+ * A recorded WebM reports `Infinity` until its end was reached once.
+ */
+export function videoFileEndMs(video: HTMLVideoElement, media: readonly EditorMedia[]): number | null {
+  if (Number.isFinite(video.duration) && video.duration > 0) return video.duration * 1_000;
+  const src = video.getAttribute("src");
+  const item = src === null ? undefined : media.find((entry) => entry.url === src);
+  const length = item ? fileLength(item) : null;
+  return length?.state === "known" ? length.ms : null;
+}
+
+/** Video time in seconds for a scene time, inside the clip of a trimmed video; plain scene time otherwise. */
+export function previewVideoSeconds(video: HTMLVideoElement, elapsedMs: number, media: readonly EditorMedia[]): number {
+  const trim = readVideoTrim(video);
+  return clipTimeSeconds(trim, elapsedMs, trim?.loop ?? false, trim ? videoFileEndMs(video, media) : null);
+}
+
+/**
+ * Whether a trimmed video without repetition has played its whole clip at scene time `elapsedMs`. It then holds its
+ * last frame: `play()` would start an ended video again at 0, before its clip.
+ */
+export function previewClipOver(video: HTMLVideoElement, elapsedMs: number, media: readonly EditorMedia[]): boolean {
+  const trim = readVideoTrim(video);
+  if (!trim || trim.loop) return false;
+  const fileEnd = videoFileEndMs(video, media);
+  const ends = [trim.end_ms, fileEnd].filter((end): end is number => end !== null);
+  if (ends.length === 0) return video.ended;
+  return trim.start_ms + Math.max(0, elapsedMs) >= Math.min(...ends);
+}
+
+/**
+ * Time of the still frame, shortly behind the start of the clip; `null` while it cannot be set yet (no metadata)
+ * or for an empty clip.
+ */
+export function previewFrameSeconds(video: HTMLVideoElement, media: readonly EditorMedia[]): number | null {
+  if (video.getAttribute("data-trim-error") === "empty") return null;
+  if (!readVideoTrim(video)) return Number.isFinite(video.duration) && video.duration > 0 ? Math.min(0.05, video.duration / 2) : null;
+  return previewVideoSeconds(video, 50, media);
+}
+
+/**
+ * Keeps a reused video on the playhead when its trim changed (new start or end, trim added or removed): paused at 0
+ * it shows the still frame like a fresh preview (once the metadata are there), otherwise the position of the
+ * playhead in the clip. The trim last seen is kept at the element; a new element and an unchanged trim are left
+ * alone. Static previews pass 0 and `playing: false`.
+ */
+export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playing: boolean,
+  media: readonly EditorMedia[]): void {
+  const trim = readVideoTrim(video);
+  const mark = trim ? `${String(trim.start_ms)}:${String(trim.end_ms)}:${String(trim.loop)}` : "";
+  const previous = video.dataset.previewTrim;
+  video.dataset.previewTrim = mark;
+  if (previous === undefined || previous === mark || video.getAttribute("data-trim-error") === "empty") return;
+  if (elapsedMs <= 0 && !playing) {
+    // Without metadata the still frame follows once they are there.
+    const frame = previewFrameSeconds(video, media);
+    if (frame === null) requestPreviewFrame(video, media);
+    else try { video.currentTime = frame; } catch { /* Preview seeking is optional. */ }
+    return;
+  }
+  try { video.currentTime = previewVideoSeconds(video, elapsedMs, media); } catch { /* Metadata may not be ready. */ }
+}
+
+/** Sets the still frame once the metadata are there. */
+export function requestPreviewFrame(video: HTMLVideoElement, media: readonly EditorMedia[]): void {
+  const seek = (): void => {
+    const seconds = previewFrameSeconds(video, media);
+    if (seconds === null) return;
+    try { video.currentTime = seconds; } catch { /* Preview seeking is optional. */ }
+  };
+  if (video.readyState >= video.HAVE_METADATA) seek();
+  else video.addEventListener("loadedmetadata", seek, { once: true });
+}
+
+/**
+ * Longest wait before a preview starts its clock, or `null` when it starts at once. Like the overlay the preview
+ * waits only for scenes with a start reserve; without a trimmed video it starts at once as before.
+ */
+export function previewStartWaitMs(scene: Pick<ResolvedScene, "start_wait_ms" | "layers">): number | null {
+  if (!Number.isFinite(scene.start_wait_ms)) return null;
+  if (!scene.layers.some((layer) => layer.type === "video" && layer.media?.trim)) return null;
+  return Math.max(0, Math.min(2_000, scene.start_wait_ms!));
+}
+
+/**
+ * Calls `onStart` once, when every video stands at the start of its clip (`videoStartReady`, the overlay's rule) or
+ * after `waitMs` at the latest. Returns a function that cancels the wait.
+ */
+export function waitForVideoStart(videos: readonly HTMLVideoElement[], waitMs: number, onStart: () => void,
+  timers: Pick<Window, "setTimeout" | "clearTimeout"> = window): () => void {
+  let done = false;
+  const stop = (): void => {
+    done = true;
+    timers.clearTimeout(timer);
+    for (const video of videos) for (const type of VIDEO_READY_EVENTS) video.removeEventListener(type, check);
+  };
+  const start = (): void => { if (done) return; stop(); onStart(); };
+  const check = (): void => { if (videos.every((video) => videoStartReady(video))) start(); };
+  const timer = timers.setTimeout(start, waitMs);
+  for (const video of videos) for (const type of VIDEO_READY_EVENTS) video.addEventListener(type, check);
+  check();
+  return stop;
+}
+
+/** Whether a video below `ref` carries an empty clip (`data-trim-error="empty"`); follows the renderer's marks. */
+export function useEmptyClip(ref: RefObject<HTMLElement | null>, within = ""): boolean {
+  const [empty, setEmpty] = useState(false);
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || typeof MutationObserver === "undefined") return;
+    const update = (): void => setEmpty(root.querySelector(`${within} video[data-trim-error="empty"]`.trim()) !== null);
+    const observer = new MutationObserver(update);
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-trim-error"] });
+    update();
+    return () => observer.disconnect();
+  }, [ref, within]);
+  return empty;
+}
+
+export const EMPTY_CLIP_HINT = "Der Ausschnitt liegt hinter dem Ende des Videos.";

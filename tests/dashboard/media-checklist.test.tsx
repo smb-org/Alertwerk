@@ -1,17 +1,17 @@
 import { readFileSync } from "node:fs";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Inspector } from "../../src/dashboard/editor/Inspector";
 import { LayerList } from "../../src/dashboard/editor/LayerList";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
 import { selectedMediaIds } from "../../src/dashboard/editor/media-selection";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
-import { clearToast } from "../../src/dashboard/shell/toast";
+import { clearToast, getToastSnapshot } from "../../src/dashboard/shell/toast";
 import type { AlertDocument, CompositionLayer, ImageLayer, VideoLayer } from "../../src/shared/types";
 import { renderDashboard } from "./test-utils";
 
-afterEach(() => { cleanup(); clearToast(); });
+afterEach(() => { cleanup(); clearToast(); vi.unstubAllGlobals(); });
 
 const none = { type: "none", delay_ms: 0, duration_ms: 0 } as const;
 
@@ -300,6 +300,94 @@ describe("Nachbesserungen", () => {
     const rule = /\.media-checklist-link\{[^}]*\}/u.exec(css)?.[0] ?? "";
     expect(rule).not.toBe("");
     expect(rule).not.toContain("--color-amber");
+  });
+});
+
+describe("Zuschneiden aus der Medienliste", () => {
+  const trimmed = (id: number, name: string, durationMs: number | null, start: number | null, end: number | null): EditorMedia =>
+    ({ ...item(id, "video", name, durationMs), trim_start_ms: start, trim_end_ms: end });
+
+  it("opens the trim dialog from a video row without touching the alert", async () => {
+    const patches: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (init.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        patches.push({ path: new URL(String(input), "https://alertwerk.test").pathname, body });
+        return Response.json({ id: 4, name: "feuerwerk.mp4", kind: "video", bytes: 1, duration_ms: 41_000, ...body });
+      }
+      return Response.json({ media: library });
+    }));
+    const { store } = setup([video("a", 3)]);
+    // An unsaved change with its own history step: the dialog must leave both alone.
+    tick(4);
+    const before = store.getSnapshot();
+    const docBefore = JSON.stringify(before.doc);
+    expect(before.dirty).toBe(true);
+    expect(before.canUndo).toBe(true);
+
+    const trigger = screen.getByRole("button", { name: "feuerwerk.mp4 zuschneiden" });
+    expect(trigger.getAttribute("title")).toBe("Zuschneiden");
+    expect(trigger.closest("li")!.querySelector("[data-media-preview]")).not.toBeNull();
+    // Image rows keep an empty cell, so the buttons stay in one column.
+    const imageRow = option(2).closest("li")!;
+    expect(imageRow.querySelector("[data-media-trim]")).toBeNull();
+    expect(imageRow.querySelector("[data-media-trim-gap]")).not.toBeNull();
+    expect(document.querySelectorAll("[data-media-trim]")).toHaveLength(3);
+
+    act(() => { fireEvent.click(trigger); });
+    const dialog = await screen.findByRole("dialog", { name: "Video zuschneiden" });
+    expect(dialog.textContent).toContain("feuerwerk.mp4");
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Start bei" }), { target: { value: "2" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Ende bei" }), { target: { value: "8" } });
+    // Ctrl+Z inside the dialog never reaches the editor's undo.
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: "Start bei" }), { key: "z", ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    expect(patches).toEqual([{ path: "/api/c/1234/media/4", body: { trim_start_ms: 2_000, trim_end_ms: 8_000 } }]);
+    expect(getToastSnapshot()?.content).toBe("Zuschnitt gespeichert.");
+    expect(trigger).toHaveFocus();
+    const after = store.getSnapshot();
+    expect(JSON.stringify(after.doc)).toBe(docBefore);
+    expect(after.dirty).toBe(true);
+    expect(after.canUndo).toBe(true);
+    expect(after.canRedo).toBe(false);
+    expect(after.savedSnapshot).toBe(before.savedSnapshot);
+    expect(store.actions.undo()).toBe(true);
+    expect(store.getSnapshot().canUndo).toBe(false);
+  });
+
+  it("marks trimmed videos and warns by the clip length", () => {
+    const media = [
+      trimmed(7, "kurz.webm", 40_000, 5_000, 20_000),
+      trimmed(8, "lang.webm", 60_000, 5_000, 45_000),
+      trimmed(9, "spaet.webm", 60_000, 65_000, 75_000),
+      trimmed(10, "ganz.webm", 60_000, null, null),
+      trimmed(11, "offen.webm", 12_000, 2_500, null)
+    ];
+    setup([video("a", 7)], { exact: true, media });
+    const row = (id: number) => option(id).closest("li")!;
+    const meta = (id: number) => row(id).querySelector(".media-checklist-meta")!.textContent;
+    const note = (id: number) => row(id).querySelector("[data-media-note]")?.textContent ?? null;
+    expect(meta(7)).toBe("Video · 0:05–0:20 · zugeschnitten");
+    expect(note(7)).toBeNull();
+    expect(meta(8)).toBe("Video · 0:05–0:45 · zugeschnitten");
+    expect(note(8)).toBe("wird nach 30 s abgeschnitten");
+    expect(note(9)).toBeNull();
+    expect(meta(10)).toBe("Video · 60 s");
+    expect(note(10)).toBe("wird nach 30 s abgeschnitten");
+    expect(meta(11)).toBe("Video · 0:02,5–Ende · zugeschnitten");
+    // A trimmed row puts its range on a line of its own under the name.
+    expect(row(7).classList.contains("is-trimmed")).toBe(true);
+    expect(row(10).classList.contains("is-trimmed")).toBe(false);
+  });
+
+  it("names unknown clip lengths by the display time", () => {
+    const media = [trimmed(12, "unbekannt.webm", null, null, null), trimmed(13, "geschnitten.webm", null, 1_000, 4_000)];
+    setup([video("a", 12)], { exact: true, media });
+    const note = (id: number) => option(id).closest("li")!.querySelector("[data-media-note]")?.textContent ?? null;
+    expect(note(12)).toBe("Länge unbekannt, läuft 6 s");
+    expect(note(13)).toBeNull();
   });
 });
 

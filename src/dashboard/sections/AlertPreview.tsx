@@ -8,6 +8,7 @@ import { keys } from "../data/keys";
 import { neutralPreview } from "../rules/rule-preview";
 import { sceneRatioStyle, useSceneSizeState } from "../data/scene-size";
 import { resolveEditorScene, type EditorMedia } from "../editor/preview";
+import { EMPTY_CLIP_HINT, useEmptyClip } from "../editor/video-clip";
 
 /**
  * Ein Alert an seiner Stelle in der Szene, mit Beispielwerten des Ereignisses. Aus einer Medienliste
@@ -38,6 +39,7 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
   const hasScene = scene !== null;
   const ttsActive = doc.tts.enabled;
   const canvasRef = useRef<HTMLDivElement>(null);
+  const emptyClip = useEmptyClip(canvasRef);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -82,6 +84,7 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
       {!scene && <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>}
     </div>
     <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)}
+      clipNote={Boolean(scene) && emptyClip}
       {...(forRule && doc.ai.enabled && scene ? { aiNote: Boolean(textOverride?.trim()) && state === "normal" } : {})} />
   </>;
 }
@@ -89,11 +92,15 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
 /**
  * Die Zeilen unter der Vorschau. Die Bildunterschrift behält ihren Platz auch ohne Text. `aiNote` gibt es
  * nur bei einem Alert mit KI: Die Zeile ist dann immer da, aber unsichtbar, solange es nichts zu sagen gibt.
+ * `clipNote` nennt einen Ausschnitt, der hinter dem Ende seines Videos liegt.
  */
-export function PreviewText({ variant, caption, aiNote }: { variant?: string | null; caption: string | null; aiNote?: boolean }) {
+export function PreviewText({ variant, caption, aiNote, clipNote = false }: {
+  variant?: string | null; caption: string | null; aiNote?: boolean; clipNote?: boolean;
+}) {
   return <div className="aside-preview-text">
     {variant && <p className="aside-caption" data-rule-preview-variant>{variant}</p>}
     <p className="aside-caption" data-sidebar-caption>{caption}</p>
+    {clipNote && <p className="aside-caption aside-caption-note" data-sidebar-clip-hint role="status">{EMPTY_CLIP_HINT}</p>}
     {aiNote !== undefined && <p className="aside-caption aside-caption-note" data-rule-preview-ai-note
       {...(aiNote ? {} : { "aria-hidden": true })}>
       Dieser Alert zeigt KI-Text. Der eigene Text erscheint nur, wenn die KI ausfällt.</p>}

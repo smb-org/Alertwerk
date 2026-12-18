@@ -167,6 +167,7 @@ describe("media upload API", () => {
     expect(firstResponse.status).toBe(201);
     const first = await firstResponse.json() as { id: number; name: string };
     expect(first.name).toBe("sample.png");
+    expect(first).toMatchObject({ trim_start_ms: null, trim_end_ms: null });
 
     const renamed = await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media/${first.id}`, {
       method: "PATCH", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" },

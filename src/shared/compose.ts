@@ -5,10 +5,12 @@ import type {
   RenderState,
   ResolvedLayer,
   ResolvedScene,
+  SceneEarlyEnd,
   TextLayer
 } from "./types";
 import { EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
 import type { MediaKind } from "./media-list";
+import type { MediaTrim } from "./media-trim";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -28,6 +30,12 @@ export interface ResolveSceneOptions {
   ttsMs?: number;
   mediaDurations?: ReadonlyMap<number, number>;
   mediaUrls?: ReadonlyMap<number, { url: string; kind: "image" | "video" }>;
+  /** Trims by media id; only video layers showing a video carry them. */
+  mediaTrims?: ReadonlyMap<number, MediaTrim>;
+  /** The clip that decides an exact duration may end earlier (see `exactVisual`). */
+  endUncertain?: boolean;
+  /** With `endUncertain`: the layers that may end the visible phase early (see `exactVisual`). */
+  earlyEnd?: SceneEarlyEnd;
   soundUrl?: string | null;
   ttsUrl?: string | null;
   textOverride?: string | null;
@@ -226,9 +234,6 @@ export function resolveScene(
     ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
     : null;
   const exact = doc.duration.exact === true && doc.duration.mode === "media";
-  const visibleMs = Math.min(exact ? EXACT_VISIBLE_MAX_MS : 60_000, tts
-    ? Math.max(visualMs, tts.start_ms + tts.ms + 2_000)
-    : visualMs);
   const hasViewerText = state === "neutral";
   const layers: Array<{ layer: ResolvedLayer; arrayIndex: number }> = [];
   for (const [arrayIndex, layer] of doc.layers.entries()) {
@@ -259,6 +264,8 @@ export function resolveScene(
     if (layer.type === "video" || layer.type === "image") {
       resolved.fit = layer.fit;
       resolved.media = options.mediaUrls?.get(layer.media_id) ?? null;
+      const trim = layer.type === "video" && resolved.media?.kind === "video" ? options.mediaTrims?.get(layer.media_id) : undefined;
+      if (resolved.media && trim) resolved.media = { ...resolved.media, trim: { start_ms: trim.start_ms, end_ms: trim.end_ms } };
     }
     if (layer.type === "video") {
       resolved.audio = layer.audio;
@@ -293,19 +300,70 @@ export function resolveScene(
   layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
   const resolvedLayers = layers.map(({ layer }) => layer);
+  const timing = sceneTiming({
+    exact, visualMs, tts,
+    hasVideo: resolvedLayers.some((layer) => layer.type === "video"),
+    trimmedStart: resolvedLayers.some((layer) => (layer.media?.trim?.start_ms ?? 0) > 0),
+    endUncertain: options.endUncertain === true
+  });
   return {
     canvas: { ...canvas },
     ...(doc.frame ? { place: { scene: { ...sceneSize }, x: doc.frame.x, y: doc.frame.y, sw: doc.frame.sw } } : {}),
     state,
-    visual_ms: visualMs,
-    visible_ms: visibleMs,
+    visual_ms: timing.visual_ms,
+    visible_ms: timing.visible_ms,
     volume: doc.volume,
     sound: doc.sound_media_id !== null && options.soundUrl
-      ? { url: options.soundUrl, ...(exact ? { ms: visibleMs } : {}) }
+      ? { url: options.soundUrl, ...(exact ? { ms: timing.visible_ms } : {}) }
       : null,
     tts,
     layers: resolvedLayers,
-    ...(exact && resolvedLayers.some((layer) => layer.type === "video") ? { start_wait_ms: EXACT_START_WAIT_MS } : {})
+    ...(timing.start_wait_ms !== undefined ? { start_wait_ms: timing.start_wait_ms } : {}),
+    ...(timing.audio_end_ms !== undefined ? { audio_end_ms: timing.audio_end_ms } : {}),
+    ...(timing.end_uncertain ? { end_uncertain: true as const } : {}),
+    ...(timing.end_uncertain && options.earlyEnd
+      ? { early_end: { layers: [...options.earlyEnd.layers], min_ms: options.earlyEnd.min_ms } } : {})
+  };
+}
+
+export interface SceneTimingInput {
+  /** Exact duration ("genaue Dauer"), only with `duration.mode = "media"`. */
+  exact: boolean;
+  visualMs: number;
+  tts: { start_ms: number; ms: number } | null;
+  hasVideo: boolean;
+  /** A video layer of the scene starts later than at 0. */
+  trimmedStart: boolean;
+  endUncertain: boolean;
+}
+
+export interface SceneTiming {
+  visual_ms: number;
+  visible_ms: number;
+  start_wait_ms?: number;
+  audio_end_ms?: number;
+  end_uncertain?: true;
+}
+
+/**
+ * Time values of a scene, the one calculation for server and editor. 60 s bound the whole stage time from
+ * receipt: a scene with a start reserve (exact duration with a video, or a video with a trimmed start) shows
+ * at most `EXACT_VISIBLE_MAX_MS`, so the reserve comes out of that budget. Outside the exact duration such a
+ * scene also gets `audio_end_ms`, where sound and speech end at the latest; in the exact duration the sound
+ * already ends with `sound.ms`.
+ */
+export function sceneTiming(input: SceneTimingInput): SceneTiming {
+  const reserve = (input.exact && input.hasVideo) || input.trimmedStart;
+  const limit = input.exact || reserve ? EXACT_VISIBLE_MAX_MS : 60_000;
+  const visibleMs = Math.min(limit, input.tts
+    ? Math.max(input.visualMs, input.tts.start_ms + input.tts.ms + 2_000)
+    : input.visualMs);
+  return {
+    visual_ms: input.visualMs,
+    visible_ms: visibleMs,
+    ...(reserve ? { start_wait_ms: EXACT_START_WAIT_MS } : {}),
+    ...(reserve && !input.exact ? { audio_end_ms: visibleMs } : {}),
+    ...(input.exact && input.endUncertain ? { end_uncertain: true as const } : {})
   };
 }
 

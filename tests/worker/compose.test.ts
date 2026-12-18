@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { resolveScene, validateComposition } from "../../src/shared/compose";
-import type { AlertDocument } from "../../src/shared/types";
+import { resolveScene, validateComposition, type ResolveSceneOptions } from "../../src/shared/compose";
+import { applyMediaChoice, exactVisual, findMediaListLayer, sceneDeadlineMs } from "../../src/shared/media-list";
+import { clipLength, mediaTrim, type ClipLength, type MediaTrim, type TrimSource } from "../../src/shared/media-trim";
+import { applySceneTrim, parseSceneTrim, sceneTrimFromScene } from "../../src/shared/scene-trim";
+import type { AlertDocument, ResolvedScene, VideoLayer } from "../../src/shared/types";
 
 const animation = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
 
@@ -539,6 +542,186 @@ describe("alert composition", () => {
       const plain = withLayers({ ...video([1]), media_list: undefined } as unknown as AlertDocument["layers"][number]);
       delete (plain.layers[plain.layers.length - 1] as { media_list?: unknown }).media_list;
       expect(validateComposition(plain, kinds).valid).toBe(true);
+    });
+  });
+});
+
+describe("trimmed videos in the scene", () => {
+  const still = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  const place = { x: 0, y: 0, w: 50, h: 50, z: 1, fit: "cover" as const, opacity: 1, enter: still, exit: still,
+    states: ["normal" as const] };
+  const clipLayer = (mediaId: number, patch: Partial<VideoLayer> = {}): VideoLayer => ({
+    id: "clip", type: "video", name: "Clip", media_id: mediaId, audio: false, loop: false, ...place, ...patch });
+  const imageLayer = { id: "still", type: "image", name: "Still", media_id: 2, ...place, z: 2 } as AlertDocument["layers"][number];
+  const urls = new Map([[1, { url: "/media/clip.mp4", kind: "video" as const }], [2, { url: "/media/still.png", kind: "image" as const }],
+    [3, { url: "/media/other.mp4", kind: "video" as const }]]);
+  const sceneDoc = (layers: AlertDocument["layers"], duration: AlertDocument["duration"], patch: Partial<AlertDocument> = {}): AlertDocument =>
+    ({ ...doc, layers, duration, ...patch });
+  const exact: AlertDocument["duration"] = { mode: "media", min_ms: 6_000, max_ms: 30_000, exact: true };
+  const fixed = (ms: number): AlertDocument["duration"] => ({ mode: "fixed", min_ms: ms, max_ms: ms });
+
+  it("carries the trim of a video layer through resolveScene and never onto an image", () => {
+    const scene = resolveScene(sceneDoc([clipLayer(1), imageLayer], fixed(6_000)), "normal", { type: "channel.follow" }, {
+      mediaUrls: urls, mediaTrims: new Map([[1, { start_ms: 2_000, end_ms: 8_000 }], [2, { start_ms: 1_000, end_ms: null }]])
+    });
+    expect(scene.layers.find((layer) => layer.id === "clip")?.media).toEqual({ url: "/media/clip.mp4", kind: "video",
+      trim: { start_ms: 2_000, end_ms: 8_000 } });
+    expect(scene.layers.find((layer) => layer.id === "still")?.media).toEqual({ url: "/media/still.png", kind: "image" });
+    const untrimmed = resolveScene(sceneDoc([clipLayer(1)], fixed(6_000)), "normal", { type: "channel.follow" }, { mediaUrls: urls });
+    expect(untrimmed.layers[0]?.media).toEqual({ url: "/media/clip.mp4", kind: "video" });
+  });
+
+  it("reserves time for the jump to a trimmed start inside the 60 s limit", () => {
+    const withStart = resolveScene(sceneDoc([clipLayer(1)], fixed(60_000)), "normal", { type: "channel.follow" }, {
+      mediaUrls: urls, mediaTrims: new Map([[1, { start_ms: 2_000, end_ms: null }]]) });
+    expect(withStart).toMatchObject({ visual_ms: 60_000, visible_ms: 56_000, start_wait_ms: 2_000, audio_end_ms: 56_000 });
+    const endOnly = resolveScene(sceneDoc([clipLayer(1)], fixed(60_000)), "normal", { type: "channel.follow" }, {
+      mediaUrls: urls, mediaTrims: new Map([[1, { start_ms: 0, end_ms: 4_000 }]]) });
+    expect(endOnly.visible_ms).toBe(60_000);
+    expect(endOnly).not.toHaveProperty("start_wait_ms");
+    expect(endOnly).not.toHaveProperty("audio_end_ms");
+  });
+
+  it("marks an uncertain end only for an exact duration", () => {
+    const options = { mediaUrls: urls, endUncertain: true };
+    expect(resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" }, { ...options, visualMs: 10_000 }))
+      .toMatchObject({ end_uncertain: true, start_wait_ms: 2_000 });
+    expect(resolveScene(sceneDoc([clipLayer(1)], fixed(6_000)), "normal", { type: "channel.follow" }, options))
+      .not.toHaveProperty("end_uncertain");
+    expect(resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" }, { mediaUrls: urls, visualMs: 10_000 }))
+      .not.toHaveProperty("end_uncertain");
+  });
+
+  it("names the layers that may end the visible phase early", () => {
+    const earlyEnd = { layers: ["clip"], min_ms: 4_000 };
+    const scene = resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, visualMs: 10_000, endUncertain: true, earlyEnd });
+    expect(scene).toMatchObject({ end_uncertain: true, early_end: earlyEnd });
+    // Only together with an uncertain end of an exact duration.
+    expect(resolveScene(sceneDoc([clipLayer(1)], exact), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, visualMs: 10_000, earlyEnd })).not.toHaveProperty("early_end");
+    expect(resolveScene(sceneDoc([clipLayer(1)], fixed(6_000)), "normal", { type: "channel.follow" },
+      { mediaUrls: urls, endUncertain: true, earlyEnd })).not.toHaveProperty("early_end");
+  });
+
+  describe("applySceneTrim", () => {
+    interface Case {
+      doc: AlertDocument;
+      media: Record<number, TrimSource>;
+      tts?: number;
+    }
+    const video = (duration_ms: number | null, trim_start_ms: number | null = null, trim_end_ms: number | null = null): TrimSource =>
+      ({ kind: "video", duration_ms, trim_start_ms, trim_end_ms });
+    const untrimmedOf = (source: TrimSource): TrimSource => ({ kind: source.kind, duration_ms: source.duration_ms ?? null });
+
+    /** The scene as the server builds it with the given media; `trimmed` decides whether the trims count. */
+    function build(test: Case, trimmed: boolean): { scene: ResolvedScene; deadlineMs: number } {
+      const durations = new Map<number, number>();
+      const clips = new Map<number, ClipLength>();
+      const trims = new Map<number, MediaTrim>();
+      for (const [id, source] of Object.entries(test.media)) {
+        const media = trimmed ? source : untrimmedOf(source);
+        const clip = clipLength(media);
+        clips.set(Number(id), clip);
+        if (clip.state !== "unknown") durations.set(Number(id), clip.ms);
+        const trim = mediaTrim(media);
+        if (trim) trims.set(Number(id), trim);
+      }
+      const list = findMediaListLayer(test.doc);
+      const choice = list ? { layer_id: list.id, media_id: list.media_id, kind: "video" as const } : null;
+      const visual = exactVisual(test.doc, choice, "normal", clips);
+      const options: ResolveSceneOptions = { mediaUrls: urls, mediaDurations: durations, mediaTrims: trims,
+        soundUrl: "/media/sound.mp3",
+        ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {}),
+        ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts, ttsAt: 0 } : {}) };
+      const scene = resolveScene(applyMediaChoice(test.doc, choice), "normal", { type: "channel.follow" }, options);
+      const files = Math.max(0, ...Object.values(test.media).map((media) => media.duration_ms ?? 0));
+      return { scene, deadlineMs: sceneDeadlineMs(scene, visual !== undefined, files) };
+    }
+
+    const tts = { ...doc.tts, enabled: true };
+    const cases: Array<[string, Case]> = [
+      ["exact duration", { doc: sceneDoc([clipLayer(1)], exact), media: { 1: video(20_000, 2_000, 8_000) } }],
+      ["exact duration with an uncertain end", { doc: sceneDoc([clipLayer(1)], exact), media: { 1: video(null, 0, 10_000) } }],
+      ["uncertain end next to a certain video", { doc: sceneDoc([clipLayer(1), { ...clipLayer(3), id: "other" }], exact),
+        media: { 1: video(null, 0, 10_000), 3: video(4_000) } }],
+      ["fixed duration", { doc: sceneDoc([clipLayer(1)], fixed(60_000)), media: { 1: video(20_000, 2_000, null) } }],
+      ["media list entry", { doc: sceneDoc([clipLayer(1, { media_list: { ids: [1, 3] } })], exact),
+        media: { 1: video(20_000, 4_000, 9_000), 3: video(12_000) } }],
+      ["repeated short clip", { doc: sceneDoc([clipLayer(1, { loop: true })], exact), media: { 1: video(20_000, 1_000, 3_000) } }],
+      ["sound of fixed length", { doc: sceneDoc([clipLayer(1)], exact, { sound_media_id: 9 }), media: { 1: video(20_000, 2_000, 8_000) } }],
+      ["speech longer than the clip", { doc: sceneDoc([clipLayer(1), { ...imageLayer }], exact, { tts }),
+        media: { 1: video(20_000, 2_000, 4_000) }, tts: 12_000 }],
+      ["speech and sound without exact", { doc: sceneDoc([clipLayer(1)], fixed(60_000), { tts, sound_media_id: 9 }),
+        media: { 1: video(20_000, 2_000, null) }, tts: 58_000 }]
+    ];
+
+    it.each(cases)("builds the trimmed scene from the untrimmed one (%s)", (_name, test) => {
+      const untrimmed = build(test, false);
+      const trimmed = build(test, true);
+      const trim = sceneTrimFromScene(trimmed.scene, trimmed.deadlineMs, (id) => id === "clip" ? 6_000 : null)!;
+      expect(trim).not.toBeNull();
+      const stored = JSON.parse(JSON.stringify({ scene: untrimmed.scene, trim })) as { scene: ResolvedScene; trim: unknown };
+      const parsed = parseSceneTrim(stored.trim)!;
+      expect(parsed).toEqual(trim);
+      expect(JSON.parse(JSON.stringify(applySceneTrim(stored.scene, parsed)))).toEqual(JSON.parse(JSON.stringify(trimmed.scene)));
+      expect(applySceneTrim(untrimmed.scene, trim)).toEqual(trimmed.scene);
+      // The stored scene itself stays untrimmed.
+      expect(stored.scene.layers.every((layer) => layer.media?.trim === undefined)).toBe(true);
+    });
+
+    it("keeps the layers that may end early in the stored record", () => {
+      const test = cases.find(([name]) => name === "uncertain end next to a certain video")![1];
+      const trimmed = build(test, true);
+      expect(trimmed.scene).toMatchObject({ end_uncertain: true, early_end: { layers: ["clip"], min_ms: 4_000 } });
+      const trim = sceneTrimFromScene(trimmed.scene, trimmed.deadlineMs, () => null)!;
+      expect(trim.early_end).toEqual({ layers: ["clip"], min_ms: 4_000 });
+      expect(build(test, false).scene).not.toHaveProperty("early_end");
+      // A record stored before the field existed keeps the uncertain end but names no layer: no early end.
+      const older: Partial<typeof trim> = { ...trim };
+      delete older.early_end;
+      const applied = applySceneTrim(build(test, false).scene, parseSceneTrim(JSON.parse(JSON.stringify(older)))!);
+      expect(applied.end_uncertain).toBe(true);
+      expect(applied).not.toHaveProperty("early_end");
+    });
+
+    it("keeps speech, sound and every field it does not own", () => {
+      const test = cases.find(([name]) => name === "speech and sound without exact")![1];
+      const untrimmed = build(test, false).scene;
+      const trimmed = build(test, true);
+      const trim = sceneTrimFromScene(trimmed.scene, trimmed.deadlineMs, () => 18_000)!;
+      expect(trim).toEqual({ layers: [{ id: "clip", start_ms: 2_000, end_ms: null, ms: 18_000 }], visual_ms: 60_000,
+        visible_ms: 56_000, start_wait_ms: 2_000, audio_end_ms: 56_000, end_uncertain: null, early_end: null,
+        deadline_ms: 60_000 });
+      const applied = applySceneTrim(untrimmed, trim);
+      expect(applied.tts).toEqual(untrimmed.tts);
+      expect(applied.sound).toEqual({ url: "/media/sound.mp3" });
+      expect(untrimmed.layers[0]?.media).not.toHaveProperty("trim");
+    });
+
+    it("finds nothing to store for a scene without a trimmed video", () => {
+      const { scene, deadlineMs } = build({ doc: sceneDoc([clipLayer(1)], exact), media: { 1: video(20_000) } }, true);
+      expect(sceneTrimFromScene(scene, deadlineMs, () => null)).toBeNull();
+    });
+
+    it("rejects a malformed stored trim", () => {
+      const valid = { layers: [{ id: "clip", start_ms: 0, end_ms: 4_000, ms: 4_000 }], visual_ms: 4_000, visible_ms: 4_000,
+        start_wait_ms: null, audio_end_ms: null, end_uncertain: null, deadline_ms: 6_000 };
+      // A record without `early_end` (stored before the field existed) never ends early.
+      expect(parseSceneTrim(valid)).toEqual({ ...valid, early_end: null });
+      const uncertain = { ...valid, end_uncertain: true, early_end: { layers: ["clip"], min_ms: 2_000 } };
+      expect(parseSceneTrim(uncertain)).toEqual(uncertain);
+      expect(parseSceneTrim({ ...valid, early_end: null })).toEqual({ ...valid, early_end: null });
+      for (const broken of [null, "x", [], { ...valid, layers: "x" }, { ...valid, layers: [] }, { ...valid, visible_ms: -1 },
+        { ...uncertain, early_end: { layers: [], min_ms: 0 } }, { ...uncertain, early_end: { layers: [3], min_ms: 0 } },
+        { ...uncertain, early_end: { layers: ["clip"], min_ms: -1 } }, { ...uncertain, early_end: { layers: ["clip"] } },
+        { ...uncertain, early_end: "clip" },
+        { ...valid, visible_ms: 61_000 }, { ...valid, deadline_ms: 0 }, { ...valid, start_wait_ms: "2" },
+        { ...valid, end_uncertain: false }, { ...valid, layers: [{ id: 3, start_ms: 0, end_ms: null, ms: null }] },
+        { ...valid, layers: [{ id: "clip", start_ms: -1, end_ms: null, ms: null }] },
+        { ...valid, layers: [{ id: "clip", start_ms: 0, end_ms: 1.5, ms: null }] }]) {
+        expect(parseSceneTrim(broken)).toBeNull();
+      }
     });
   });
 });

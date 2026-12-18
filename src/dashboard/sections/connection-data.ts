@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 
 export interface ConnectionStatus {
   configured?: Record<string, boolean>;
   unconfigured?: string[];
-  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean };
+  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean };
   live_since?: number;
   queue_size?: number;
   last_alert?: string | { at?: number; type?: string };
@@ -51,6 +51,20 @@ export function overlayState(socket: ConnectionStatus["overlay_socket"], failed:
   if (failed) return "unknown";
   if (typeof socket?.ready === "boolean") return socket.ready ? "ready" : "disconnected";
   return socket?.connected === false ? "disconnected" : "unknown";
+}
+
+/** Die Overlay-Seite in OBS kennt den Zuschnitt nicht. Nur bei verbundenem Overlay; ein älterer Worker meldet das Feld nicht. */
+export function overlayOutdated(socket: ConnectionStatus["overlay_socket"], failed: boolean): boolean {
+  return overlayState(socket, failed) === "ready" && socket?.trim_outdated === true;
+}
+
+/** Text an der Overlay-Zeile in "Verbindung und Status" und im Hinweis am Kopf. */
+export const OVERLAY_OUTDATED_HINT =
+  "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
+
+/** Holt die Statusabfrage neu, etwa nach dem Speichern eines Zuschnitts, damit der Hinweis sofort erscheint. */
+export function refreshConnectionStatus(client: QueryClient, channelId: string): Promise<void> {
+  return client.invalidateQueries({ queryKey: keys.status(channelId) });
 }
 
 /** Ein Abbruchsignal je Versuch: das von React Query und eine eigene Frist (kein `AbortSignal.timeout`, damit Fake-Timer greifen). */

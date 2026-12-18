@@ -28,7 +28,11 @@ export interface EditorSnapshot {
   box: EditorBoxState;
   boxDirty: boolean;
   zoom: string;
-  preview: { playing: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
+  /**
+   * `waiting`: playing, but clock and sound hold until every trimmed video stands at its start (at most the start
+   * reserve of the scene); always `false` while not playing.
+   */
+  preview: { playing: boolean; waiting: boolean; loop: boolean; sound: boolean; state: RenderState; type: string;
     media: { layerId: string; mediaId: number } | null };
   canUndo: boolean;
   canRedo: boolean;
@@ -297,7 +301,11 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       publish();
     },
     setZoom(zoom) { update({ zoom }); },
-    setPreview(preview) { update({ preview: { ...state.preview, ...preview } }); },
+    setPreview(preview) {
+      const next = { ...state.preview, ...preview };
+      if (!next.playing) next.waiting = false;
+      update({ preview: next });
+    },
     setPreviewTime(milliseconds) {
       timeSnapshot = milliseconds;
       for (const listener of timeListeners) listener();
@@ -382,7 +390,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
     box, boxDirty: false, zoom: "100",
-    preview: { playing: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
+    preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
     configConflict: false, configConflictRevision: null, editorConflict: false, editorOpen: false, overlayUrl: ""
   };

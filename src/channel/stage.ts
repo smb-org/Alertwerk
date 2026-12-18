@@ -1,6 +1,6 @@
 import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
-import { resolveScene } from "../shared/compose";
-import { applyMediaChoice, exactDeadlineMs, exactVisualMs, type MediaChoice } from "../shared/media-list";
+import { applyMediaChoice, type MediaChoice } from "../shared/media-list";
+import { applySceneTrim, parseSceneTrim } from "../shared/scene-trim";
 import { parsePersistedEvent } from "../events";
 import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
@@ -18,7 +18,19 @@ import {
 import { QUEUE_TTL_MS, USER_CACHE_TTL_MS } from "./constants";
 import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-choice";
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
+import { supportsTrim } from "./overlay-caps";
+import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "./scene-media";
 import { ChannelTopfi } from "./topfi";
+
+/** Result of `prepareAlertScene`: the scene input and what the event log keeps about text and speech. */
+interface PreparedAlert {
+  input: AlertSceneInput;
+  ttsIssue: string | null;
+  aiOrigin: "claude" | "template" | "neutral";
+  ttsText: string | null;
+  ttsVoice: string | null;
+  cacheHit: boolean | null;
+}
 
 export abstract class ChannelStage extends ChannelTopfi {
   protected lastChatReplyAt = 0;
@@ -566,30 +578,20 @@ export abstract class ChannelStage extends ChannelTopfi {
     await this.buildAndSendReservedAlert(row, owner, attachment.ownerGen, deadlineAt, fetcher);
   }
 
+  /**
+   * The one way an alert reaches the overlay: queue, Topfi fallback and replay. Preparation may wait on the network
+   * and reads no media lengths and no trim. After the last check of holder and owner one synchronous section reads
+   * capability and media, builds the scene, stores it and sends it; a trim saved before that section counts here,
+   * one saved after it counts for the next delivery.
+   */
   protected async buildAndSendReservedAlert(row: EventSqlRow, owner: WebSocket, ownerGen: number,
     deadlineAt: number, fetcher: typeof fetch): Promise<void> {
     let choiceLayerId: string | null = null;
-    let built: { scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin?: string;
-      ttsText?: string | null; ttsVoice?: string | null; cacheHit?: boolean | null };
+    let prepared: PreparedAlert | null = null;
+    let stored: AlertScene | null = null;
     const plan = parseJson(row.plan);
     const replay = isRecord(plan) && Number.isSafeInteger(plan.replay_of);
-    try {
-      if (replay) {
-        const storedRender = parseJson(row.render);
-        const scene = isRecord(storedRender) ? storedRender.scene : null;
-        if (!isRecord(scene)) throw new Error("replay_scene_unavailable");
-        const deadlineMs = isRecord(storedRender) && numberInRange(storedRender.deadline_ms, 1, 60_000)
-          ? storedRender.deadline_ms : numberInRange(scene.visible_ms, 1, 60_000) ? scene.visible_ms : 5_000;
-        built = { scene: refreshSceneMediaCredentials(scene, this.readKv("overlay_media_token")) as ResolvedScene,
-          deadlineMs, ttsIssue: null };
-      } else {
-        // From here on only the plan read by the choice counts, row.plan may be outdated.
-        const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
-        choiceLayerId = chosen.choice?.layer_id ?? null;
-        built = await this.buildAlertScene(row, chosen.plan, chosen.choice, deadlineAt, fetcher);
-      }
-    } catch {
-      const reason = replay ? "replay_scene_unavailable" : "scene_build_failed";
+    const fail = (reason: string): void => {
       const latestRender = parseJson(this.ctx.storage.sql.exec<{ render: string | null }>(
         "SELECT render FROM event WHERE seq = ?", row.seq).toArray()[0]?.render ?? null);
       const render: Record<string, unknown> = isRecord(latestRender) ? { ...latestRender } : {};
@@ -598,6 +600,24 @@ export abstract class ChannelStage extends ChannelTopfi {
       render.fx = fx; render.reason = reason; render.at = Date.now();
       this.ctx.storage.sql.exec(`UPDATE event SET status = 'failed', phase = NULL, deadline_at = NULL, owner_gen = NULL,
         render = ? WHERE seq = ? AND phase = 'prep'`, JSON.stringify(render), row.seq);
+    };
+    try {
+      if (replay) {
+        const storedRender = parseJson(row.render);
+        const scene = isRecord(storedRender) ? storedRender.scene : null;
+        if (!isRecord(scene)) throw new Error("replay_scene_unavailable");
+        const deadlineMs = isRecord(storedRender) && numberInRange(storedRender.deadline_ms, 1, 60_000)
+          ? storedRender.deadline_ms : numberInRange(scene.visible_ms, 1, 60_000) ? scene.visible_ms : 5_000;
+        stored = { scene: refreshSceneMediaCredentials(scene, this.readKv("overlay_media_token")) as ResolvedScene,
+          deadlineMs, trim: isRecord(storedRender) ? parseSceneTrim(storedRender.trim) : null };
+      } else {
+        // From here on only the plan read by the choice counts, row.plan may be outdated.
+        const chosen = chooseMedia(this.mediaChoiceContext(), row.seq);
+        choiceLayerId = chosen.choice?.layer_id ?? null;
+        prepared = await this.prepareAlertScene(row, chosen.plan, chosen.choice, deadlineAt, fetcher);
+      }
+    } catch {
+      fail(replay ? "replay_scene_unavailable" : "scene_build_failed");
       return;
     }
     const current = this.ctx.storage.sql.exec<EventSqlRow>("SELECT * FROM event WHERE seq = ?", row.seq).toArray()[0];
@@ -618,41 +638,53 @@ export abstract class ChannelStage extends ChannelTopfi {
       }
       return;
     }
+    // One synchronous section from here to `send`: no await may come in between.
+    const canTrim = supportsTrim(owner);
+    let built: AlertScene;
+    try {
+      built = stored ?? composeAlertScene(prepared!.input,
+        readSceneMedia(this.ctx.storage.sql, prepared!.input.doc, this.readKv("overlay_media_token")));
+    } catch {
+      fail("scene_build_failed");
+      return;
+    }
+    const sent = canTrim && built.trim
+      ? { scene: applySceneTrim(built.scene, built.trim), deadlineMs: built.trim.deadline_ms }
+      : { scene: built.scene, deadlineMs: built.deadlineMs };
     const deliveryId = crypto.randomUUID();
-    const playbackDeadlineAt = Date.now() + built.deadlineMs + 3_000;
+    const playbackDeadlineAt = Date.now() + sent.deadlineMs + 3_000;
     const existingRender = parseJson(current.render);
     const render: Record<string, unknown> = isRecord(existingRender) ? { ...existingRender } : {};
     render.scene = built.scene;
     render.deadline_ms = built.deadlineMs;
     // The plan keeps the choice for a redelivery; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
-    if (!replay) {
-      // A later version may have stored a trim next to its scene; this freshly built scene is untrimmed.
-      delete render.trim;
-      render.ai_origin = built.aiOrigin ?? "template";
-      render.tts_text = built.ttsText ?? null;
-      render.tts_voice = built.ttsVoice ?? null;
-      render.cache_hit = built.cacheHit ?? null;
-    }
-    if (built.ttsIssue) {
-      const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
-      fx.push({ type: "tts", reason: built.ttsIssue });
-      render.fx = fx;
+    if (prepared) {
+      // Scene, deadline and trim are replaced together: a trim left by an earlier attempt never meets a new scene.
+      if (built.trim) render.trim = built.trim;
+      else delete render.trim;
+      render.ai_origin = prepared.aiOrigin;
+      render.tts_text = prepared.ttsText;
+      render.tts_voice = prepared.ttsVoice;
+      render.cache_hit = prepared.cacheHit;
+      if (prepared.ttsIssue) {
+        const fx = Array.isArray(render.fx) ? render.fx.filter(isRecord) : [];
+        fx.push({ type: "tts", reason: prepared.ttsIssue });
+        render.fx = fx;
+      }
     }
     this.ctx.storage.sql.exec(
       `UPDATE event SET phase = 'sent', delivery_id = ?, owner_gen = ?, started_seen = 0,
          deadline_at = ?, render = ? WHERE seq = ? AND status = 'playing' AND phase = 'prep'`,
       deliveryId, ownerGen, playbackDeadlineAt, JSON.stringify(render), row.seq
     );
-    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: built.deadlineMs, scene: built.scene });
+    send(owner, { t: "alert", id: String(row.seq), delivery_id: deliveryId, deadline_ms: sent.deadlineMs, scene: sent.scene });
     this.prefetchIfDue();
   }
 
-  private async buildAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
-    choice: MediaChoice | null, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<{
-    scene: ResolvedScene; deadlineMs: number; ttsIssue: string | null; aiOrigin: "claude" | "template" | "neutral";
-    ttsText: string | null; ttsVoice: string | null; cacheHit: boolean | null
-  }> {
+  /** Network part of a new scene: avatar, raid category, AI text and speech. Reads no media lengths and no trim. */
+  private async prepareAlertScene(row: EventSqlRow, planValue: Record<string, unknown> | null,
+    choice: MediaChoice | null, deadlineAt: number, fetcher: typeof fetch = this.fetcher): Promise<PreparedAlert> {
     const alertId = alertIdFromPlan(planValue);
     if (alertId === null) throw new Error("alert_not_selected");
     const alertRow = this.ctx.storage.sql.exec<{ doc: string }>("SELECT doc FROM alert WHERE id = ?", alertId).toArray()[0];
@@ -661,31 +693,7 @@ export abstract class ChannelStage extends ChannelTopfi {
     const doc = applyMediaChoice(storedDoc, choice);
     const event = parseJson(row.payload);
     if (!isRecord(event)) throw new Error("event_payload_invalid");
-    const mediaIds = new Set<number>();
-    for (const layer of doc.layers) {
-      if ((layer.type === "image" || layer.type === "video") && Number.isSafeInteger(layer.media_id)) mediaIds.add(layer.media_id);
-    }
-    if (doc.sound_media_id !== null) mediaIds.add(doc.sound_media_id);
-    const mediaUrls = new Map<number, { url: string; kind: "image" | "video" }>();
-    const mediaDurations = new Map<number, number>();
-    const available = new Set<number>();
-    let soundUrl: string | null = null;
     const linkToken = this.readKv("overlay_media_token");
-    if (linkToken) {
-      for (const mediaId of mediaIds) {
-        const media = this.ctx.storage.sql.exec<{
-          r2_key: string; kind: "image" | "video" | "audio"; duration_ms: number | null
-        }>("SELECT r2_key, kind, duration_ms FROM media WHERE id = ?", mediaId).toArray()[0];
-        if (!media) continue;
-        const url = `/media/${encodeURIComponent(media.r2_key)}?t=${encodeURIComponent(linkToken)}`;
-        if (media.kind === "audio" && mediaId === doc.sound_media_id) soundUrl = url;
-        if (media.kind === "image" || media.kind === "video") {
-          available.add(mediaId);
-          mediaUrls.set(mediaId, { url, kind: media.kind });
-        }
-        if (media.duration_ms !== null) mediaDurations.set(mediaId, media.duration_ms);
-      }
-    }
     const parsedEvent = parsePersistedEvent(row.event_type, row.event_version, event);
     if (!parsedEvent.ok) throw new Error("event_payload_invalid");
     const isAnonymous = row.event_type === "channel.cheer" && event.is_anonymous === true;
@@ -752,32 +760,15 @@ export abstract class ChannelStage extends ChannelTopfi {
         } else ttsIssue = "unconfigured";
       }
     }
-    const visualMs = exactVisualMs(storedDoc, choice, neutral ? "neutral" : "normal", mediaDurations);
-    const scene = resolveScene(doc, "normal", {
-      type: row.event_type,
-      phrase: parsedEvent.event.phrase,
-      placeholders,
-      avatarUrl,
-      blocked: row.blocked === 1,
-      isAnonymous
-    }, {
-      canvas,
-      ...(visualMs !== undefined ? { visualMs } : {}),
-      mediaUrls,
-      mediaDurations,
-      availableMediaIds: available,
-      soundUrl,
-      ttsAt: Math.min(doc.sound_media_id === null ? 0 : mediaDurations.get(doc.sound_media_id) ?? 0, 4_000),
-      ttsUrl,
-      ttsMs,
-      textOverride: planTextOverride,
-      aiText
-    });
-    const mediaMs = Math.max(scene.visual_ms, ...mediaDurations.values(), 0);
-    const deadlineMs = visualMs !== undefined ? exactDeadlineMs(scene.visible_ms)
-      : Math.min(60_000, mediaMs + (scene.tts?.ms ?? 0) + 2_000);
-    return { scene, deadlineMs, ttsIssue,
-      aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit };
+    return {
+      input: {
+        storedDoc, doc, choice, lengthState: neutral ? "neutral" : "normal",
+        event: { type: row.event_type, phrase: parsedEvent.event.phrase, placeholders, avatarUrl,
+          blocked: row.blocked === 1, isAnonymous },
+        canvas, ttsUrl, ttsMs, textOverride: planTextOverride, aiText
+      },
+      ttsIssue, aiOrigin: neutral ? "neutral" : aiText !== null ? "claude" : "template", ttsText, ttsVoice, cacheHit
+    };
   }
 
   private async resolveAvatar(userId: string | null, fetcher: typeof fetch = this.fetcher): Promise<string | null> {
@@ -848,12 +839,13 @@ export abstract class ChannelStage extends ChannelTopfi {
     try {
       const token = this.getOverlayToken();
       if (!token) return;
-      const media = planNextPrefetch(this.mediaChoiceContext()).map(({ media_id: id, kind, full }) => {
-        const { r2_key: key } = this.ctx.storage.sql.exec<{ r2_key: string }>(
-          "SELECT r2_key FROM media WHERE id = ?", id).one();
-        return { url: `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`, kind,
-          ...(full ? { full } : {}) };
-      });
+      const media = planNextPrefetch(this.mediaChoiceContext(), { trim: supportsTrim(owner) })
+        .map(({ media_id: id, kind, full, start_ms: start }) => {
+          const { r2_key: key } = this.ctx.storage.sql.exec<{ r2_key: string }>(
+            "SELECT r2_key FROM media WHERE id = ?", id).one();
+          return { url: `/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`, kind,
+            ...(full ? { full } : {}), ...(start !== undefined ? { start_ms: start } : {}) };
+        });
       if (media.length > 0) send(owner, { t: "prefetch", media });
     } catch { /* Prefetch must never delay the current alert. */ }
     finally {

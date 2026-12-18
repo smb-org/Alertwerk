@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Window } from "happy-dom";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
-import { overlayAnimationStyle, overlayCanvasFit, renderScene, RENDER_SCENE_EFFECTS } from "../../src/stage";
+import { overlayAnimationStyle, overlayCanvasFit, readVideoTrim, renderScene, RENDER_SCENE_EFFECTS, videoStartReady } from "../../src/stage";
 import type { ResolvedLayer, ResolvedScene } from "../../src/shared/types";
 
 const renderSceneWithEffects = renderScene as unknown as (canvas: HTMLElement, scene: ResolvedScene,
@@ -718,4 +718,416 @@ describe("shared composition renderer", () => {
     await window.happyDOM.abort();
   });
 
+});
+
+describe("trimmed videos in the shared renderer", () => {
+  type Trim = { start_ms: number; end_ms: number | null };
+  type MediaState = { readyState: number; seeking: boolean; duration: number; error: MediaError | null };
+
+  function videoScene(trim?: Trim, loop = false, url = "/m/clip.webm"): ResolvedScene {
+    return {
+      canvas: { w: 1000, h: 500 }, state: "normal", visual_ms: 4_000, visible_ms: 4_000,
+      volume: 0.5, sound: null, tts: null,
+      layers: [{
+        id: "clip", type: "video", x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 1, enter: noMotion, exit: noMotion,
+        media: { url, kind: "video", ...(trim ? { trim } : {}) }, fit: "contain", audio: false, loop
+      }]
+    };
+  }
+
+  /** happy-dom has no media pipeline: the test sets what the browser would report. */
+  function stubMedia(video: HTMLVideoElement, initial: Partial<MediaState> = {}): MediaState {
+    const state: MediaState = { readyState: 0, seeking: false, duration: Number.NaN, error: null, ...initial };
+    for (const key of ["readyState", "seeking", "duration", "error"] as const) {
+      Object.defineProperty(video, key, { configurable: true, get: () => state[key] });
+    }
+    return state;
+  }
+
+  function mount(scene: ResolvedScene, clock: Parameters<typeof renderScene>[2] = { autoplay: false }) {
+    const window = new Window();
+    const canvas = window.document.createElement("div") as unknown as HTMLElement;
+    renderScene(canvas, scene, clock);
+    const video = () => canvas.querySelector("video")!;
+    const fire = (type: string) => video().dispatchEvent(new window.Event(type) as unknown as Event);
+    return { window, canvas, video, fire };
+  }
+
+  it("starts a trimmed video at its start and marks the range", async () => {
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    const element = video();
+    expect(element.getAttribute("data-trim-start-ms")).toBe("2000");
+    expect(element.getAttribute("data-trim-end-ms")).toBe("8000");
+    expect(element.getAttribute("data-trim-loop")).toBe("true");
+    expect(element.hasAttribute("data-trim-error")).toBe(false);
+    // Das native Wiederholen springt auf 0 statt an den Start; der Wächter übernimmt.
+    expect(element.loop).toBe(false);
+    expect(element.currentTime).toBe(2);
+    // Hat der Browser den frühen Sprung vergessen, setzt der Renderer nach den Metadaten einmal nach.
+    stubMedia(element, { readyState: 1, duration: 10 });
+    element.currentTime = 0;
+    fire("loadedmetadata");
+    expect(element.currentTime).toBe(2);
+
+    const open = mount(videoScene({ start_ms: 2_000, end_ms: null }));
+    expect(open.video().getAttribute("data-trim-start-ms")).toBe("2000");
+    expect(open.video().hasAttribute("data-trim-end-ms")).toBe(false);
+    expect(open.video().getAttribute("data-trim-loop")).toBe("false");
+
+    const plain = mount(videoScene(undefined, true));
+    for (const name of ["data-trim-start-ms", "data-trim-end-ms", "data-trim-loop", "data-trim-error"]) {
+      expect(plain.video().hasAttribute(name)).toBe(false);
+    }
+    expect(plain.video().loop).toBe(true);
+    expect(plain.video().currentTime).toBe(0);
+    expect(plain.video().style.visibility).toBe("");
+    await Promise.all([window, open.window, plain.window].map((item) => item.happyDOM.abort()));
+  });
+
+  it("stops at the end and repeats only the clip", async () => {
+    const looping = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    stubMedia(looping.video(), { readyState: 4, duration: 10 });
+    await looping.video().play();
+    looping.video().currentTime = 8.02;
+    looping.fire("timeupdate");
+    expect(looping.video().currentTime).toBe(2);
+    expect(looping.video().paused).toBe(false);
+
+    const once = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    stubMedia(once.video(), { readyState: 4, duration: 10 });
+    await once.video().play();
+    once.video().currentTime = 7.9;
+    once.fire("timeupdate");
+    once.video().currentTime = 7.99;
+    once.fire("timeupdate");
+    // The next frame would lie behind the end: it holds the frame it shows, which is inside the clip.
+    expect(once.video().paused).toBe(true);
+    expect(once.video().currentTime).toBe(7.99);
+    expect(once.video().style.visibility).toBe("");
+    await Promise.all([looping.window.happyDOM.abort(), once.window.happyDOM.abort()]);
+
+    // Offenes Ende und ein Ende hinter dem Dateiende: das Ende der Datei ist das Ende des Ausschnitts.
+    for (const end of [null, 20_000]) {
+      const repeat = mount(videoScene({ start_ms: 2_000, end_ms: end }, true));
+      stubMedia(repeat.video(), { readyState: 4, duration: 10 });
+      repeat.video().currentTime = 10;
+      repeat.fire("ended");
+      expect(repeat.video().currentTime).toBe(2);
+      expect(repeat.video().paused).toBe(false);
+
+      const hold = mount(videoScene({ start_ms: 2_000, end_ms: end }));
+      stubMedia(hold.video(), { readyState: 4, duration: 10 });
+      hold.video().currentTime = 10;
+      hold.fire("ended");
+      expect(hold.video().currentTime).toBe(10);
+      expect(hold.video().paused).toBe(true);
+      await Promise.all([repeat.window.happyDOM.abort(), hold.window.happyDOM.abort()]);
+    }
+  });
+
+  it("holds a still frame from inside the clip after a late callback", async () => {
+    // A late `timeupdate` or frame callback: the video already shows a frame behind the end of its clip.
+    const once = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    const state = stubMedia(once.video(), { readyState: 4, duration: 10 });
+    await once.video().play();
+    once.video().currentTime = 8.2;
+    once.fire("timeupdate");
+    expect(once.video().paused).toBe(true);
+    expect(once.video().currentTime).toBe(7.999);
+    // Hidden until the seek back has shown a frame from inside the clip.
+    expect(once.video().style.visibility).toBe("hidden");
+    state.seeking = true;
+    once.fire("timeupdate");
+    expect(once.video().style.visibility).toBe("hidden");
+    state.seeking = false;
+    once.fire("seeked");
+    expect(once.video().style.visibility).toBe("");
+    expect(once.video().currentTime).toBe(7.999);
+    expect(once.video().paused).toBe(true);
+
+    // The same for a repeated clip: the frame behind the end is not shown while it jumps back to the start.
+    const looping = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    const loopState = stubMedia(looping.video(), { readyState: 4, duration: 10 });
+    await looping.video().play();
+    looping.video().currentTime = 8.2;
+    looping.fire("timeupdate");
+    expect(looping.video().currentTime).toBe(2);
+    expect(looping.video().paused).toBe(false);
+    expect(looping.video().style.visibility).toBe("hidden");
+    loopState.seeking = false;
+    looping.fire("seeked");
+    expect(looping.video().style.visibility).toBe("");
+
+    // Frame callbacks: a reported frame behind the end is never held either.
+    const framed = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    const element = framed.video();
+    stubMedia(element, { readyState: 4, duration: 10 });
+    const callbacks: VideoFrameRequestCallback[] = [];
+    Object.defineProperty(element, "requestVideoFrameCallback", { configurable: true,
+      value: (callback: VideoFrameRequestCallback) => callbacks.push(callback) });
+    Object.defineProperty(element, "cancelVideoFrameCallback", { configurable: true, value: () => undefined });
+    await element.play();
+    element.currentTime = 8.1;
+    callbacks.shift()!(0, { mediaTime: 8.1 } as VideoFrameCallbackMetadata);
+    expect(element.paused).toBe(true);
+    expect(element.currentTime).toBe(7.999);
+    expect(element.style.visibility).toBe("hidden");
+    framed.fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await Promise.all([once.window.happyDOM.abort(), looping.window.happyDOM.abort(), framed.window.happyDOM.abort()]);
+  });
+
+  it("acts on the frame before the end where the browser reports frames", async () => {
+    const { window, video } = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    const element = video();
+    stubMedia(element, { readyState: 4, duration: 10 });
+    const callbacks: VideoFrameRequestCallback[] = [];
+    Object.defineProperty(element, "requestVideoFrameCallback", { configurable: true,
+      value: (callback: VideoFrameRequestCallback) => callbacks.push(callback) });
+    Object.defineProperty(element, "cancelVideoFrameCallback", { configurable: true, value: () => undefined });
+    await element.play();
+    const frame = (mediaTime: number) => callbacks.shift()!(0, { mediaTime } as VideoFrameCallbackMetadata);
+    element.currentTime = 7.9;
+    frame(7.9);
+    frame(7.94);
+    expect(element.currentTime).toBe(7.9);
+    // Das nächste Bild läge hinter dem Ende: zurück an den Start, bevor es erscheint.
+    frame(7.98);
+    expect(element.currentTime).toBe(2);
+    await window.happyDOM.abort();
+  });
+
+  it("predicts the end only from samples during playback, not from scrubbing", async () => {
+    // Scrubbing a paused clip from 2 to 4 s: a jump from 3.8 to 3.9 s is no frame step, the target lies in the clip.
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: 4_000 }, true));
+    const element = video();
+    stubMedia(element, { readyState: 4, duration: 10 });
+    for (const seconds of [3.8, 3.9, 3.95]) {
+      element.currentTime = seconds;
+      fire("seeking");
+      fire("seeked");
+      expect(element.currentTime).toBe(seconds);
+    }
+    // A scrubbed target behind the end is checked against the end.
+    element.currentTime = 4;
+    fire("seeked");
+    expect(element.currentTime).toBe(2);
+
+    // A seek while playing starts a new chain of samples as well.
+    await element.play();
+    element.currentTime = 3.8;
+    fire("timeupdate");
+    element.currentTime = 3.9;
+    fire("seeking");
+    fire("seeked");
+    expect(element.currentTime).toBe(3.9);
+    await window.happyDOM.abort();
+  });
+
+  it("keeps the start as lower bound when the browser restarts an ended video", async () => {
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: null }));
+    const element = video();
+    const state = stubMedia(element, { readyState: 4, duration: 10 });
+    fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await element.play();
+    // At the end of the file the browser pauses and reports `ended`.
+    element.currentTime = 10;
+    element.pause();
+    fire("ended");
+    // `play()` on an ended video seeks to 0, before the clip. The guard jumps back to the start at once and keeps the
+    // video hidden until that seek has finished.
+    element.currentTime = 0;
+    state.seeking = true;
+    await element.play();
+    fire("timeupdate");
+    expect(element.style.visibility).toBe("hidden");
+    expect(element.currentTime).toBe(2);
+    state.seeking = false;
+    fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await window.happyDOM.abort();
+  });
+
+  it("reports the end of a clip that does not repeat", async () => {
+    // At the end of the trim and at the end of the file: the overlay counts both as the end of the clip.
+    const edge = mount(videoScene({ start_ms: 0, end_ms: 5_000 }));
+    stubMedia(edge.video(), { readyState: 4, duration: 10 });
+    let edgeEnds = 0;
+    edge.video().addEventListener("aw-clip-end", () => { edgeEnds += 1; });
+    await edge.video().play();
+    edge.video().currentTime = 5;
+    edge.fire("timeupdate");
+    edge.fire("timeupdate");
+    expect(edge.video().paused).toBe(true);
+    expect(edgeEnds).toBe(1);
+
+    const file = mount(videoScene({ start_ms: 0, end_ms: 25_000 }));
+    stubMedia(file.video(), { readyState: 4, duration: 8 });
+    let fileEnds = 0;
+    file.video().addEventListener("aw-clip-end", () => { fileEnds += 1; });
+    file.video().currentTime = 8;
+    file.fire("ended");
+    expect(fileEnds).toBe(1);
+
+    // A repeated clip never ends.
+    const looping = mount(videoScene({ start_ms: 0, end_ms: 5_000 }, true));
+    stubMedia(looping.video(), { readyState: 4, duration: 10 });
+    let loopEnds = 0;
+    looping.video().addEventListener("aw-clip-end", () => { loopEnds += 1; });
+    await looping.video().play();
+    looping.video().currentTime = 5;
+    looping.fire("timeupdate");
+    looping.fire("ended");
+    expect(loopEnds).toBe(0);
+    await Promise.all([edge, file, looping].map((item) => item.window.happyDOM.abort()));
+  });
+
+  it("hides a trimmed video until it reached its start", async () => {
+    const { window, video, fire } = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    const element = video();
+    expect(element.style.visibility).toBe("hidden");
+    const state = stubMedia(element, { readyState: 1, seeking: true, duration: 10 });
+    fire("timeupdate");
+    expect(element.style.visibility).toBe("hidden");
+    state.readyState = 4;
+    fire("canplay");
+    expect(element.style.visibility).toBe("hidden");
+    state.seeking = false;
+    fire("seeked");
+    expect(element.style.visibility).toBe("");
+
+    // Ohne Start im Zuschnitt erscheint das Video, sobald ein Bild da ist.
+    const endOnly = mount(videoScene({ start_ms: 0, end_ms: 8_000 }));
+    const endState = stubMedia(endOnly.video(), { readyState: 1, duration: 10 });
+    endOnly.fire("loadedmetadata");
+    expect(endOnly.video().style.visibility).toBe("hidden");
+    endState.readyState = 2;
+    endOnly.fire("loadeddata");
+    expect(endOnly.video().style.visibility).toBe("");
+    await Promise.all([window.happyDOM.abort(), endOnly.window.happyDOM.abort()]);
+  });
+
+  it("marks an empty clip and keeps it hidden", async () => {
+    const { window, video, fire } = mount(videoScene({ start_ms: 12_000, end_ms: null }));
+    const element = video();
+    stubMedia(element, { readyState: 1, duration: 10 });
+    fire("loadedmetadata");
+    expect(element.getAttribute("data-trim-error")).toBe("empty");
+    expect(element.style.visibility).toBe("hidden");
+    await element.play();
+    expect(element.paused).toBe(true);
+    expect(element.style.visibility).toBe("hidden");
+
+    // Ohne bekannte Länge verrät erst der Sprung das Dateiende: er landet vor dem Start.
+    const unknown = mount(videoScene({ start_ms: 5_000, end_ms: 9_000 }));
+    stubMedia(unknown.video(), { readyState: 2, duration: Number.POSITIVE_INFINITY });
+    unknown.video().currentTime = 1.5;
+    unknown.fire("seeked");
+    expect(unknown.video().getAttribute("data-trim-error")).toBe("empty");
+    expect(unknown.video().style.visibility).toBe("hidden");
+    await Promise.all([window.happyDOM.abort(), unknown.window.happyDOM.abort()]);
+  });
+
+  it("follows a changed trim on a reused video", async () => {
+    const window = new Window();
+    const canvas = window.document.createElement("div") as unknown as HTMLElement;
+    renderScene(canvas, videoScene({ start_ms: 2_000, end_ms: 8_000 }, true), { autoplay: false });
+    const first = canvas.querySelector("video")!;
+    const state = stubMedia(first, { readyState: 4, duration: 10 });
+    first.dispatchEvent(new window.Event("seeked") as unknown as Event);
+    expect(first.style.visibility).toBe("");
+
+    renderScene(canvas, videoScene({ start_ms: 3_000, end_ms: 8_000 }, true), { autoplay: false });
+    expect(canvas.querySelector("video")).toBe(first);
+    expect(first.getAttribute("data-trim-start-ms")).toBe("3000");
+    expect(first.currentTime).toBe(3);
+
+    // Ein laufendes Video springt nicht, nur weil sich die Vorschau neu zeichnet.
+    await first.play();
+    first.currentTime = 4;
+    renderScene(canvas, videoScene({ start_ms: 3_500, end_ms: 8_000 }, true), { autoplay: false });
+    expect(first.currentTime).toBe(4);
+    first.pause();
+    renderScene(canvas, videoScene({ start_ms: 3_500, end_ms: 6_000 }, true), { autoplay: false });
+    expect(first.currentTime).toBe(4);
+    expect(first.getAttribute("data-trim-end-ms")).toBe("6000");
+
+    // Ein Ausschnitt, der leer war, wird mit dem neuen Start wieder geprüft.
+    state.duration = 3;
+    first.dispatchEvent(new window.Event("durationchange") as unknown as Event);
+    expect(first.getAttribute("data-trim-error")).toBe("empty");
+    renderScene(canvas, videoScene({ start_ms: 1_000, end_ms: 2_500 }, true), { autoplay: false });
+    expect(first.hasAttribute("data-trim-error")).toBe(false);
+    expect(first.currentTime).toBe(1);
+
+    renderScene(canvas, videoScene(undefined, true), { autoplay: false });
+    expect(canvas.querySelector("video")).toBe(first);
+    for (const name of ["data-trim-start-ms", "data-trim-end-ms", "data-trim-loop", "data-trim-error"]) {
+      expect(first.hasAttribute(name)).toBe(false);
+    }
+    expect(first.loop).toBe(true);
+    expect(first.style.visibility).toBe("");
+    // Ohne Zuschnitt greift der Wächter nicht mehr ein.
+    first.currentTime = 9;
+    first.dispatchEvent(new window.Event("timeupdate") as unknown as Event);
+    expect(first.currentTime).toBe(9);
+    await window.happyDOM.abort();
+  });
+
+  it("moves a reused, paused video back to the start of the file when its trim is removed", async () => {
+    const window = new Window();
+    const canvas = window.document.createElement("div") as unknown as HTMLElement;
+    renderScene(canvas, videoScene({ start_ms: 2_000, end_ms: 8_000 }), { autoplay: false });
+    const video = canvas.querySelector("video")!;
+    stubMedia(video, { readyState: 4, duration: 10 });
+    expect(video.currentTime).toBe(2);
+    renderScene(canvas, videoScene(), { autoplay: false });
+    expect(canvas.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(0);
+    // Without a trim before, a redraw leaves the position alone.
+    video.currentTime = 3;
+    renderScene(canvas, videoScene(), { autoplay: false });
+    expect(video.currentTime).toBe(3);
+    await window.happyDOM.abort();
+  });
+
+  it("reads the trim back for previews", async () => {
+    const looping = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    expect(readVideoTrim(looping.video())).toEqual({ start_ms: 2_000, end_ms: 8_000, loop: true });
+    const open = mount(videoScene({ start_ms: 2_500, end_ms: null }));
+    expect(readVideoTrim(open.video())).toEqual({ start_ms: 2_500, end_ms: null, loop: false });
+    const endOnly = mount(videoScene({ start_ms: 0, end_ms: 4_000 }));
+    expect(readVideoTrim(endOnly.video())).toEqual({ start_ms: 0, end_ms: 4_000, loop: false });
+    const plain = mount(videoScene());
+    expect(readVideoTrim(plain.video())).toBeNull();
+    // Eine kaputte Szene spielt ungeschnitten statt mit Unsinn.
+    const broken = mount(videoScene({ start_ms: -1, end_ms: 4_000 }));
+    expect(readVideoTrim(broken.video())).toBeNull();
+    const reversed = mount(videoScene({ start_ms: 5_000, end_ms: 4_000 }));
+    expect(readVideoTrim(reversed.video())).toBeNull();
+    await Promise.all([looping, open, endOnly, plain, broken, reversed].map((item) => item.window.happyDOM.abort()));
+  });
+
+  it.each([
+    // [Fall, Zuschnitt-Start, readyState, seeking, currentTime, error, leer, bereit]
+    ["ohne Zuschnitt, abspielbar", null, 3, false, 0, false, false, true],
+    ["ohne Zuschnitt, lädt noch", null, 2, false, 0, false, false, false],
+    ["ohne Zuschnitt, Ladefehler", null, 0, false, 0, true, false, true],
+    ["Start erreicht", 2_000, 4, false, 2, false, false, true],
+    ["Start erreicht, schon weiter", 2_000, 4, false, 2.4, false, false, true],
+    ["Sprung läuft noch", 2_000, 4, true, 2, false, false, false],
+    ["abspielbar, aber vor dem Start", 2_000, 4, false, 0, false, false, false],
+    ["am Start, aber nicht abspielbar", 2_000, 2, false, 2, false, false, false],
+    ["Ladefehler", 2_000, 0, false, 0, true, false, true],
+    ["leerer Ausschnitt", 12_000, 1, false, 0, false, true, true]
+  ] as const)("videoStartReady: %s", async (_name, start, readyState, seeking, currentTime, failed, empty, ready) => {
+    const { window, video } = mount(videoScene(start === null ? undefined : { start_ms: start, end_ms: null }));
+    const element = video();
+    stubMedia(element, { readyState, seeking, error: failed ? ({ code: 4 } as MediaError) : null });
+    element.currentTime = currentTime;
+    if (empty) element.setAttribute("data-trim-error", "empty");
+    expect(videoStartReady(element)).toBe(ready);
+    await window.happyDOM.abort();
+  });
 });

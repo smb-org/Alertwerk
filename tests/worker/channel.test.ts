@@ -68,6 +68,7 @@ interface ChannelTestStub {
   prepareSchema10ForTest(): Promise<void>;
   prepareSchema13ForTest(): Promise<void>;
   prepareSchema14ForTest(): Promise<void>;
+  prepareSchema15ForTest(): Promise<void>;
   prepareSchema16ForTest(): Promise<void>;
   setEventJsonRawForTest(messageId: string, column: "plan" | "render", value: string | null): Promise<void>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
@@ -125,6 +126,7 @@ interface ChannelTestStub {
     soundMetadata: { mime: string; duration_ms: number | null } | null;
     eventColumns: string[];
     ruleColumns: string[];
+    mediaColumns: string[];
   }>;
   runMigrationsForTest(scheduleAuxReconcile?: boolean): Promise<void>;
   setLegacyAttemptsForTest(messageId: string, attempts: number, topfiAttempts?: number): Promise<void>;
@@ -212,7 +214,7 @@ interface ChannelTestStub {
     { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
     greet_failure_reason: string | null; live_since: number | null;
-    overlay_socket: { connected: boolean; count: number; ready: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
+    overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
   setThrowNextFxActionForTest(): Promise<void>;
   setThrowCounterActionAfterValueForTest(): Promise<void>;
   setCounterValueForTest(name: string, value: number): Promise<void>;
@@ -2584,7 +2586,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
 
     let version = 7;
     let columnAdds = 0;
@@ -2655,7 +2657,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2678,7 +2680,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("15");
+    expect(snapshot.schemaVersion).toBe("16");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2890,7 +2892,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -3015,7 +3017,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -3063,7 +3065,7 @@ describe("ChannelObject schema and seed", () => {
       expect(before.alerts.length).toBeGreaterThan(0);
       if (label === "empty") {
         expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
-        expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+        expect((await instance.inspectSchema()).schemaVersion).toBe("16");
       } else {
         await prepare(instance);
         const old = await instance.alertColumnsForTest();
@@ -3071,7 +3073,7 @@ describe("ChannelObject schema and seed", () => {
         expect(old).not.toContain("media_next_id");
       }
       await instance.runMigrationsForTest(false);
-      expect((await instance.inspectSchema()).schemaVersion).toBe("15");
+      expect((await instance.inspectSchema()).schemaVersion).toBe("16");
       expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
       const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
@@ -3103,11 +3105,39 @@ describe("ChannelObject schema and seed", () => {
       }
       await instance.runMigrationsForTest(false);
       const snapshot = await instance.inspectSchema();
-      expect(snapshot.schemaVersion).toBe("15");
+      expect(snapshot.schemaVersion).toBe("16");
       expect(snapshot.ruleColumns).toContain("include_gifts");
       const rules = await instance.rulesForTest("alertwerk.sub");
       expect(rules.length).toBeGreaterThan(0);
       for (const rule of rules) expect(rule).toMatchObject({ include_gifts: false });
+    }
+  });
+
+  it("adds the media trim columns from empty, 14 and 15 and keeps media untrimmed", async () => {
+    const starts: Array<[string, (instance: ChannelTestStub) => Promise<void>]> = [
+      ["empty", async () => {}],
+      ["14", (instance) => instance.prepareSchema14ForTest()],
+      ["15", (instance) => instance.prepareSchema15ForTest()]
+    ];
+    for (const [label, prepare] of starts) {
+      const instance = channel(`migration-16-${label}`);
+      await instance.activate(syntheticTwitchId());
+      const before = await (await instance.fetch(new Request("https://channel.internal/media"))).json();
+      expect(JSON.stringify(before)).toContain("standard");
+      if (label === "empty") {
+        expect((await instance.inspectSchema()).mediaColumns).toEqual(expect.arrayContaining(["trim_start_ms", "trim_end_ms"]));
+      } else {
+        await prepare(instance);
+        const old = (await instance.inspectSchema()).mediaColumns;
+        expect(old).not.toContain("trim_start_ms");
+        expect(old).not.toContain("trim_end_ms");
+      }
+      await instance.runMigrationsForTest(false);
+      const snapshot = await instance.inspectSchema();
+      expect(snapshot.schemaVersion).toBe("16");
+      expect(snapshot.mediaColumns.slice(-2)).toEqual(["trim_start_ms", "trim_end_ms"]);
+      expect(await (await instance.fetch(new Request("https://channel.internal/media"))).json()).toEqual(before);
+      expect(snapshot.soundMetadata).not.toBeNull();
     }
   });
 
@@ -3376,7 +3406,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("15");
+    expect(snapshot.schemaVersion).toBe("16");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
@@ -7876,15 +7906,15 @@ describe("ChannelObject WebSocket roles", () => {
     const { instance, connect } = await overlayStatusFixture();
     await connect("overlay", false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false });
   });
 
   it("reports an overlay as ready after hello", async () => {
     const { instance, connect } = await overlayStatusFixture();
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false });
     await connect();
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false });
   });
 
   it("reports an overlay with an expired heartbeat as not ready", async () => {
@@ -7892,7 +7922,7 @@ describe("ChannelObject WebSocket roles", () => {
     const overlay = await connect();
     await instance.setAutoResponseFreshnessForTest(overlay.helloAt, false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: false, trim_outdated: false });
   });
 
   it("stays ready when only the newest of two overlays is stale", async () => {
@@ -7901,14 +7931,14 @@ describe("ChannelObject WebSocket roles", () => {
     const newest = await connect();
     await instance.setAutoResponseFreshnessForTest(newest.helloAt, false);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 2, ready: true });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 2, ready: true, trim_outdated: false });
   });
 
   it("does not count a goal socket as a ready overlay", async () => {
     const { instance, connect } = await overlayStatusFixture();
     await connect("goal");
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: false, count: 0, ready: false, trim_outdated: false });
   });
 
   it("keeps reporting a ready overlay after the object is rebuilt", async () => {
@@ -7916,7 +7946,7 @@ describe("ChannelObject WebSocket roles", () => {
     await connect();
     await evictDurableObject(stub);
 
-    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true });
+    expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready: true, trim_outdated: false });
   });
 
   it.each([{ ping: true, ready: true }, { ping: false, ready: false }])(
@@ -7931,7 +7961,7 @@ describe("ChannelObject WebSocket roles", () => {
       if (ping) await overlay.ping();
       await evictDurableObject(stub);
 
-      expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready });
+      expect((await instance.actionStatus()).overlay_socket).toEqual({ connected: true, count: 1, ready, trim_outdated: false });
     });
 
   it("does not swallow the Topfi sync when the status is read during an owner change", async () => {
@@ -9329,7 +9359,9 @@ async function overlayStatusFixture() {
 describe("ChannelObject fallback for schema 16", () => {
   type TrackedStub = ReturnType<typeof trackedChannelStub>;
   type AlertMessage = { id: string; delivery_id: string; deadline_ms: number; scene: Record<string, unknown> };
-  const trimFixture = { clip: { start_ms: 1_000, end_ms: 3_000 } };
+  // Shape of `render.trim` as a later version stores it (see "replays by the capability of the current owner").
+  const trimFixture = { layers: [{ id: "clip", start_ms: 1_000, end_ms: 3_000, ms: 2_000 }], visual_ms: 2_000,
+    visible_ms: 2_000, start_wait_ms: 2_000, audio_end_ms: null, end_uncertain: null, early_end: null, deadline_ms: 6_000 };
 
   function sql(stub: TrackedStub, query: string, ...bindings: unknown[]): Promise<Array<Record<string, unknown>>> {
     return runInDurableObject(stub, (_instance: unknown, state: DurableObjectState) =>
@@ -9437,12 +9469,11 @@ describe("ChannelObject fallback for schema 16", () => {
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ id: imageId, name: "Umbenannt", kind: "image" });
     const trimPatch = await instance.fetch(new Request(`https://channel.internal/media/${String(videoId)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ trim_start_ms: 2_000 })
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ trim_start_ms: 2_000, trim_end_ms: 5_000 })
     }));
-    expect(trimPatch.status).toBe(400);
-    expect(await trimPatch.text()).toContain("unknown_key");
-
-    await sql(stub, "UPDATE media SET trim_start_ms = 2000, trim_end_ms = 5000 WHERE id = ?", videoId);
+    expect(trimPatch.status, await trimPatch.clone().text()).toBe(200);
+    expect(await trimPatch.json()).toMatchObject({ id: videoId, trim_start_ms: 2_000, trim_end_ms: 5_000 });
     const secondSocket = await connect();
     expect(await instance.ingest("channel.cheer", "1", "schema-16-video", Date.now(), cheer(channelId),
       { isTest: true })).toBe("accepted");

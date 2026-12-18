@@ -4,8 +4,8 @@ import {
   overlayApplyTopfiVisibility, overlayTopfiSource,
   overlayCanvasFit, overlayCanFinish, overlayFlushTopfiConfig,
   overlayPlacement, overlayTiming,
-  overlayCanReload, overlaySceneFit, topfiFrameSource, topfiScenePlacement,
-  renderGoalHtml, renderOverlayHtml
+  overlayCanReload, overlaySceneFit, readVideoTrim, topfiFrameSource, topfiScenePlacement,
+  renderGoalHtml, renderOverlayHtml, videoStartReady
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
 
@@ -25,6 +25,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("element.style.visibility='hidden'");
     expect(rendered.body).toContain("scene.visible_ms");
     expect(rendered.body).toContain("active===playing");
+    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim']})");
     expect(rendered.body).toContain("t:'started'");
     expect(rendered.body).toContain("t:'done'");
     expect(rendered.body).toContain("Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400)");
@@ -400,7 +401,7 @@ describe("overlay rendering helpers", () => {
     expectAfterOrigin("seekEffects(playing)");
     expectAfterOrigin("animate(playing,layer.element,layer.geometry.enter,true");
     expectAfterOrigin("send({t:'started',id:message.id,delivery_id:message.delivery_id})");
-    expectAfterOrigin("timing.exitStartMs");
+    expectAfterOrigin("endVisibleAt(timing.visibleMs,false)");
     expect(body).toContain("playing.rendered.seekEffects(Math.max(0,timestamp-playing.playbackStartedAt))");
     expect(body).toContain("Math.max(0,atMs-(performance.now()-playing.playbackStartedAt))");
     expect(body).not.toContain("effectStartedAt");
@@ -414,6 +415,45 @@ describe("overlay rendering helpers", () => {
     // Die Referenz hält das ganz vorgeladene Medium, bis das nächste Vorladen sie ersetzt.
     expect(body).toContain("if(full)held.push(media);");
     expect(body).toContain("heldPrefetch=held;");
+  });
+
+  it("starts when every video stands at its start and keeps the old rule for untrimmed videos", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+
+    // Dieselbe Regel wie im Editor, als Kopie der Funktion, nicht als zweite Fassung.
+    expect(body).toContain("const videoStartReady=" + videoStartReady.toString());
+    expect(body).toContain("const readVideoTrim=" + readVideoTrim.toString());
+    expect(body).toContain("playing.onReady=()=>{if(playing.media.every(video=>videoStartReady(video)))start();};");
+    // Auch das Ende eines Sprungs löst die Prüfung aus.
+    expect(body).toContain("const readyEvents=['canplay','error','seeked','loadedmetadata','durationchange'];");
+    expect(body).not.toContain("video.error||video.readyState>=3");
+    // Ein leerer Ausschnitt spielt nicht.
+    expect(body).toContain("if(video.getAttribute('data-trim-error')==='empty')continue;");
+  });
+
+  it("ends sound and speech at audio_end_ms and finishes early on an uncertain end", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+
+    expect(body).toContain("const audioEnd=Number.isSafeInteger(scene.audio_end_ms)?Math.max(0,Math.min(60000,scene.audio_end_ms)):null;");
+    expect(body).toContain("const soundEnd=soundMs===null?audioEnd:audioEnd===null?soundMs:Math.min(soundMs,audioEnd);");
+    expect(body).toContain("audioEnd!==null?(stop)=>later(playing,stop,audioEnd):null");
+    // Only the layers the scene names end the visible phase early, never before min_ms, never a repeated one.
+    expect(body).toContain("const early=scene.end_uncertain===true&&scene.early_end&&Array.isArray(scene.early_end.layers)?scene.early_end:null;");
+    expect(body).toContain("watched.length===earlyIds.length&&watched.every(video=>{const trim=readVideoTrim(video);return trim!==null&&!trim.loop;})");
+    // The guard reports the end of a clip at its trim end and at the end of its file; the exit keeps its length.
+    expect(body).toContain("const endAt=Math.min(visible,Math.max(elapsed+timing.exitWindowMs,minMs,speech));");
+    expect(body).toContain("video.addEventListener('aw-clip-end',onEnded)");
+    expect(body).toContain("endVisibleAt(endAt,true);");
+    expect(body).toContain("endVisibleAt(timing.visibleMs,false);");
+    // Ohne die neuen Felder bleibt der Ablauf wie bisher: der Ton endet nur an sound.ms.
+    expect(body).toContain("const soundMs=scene.sound&&Number.isFinite(scene.sound.ms)?Math.max(0,Math.min(60000,scene.sound.ms)):null;");
+  });
+
+  it("buffers a held video from start_ms", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+
+    expect(body).toContain("if(full&&Number.isSafeInteger(item.start_ms)&&item.start_ms>0){try{media.currentTime=item.start_ms/1000;}catch{}}");
+    expect(body).toContain("if(full)held.push(media);");
   });
 
   it("disposes particle effects at visual completion while TTS audio keeps the alert alive", () => {

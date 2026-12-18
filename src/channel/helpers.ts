@@ -3,6 +3,7 @@ import { createStandardAlertDocument } from "../composition-presets";
 import { isCounterName } from "../actions/counter";
 import { getEventActor as parseEventActor, type SubUpgradeInfo } from "../events";
 import { boundDecisionTrace, type DecisionTrace } from "../rules";
+import { knownCaps } from "./overlay-caps";
 import type { SocketAttachment, EventActor, SubscriptionTier, SubscriptionNotice } from "./types";
 import { SOCKET_ROLES, ACCEPTED_EVENT_TYPES } from "./constants";
 
@@ -22,6 +23,7 @@ export function readAttachment(socket: WebSocket): SocketAttachment {
     helloAt: Number.isSafeInteger(value?.helloAt) ? value!.helloAt! : 0,
     ownerGen: Number.isSafeInteger(value?.ownerGen) ? value!.ownerGen! : 0,
     counter: typeof value?.counter === "string" && isCounterName(value.counter) ? value.counter : null,
+    ...(Array.isArray(value?.caps) && knownCaps(value.caps).length > 0 ? { caps: knownCaps(value.caps) } : {}),
     ...(typeof value?.prefetchKey === "string" ? { prefetchKey: value.prefetchKey } : {})
   };
 }
@@ -171,4 +173,11 @@ export function parseTokenEncryptionKeys(value: string | undefined): Array<{ kid
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function hasControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.codePointAt(0)!;
+    return code <= 31 || code === 127;
+  });
 }

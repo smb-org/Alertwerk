@@ -34,7 +34,7 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 - Das Dashboard läuft unter `/settings/<channel_id>`, meist am Desktop neben OBS. Mobil wird es nur für schnelle Änderungen und Kontrolle genutzt.
 - Das Overlay läuft als OBS-Browserquelle unter `/o/<token>`, transparent und ohne Bedienelemente. Es zeigt jeweils einen Alert, dann wird die Bühne für das nächste Ereignis frei.
 - Der typische Ablauf: Regel anlegen, Alert gestalten, mit „Test senden“ im echten Overlay prüfen und dann im Event-Log nachvollziehen, warum welche Regel gegriffen hat.
-- Änderungen werden gesammelt und über die feste Speichern-Leiste gespeichert. Ausnahmen sind die Zugangsdaten von Topfi, die sofort und verschlüsselt gelten, und die Mediennamen, die je Karte mit „Speichern“ oder Enter übernommen werden. Die Leiste meldet einen offenen Mediennamen als ungespeicherte Änderung, hat dort aber keine eigenen Knöpfe. Schreiben zwei Personen gleichzeitig, meldet Alertwerk einen Revisionskonflikt mit „Neu laden“.
+- Änderungen werden gesammelt und über die feste Speichern-Leiste gespeichert. Ausnahmen sind die Zugangsdaten von Topfi, die sofort und verschlüsselt gelten, die Mediennamen, die je Karte mit „Speichern“ oder Enter übernommen werden, und der Zuschnitt eines Videos, den sein Dialog sofort speichert. Die Leiste meldet einen offenen Mediennamen als ungespeicherte Änderung, hat dort aber keine eigenen Knöpfe. Schreiben zwei Personen gleichzeitig, meldet Alertwerk einen Revisionskonflikt mit „Neu laden“.
 
 ## Capabilities and Constraints
 
