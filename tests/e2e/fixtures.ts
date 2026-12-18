@@ -11,6 +11,7 @@ export { expect } from "@playwright/test";
 export const test = base.extend({
   page: async ({ page }, provide) => {
     await provide(page);
+    if (page.isClosed()) return;
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });
