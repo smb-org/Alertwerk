@@ -225,6 +225,10 @@ export function TopfiSection({ channelId, active, foreignChannelName, asideMount
             {check.checking ? "Verbindung wird geprüft …" : topfiStatusLabel(status, statusQuery.loading, statusQuery.failed)}
           </span>
         </div>
+        {topfiQuery.isError && !topfiQuery.data && <p className="muted" role="alert" data-topfi-load-error>
+          Topfi-Einstellungen konnten nicht geladen werden. {" "}
+          <button type="button" className="btn-small" disabled={topfiQuery.isFetching}
+            onClick={() => { void topfiQuery.refetch(); }}>Erneut laden</button></p>}
         <label className="property-check topfi-switch">
           <input type="checkbox" data-topfi-enabled aria-label="Delegation aktiv"
             disabled={settingsLocked || (!settings.enabled && (statusQuery.failed || status?.configured !== true))}

@@ -88,6 +88,20 @@ describe("Stimme, Topfi und Verbindung", () => {
       call.body?.enabled === true)).toBe(true));
   });
 
+  it("explains a failed Topfi settings load and retries it with Erneut laden", async () => {
+    const app = await setup({ topfiLoadFailure: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    const notice = await screen.findByText(/Topfi-Einstellungen konnten nicht geladen werden/u);
+    expect(notice.closest("[role=alert]")).not.toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Delegation aktiv" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Untertitel" })).toBeDisabled();
+
+    app.failTopfiLoad(false);
+    fireEvent.click(screen.getByRole("button", { name: "Erneut laden" }));
+    await waitFor(() => expect(screen.queryByText(/Topfi-Einstellungen konnten nicht geladen werden/u)).toBeNull());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Untertitel" })).toBeEnabled());
+  });
+
   it("allows disabling delegation when Topfi status retrieval fails", async () => {
     const app = await setup({ topfi: { enabled: true, preview_media_id: null,
       embed: { x: 100, foot: 200, size: 300, subtitles: true } }, topfiStatusFailure: true });
