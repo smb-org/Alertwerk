@@ -1371,3 +1371,73 @@ test("Vorschau wartet auf den Sprung", async ({ page }) => {
   })), { timeout: 4_000 }).toEqual({ visible: true, inClip: true });
 });
 
+
+test("Medienliste: Video zuschneiden, Vorschau und Liste folgen", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const ids = await uploadListFixtures(page);
+  const recorded = await recordWebm(page);
+  const uploaded = await page.evaluate(async ({ base64, durationMs }) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const upload = await fetch("/api/c/4567/media", { method: "POST", body: bytes,
+      headers: { "content-type": "video/webm", "x-aw-name": "e2e-schnitt.webm", "x-aw-duration-ms": String(durationMs) } });
+    if (!upload.ok) throw new Error(`Upload failed: ${upload.status}`);
+    return await upload.json() as { id: number };
+  }, { base64: recorded.body.toString("base64"), durationMs: recorded.durationMs });
+  uploadedMediaByPage.set(page, [...Object.values(ids), uploaded.id]);
+
+  await reopenEditor(page);
+  await createAlert(page);
+  await page.locator("[data-alert-name]").fill(uniqueName("Schnitt"));
+  await addLayer(page, "video");
+  const checklist = page.locator("[data-properties] [data-media-checklist]");
+  await checklist.locator(`[data-media-option="${String(uploaded.id)}"]`).check();
+  await page.locator("[data-page-save]").click();
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+  const canvasVideo = page.locator("[data-canvas] video");
+  await expect(canvasVideo).not.toHaveAttribute("data-trim-start-ms", /./u);
+
+  const trigger = checklist.getByRole("button", { name: "e2e-schnitt.webm zuschneiden" });
+  await expect(trigger).toHaveAttribute("title", "Zuschneiden");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Video zuschneiden" });
+  const start = dialog.getByRole("spinbutton", { name: "Start bei" });
+  await expect(start).toBeFocused();
+  await expect(dialog).toContainText("Video: 1,5 s");
+  expect(await dialog.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
+      innerScroll: element.scrollHeight - element.clientHeight, page: document.documentElement.scrollWidth - innerWidth };
+  }), "Dialog ganz sichtbar, ohne eigenen Scroll").toEqual({ inside: true, innerScroll: 0, page: 0 });
+  // Strg+Z im Dialog bleibt dort und nimmt im Editor nichts zurück (die Leiste meldet unten weiter „gespeichert“).
+  await page.keyboard.press("Control+z");
+  await start.fill("0.3");
+  await dialog.getByRole("spinbutton", { name: "Ende bei" }).fill("1.3");
+  await dialog.getByRole("button", { name: "Speichern" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("[data-toast]")).toContainText("Zuschnitt gespeichert.");
+  await expect(trigger).toBeFocused();
+
+  // Liste und Vorschau folgen dem Zuschnitt, der Alert selbst bleibt unverändert.
+  const row = checklist.locator("li").filter({ has: page.getByRole("button", { name: "e2e-schnitt.webm zuschneiden" }) });
+  await expect(row.locator(".media-checklist-meta")).toHaveText("Video · 0:00,3–0:01,3 · zugeschnitten");
+  await expect(canvasVideo).toHaveAttribute("data-trim-start-ms", "300");
+  await expect(page.locator("[data-timeline-readout]")).toContainText("sichtbar 1,0 s");
+  await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+
+  // Spalten bündig: Vorschau- und Zuschnittknöpfe (oder die leere Zelle der Bilder) stehen in jeder Zeile gleich.
+  const columns = await checklist.evaluate((element) => {
+    const left = (selector: string) => [...element.querySelectorAll(selector)].map((node) => Math.round(node.getBoundingClientRect().left));
+    const list = element.querySelector<HTMLElement>("[data-media-list]")!;
+    return { preview: [...new Set(left("[data-media-preview]"))], trim: [...new Set(left("[data-media-trim], [data-media-trim-gap]"))],
+      overflow: list.scrollWidth - list.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+  });
+  expect(columns.preview).toHaveLength(1);
+  expect(columns.trim).toHaveLength(1);
+  expect({ overflow: columns.overflow, page: columns.page }).toEqual({ overflow: 0, page: 0 });
+
+  const shot = process.env.TRIM_SCREENSHOT;
+  if (shot) {
+    await mkdir(resolve(shot, ".."), { recursive: true });
+    await page.screenshot({ path: shot });
+  }
+});

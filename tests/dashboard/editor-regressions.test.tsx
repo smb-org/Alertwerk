@@ -670,6 +670,76 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("keeps the open alert, its history and its unsaved state when a trim reloads media and alerts", async () => {
+    let alertReads = 0;
+    let mediaReads = 0;
+    const trim = { trim_start_ms: null as number | null, trim_end_ms: null as number | null };
+    const clip = () => ({ id: 3, kind: "video", name: "Clip", mime: "video/mp4", bytes: 1, duration_ms: 10_000,
+      url: "/media/clip", used_by: [], ...trim });
+    const alerts = [fixtureAlert()];
+    const { window } = await initializeEditor((path, method, body) => {
+      if (path === "/api/c/1234/media/3" && method === "PATCH") {
+        Object.assign(trim, JSON.parse(body!) as typeof trim);
+        // The reloaded list differs from the cached one, so every consumer of the alerts really sees new data.
+        alerts.push({ ...fixtureAlert(), id: 2, record_id: "other-record", name: "Anderer Alert" });
+        return Response.json(clip());
+      }
+      return Response.json({});
+    }, undefined, alerts, () => { mediaReads += 1; return Response.json({ media: [clip()] }); });
+    const alertsGet = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname === "/api/c/1234/alerts" && (init?.method ?? "GET") === "GET") alertReads += 1;
+      return alertsGet(input, init);
+    });
+
+    query<HTMLButtonElement>(window.document, '[data-layer-action="select"][data-layer-action-id="clip"]')!.click();
+    const x = () => Number(query<HTMLInputElement>(window.document, '[data-property="x"]')!.value);
+    const layer = query<HTMLButtonElement>(window.document, '[data-layer-action="select"][data-layer-action-id="clip"]')!;
+    fireEvent.keyDown(layer, { key: "ArrowRight" });
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Ungespeicherter Name");
+    expect(x()).toBe(10.5);
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, "[data-page-save-state]")?.textContent)
+      .toBe("Ungespeicherte Änderungen"));
+
+    const trigger = query<HTMLButtonElement>(window.document, '[data-media-trim="3"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe("Clip zuschneiden");
+    trigger.click();
+    // The dialog lives in a portal of the test document.
+    const dialog = await vi.waitFor(() => {
+      const found = document.querySelector<HTMLDialogElement>("[data-video-trim-dialog]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const [start, end] = [...dialog.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+    act(() => {
+      fireEvent.change(start!, { target: { value: "2" } });
+      fireEvent.change(end!, { target: { value: "8" } });
+    });
+    const readsBefore = { alerts: alertReads, media: mediaReads };
+    act(() => { fireEvent.submit(dialog.querySelector("form")!); });
+    await vi.waitFor(() => expect(document.querySelector("[data-video-trim-dialog]")).toBeNull());
+    // Saving the trim reloads the media list and, as a dependent, the alerts.
+    await vi.waitFor(() => expect(alertReads).toBeGreaterThan(readsBefore.alerts));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-list]")?.textContent).toContain("Anderer Alert"));
+    await vi.waitFor(() => expect(mediaReads).toBeGreaterThan(readsBefore.media));
+    await vi.waitFor(() => expect(query<HTMLElement>(window.document, '[data-media-trim="3"]')?.closest("li")?.textContent)
+      .toContain("0:02–0:08 · zugeschnitten"));
+
+    expect(trim).toEqual({ trim_start_ms: 2_000, trim_end_ms: 8_000 });
+    expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Ungespeicherter Name");
+    expect(x()).toBe(10.5);
+    expect(query<HTMLElement>(window.document, "[data-page-save-state]")!.textContent).toBe("Ungespeicherte Änderungen");
+    const root = query<HTMLElement>(window.document, "[data-editor-workspace]");
+    const undo = new window.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+    root.dispatchEvent(undo as unknown as Event);
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Fixture alert"));
+    expect(x()).toBe(10.5);
+    root.dispatchEvent(new window.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }) as unknown as Event);
+    await vi.waitFor(() => expect(x()).toBe(10));
+    await window.happyDOM.abort();
+  });
+
   it("forces alert conflict reloads to fetch the latest server version", async () => {
     let detailReads = 0;
     const { window, client } = await initializeEditor((path, method) => {
