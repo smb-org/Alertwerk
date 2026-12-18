@@ -9374,6 +9374,24 @@ describe("ChannelObject fallback for schema 16", () => {
     return { channelId, stub, instance, alerts, connect, deliver };
   }
 
+  async function listEvents(instance: ChannelTestStub, query = ""): Promise<{
+    events: Array<Record<string, unknown>>; next_before: number | null;
+  }> {
+    const response = await instance.fetch(new Request(`https://channel.internal/events${query}`));
+    expect(response.status).toBe(200);
+    return await response.json() as { events: Array<Record<string, unknown>>; next_before: number | null };
+  }
+
+  async function ingestDoneFollow(instance: ChannelTestStub, channelId: string, messageId: string): Promise<number> {
+    expect(await instance.ingest("channel.follow", "2", messageId, Date.now(),
+      fixtureFor("channel.follow", { broadcasterId: channelId, actorId: "viewer-event-list" }), { isTest: true }))
+      .toBe("accepted");
+    await instance.setEventStatusForTest(messageId, "done");
+    const row = await instance.eventByMessageIdForTest(messageId);
+    if (!row) throw new Error("event_fixture_missing");
+    return Number(row.seq);
+  }
+
   it("starts on schema 16 and behaves as before", async () => {
     const { channelId, stub, instance, connect, deliver } = await overlayFixture();
     const videoId = await instance.insertMediaForTest("video", "clip");
@@ -9498,6 +9516,69 @@ describe("ChannelObject fallback for schema 16", () => {
       Record<string, unknown>;
     expect(render).toHaveProperty("scene");
     expect(render).not.toHaveProperty("trim");
+  });
+
+  it("lists events without reading whole rows", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const plainSeq = await ingestDoneFollow(instance, channelId, "list-plain");
+    const mediaSeq = await ingestDoneFollow(instance, channelId, "list-media");
+    const replaySeq = await ingestDoneFollow(instance, channelId, "list-replay");
+    const bigScene = { canvas: { w: 1920, h: 1080 }, visible_ms: 5_000,
+      layers: [{ id: "big", type: "text", text: "x".repeat(1_500_000) }] };
+    await instance.setEventJsonRawForTest("list-media", "render", JSON.stringify({ scene: bigScene, deadline_ms: 5_000,
+      media_choice: { media_id: 7, name: "Clip", kind: "video" } }));
+    await instance.setReplayOfForTest("list-replay", mediaSeq);
+
+    const { events, next_before } = await listEvents(instance);
+    expect(next_before).toBeNull();
+    expect(events.map((entry) => entry.seq)).toEqual([replaySeq, mediaSeq, plainSeq]);
+    for (const entry of events) {
+      expect(Object.keys(entry)).toEqual(["seq", "message_id", "type", "version", "user_id", "user_login", "user_name",
+        "summary", "received_at", "occurred_at", "status", "phase", "rule_id", "rule_name", "choice_index", "blocked",
+        "is_test", "delivery_id", "replay_of"]);
+      const detail = await (await instance.fetch(new Request(`https://channel.internal/events/${String(entry.seq)}`)))
+        .json() as { event: Record<string, unknown>; trace: { rules?: Array<{ id: unknown; name?: unknown }> } | null };
+      const fields = Object.fromEntries(Object.entries(detail.event)
+        .filter(([key]) => key !== "payload" && key !== "replayed_by"));
+      expect(entry).toMatchObject(fields);
+      const matched = detail.trace?.rules?.find((rule) => rule.id === detail.event.rule_id);
+      expect(entry.rule_name).toBe(typeof matched?.name === "string" ? matched.name : null);
+    }
+    const [replay, withMedia, plain] = events as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    expect(plain.summary).not.toContain("Clip");
+    expect(withMedia.summary).toBe(`${String(plain.summary)} · Clip`);
+    expect(replay.summary).toBe(plain.summary);
+    expect([plain.replay_of, withMedia.replay_of, replay.replay_of]).toEqual([null, null, mediaSeq]);
+  });
+
+  it("lists events next to a broken row", async () => {
+    const channelId = syntheticTwitchId();
+    const instance = channel(channelId);
+    await instance.activate(channelId);
+    const ids = ["broken-valid-old", "broken-render", "broken-plan", "broken-valid-new"];
+    const seqs: number[] = [];
+    for (const id of ids) seqs.push(await ingestDoneFollow(instance, channelId, id));
+    await instance.setEventJsonRawForTest("broken-render", "render", "{\"scene\":");
+    await instance.setEventJsonRawForTest("broken-plan", "plan", "{\"replay_of\":");
+    const newestFirst = [...seqs].reverse();
+
+    const { events } = await listEvents(instance);
+    expect(events.map((entry) => entry.seq)).toEqual(newestFirst);
+    const summaries = new Set(events.map((entry) => entry.summary));
+    expect(summaries.size).toBe(1);
+    expect(events.map((entry) => entry.replay_of)).toEqual([null, null, null, null]);
+    for (const limit of [1, 2, 3]) {
+      const listed: unknown[] = [];
+      let before: number | null = null;
+      do {
+        const page = await listEvents(instance, `?limit=${String(limit)}${before === null ? "" : `&before=${String(before)}`}`);
+        listed.push(...page.events.map((entry) => entry.seq));
+        before = page.next_before;
+      } while (before !== null);
+      expect(listed).toEqual(newestFirst);
+    }
   });
 });
 
