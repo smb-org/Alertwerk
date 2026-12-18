@@ -627,6 +627,8 @@ export abstract class ChannelStage extends ChannelTopfi {
     // The plan keeps the choice for a redelivery; the log names a medium only if the scene shows its layer.
     if (!replay && !built.scene.layers.some((layer) => layer.id === choiceLayerId)) delete render.media_choice;
     if (!replay) {
+      // A later version may have stored a trim next to its scene; this freshly built scene is untrimmed.
+      delete render.trim;
       render.ai_origin = built.aiOrigin ?? "template";
       render.tts_text = built.ttsText ?? null;
       render.tts_voice = built.ttsVoice ?? null;

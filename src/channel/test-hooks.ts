@@ -396,6 +396,29 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     });
   }
 
+  /** The state a later version leaves behind: two nullable trim columns on media and version 16. */
+  async prepareSchema16ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)").toArray()
+        .map((column) => column.name);
+      for (const name of ["trim_start_ms", "trim_end_ms"]) {
+        if (!columns.includes(name)) this.ctx.storage.sql.exec(`ALTER TABLE media ADD COLUMN ${name} INTEGER`);
+      }
+      this.writeKv("schema_version", "16");
+    });
+  }
+
+  /** Writes plan or render of an event unchecked, also as broken JSON. */
+  async setEventJsonRawForTest(messageId: string, column: "plan" | "render", value: string | null): Promise<void> {
+    this.requireTestMode();
+    if (column !== "plan" && column !== "render" || value !== null && typeof value !== "string") {
+      throw new TypeError("invalid_event_json_fixture");
+    }
+    const result = this.ctx.storage.sql.exec(`UPDATE event SET ${column} = ? WHERE message_id = ?`, value, messageId);
+    if (result.rowsWritten === 0) throw new TypeError("event_fixture_missing");
+  }
+
   async prepareSchema13ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
