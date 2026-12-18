@@ -12,12 +12,11 @@ Diese Teile sind überholt oder nicht gebaut:
 | Abschnitt | Abweichung |
 |---|---|
 | 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id`, `rule.include_gifts` und `media.trim_start_ms`/`media.trim_end_ms` (beide INTEGER, nullable, ab Migration 16); `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
-| 3.2 | `stats`, `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
+| 3.2 | `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
 | 7.5, 7.6 | Vorgeladen werden nur die Medien des nächsten wartenden Alerts (höchstens 10), gesendet als `{t:"prefetch", media:[{url, kind, full?}]}` (7.4, 7.5). Animationen nutzen nicht die Web Animations API, sondern Timer, `requestAnimationFrame()` und CSS-Transitions. |
 | 9 | Einige Admin-Routen wurden nicht gebaut; sie stehen dort unter der Tabelle. Damit entfallen auch Export und ADM-Import, die 3.2, 6.5, 10.1, 12 und 13.3 erwähnen. |
-| 11.3 | Den Tageszähler und seine Warnung gibt es nicht. |
 | 12 | Die Karten beschreiben die gewünschten Fälle, nicht den Testbestand. |
 | 13 | Historischer Plan bis zum Demo. Datei- und Testnamen dort entsprechen teils nicht dem heutigen Stand. |
 
@@ -470,7 +469,6 @@ Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending
 | `eventsub_state` | `{"ids":[...],"observedIds"?:[...],"secretVersions"?:{...},"enabledTypesById"?:{...}}` | vom EventSub-Abgleich geschrieben; `GET /api/c/<id>/subscriptions` liefert diesen Stand als `subscriptions` und das Ergebnis des letzten Abgleichs als `sync` |
 | `follow_wave` | `{"active":bool,"ignored":n,"started_at":ms,"below_since":ms\|null}` | Zustand der Follow-Welle (5.7 Nr. 5); wird bei jedem ignorierten Follow und beim Ende geschrieben |
 | `last_greet` | `{"kind":"claude\|template\|neutral","at":ms,"reason":string\|null}` | `GET /api/c/<id>/status` zeigt es (Outside Voice 5) |
-| `stats` | `{"day":"..","webhooks":n,"chat":n,"writes_est":n}` | Tageszähler (Abschnitt 11.3), höchstens einmal je Minute geschrieben |
 | `sub_snapshot` | `{"generation"?:n,"baseline_stale"?:true,"run_at":ms,"cursor":string\|null,"next_at":ms,"done_at":ms,"deferrals"?:number,"held_users"?:string[]}` | Helix-Snapshot für `sub_state`; ein abgeschlossener Snapshot wird nach 7 Tagen erneuert, offene Läufe werden fortgesetzt; nach drei Deadline-Deferrals folgt ein Retry nach `SUB_SNAPSHOT_RETRY_MS`; während des Laufs übersprungene Nutzer bleiben bis zum Abschluss gespeichert; `generation` verwirft Läufe, die vor einer Baseline-Invalidierung gestartet wurden |
 
 Der erste Snapshot läuft nach der Aktivierung über den bestehenden Scheduler an; pro Tick werden höchstens drei Seiten gelesen. Die Helix-Aktualisierung läuft als Hintergrundarbeit und wird vom Alarm-Tick für Queue und Alert nicht abgewartet. Ohne gespeicherten `channel:read:subscriptions`-Scope wird nicht angefragt und der nächste Versuch auf 24 h gesetzt. Token-/Helix-Fehler verwerfen einen Teil-Lauf und versuchen es nach 15 min erneut. Nur ein vollständiger Lauf markiert nicht mehr vorhandene, ältere Zeilen als beendet. Beim Ende einer Kanalsperre wird die bisherige aktive Basis als veraltet behandelt, ein Teil- oder abgeschlossener Snapshot verworfen und ein neuer vollständiger Lauf sofort geplant.
@@ -1523,7 +1521,7 @@ Auth-Arten: SIG (Twitch-HMAC), LINK (signiertes Link-Token mit Kanal-ID/Rolle/Ge
 
 Sperren und Freigeben laufen vollständig im Channel-DO unter dem EventSub-Lease, samt Directory-Status. Die Freigabe setzt zuerst den Directory-Status (`active`, wenn der Kanal im Channel-DO aktiviert ist, sonst `invited`) und hebt die lokale Sperre als letzten Schritt auf; scheitert sie vorher, war der Kanal nie offen. Fehler: `409 active_channel_limit`, `503 directory_unavailable`, `503 channel_unavailable`; bricht ein Vorgang ab, stellt der Alarm die Sperre auf beiden Seiten wieder her. Die Antwort nennt den Status, ein nicht gesperrter Kanal bleibt unverändert. Danach gelten Links und laufende Sessions wieder und der EventSub-Abgleich läuft an. Events aus der Sperrzeit werden nicht nachgeholt; bei der Sperrung getrennte Overlay- und Zielleisten-Quellen müssen in OBS neu geladen werden.
 
-Vorgesehen, aber nicht gebaut sind unter `/admin/c/<id>` die Pfade `status` (Diagnose), `subscribe` (Abo-Abgleich), `test` (Pipeline-Test für Skripte), `export` und `import` (Konfiguration ohne Secrets) sowie `export-fixture/<message_id>`. Status, Abo-Abgleich und Test gibt es für angemeldete Nutzer unter `/api/c/<id>`.
+Vorgesehen, aber noch nicht gebaut sind unter `/admin/c/<id>` die Pfade `export` und `import` (Konfiguration ohne Secrets). Status, Abo-Abgleich und Test gibt es für angemeldete Nutzer unter `/api/c/<id>`.
 
 Die Regeln-API akzeptiert für `event_type` Werte aus `rule_event_types`, einschließlich `alertwerk.sub`; neue Regeln mit `channel.subscribe` oder `channel.subscription.message` werden mit `400 invalid_event_type` abgewiesen. Die eingehenden Twitch-Ereignisse behalten ihre EventSub-Typen.
 
@@ -1676,7 +1674,7 @@ Das App-Token wird im DO gecacht (`kv.app_token`, mit Puffer 60 s vor Ablauf ern
 
 ### 11.3 Chat-Last
 
-**Das Chat-Abo ist standardmäßig aus.** Es wird erst mit der ersten aktivierten Chat-Regel angelegt (9.1), und D15 erlaubt Chat-Regeln auf höchstens zwei Kanälen. Jede zugestellte Chat-Nachricht kostet einen Worker- und einen DO-Request und, solange keine Regel passt, **keine** Schreibzeile (Silent-Pfad); passt eine Regel, gelten die Schreibzeilen aus 11.1. Bei 100.000 Requests/Tag gilt eine Obergrenze von etwa 40.000 Chat-Nachrichten pro Tag zusammen mit allen anderen Events; ein Tageszähler (`kv.stats`, höchstens einmal je Minute geschrieben, nie je Nachricht in SQL) zeigt den Stand mit Warnung ab 60 % der Grenze. Vor dem Aktivieren im Betrieb werden Schreibzeilen je Event und die kontoweite Request-Zahl gemessen.
+**Das Chat-Abo ist standardmäßig aus.** Es wird erst mit der ersten aktivierten Chat-Regel angelegt (9.1), und D15 erlaubt Chat-Regeln auf höchstens zwei Kanälen. Jede zugestellte Chat-Nachricht kostet einen Worker- und einen DO-Request und, solange keine Regel passt, **keine** Schreibzeile (Silent-Pfad); passt eine Regel, gelten die Schreibzeilen aus 11.1. Bei 100.000 Requests/Tag gilt eine Obergrenze von etwa 40.000 Chat-Nachrichten pro Tag zusammen mit allen anderen Events; die Nutzung prüft der Betreiber im Cloudflare-Dashboard, Alertwerk zählt und warnt nicht selbst. Vor dem Aktivieren im Betrieb werden Schreibzeilen je Event und die kontoweite Request-Zahl gemessen.
 
 ---
 
@@ -1774,7 +1772,7 @@ Nie gekürzt: Raid-Kette, Follow, Kanalpunkte, Topfi-Maschine, lokaler Fallback,
 - **Topfi im Betrieb**: Einbettung, OBS-Ton, Bot-Schutz/WAF, die echte Antwort auf `channel.cheer` und reale Latenzen sind noch gegen den echten Dienst zu prüfen (`TODOS.md` P1). Grundlage ist Topfi-Vertrag 1.0.0-entwurf.3; Änderungen an Konstanten oder Antwortmatrix erfordern eine Anpassung von 6.2.
 - **R2-Überschreitungskosten**: Das R2-Abo erlaubt Kosten über die Freimenge hinaus. Ein Budget- oder Nutzungsalarm wird im Cloudflare-Konto eingerichtet, nicht im Repo.
 - **Payload-Treue**: Subs, Gifts, Resubs, Bits/Power-ups und Hype Train sind bis zum ersten echten Event nur gegen Dokumentation und unabhängig gewonnene Fixtures belegt (Abschnitt 1.3). Resubs ohne Nachricht erzeugen kein `channel.subscription.message` bzw. tragen leeren Text.
-- **Chat-Last**: Das Abo `channel.chat.message` per Webhook ist umgesetzt und bleibt aus, bis die erste Chat-Regel aktiv ist. Der Tageszähler aus 11.3 fehlt, und im Repo ist keine Messung der Last belegt.
+- **Chat-Last**: Das Abo `channel.chat.message` per Webhook ist umgesetzt und bleibt aus, bis die erste Chat-Regel aktiv ist. Die Nutzung wird im Cloudflare-Dashboard geprüft (11.3), und im Repo ist keine Messung der Last belegt.
 - **Plattform-Gift-ID und anonyme Geschenke**: `config.platform_gift_user_id` ist nicht belegt und steht im Seed auf `null` (Filter aus); die echte ID ist noch aus einem Plattform-Geschenk zu belegen und gehört nicht ins Repo. Anonyme Plattform-Aufstockungen sind von anonymen Zuschauer-Geschenken nicht zu unterscheiden; Entscheidung mit Topfi: Duplikat hinnehmen (Vorgabe) oder `suppress_anonymous_gifts=true`. Beide Werte sind über `PUT /config` und das Dashboard einstellbar.
 - **OBS und H.264 / mehrere Video-Ebenen**: Wiedergabe von MP4/H.264 in der OBS-Browserquelle (CEF) je nach OBS-Build, mehrere gleichzeitige Video-Ebenen mit Alpha; WebM (VP8/VP9, Alpha) bevorzugt. Im Repo ist keine Probe belegt.
 - **Google TTS Freimenge**: 4 Mio. Zeichen gelten vermutlich nur für Standard-Stimmen (WaveNet/Neural2: 1 Mio.); Budget-Alarm Pflicht.
