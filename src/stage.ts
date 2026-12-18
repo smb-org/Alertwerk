@@ -116,6 +116,8 @@ interface VideoTrimGuard {
   reachedStart: number | null;
   /** A seek to the start that `renderScene` set and that has not finished yet. */
   ownSeek: boolean;
+  /** A frame behind the end of the clip was shown; the video stays hidden until the seek back has finished. */
+  behindEnd: boolean;
   frameHandle: number | null;
   lastMediaTime: number | null;
   check: (mediaTime?: number) => void;
@@ -181,7 +183,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   function trimGuard(video: HTMLVideoElement): VideoTrimGuard {
     const host = video as HTMLVideoElement & { awTrimGuard?: VideoTrimGuard };
     if (host.awTrimGuard) return host.awTrimGuard;
-    const guard: VideoTrimGuard = { reachedStart: null, ownSeek: false, frameHandle: null, lastMediaTime: null,
+    const guard: VideoTrimGuard = { reachedStart: null, ownSeek: false, behindEnd: false, frameHandle: null, lastMediaTime: null,
       check: () => undefined, seekStart: () => undefined };
     host.awTrimGuard = guard;
     const edges = () => {
@@ -212,15 +214,28 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       if (guard.reachedStart !== clip.start && !video.seeking && video.readyState >= 2 && ms >= clip.start - 1) {
         guard.reachedStart = clip.start;
       }
-      video.style.visibility = guard.reachedStart === clip.start ? "" : "hidden";
+      video.style.visibility = guard.reachedStart === clip.start && !guard.behindEnd ? "" : "hidden";
       if (clip.end === null || video.seeking) return;
       // Frame-exact where the browser reports frames: act before a frame behind the end would be shown.
       const step = guard.lastMediaTime !== null && mediaTime > guard.lastMediaTime && mediaTime - guard.lastMediaTime < 0.25
         ? (mediaTime - guard.lastMediaTime) * 1_000 : 0;
       guard.lastMediaTime = mediaTime;
       if (ms + step < clip.end) return;
-      if (clip.loop) seekStart(clip.start);
-      else if (!video.paused) video.pause();
+      if (!clip.loop && !video.paused) video.pause();
+      // A late callback: the shown frame already lies behind the end. It is hidden until the seek has finished, and a
+      // held video goes back to a frame just before the end, so the still frame comes from inside the clip.
+      const behind = Math.max(ms, video.currentTime * 1_000) >= clip.end;
+      if (behind) {
+        guard.behindEnd = true;
+        video.style.visibility = "hidden";
+      }
+      if (clip.loop) {
+        seekStart(clip.start);
+        if (!guard.ownSeek) guard.behindEnd = false;
+      } else if (behind) {
+        guard.lastMediaTime = null;
+        try { video.currentTime = Math.max(clip.start, clip.end - 1) / 1_000; } catch { guard.behindEnd = false; }
+      }
     };
     const requestFrame = () => {
       if (typeof video.requestVideoFrameCallback !== "function") return;
@@ -242,6 +257,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       // A seek to the start that lands before it hit the end of a file whose length was not known.
       if (clip && guard.ownSeek && video.currentTime * 1_000 < clip.start - 1) markEmpty();
       guard.ownSeek = false;
+      guard.behindEnd = false;
       guard.check();
     });
     video.addEventListener("ended", () => {

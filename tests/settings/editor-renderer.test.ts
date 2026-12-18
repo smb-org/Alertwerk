@@ -796,10 +796,15 @@ describe("trimmed videos in the shared renderer", () => {
     const once = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
     stubMedia(once.video(), { readyState: 4, duration: 10 });
     await once.video().play();
-    once.video().currentTime = 8.02;
+    once.video().currentTime = 7.9;
     once.fire("timeupdate");
+    once.video().currentTime = 7.99;
+    once.fire("timeupdate");
+    // The next frame would lie behind the end: it holds the frame it shows, which is inside the clip.
     expect(once.video().paused).toBe(true);
-    expect(once.video().currentTime).toBe(8.02);
+    expect(once.video().currentTime).toBe(7.99);
+    expect(once.video().style.visibility).toBe("");
+    await Promise.all([looping.window.happyDOM.abort(), once.window.happyDOM.abort()]);
 
     // Offenes Ende und ein Ende hinter dem Dateiende: das Ende der Datei ist das Ende des Ausschnitts.
     for (const end of [null, 20_000]) {
@@ -818,7 +823,58 @@ describe("trimmed videos in the shared renderer", () => {
       expect(hold.video().paused).toBe(true);
       await Promise.all([repeat.window.happyDOM.abort(), hold.window.happyDOM.abort()]);
     }
-    await Promise.all([looping.window.happyDOM.abort(), once.window.happyDOM.abort()]);
+  });
+
+  it("holds a still frame from inside the clip after a late callback", async () => {
+    // A late `timeupdate` or frame callback: the video already shows a frame behind the end of its clip.
+    const once = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    const state = stubMedia(once.video(), { readyState: 4, duration: 10 });
+    await once.video().play();
+    once.video().currentTime = 8.2;
+    once.fire("timeupdate");
+    expect(once.video().paused).toBe(true);
+    expect(once.video().currentTime).toBe(7.999);
+    // Hidden until the seek back has shown a frame from inside the clip.
+    expect(once.video().style.visibility).toBe("hidden");
+    state.seeking = true;
+    once.fire("timeupdate");
+    expect(once.video().style.visibility).toBe("hidden");
+    state.seeking = false;
+    once.fire("seeked");
+    expect(once.video().style.visibility).toBe("");
+    expect(once.video().currentTime).toBe(7.999);
+    expect(once.video().paused).toBe(true);
+
+    // The same for a repeated clip: the frame behind the end is not shown while it jumps back to the start.
+    const looping = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }, true));
+    const loopState = stubMedia(looping.video(), { readyState: 4, duration: 10 });
+    await looping.video().play();
+    looping.video().currentTime = 8.2;
+    looping.fire("timeupdate");
+    expect(looping.video().currentTime).toBe(2);
+    expect(looping.video().paused).toBe(false);
+    expect(looping.video().style.visibility).toBe("hidden");
+    loopState.seeking = false;
+    looping.fire("seeked");
+    expect(looping.video().style.visibility).toBe("");
+
+    // Frame callbacks: a reported frame behind the end is never held either.
+    const framed = mount(videoScene({ start_ms: 2_000, end_ms: 8_000 }));
+    const element = framed.video();
+    stubMedia(element, { readyState: 4, duration: 10 });
+    const callbacks: VideoFrameRequestCallback[] = [];
+    Object.defineProperty(element, "requestVideoFrameCallback", { configurable: true,
+      value: (callback: VideoFrameRequestCallback) => callbacks.push(callback) });
+    Object.defineProperty(element, "cancelVideoFrameCallback", { configurable: true, value: () => undefined });
+    await element.play();
+    element.currentTime = 8.1;
+    callbacks.shift()!(0, { mediaTime: 8.1 } as VideoFrameCallbackMetadata);
+    expect(element.paused).toBe(true);
+    expect(element.currentTime).toBe(7.999);
+    expect(element.style.visibility).toBe("hidden");
+    framed.fire("seeked");
+    expect(element.style.visibility).toBe("");
+    await Promise.all([once.window.happyDOM.abort(), looping.window.happyDOM.abort(), framed.window.happyDOM.abort()]);
   });
 
   it("acts on the frame before the end where the browser reports frames", async () => {
