@@ -187,6 +187,12 @@ body {
 .topfi-settings>label+label{margin-top:12px}
 .topfi-preview-image-setting{display:grid;gap:6px;max-width:520px}
 .topfi-preview-image-setting small{color:var(--color-muted);font-size:12px}
+.topfi-load-state{display:grid;margin:0;font-size:13px}
+.topfi-load-state>span{grid-area:1/1}
+.topfi-load-reserve{visibility:hidden}
+.topfi-retry{display:inline-grid}
+.topfi-retry>[data-label]{grid-area:1/1}
+.topfi-retry>[data-label]:not([data-on=true]){visibility:hidden}
 .topfi-stable-hint{display:grid}
 .topfi-stable-hint>span,.topfi-stable-hint::after{grid-area:1/1}
 .topfi-stable-hint::after{content:attr(data-reserve);visibility:hidden}
