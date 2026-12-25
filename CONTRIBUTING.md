@@ -57,7 +57,7 @@ Ein Deploy trennt offene Overlay-Verbindungen ([Spec](docs/designs/alertwerk-spe
 Versionen haben die Form `v0.x.y`: Die mittlere Zahl steigt bei neuen Funktionen, die letzte bei Fixes. Andere Tag-Formen lehnt der Workflow ab.
 
 1. Warten, bis die CI für den gewünschten Stand von `main` grün ist.
-2. Auf GitHub unter „Releases“ ein neues Release entwerfen, den neuen Tag mit Ziel `main` anlegen und veröffentlichen. Auf der Kommandozeile: `gh release create v0.x.y --target main --generate-notes`.
+2. Auf GitHub unter „Releases“ ein neues Release entwerfen, den neuen Tag mit Ziel `main` anlegen und veröffentlichen. Auf der Kommandozeile: `gh release create v0.x.y --target main --generate-notes`. `main` meint dabei den neuesten Commit beim Anlegen; für einen bestimmten Stand bei `--target` den vollen Commit-SHA angeben.
 
 War die CI noch nicht grün, bricht der Lauf ab. Dann den CI-Lauf abwarten und den Release-Lauf neu starten. Wird aus einem Pre-Release nachträglich ein Release, startet nichts von selbst; dann den Workflow von Hand starten.
 
