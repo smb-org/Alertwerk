@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, EventType, ResolvedScene, RuleConditions, RuleEventType } from "../../shared/types";
@@ -36,10 +36,26 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
     ? JSON.stringify(resolveEditorScene(doc, media, size, type, state, undefined, undefined, textOverride, forRule)) : null,
   [doc, media, size, type, state, textOverride, forRule]);
   const scene = useMemo(() => sceneText === null ? null : JSON.parse(sceneText) as ResolvedScene, [sceneText]);
-  const hasScene = scene !== null;
   const ttsActive = doc.tts.enabled;
-  const canvasRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useStaticScene(scene, ttsActive);
   const emptyClip = useEmptyClip(canvasRef);
+
+  return <>
+    <div className="aside-preview scene-ratio-preview" data-sidebar-preview style={sceneRatioStyle(size)}
+      {...(scene ? { role: "img", "aria-label": "Alert-Vorschau" } : {})}>
+      <div className="aside-preview-canvas" data-sidebar-preview-canvas ref={canvasRef} style={{ overflow: "hidden" }} />
+      {!scene && <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>}
+    </div>
+    <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)}
+      clipNote={Boolean(scene) && emptyClip}
+      {...(forRule && doc.ai.enabled && scene ? { aiNote: Boolean(textOverride?.trim()) && state === "normal" } : {})} />
+  </>;
+}
+
+/** Zeichnet die Szene stumm und stehend in das Element und passt sie in dessen Elternelement ein. */
+export function useStaticScene(scene: ResolvedScene | null, ttsActive: boolean): RefObject<HTMLDivElement | null> {
+  const hasScene = scene !== null;
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -76,17 +92,7 @@ export function AlertPreview({ channelId, alert, eventType, conditions, textOver
     if (!hasScene) canvas?.replaceChildren();
     return () => { canvas?.replaceChildren(); };
   }, [hasScene]);
-
-  return <>
-    <div className="aside-preview scene-ratio-preview" data-sidebar-preview style={sceneRatioStyle(size)}
-      {...(scene ? { role: "img", "aria-label": "Alert-Vorschau" } : {})}>
-      <div className="aside-preview-canvas" data-sidebar-preview-canvas ref={canvasRef} style={{ overflow: "hidden" }} />
-      {!scene && <p>{loading ? "Vorschau wird geladen …" : "Die Vorschau ist nicht verfügbar."}</p>}
-    </div>
-    <PreviewText variant={variant} caption={caption ?? (scene ? `${alert.name} · Vorschau mit Beispielwerten` : null)}
-      clipNote={Boolean(scene) && emptyClip}
-      {...(forRule && doc.ai.enabled && scene ? { aiNote: Boolean(textOverride?.trim()) && state === "normal" } : {})} />
-  </>;
+  return canvasRef;
 }
 
 /**

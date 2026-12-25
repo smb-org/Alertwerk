@@ -26,15 +26,17 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("addresses of the views", () => {
   it("gives every view its own address and reads it back", () => {
     const views = places.flatMap((place) => [...place.views]);
-    expect(views).toHaveLength(11);
+    expect(views).toHaveLength(12);
     for (const view of views) expect(viewFromHash(hashOf(view.id))).toBe(view.id);
     expect(viewFromHash("#material/zaehler")).toBe("counters");
     expect(viewFromHash("#material")).toBe("media");
     expect(viewFromHash("#kanal")).toBe("connection");
+    expect(viewFromHash("#live")).toBe("desk");
+    expect(viewFromHash("#live/ereignisse")).toBe("event-log");
   });
 
   it.each(["", "#", "#nirgends", "#material/nirgends", "#connection"])("leads %j to the start view", (hash) => {
-    expect(viewFromHash(hash)).toBe("rules");
+    expect(viewFromHash(hash)).toBe("desk");
   });
 
   it("opens the view from the address and follows back and forward", async () => {
@@ -74,7 +76,7 @@ describe("addresses of the views", () => {
 
     confirm.mockReturnValue(true);
     back("/", { view: 0 });
-    await waitFor(() => expect(shown()).toBe("rules"));
+    await waitFor(() => expect(shown()).toBe("desk"));
     unregister();
   });
 

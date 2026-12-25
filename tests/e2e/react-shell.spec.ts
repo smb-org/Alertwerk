@@ -2,7 +2,7 @@ import { openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 test.beforeEach(async ({ page }) => {
   const response = await page.context().request.post("/__test/session", {
@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
     url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
   const session = JSON.parse(body) as E2ESession;
-  await page.goto(session.settings);
+  await page.goto(settingsPath(session));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
 });
 
@@ -28,7 +28,7 @@ test("SPA shell keeps its frame and head in place while views change", async ({ 
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
     { id: "team", name: "Team" },
-    { id: "event-log", name: "Ereignisse" }
+    { id: "desk", name: "Pult" }, { id: "event-log", name: "Ereignisse" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
   await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
@@ -70,7 +70,7 @@ test("every view has an address that survives reload, back and forward", async (
   await page.reload();
   await expect(page.locator('[data-panel="topfi"]')).toBeVisible();
   await page.goto(page.url().replace(/#.*$/u, "#nirgends"));
-  await expect(page.locator('[data-panel="rules"]')).toBeVisible();
+  await expect(page.locator('[data-panel="desk"]')).toBeVisible();
 });
 
 test.describe("overlay warning", () => {
@@ -727,7 +727,8 @@ test.describe("tab strips on narrow windows", () => {
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const before = await page.evaluate(() => window.scrollY);
     expect(before).toBeGreaterThan(200);
-    await openView(page, "event-log");
+    // Das Pult ist in einem Schritt erreichbar; bis „Ereignisse“ sind es zwei, und der Klick in den Umschalter scrollt nach oben.
+    await openView(page, "desk");
     const after = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }));
     expect(after.y).toBe(Math.min(before, Math.max(0, after.max)));
   });

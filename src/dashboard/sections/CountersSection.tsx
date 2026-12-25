@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { linksQueryOptions } from "./connection-data";
@@ -10,13 +10,8 @@ import { eventLabels } from "../labels";
 import { rulesCounting, useRules } from "./rule-usage";
 import { revealStacked } from "./stacked";
 import { confirmLive, mayBeLive } from "../shell/live-ask";
-
-interface Counter {
-  name: string;
-  label: string;
-  value: number;
-  goal: number | null;
-}
+import { counterApi as channelApi, postCounterValue, useCounterSteps, type Counter } from "./counter-steps";
+import { CounterGoalBar, CounterSteps } from "./CounterControls";
 
 interface CountersResponse {
   counters: Counter[];
@@ -32,7 +27,6 @@ const emptyCounters: Counter[] = [];
 const numberFormat = new Intl.NumberFormat("de-DE");
 
 export function CountersSection({ channelId, active }: { channelId: string; active: boolean }) {
-  const queryClient = useQueryClient();
   const [newLabel, setNewLabel] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
@@ -41,8 +35,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  /** Geklickte, aber noch nicht bestätigte Schritte je Zähler. */
-  const [steps, setSteps] = useState<Record<string, number>>({});
+  const { shownValue, step: sendStep } = useCounterSteps(channelId, (error, name) => reportError(error, name));
   const goalInput = useRef<HTMLInputElement>(null);
 
   function select(name: string): void {
@@ -116,50 +109,25 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     onError: (error, variables) => reportError(error, variables.name)
   });
 
-  const addSteps = (name: string, delta: number) => setSteps((current) => ({ ...current, [name]: (current[name] ?? 0) + delta }));
-  // Jeder Klick ist ein eigener Schritt, nacheinander gesendet: Der Server addiert, so geht keiner verloren.
-  const stepWrite = useWrite<{ name: string; delta: number }, Counter>({
-    // Gezählt wird während des Streams.
-    ask: false,
-    channelId,
-    resource: "counters",
-    queue: true,
-    fn: async ({ name, delta }) => {
-      try {
-        const counter = await postValue(name, { delta });
-        queryClient.setQueryData<CountersResponse>(keys.counters(channelId), (current) => current && {
-          counters: current.counters.map((item) => item.name === name ? counter : item)
-        });
-        return counter;
-      } finally { addSteps(name, -delta); }
-    },
-    onError: (error, variables) => reportError(error, variables.name)
-  });
   const valueWrite = useWrite<{ name: string; value: number }, Counter>({
     // Gezählt wird während des Streams.
     ask: false,
     channelId,
     resource: "counters",
-    fn: ({ name, value }) => postValue(name, { value }),
+    fn: ({ name, value }) => postCounterValue(channelId, name, { value }),
     onSaved: () => toast("Stand gespeichert."),
     onError: (error, variables) => reportError(error, variables.name)
   });
-
-  function postValue(name: string, body: { value: number } | { delta: number }): Promise<Counter> {
-    return request<Counter>(channelApi(channelId, `/counters/${encodeURIComponent(name)}/value`), { method: "POST", body });
-  }
 
   const mutationPending = createWrite.isPending || updateWrite.isPending || resetWrite.isPending || deleteWrite.isPending ||
     valueWrite.isPending;
   const rules = useRules(channelId, active);
   const selected = counters.find((counter) => counter.name === selectedName) ?? counters[0];
-  const shownValue = (counter: Counter) => counter.value + (steps[counter.name] ?? 0);
 
   function step(name: string, delta: number): void {
-    addSteps(name, delta);
     setValueDraft(null);
     setFeedback(null);
-    void stepWrite.run({ name, delta }).catch(() => { /* The write hook reports the error. */ });
+    sendStep(name, delta);
   }
 
   function invalid(name: string | null, message: string): void {
@@ -236,24 +204,6 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     if (!copied) setFeedback({ name: counter.name, text: "Der Zielleisten-Link konnte nicht kopiert werden.", error: true });
   }
 
-  function goalBar(counter: Counter) {
-    if (counter.goal === null) return null;
-    const value = shownValue(counter);
-    return <div className="mt-progress" role="progressbar" aria-label={`Fortschritt für ${counter.label}`}
-      aria-valuemin={0} aria-valuemax={counter.goal} aria-valuenow={Math.max(0, Math.min(counter.goal, value))}>
-      <span style={{ width: `${String(Math.max(0, Math.min(100, value / counter.goal * 100)))}%` }} />
-    </div>;
-  }
-
-  function stepButtons(counter: Counter) {
-    return <span className="mt-steps">
-      <button type="button" className="mt-icon" aria-label={`Eins abziehen: ${counter.label}`}
-        onClick={() => step(counter.name, -1)}>−</button>
-      <button type="button" className="mt-icon" aria-label={`Eins dazuzählen: ${counter.label}`}
-        onClick={() => step(counter.name, 1)}>+</button>
-    </span>;
-  }
-
   const rowFeedback = selected && feedback?.name === selected.name ? feedback : null;
   const counting = selected && rules ? rulesCounting(rules, selected.name) : [];
 
@@ -294,14 +244,14 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
               revealStacked(() => page?.querySelector(".mt-detail"));
             }}>{counter.label}</button>
           <strong className="mt-counter-value">{numberFormat.format(shownValue(counter))}</strong>
-          {stepButtons(counter)}
+          <CounterSteps counter={counter} onStep={step} />
           {counter.goal === null
             ? <button type="button" className="mt-link" aria-label={`Ziel setzen: ${counter.label}`} onClick={() => {
               select(counter.name);
               window.requestAnimationFrame(() => goalInput.current?.focus());
             }}>Ziel setzen</button>
             : <span className="mt-goal">
-              {goalBar(counter)}<span className="mono">{numberFormat.format(counter.goal)}</span>
+              <CounterGoalBar counter={counter} value={shownValue(counter)} /><span className="mono">{numberFormat.format(counter.goal)}</span>
               <small>{shownValue(counter) >= counter.goal ? "Ziel erreicht" : `noch ${numberFormat.format(counter.goal - shownValue(counter))}`}</small>
             </span>}
         </li>)}
@@ -324,7 +274,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
         <div className="mt-summary">
           <strong>{numberFormat.format(shownValue(selected))}</strong>
           <span>{selected.goal === null ? "Kein Ziel" : `Ziel: ${numberFormat.format(selected.goal)}`}</span>
-          {goalBar(selected)}
+          <CounterGoalBar counter={selected} value={shownValue(selected)} />
         </div>
 
         <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveValue(selected.name); }}>
@@ -382,8 +332,4 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
       </article>
     </div>}
   </div>;
-}
-
-function channelApi(channelId: string, path: string): string {
-  return `/api/c/${encodeURIComponent(channelId)}${path}`;
 }

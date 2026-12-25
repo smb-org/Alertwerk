@@ -556,7 +556,8 @@ describe("Stimme, Topfi und Verbindung", () => {
       last_alert: { at: Date.UTC(2026, 10, 30, 9, 15), type: "channel.follow" } } });
     expect(await screen.findByText("Overlay verbunden · 2")).toBeInTheDocument();
     openView("Verbindung und Status");
-    expect(await screen.findByText("3")).toBeInTheDocument();
+    // Im Pult stehen die Tasten 1 bis 9: die Warteschlange nur in „Verbindung“ suchen.
+    expect(await within(document.querySelector<HTMLElement>('[data-panel="connection"]')!).findByText("3")).toBeInTheDocument();
     expect(screen.getByText(/Neuer Follower · 09:15/)).toBeInTheDocument();
   });
 

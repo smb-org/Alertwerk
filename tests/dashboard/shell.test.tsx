@@ -93,11 +93,11 @@ describe("settings shell", () => {
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
     const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
     expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
-    expect(rail.getByRole("link", { name: "Regeln" })).toHaveAttribute("aria-current", "page");
-    for (const [place, names] of [["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
+    expect(rail.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
+    for (const [place, names] of [["Live", ["Pult", "Ereignisse"]], ["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
       ["Kanal", ["Verbindung", "Topfi", "Team"]]] as const) {
       fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "ArrowRight" });
       const menu = within(within(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).getByRole("group", { name: place }));
@@ -113,10 +113,11 @@ describe("settings shell", () => {
     expect(rail.getByRole("group", { name: "Material" })).toBeInTheDocument();
     fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "Escape" });
     vi.useRealTimers();
-    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log"]) {
+    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log", "desk"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
-    expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="desk"]')).not.toHaveAttribute("hidden");
+    expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     expect(channelMenuLink()).toHaveAttribute("href", "/channels");
@@ -254,7 +255,7 @@ describe("settings shell", () => {
     expect(screen.queryByRole("heading", { name: "Kanal nicht gefunden" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Erneut laden" }));
-    expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Pult" })).toBeInTheDocument();
   });
 
   it("discards only the active section and recomputes the save bar when returning to Alerts", () => {
@@ -612,7 +613,7 @@ describe("EventSub result toast", () => {
 
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Regeln" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Pult" })).toBeInTheDocument());
     expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
     expect(replaceState).not.toHaveBeenCalled();
     expect(window.location.search).toBe("?eventsub=constructor");

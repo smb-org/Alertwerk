@@ -1,7 +1,7 @@
 import { openView } from "./navigation";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
@@ -11,7 +11,7 @@ async function open(page: Page): Promise<void> {
   const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
   await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
     url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto((JSON.parse(await response.text()) as E2ESession).settings);
+  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
   await openView(page, "topfi");
 }
 

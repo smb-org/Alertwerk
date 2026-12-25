@@ -27,7 +27,7 @@ const LIMITS = {
   waveThreshold: { min: 1, max: 1000, fallback: 10 }, waveWindow: { min: 1, max: 3600, fallback: 60 }
 } as const;
 const DEFAULT_TIMEZONE = "Europe/Berlin";
-const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
+export const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 const authLabels: Record<string, string> = {
   authorized: "Verbunden", active: "Verbunden", not_authorized: "Nicht autorisiert", missing_scopes: "Berechtigung fehlt"

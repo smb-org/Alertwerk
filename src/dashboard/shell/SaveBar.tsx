@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useDraftRegistry } from "./drafts";
 
-const readonlySections = new Set(["event-log", "media"]);
+const readonlySections = new Set(["desk", "event-log", "media"]);
 
 export function SaveBar({ activeSection }: { activeSection: string }) {
   const drafts = useDraftRegistry();

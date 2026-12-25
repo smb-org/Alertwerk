@@ -1,0 +1,104 @@
+import { summaryExtra } from "../../src/dashboard/event-log/codes";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LiveDesk } from "../../src/dashboard/live/LiveDesk";
+import { testBodyFields } from "../../src/dashboard/live/test-values";
+import { renderDashboard } from "./test-utils";
+
+type Call = { path: string; search: string; method: string; body?: Record<string, unknown> };
+
+function api(events: unknown[] = []) {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), "https://alertwerk.test");
+    calls.push({ path: url.pathname, search: url.search, method: init.method ?? "GET",
+      ...(init.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
+    if (url.pathname.endsWith("/events")) return Response.json({ events });
+    if (url.pathname.endsWith("/counters")) return Response.json({ counters: [] });
+    return Response.json({});
+  }));
+  return calls;
+}
+
+const desk = (active = true, onOpenEvent = vi.fn()) =>
+  <LiveDesk channelId="1234" active={active} onOpenEvent={onOpenEvent} onOpenView={vi.fn()} />;
+const tests = (calls: Call[]) => calls.filter((call) => call.path.endsWith("/test"));
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("Pult", () => {
+  it("sends exactly one test per tile, also for a double click", async () => {
+    const calls = api();
+    renderDashboard(desk());
+    const pad = screen.getByRole("button", { name: "Raid" });
+    fireEvent.click(pad);
+    fireEvent.click(pad);
+    await waitFor(() => expect(tests(calls)).toHaveLength(1));
+    await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+    fireEvent.click(pad);
+    await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+    expect(tests(calls)).toHaveLength(1);
+    expect(tests(calls)[0]!.body).toEqual({ type: "channel.raid", run_fx: false });
+  });
+
+  it("reacts to the keys 1 to 9 only outside fields and without modifiers", async () => {
+    const calls = api();
+    renderDashboard(desk());
+    fireEvent.keyDown(screen.getByLabelText("Ereignistyp für den Test"), { key: "1" });
+    fireEvent.keyDown(document.body, { key: "1", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "1", repeat: true });
+    fireEvent.keyDown(document.body, { key: "2" });
+    await waitFor(() => expect(tests(calls)).toHaveLength(1));
+    expect(tests(calls)[0]!.body).toMatchObject({ type: "channel.follow" });
+  });
+
+  it("asks for nothing while another view is open", async () => {
+    const calls = api();
+    renderDashboard(desk(false));
+    fireEvent.keyDown(document.body, { key: "1" });
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(calls).toEqual([]);
+  });
+
+  it("sends the chosen type with actions after a confirmation", async () => {
+    const calls = api();
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    renderDashboard(desk());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Aktionen ausführen" }));
+    fireEvent.change(screen.getByLabelText("Ereignistyp für den Test"), { target: { value: "channel.cheer" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test senden" }));
+    await waitFor(() => expect(tests(calls)).toHaveLength(1));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(tests(calls)[0]!.body).toEqual({ type: "channel.cheer", run_fx: true });
+  });
+
+  it("sends only changed values", () => {
+    expect(testBodyFields("channel.raid", {})).toBeUndefined();
+    expect(testBodyFields("channel.raid", { viewers: "64", from_broadcaster_user_name: " " })).toEqual({ viewers: 64 });
+    expect(testBodyFields("channel.chat.message", { "message.text": "Hallo" }))
+      .toEqual({ "message.text": "Hallo", "message.fragments": [{ type: "text", text: "Hallo" }] });
+  });
+
+  it("opens an event from the stream and filters without tests", async () => {
+    const calls = api([{ seq: 7, type: "channel.follow", user_name: "Beispiel", summary: "Neuer Follower", status: "queued",
+      received_at: 0, is_test: false }]);
+    const open = vi.fn();
+    renderDashboard(desk(true, open));
+    const stream = screen.getByRole("region", { name: "Ereignisstrom" });
+    fireEvent.click(await within(stream).findByRole("button", { name: /Beispiel/u }));
+    expect(open).toHaveBeenCalledWith(7);
+    expect(screen.getByText(/Warteschlange: 1/u)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Tests ausblenden" }));
+    await waitFor(() => expect(calls.some((call) => call.search === "?limit=50&test=real")).toBe(true));
+  });
+});
+
+describe("summaryExtra", () => {
+  it("lässt weg, was nur die Ereignisart wiederholt", () => {
+    expect(summaryExtra("channel.follow", "folgt jetzt")).toBe("");
+    expect(summaryExtra("channel.subscription.gift", "5 Abos")).toBe("5");
+    expect(summaryExtra("channel.raid", "24 Zuschauer")).toBe("24 Zuschauer");
+    expect(summaryExtra("channel.subscribe", "hat abonniert (1000)")).not.toContain("abonniert");
+  });
+});
