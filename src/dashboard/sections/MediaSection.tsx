@@ -11,6 +11,7 @@ import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
 import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
 import { MediaUsage, type ReportedUsage } from "./MediaUsage";
+import { revealStacked } from "./stacked";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 
 interface MediaItem {
@@ -45,6 +46,15 @@ interface UploadVariables {
 
 type NameState = "edited" | "saving";
 
+type KindFilter = "all" | "image" | "audio" | "video";
+const kindFilters: Array<[KindFilter, string]> = [["all", "Alle"], ["image", "Bild"], ["audio", "Audio"], ["video", "Video"]];
+type Order = "date" | "name" | "size";
+const orders: Record<Order, { label: string; next: Order; compare: (a: MediaItem, b: MediaItem) => number }> = {
+  date: { label: "Nach Datum", next: "name", compare: (a, b) => b.id - a.id },
+  name: { label: "Nach Name", next: "size", compare: (a, b) => a.name.localeCompare(b.name, "de") },
+  size: { label: "Nach Größe", next: "date", compare: (a, b) => b.bytes - a.bytes }
+};
+
 interface MediaFeedback {
   text: string;
   kind: "ok" | "error";
@@ -65,6 +75,14 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
   const uploadQueue = useRef<File[]>([]);
   const uploadRunning = useRef(false);
   const [queueVersion, setQueueVersion] = useState(0);
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [order, setOrder] = useState<Order>("date");
+  const [unusedOnly, setUnusedOnly] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  /** Media with a running deletion keep their detail mounted, so the answer is not lost. */
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(new Set());
+  const detailRef = useRef<HTMLElement>(null);
 
   const mediaQuery = useQuery({
     queryKey: keys.media(channelId),
@@ -195,50 +213,121 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
   // The card hides itself while its list is empty, although the usage may still count a medium.
   const trashShown = useLoadedTrash(channelId)?.length !== 0;
 
-  return <>
-    <div>
-      <h1 className="panel-title" data-panel-heading="media" tabIndex={-1}>Medien</h1>
-      <p className="panel-intro">Bilder, Videos und Audio für deine Alerts.</p>
-    </div>
-    <div className="card media-content">
-      <label className="upload-drop" data-media-drop data-dragging={dragging ? "true" : undefined}
-        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => { event.preventDefault(); setDragging(false); enqueue(event.dataTransfer.files); }}>
+  const unused = media.filter((item) => !item.used_by?.length);
+  const needle = search.trim().toLocaleLowerCase("de-DE");
+  const shown = media.filter((item) => (kind === "all" || item.kind === kind) && (!unusedOnly || !item.used_by?.length) &&
+    item.name.toLocaleLowerCase("de-DE").includes(needle)).sort(orders[order].compare);
+  const visual = shown.filter((item) => item.kind !== "audio");
+  const sounds = shown.filter((item) => item.kind === "audio");
+  const largest = [...media].sort(orders.size.compare).slice(0, 5);
+  const selectedShown = media.some((item) => item.id === selected);
+  // The selected medium, and every other one with an open name or a running deletion, hidden.
+  const details = media.filter((item) => item.id === selected || openNames.has(item.id) || deletingIds.has(item.id));
+
+  function select(id: number): void {
+    setSelected(id);
+    revealStacked(() => detailRef.current);
+  }
+
+  const tile = (item: MediaItem) => <button type="button" className="mt-pick" aria-pressed={selected === item.id}
+    onClick={() => select(item.id)}>
+    {item.kind === "video" ? <VideoPreview url={item.url} controls={false} />
+      : item.kind === "image" ? <img loading="lazy" src={item.url} className="media-preview" alt="" /> : null}
+    <span className="mt-pick-name" title={item.name}>{item.name}</span>
+    {item.kind === "audio" && <span className="mt-muted mono">{itemLength(item) || mediaSize(item.bytes)}</span>}
+  </button>;
+
+  return <div className="mt-page mt-media" data-dragging={dragging ? "true" : undefined}
+    onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+    onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+    onDrop={(event) => { event.preventDefault(); setDragging(false); enqueue(event.dataTransfer.files); }}>
+    <h1 className="panel-title" data-panel-heading="media" tabIndex={-1}>Medien</h1>
+    <div className="mt-bar">
+      <input type="search" className="mt-search" data-media-search-library aria-label="Medien suchen" placeholder="Medien suchen"
+        value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+      <div className="mt-segments" role="group" aria-label="Medienart">
+        {kindFilters.map(([value, label]) => <button type="button" key={value} aria-pressed={kind === value}
+          onClick={() => setKind(value)}>{label}</button>)}
+      </div>
+      <button type="button" className="mt-link" aria-label={`Sortierung: ${orders[order].label}`}
+        onClick={() => setOrder(orders[order].next)}>{orders[order].label}</button>
+      {trashedCount > 0 && trashShown && <button type="button" className="mt-link"
+        onClick={() => document.getElementById(trashHeadingId)?.focus()}>Papierkorb ({trashedCount})</button>}
+      <label className="btn-primary mt-upload">
         <input type="file" data-media-upload accept={acceptedTypes} multiple
           onChange={(event) => { enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
-        <span>Dateien hierher ziehen oder auswählen</span>
-        <span className="btn-small upload-select-button">Dateien auswählen</span>
-        <small>Bis zu 50 MB je Datei</small>
+        Dateien auswählen
       </label>
-      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge}
-        {...(trashedCount > 0 && trashShown ? { onShowTrash: () => document.getElementById(trashHeadingId)?.focus() } : {})} />
-      <div className="upload-progress-slot">
-        <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
-      </div>
-      <div className="section-state" data-media-status role="status" aria-live="polite"
-        data-kind={feedback?.kind} hidden={feedback?.hidden ?? false}>
-        {feedback?.retry
-          ? <>{feedback.text} <button type="button" disabled={uploadWrite.isPending} onClick={feedback.retry}>Erneut versuchen</button></>
-          : feedback?.text ?? ""}
-      </div>
-      <div className="media-grid" data-media-list>
-        {media.map((item) => <MediaCard key={item.id} item={item} channelId={channelId} onNameState={reportName}
-          onDeletePending={beginDelete} onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
-        {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze die Upload-Zone oben.</p>}
+    </div>
+    <div className="mt-meta">
+      <span>{unused.length > 0 && <>{unused.length} unbenutzt ({mediaSize(unused.reduce((sum, item) => sum + item.bytes, 0))}){" "}
+        <button type="button" className="mt-link" aria-pressed={unusedOnly}
+          onClick={() => setUnusedOnly(!unusedOnly)}>{unusedOnly ? "Alle zeigen" : "Zeigen"}</button></>}</span>
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge} />
+    </div>
+    <p className="mt-hint" data-media-drop>Bilder, Videos und Audio für deine Alerts. Bis zu 50 MB je Datei, auch per Ziehen auf die Seite.</p>
+
+    <div className="mt-split" data-picked={selectedShown || undefined}>
+      <div className="mt-library" data-media-list>
+        {visual.length > 0 && <ul className="media-grid">
+          {visual.map((item) => <li key={item.id} className="media-tile" data-kind={item.kind}>{tile(item)}</li>)}
+        </ul>}
+        {sounds.length > 0 && <ul className="mt-sounds">
+          {sounds.map((item) => <li key={item.id} className="media-tile" data-kind="audio">
+            <AudioPreview url={item.url} />{tile(item)}</li>)}
+        </ul>}
+        {mediaQuery.isPending && <p className="media-empty">Medien werden geladen …</p>}
+        {mediaQuery.isSuccess && media.length === 0 && <p className="media-empty">Noch keine Medien. Nutze „Dateien auswählen“ oder ziehe Dateien auf die Seite.</p>}
+        {media.length > 0 && shown.length === 0 && <p className="media-empty">Keine Medien passen zu Suche und Filter.</p>}
         {mediaQuery.isError && !mediaQuery.data && <p className="media-empty">Medien konnten nicht geladen werden. {" "}
           <button type="button" className="btn-small" onClick={() => { void refetchMedia(); }}>Erneut laden</button></p>}
       </div>
+      <aside ref={detailRef} className="mt-detail" aria-label="Ausgewählte Datei">
+        {details.map((item) => <MediaCard key={item.id} item={item} hidden={item.id !== selected} channelId={channelId}
+          onNameState={reportName} onClose={() => setSelected(null)}
+          onDeletePending={() => { beginDelete(); setDeletingIds((ids) => new Set(ids).add(item.id)); }}
+          onDeleteEnd={() => setDeletingIds((ids) => new Set([...ids].filter((id) => id !== item.id)))}
+          onDeleteFailure={showDeleteFailure} onDeleteSuccess={() => toast("Medium gelöscht.")} />)}
+        {!selectedShown && media.length > 0 && <div className="mt-largest">
+          <h2>Größte Dateien</h2>
+          <p className="mt-muted">Wähle eine Datei für Vorschau, Verwendung, Schnitt und Name.</p>
+          <ul className="mt-uses">
+            {largest.map((item) => <li key={item.id}>
+              <button type="button" className="mt-link" aria-label={`Große Datei wählen: ${item.name}`}
+                onClick={() => select(item.id)}>{item.name}</button>
+              <span>{mediaSize(item.bytes)}</span></li>)}
+          </ul>
+        </div>}
+      </aside>
     </div>
-    {trashedCount > 0 && <MediaTrash channelId={channelId} canPurge={canPurge} active={active} onPurged={followPurge} />}
-  </>;
+
+    <div className="mt-upload-status" data-idle={!isUploading && (!feedback || feedback.hidden) || undefined}>
+      <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
+      <div data-media-status role="status" aria-live="polite" data-kind={feedback?.kind} hidden={feedback?.hidden ?? false}>
+        {feedback?.retry
+          ? <>{feedback.text} <button type="button" className="btn-small" disabled={uploadWrite.isPending} onClick={feedback.retry}>Erneut versuchen</button></>
+          : feedback?.text ?? ""}
+      </div>
+    </div>
+    {trashedCount > 0 && <MediaTrash channelId={channelId} canPurge={canPurge} active={active} onPurged={followPurge}
+      share={mediaQuery.data!.usage!.trashed!} />}
+  </div>;
 }
 
-function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFailure, onDeleteSuccess }: {
+function itemLength(item: MediaItem): string {
+  // A trimmed video counts its clip.
+  const length = effectiveDurationMs(item);
+  return length ? mediaSeconds(length) : "";
+}
+
+function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePending, onDeleteEnd, onDeleteFailure, onDeleteSuccess }: {
   item: MediaItem;
+  hidden: boolean;
   channelId: string;
   onNameState: (id: number, state: NameState | null) => void;
+  onClose: () => void;
   onDeletePending: () => void;
+  onDeleteEnd: () => void;
   onDeleteFailure: (item: MediaItem, error: unknown, retry: () => void) => void;
   onDeleteSuccess: () => void;
 }) {
@@ -262,7 +351,7 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
     const release = markDeleting(channelId, item.id);
     let result: DeleteResult | undefined;
     try { result = await deleteWrite.run({ id: item.id }); }
-    finally { release(); }
+    finally { release(); onDeleteEnd(); }
     if (!result) return;
     if (result.ok) {
       onDeleteSuccess();
@@ -271,36 +360,37 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
     onDeleteFailure(item, result.error, () => deleteMedia(true));
   }
 
-  // A trimmed video counts its clip.
-  const length = effectiveDurationMs(item);
-  const duration = length ? ` · ${mediaSeconds(length)}` : "";
+  const length = itemLength(item);
+  const duration = length ? ` · ${length}` : "";
   const trim = mediaTrim(item);
 
-  return <article className="media-card" data-kind={item.kind}>
-    {item.kind === "image" || item.kind === "video"
-      ? item.kind === "video"
-        ? <VideoPreview url={item.url} />
-        : <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
-      : <AudioPreview url={item.url} />}
+  return <article className="media-card" data-kind={item.kind} hidden={hidden}>
+    {item.kind === "video"
+      ? <VideoPreview url={item.url} />
+      : item.kind === "image"
+        ? <img loading="lazy" src={item.url} className="media-preview" alt={item.name} />
+        : <AudioPreview url={item.url} />}
     <MediaNameForm item={item} channelId={channelId} onNameState={onNameState}>
       <p className="media-meta muted">
-        <span className="media-kind">{mediaKindLabels[item.kind] ?? "Medium"}</span>
-        <span>{mediaSize(item.bytes)}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
+        {mediaKindLabels[item.kind] ?? "Medium"}, {mediaSize(item.bytes)}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}
       </p>
     </MediaNameForm>
-    <p className="muted">{item.used_by?.length
+    <p className="mt-muted">{item.used_by?.length
       ? `Benutzt von: ${item.used_by.map((entry) => entry.name).join(", ")}`
       : "Nicht verwendet"}</p>
     {trim && <div className="media-trim-label" data-trim-label><span className="mono">{trimRangeTimes(trim)}</span> · zugeschnitten</div>}
-    {item.kind === "video" && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
-      onClick={(event) => {
-        // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
-        event.currentTarget.focus();
-        setTrimming(true);
-      }}>Zuschneiden</button>}
+    <div className="mt-actions">
+      {item.kind === "video" && <button type="button" className="btn-small media-trim-button" aria-label={`${item.name} zuschneiden`}
+        onClick={(event) => {
+          // The dialog hands the focus back to what had it on opening; not every browser focuses a clicked button.
+          event.currentTarget.focus();
+          setTrimming(true);
+        }}>Zuschneiden</button>}
+      <button type="button" className="mt-link mt-danger media-card-delete" disabled={deleteWrite.isPending}
+        aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>Löschen</button>
+      <button type="button" className="mt-link mt-push" onClick={onClose}>Schließen</button>
+    </div>
     {trimming && <VideoTrimDialog channelId={channelId} media={item} onClose={() => setTrimming(false)} />}
-    <button type="button" className="media-card-delete" disabled={deleteWrite.isPending}
-      aria-label={`Medium ${item.name} löschen`} onClick={() => { void deleteMedia(false); }}>×</button>
   </article>;
 }
 
@@ -315,6 +405,10 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   const inputRef = useRef<HTMLInputElement>(null);
   /** `null` while the field shows the stored name, which may then change underneath. */
   const [draft, setDraft] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const renameRef = useRef<HTMLButtonElement>(null);
+  /** Set when the field closes by hand: the focus goes back to „Umbenennen“. */
+  const refocus = useRef(false);
   const renameWrite = useWrite<{ id: number; name: string }, { name: string }>({
     channelId,
     resource: "media",
@@ -335,6 +429,13 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   const deleting = useIsDeleting(channelId, item.id);
   const editing = saving || draft !== null;
   const name = (draft ?? item.name).trim();
+  // An open draft or a running save keeps the field, whatever the button said.
+  const open = renaming || editing;
+
+  useEffect(() => {
+    if (open) { if (renaming) inputRef.current?.focus(); return; }
+    if (refocus.current) { refocus.current = false; renameRef.current?.focus(); }
+  }, [open, renaming]);
 
   const id = item.id;
   useEffect(() => {
@@ -344,33 +445,42 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
     return () => onNameState(id, null);
   }, [editing, id, onNameState, saving]);
 
-  function cancel(): void {
-    if (saving) return;
+  function close(): void {
+    refocus.current = true;
     setDraft(null);
-    inputRef.current?.focus();
+    setRenaming(false);
+  }
+
+  function cancel(): void {
+    if (!saving) close();
   }
 
   async function save(): Promise<void> {
-    if (!editing || saving || deleting || !name) return;
-    // Before the button disappears, so the focus never falls back to the page.
+    if (!editing) { close(); return; }
+    if (saving || deleting || !name) return;
+    // Before the buttons change, so the focus never falls back to the page.
     inputRef.current?.focus();
-    try { if (await renameWrite.run({ id: item.id, name })) setDraft(null); }
+    try { if (await renameWrite.run({ id: item.id, name })) close(); }
     catch { /* useWrite has reported the error, the typed name stays. */ }
   }
 
   return <form className="media-name-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-    <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving || deleting}
+    {!open ? <div className="mt-title">
+      <h2>{item.name}</h2>
+      <button ref={renameRef} type="button" className="mt-link" disabled={deleting} aria-label={`Umbenennen: ${item.name}`}
+        onClick={() => setRenaming(true)}>Umbenennen</button>
+    </div> : <input ref={inputRef} className="media-card-name" value={draft ?? item.name} maxLength={120} readOnly={saving || deleting}
       data-editing={editing} placeholder="Name eingeben" aria-label={`Name von ${item.name}`} aria-invalid={editing && !name}
       onChange={(event) => {
         const value = withoutControlCharacters(event.currentTarget.value);
         setDraft(value === item.name ? null : value);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && editing && !event.nativeEvent.isComposing) cancel();
-      }} />
-    <div className="media-name-line" data-editing={editing}>
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) cancel();
+      }} />}
+    <div className="media-name-line" data-editing={open}>
       {children}
-      {editing && <div className="media-name-actions">
+      {open && <div className="media-name-actions">
         <button type="submit" disabled={saving || deleting || !name} aria-label={`${saving ? "Speichert …" : "Speichern"}: Name von ${item.name}`}>
           {saving ? "Speichert …" : "Speichern"}</button>
         <button type="button" disabled={saving} aria-label={`Abbrechen: Name von ${item.name}`} onClick={cancel}>Abbrechen</button>

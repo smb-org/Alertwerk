@@ -61,7 +61,7 @@ function mountRules(fetchMock: (input: RequestInfo | URL, init?: RequestInit) =>
           <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" onRulePreviewMount={setPreviewMount}
+        <Aside activeSection="rules" onRulePreviewMount={setPreviewMount}
           onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />

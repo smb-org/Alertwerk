@@ -103,7 +103,7 @@ function mountSub(initial: Rule[], extra: (url: URL, init: RequestInit, body?: R
             <RulesSection channelId="1234" active asideMount={asideMount} previewMount={previewMount} />
           </section>
         </div>
-        <Aside channelId="1234" activeSection="rules" onRulePreviewMount={setPreviewMount} onRuleTestMount={setAsideMount} />
+        <Aside activeSection="rules" onRulePreviewMount={setPreviewMount} onRuleTestMount={setAsideMount} />
       </div>
       <SaveBar activeSection="rules" />
       <Toasts />

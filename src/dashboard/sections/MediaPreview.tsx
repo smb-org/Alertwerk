@@ -19,7 +19,7 @@ function decimal(value: number): string {
 }
 
 /** Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. */
-export function VideoPreview({ url }: { url: string }) {
+export function VideoPreview({ url, controls = true }: { url: string; controls?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
 
@@ -33,7 +33,7 @@ export function VideoPreview({ url }: { url: string }) {
     return () => observer.disconnect();
   }, [near]);
 
-  return <video ref={videoRef} src={near ? url : undefined} className="media-preview" muted playsInline controls preload="metadata" />;
+  return <video ref={videoRef} src={near ? url : undefined} className="media-preview" muted playsInline controls={controls} tabIndex={controls ? undefined : -1} preload="metadata" />;
 }
 
 export function AudioPreview({ url }: { url: string }) {

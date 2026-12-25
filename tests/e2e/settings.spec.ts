@@ -147,9 +147,11 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
     name: "fixture.png", mimeType: "image/png",
     buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   });
+  await pickMedium(page, "fixture.png");
+  await page.getByRole("button", { name: "Umbenennen: fixture.png" }).click();
   const uploadedMedia = page.getByRole("textbox", { name: "Name von fixture.png" }).first();
   await expect(uploadedMedia).toHaveValue("fixture.png");
-  await expect(uploadedMedia.locator("xpath=..")).toContainText("Bild");
+  await expect(page.locator(".media-card:visible")).toContainText("Bild");
   await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
   await expect(page.locator("[data-upload-progress]")).toBeHidden();
 
@@ -354,12 +356,12 @@ test("SPA shell serves a strict CSP and keeps growing lists below their controls
   expect(policy).not.toContain("nonce-");
 
   await openView(page, "lists");
-  const controlsInOrder = await page.evaluate(() => {
-    const order = [".member-add-row", "[data-block-terms]", "[data-member-search]", "[data-member-items]"]
-      .map((selector) => document.querySelector(selector)!);
-    return order.slice(1).map((element, index) =>
-      Boolean(order[index]!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
-  });
+  await page.getByRole("button", { name: "Sperrliste", exact: true }).click();
+  const controlsInOrder = await page.evaluate(() => [
+    [".member-add-row", "[data-member-search]"], ["[data-member-search]", "[data-member-items]"],
+    ["[data-block-term-input]", "[data-block-term-chips]"]
+  ].map(([first, second]) => Boolean(document.querySelector(first!)!
+    .compareDocumentPosition(document.querySelector(second!)!) & Node.DOCUMENT_POSITION_FOLLOWING)));
   expect(controlsInOrder).toEqual([true, true, true]);
 });
 
@@ -425,7 +427,7 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
 
 test("the saved default voice is used for newly created alerts", async ({ page }) => {
   await openView(page, "voice");
-  await page.locator("[data-default-voice]").selectOption("de-DE-Neural2-C");
+  await page.getByRole("button", { name: "Als Standard: Deutsch, Stimme C" }).click();
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("Änderungen gespeichert.");
   await openView(page, "alerts");
@@ -531,6 +533,11 @@ async function openMedia(page: Page): Promise<void> {
   await expect(page.locator("[data-panel=media]")).toBeVisible();
 }
 
+/** Name, Löschen und Zuschnitt stehen im Detail der gewählten Datei. */
+async function pickMedium(page: Page, name: string): Promise<void> {
+  await page.locator(".mt-pick").filter({ hasText: name }).first().click();
+}
+
 test("a media name is saved only with the button or Enter", async ({ page }) => {
   await openMedia(page);
   const usage = page.locator("[data-media-usage]");
@@ -541,12 +548,14 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
     name: "umbenennen.png", mimeType: "image/png",
     buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   });
+  await pickMedium(page, "umbenennen.png");
   const card = page.locator(".media-card").filter({ has: page.getByRole("button", { name: "Medium umbenennen.png löschen" }) });
   const patches: string[] = [];
   page.on("request", (request) => { if (request.method() === "PATCH") patches.push(request.postData() ?? ""); });
   const field = page.getByRole("textbox", { name: "Name von umbenennen.png" });
   const save = page.getByRole("button", { name: "Speichern: Name von" });
   const cancel = page.getByRole("button", { name: "Abbrechen: Name von" });
+  await page.getByRole("button", { name: "Umbenennen: umbenennen.png" }).click();
   await expect(field).toHaveValue("umbenennen.png");
   await expect(usage).toContainText(`${String(count + 1)} von 100 eigenen Medien`);
   const id = await page.evaluate(async () => ((await (await fetch("/api/c/4567/media")).json()) as
@@ -568,28 +577,34 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   expect(await storedName()).toBe("umbenennen.png");
 
   await field.press("Escape");
-  await expect(field).toHaveValue("umbenennen.png");
+  await expect(field).toHaveCount(0);
+  const open = page.getByRole("button", { name: "Umbenennen: umbenennen.png" });
+  await expect(open).toBeFocused();
   await expect(save).toHaveCount(0);
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
+  await open.click();
   await field.fill("abgebrochen.png");
   await cancel.click();
+  await expect(open).toBeFocused();
+  await open.click();
   await expect(field).toHaveValue("umbenennen.png");
-  await expect(field).toBeFocused();
   await field.press("Enter");
   expect(patches).toEqual([]);
 
+  await open.click();
   await field.fill("mit-knopf.png");
   await save.click();
   await expect(page.locator("[data-toast]")).toContainText("Medienname gespeichert.");
-  const renamed = page.getByRole("textbox", { name: "Name von mit-knopf.png" });
-  await expect(renamed).toHaveValue("mit-knopf.png");
-  await expect(renamed).toBeFocused();
+  const reopen = page.getByRole("button", { name: "Umbenennen: mit-knopf.png" });
+  await expect(reopen).toBeFocused();
   await expect(save).toHaveCount(0);
   expect(await storedName()).toBe("mit-knopf.png");
 
+  await reopen.click();
+  const renamed = page.getByRole("textbox", { name: "Name von mit-knopf.png" });
   await renamed.fill("mit-enter.png");
   await renamed.press("Enter");
-  await expect(page.getByRole("textbox", { name: "Name von mit-enter.png" })).toHaveValue("mit-enter.png");
+  await expect(page.getByRole("button", { name: "Umbenennen: mit-enter.png" })).toBeVisible();
   expect(await storedName()).toBe("mit-enter.png");
   expect(patches).toHaveLength(2);
 });
@@ -601,6 +616,7 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
   const { body } = await recordWebm(page);
   await page.locator("[data-media-upload]").setInputFiles({ name: "zuschnitt.webm", mimeType: "video/webm", buffer: body });
   await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
+  await pickMedium(page, "zuschnitt.webm");
   const trigger = page.getByRole("button", { name: "zuschnitt.webm zuschneiden" });
   const card = page.locator(".media-card").filter({ has: trigger });
   const label = card.locator("[data-trim-label]");
@@ -678,6 +694,7 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
   for (const name of names) {
+    await pickMedium(page, name);
     await page.getByRole("button", { name: `Medium ${name} löschen` }).click();
     await expect(card.getByRole("heading", { name })).toBeVisible();
   }
@@ -693,7 +710,7 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   const layout = () => page.evaluate(() => {
     const panel = document.querySelector("[data-panel=media]")!;
     const trash = panel.querySelector("[data-media-trash]")!;
-    const library = panel.querySelector(".media-content")!;
+    const library = panel.querySelector(".mt-split")!;
     const inner = [panel.closest(".workspace-main")!, panel, ...panel.querySelectorAll("*")].filter((element) =>
       /auto|scroll/u.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1);
     const sticky = [trash, ...trash.querySelectorAll("*")].filter((element) =>
@@ -708,9 +725,10 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   expect(await layout()).toEqual({ inner: 0, sticky: 0, flush: [0, 0], sideways: 0 });
   await page.setViewportSize({ width: 1519, height: 739 });
 
-  await page.getByRole("button", { name: "Zum Papierkorb" }).click();
+  await page.getByRole("button", { name: /^Papierkorb \(\d+\)$/u }).click();
   await expect(page.getByRole("heading", { name: "Papierkorb" })).toBeFocused();
   await card.getByRole("button", { name: "Zurückholen: korb-eins.png" }).click();
+  await pickMedium(page, "korb-eins.png");
   await expect(page.getByRole("button", { name: "Medium korb-eins.png löschen" })).toBeVisible();
   await expect(card.getByRole("heading", { name: "korb-eins.png" })).toHaveCount(0);
   await expect(page.locator(":focus"), "Der Tastaturfokus bleibt im Papierkorb").toHaveText(/^(korb-zwei\.png|Papierkorb)$/u);
@@ -745,11 +763,11 @@ test.describe("media library length", () => {
       await page.route("**/api/c/4567/media", (route) =>
         route.fulfill({ json: { media, usage: { count: 100, bytes: 100 * 1024, ...limits } } }));
       await page.reload();
-      await expect(page.locator(".media-card")).toHaveCount(100);
+      await expect(page.locator(".media-tile")).toHaveCount(100);
       expect(requested.size, "Ein geschlossener Bereich lädt keine Videos").toBe(0);
 
       await openMedia(page);
-      await expect.poll(() => requested.has("/__library/1")).toBe(true);
+      await expect.poll(() => requested.has("/__library/100")).toBe(true);
       expect(requested.size).toBeLessThan(60);
       expect(await page.evaluate(() => {
         const panel = document.querySelector("[data-panel=media]")!;
@@ -759,8 +777,8 @@ test.describe("media library length", () => {
           sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
       })).toEqual({ inner: [], page: true, sideways: 0 });
 
-      await page.locator(".media-card").last().scrollIntoViewIfNeeded();
-      await expect.poll(() => requested.has("/__library/100")).toBe(true);
+      await page.locator(".media-tile").last().scrollIntoViewIfNeeded();
+      await expect.poll(() => requested.has("/__library/1")).toBe(true);
     });
   }
 
@@ -778,7 +796,7 @@ test.describe("media library length", () => {
       await page.reload();
       await openMedia(page);
       await expect(page.locator("[data-media-usage]")).toContainText(/Medien/u);
-      if (answer.json.usage?.trashed?.count) await expect(page.locator("[data-media-usage]")).toContainText("97 davon im Papierkorb");
+      if (answer.json.usage?.deleting) await expect(page.locator("[data-media-usage]")).toContainText("2 davon werden noch gelöscht");
       // Andere Schrift oder größere Textdarstellung machen die Zeilen länger als die Spalte.
       await page.locator(".media-usage-text").evaluate((element) => { element.style.fontSize = "18px"; });
       // Die Belegung wächst sonst über ihre Spalte hinaus und schiebt die Seite oder die Karte breit.
@@ -795,7 +813,7 @@ test.describe("media library length", () => {
     await page.route("**/api/c/4567/media", (route) => route.fulfill({ json: { media, usage: { count: 0, bytes: 0, ...limits } } }));
     await page.reload();
     await openMedia(page);
-    await expect(page.locator(".media-card")).toHaveCount(2);
+    await expect(page.locator(".media-tile")).toHaveCount(2);
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(739);
   });
 });

@@ -1,11 +1,14 @@
-import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useRef, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { linksQueryOptions } from "./connection-data";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { copyText } from "../shell/clipboard";
+import { eventLabels } from "../labels";
+import { rulesCounting, useRules } from "./rule-usage";
+import { revealStacked } from "./stacked";
 
 interface Counter {
   name: string;
@@ -28,14 +31,23 @@ const emptyCounters: Counter[] = [];
 const numberFormat = new Intl.NumberFormat("de-DE");
 
 export function CountersSection({ channelId, active }: { channelId: string; active: boolean }) {
+  const queryClient = useQueryClient();
   const [newLabel, setNewLabel] = useState("");
-  const [renameName, setRenameName] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [goalName, setGoalName] = useState<string | null>(null);
-  const [goalDraft, setGoalDraft] = useState("");
-  const [resetName, setResetName] = useState<string | null>(null);
-  const [deleteName, setDeleteName] = useState<string | null>(null);
+  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string | null>(null);
+  /** `null`: Das Feld zeigt den gespeicherten Stand, der sich darunter ändern darf. */
+  const [valueDraft, setValueDraft] = useState<string | null>(null);
+  const [goalDraft, setGoalDraft] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  /** Geklickte, aber noch nicht bestätigte Schritte je Zähler. */
+  const [steps, setSteps] = useState<Record<string, number>>({});
+  const goalInput = useRef<HTMLInputElement>(null);
+
+  function select(name: string): void {
+    setSelectedName(name);
+    setRenameDraft(null); setValueDraft(null); setGoalDraft(null); setConfirm(null); setFeedback(null);
+  }
 
   function reportError(error: unknown, name: string | null): void {
     const apiError = error instanceof ApiError ? error : null;
@@ -102,73 +114,106 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     onError: (error, variables) => reportError(error, variables.name)
   });
 
-  const mutationPending = createWrite.isPending || updateWrite.isPending || resetWrite.isPending || deleteWrite.isPending;
+  const addSteps = (name: string, delta: number) => setSteps((current) => ({ ...current, [name]: (current[name] ?? 0) + delta }));
+  // Jeder Klick ist ein eigener Schritt, nacheinander gesendet: Der Server addiert, so geht keiner verloren.
+  const stepWrite = useWrite<{ name: string; delta: number }, Counter>({
+    channelId,
+    resource: "counters",
+    queue: true,
+    fn: async ({ name, delta }) => {
+      try {
+        const counter = await postValue(name, { delta });
+        queryClient.setQueryData<CountersResponse>(keys.counters(channelId), (current) => current && {
+          counters: current.counters.map((item) => item.name === name ? counter : item)
+        });
+        return counter;
+      } finally { addSteps(name, -delta); }
+    },
+    onError: (error, variables) => reportError(error, variables.name)
+  });
+  const valueWrite = useWrite<{ name: string; value: number }, Counter>({
+    channelId,
+    resource: "counters",
+    fn: ({ name, value }) => postValue(name, { value }),
+    onSaved: () => toast("Stand gespeichert."),
+    onError: (error, variables) => reportError(error, variables.name)
+  });
+
+  function postValue(name: string, body: { value: number } | { delta: number }): Promise<Counter> {
+    return request<Counter>(channelApi(channelId, `/counters/${encodeURIComponent(name)}/value`), { method: "POST", body });
+  }
+
+  const mutationPending = createWrite.isPending || updateWrite.isPending || resetWrite.isPending || deleteWrite.isPending ||
+    valueWrite.isPending;
+  const rules = useRules(channelId, active);
+  const selected = counters.find((counter) => counter.name === selectedName) ?? counters[0];
+  const shownValue = (counter: Counter) => counter.value + (steps[counter.name] ?? 0);
+
+  function step(name: string, delta: number): void {
+    addSteps(name, delta);
+    setValueDraft(null);
+    setFeedback(null);
+    void stepWrite.run({ name, delta }).catch(() => { /* The write hook reports the error. */ });
+  }
+
+  function invalid(name: string | null, message: string): void {
+    setFeedback({ name, text: message, error: true });
+    toast(message, "error");
+  }
 
   async function createCounter(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const label = newLabel.trim();
-    if (!label) {
-      const message = "Gib einen Anzeigenamen ein.";
-      setFeedback({ name: null, text: message, error: true });
-      toast(message, "error");
-      return;
-    }
+    if (!label) return invalid(null, "Gib einen Anzeigenamen ein.");
     setFeedback(null);
     try {
       const counter = await createWrite.run({ label });
-      if (counter) setNewLabel("");
+      if (counter) { setNewLabel(""); select(counter.name); }
     } catch { /* The write hook reports the error. */ }
   }
 
   async function saveLabel(name: string): Promise<void> {
-    const label = renameDraft.trim();
-    if (!label) {
-      const message = "Gib einen Anzeigenamen ein.";
-      setFeedback({ name, text: message, error: true });
-      toast(message, "error");
-      return;
-    }
+    const label = (renameDraft ?? "").trim();
+    if (!label) return invalid(name, "Gib einen Anzeigenamen ein.");
     setFeedback(null);
-    try {
-      const updated = await updateWrite.run({ name, label });
-      if (updated) setRenameName(null);
-    } catch { /* The write hook reports the error. */ }
+    try { if (await updateWrite.run({ name, label })) setRenameDraft(null); }
+    catch { /* The write hook reports the error. */ }
   }
 
-  async function saveGoal(name: string): Promise<void> {
-    const goal = Number(goalDraft);
-    if (!Number.isSafeInteger(goal) || goal < 1) {
-      const message = "Gib ein Ziel als positive ganze Zahl ein.";
-      setFeedback({ name, text: message, error: true });
-      toast(message, "error");
-      return;
-    }
+  async function saveValue(name: string): Promise<void> {
+    if (valueDraft === null) return;
+    const value = Number(valueDraft);
+    if (!valueDraft.trim() || !Number.isSafeInteger(value)) return invalid(name, "Gib den Stand als ganze Zahl ein.");
     setFeedback(null);
-    try {
-      const updated = await updateWrite.run({ name, goal });
-      if (updated) setGoalName(null);
-    } catch { /* The write hook reports the error. */ }
+    try { if (await valueWrite.run({ name, value })) setValueDraft(null); }
+    catch { /* The write hook reports the error. */ }
+  }
+
+  async function saveGoal(counter: Counter): Promise<void> {
+    const goal = Number(goalDraft ?? counter.goal);
+    if (!Number.isSafeInteger(goal) || goal < 1) return invalid(counter.name, "Gib ein Ziel als positive ganze Zahl ein.");
+    setFeedback(null);
+    try { if (await updateWrite.run({ name: counter.name, goal })) setGoalDraft(null); }
+    catch { /* The write hook reports the error. */ }
   }
 
   async function clearGoal(name: string): Promise<void> {
     setFeedback(null);
-    try { await updateWrite.run({ name, goal: null }); }
+    try { if (await updateWrite.run({ name, goal: null })) setGoalDraft(null); }
     catch { /* The write hook reports the error. */ }
   }
 
   async function resetCounter(name: string): Promise<void> {
     setFeedback(null);
-    try {
-      const counter = await resetWrite.run({ name });
-      if (counter) setResetName(null);
-    } catch { /* The write hook reports the error. */ }
+    try { if (await resetWrite.run({ name })) { setConfirm(null); setValueDraft(null); } }
+    catch { /* The write hook reports the error. */ }
   }
 
   async function deleteCounter(name: string): Promise<void> {
     setFeedback(null);
     try {
       await deleteWrite.run({ name });
-      setDeleteName(null);
+      setConfirm(null);
     } catch { /* The write hook reports the error. */ }
   }
 
@@ -181,130 +226,145 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     if (!copied) setFeedback({ name: counter.name, text: "Der Zielleisten-Link konnte nicht kopiert werden.", error: true });
   }
 
-  return <>
-    <div>
-      <h1 className="panel-title" data-panel-heading="counters">Zähler</h1>
-      <p className="panel-intro">Zähler halten Werte fest, die Regeln bei Ereignissen erhöhen können.</p>
-    </div>
-    <section className="card counter-create-card">
-      <div className="card-head"><h2>Neuen Zähler anlegen</h2></div>
-      <form className="counter-create-form" onSubmit={(event) => { void createCounter(event); }}>
-        <label>Anzeigename
-          <input type="text" maxLength={50} autoComplete="off" value={newLabel}
-            aria-label="Anzeigename des neuen Zählers" disabled={createWrite.isPending}
-            onChange={(event) => setNewLabel(event.currentTarget.value)} />
-        </label>
-        <button type="submit" disabled={createWrite.isPending}>
-          {createWrite.isPending ? "Wird angelegt …" : "Zähler anlegen"}
-        </button>
-      </form>
-      <div className="counter-feedback" aria-live="polite" data-kind={feedback?.error ? "error" : "ok"}>
-        {feedback?.name === null ? feedback.text : ""}
-      </div>
-    </section>
+  function goalBar(counter: Counter) {
+    if (counter.goal === null) return null;
+    const value = shownValue(counter);
+    return <div className="mt-progress" role="progressbar" aria-label={`Fortschritt für ${counter.label}`}
+      aria-valuemin={0} aria-valuemax={counter.goal} aria-valuenow={Math.max(0, Math.min(counter.goal, value))}>
+      <span style={{ width: `${String(Math.max(0, Math.min(100, value / counter.goal * 100)))}%` }} />
+    </div>;
+  }
 
-    {countersQuery.isPending ? <section className="card counter-loading" aria-busy="true">
+  function stepButtons(counter: Counter) {
+    return <span className="mt-steps">
+      <button type="button" className="mt-icon" aria-label={`Eins abziehen: ${counter.label}`}
+        onClick={() => step(counter.name, -1)}>−</button>
+      <button type="button" className="mt-icon" aria-label={`Eins dazuzählen: ${counter.label}`}
+        onClick={() => step(counter.name, 1)}>+</button>
+    </span>;
+  }
+
+  const rowFeedback = selected && feedback?.name === selected.name ? feedback : null;
+  const counting = selected && rules ? rulesCounting(rules, selected.name) : [];
+
+  return <div className="mt-page">
+    <h1 className="panel-title" data-panel-heading="counters">Zähler</h1>
+    <form className="mt-bar counter-create-form" onSubmit={(event) => { void createCounter(event); }}>
+      <input type="text" maxLength={50} autoComplete="off" value={newLabel} placeholder="Name des neuen Zählers"
+        aria-label="Anzeigename des neuen Zählers" disabled={createWrite.isPending}
+        onChange={(event) => setNewLabel(event.currentTarget.value)} />
+      <button type="submit" className="btn-primary" disabled={createWrite.isPending}>
+        {createWrite.isPending ? "Wird angelegt …" : "Zähler anlegen"}
+      </button>
+      <span className="mt-feedback counter-feedback" aria-live="polite" data-kind={feedback?.error ? "error" : "ok"}>
+        {feedback?.name === null ? feedback.text : ""}
+      </span>
+      <span className="mt-hint">Zähler halten Werte fest, die Regeln bei Ereignissen erhöhen können.</span>
+    </form>
+
+    {countersQuery.isPending ? <section className="mt-state counter-loading" aria-busy="true">
       <h2 className="sr-only">Zähler werden geladen</h2>
-      <span className="counter-loading-line" aria-hidden="true" />
-      <span className="counter-loading-line" aria-hidden="true" />
-    </section> : countersQuery.error ? <section className="card counter-list-state" role="alert">
+      <span className="mt-skeleton" aria-hidden="true" />
+      <span className="mt-skeleton" aria-hidden="true" />
+    </section> : countersQuery.error && !countersQuery.data ? <section className="mt-state" role="alert">
       <h2>Zähler konnten nicht geladen werden.</h2>
       <p>Bitte versuche es erneut.</p>
       <button type="button" className="btn-small" onClick={() => { void countersQuery.refetch(); }}>Zähler erneut laden</button>
-    </section> : counters.length === 0 ? <section className="card counter-empty-state" data-counter-empty>
+    </section> : !selected ? <section className="mt-state" data-counter-empty>
       <h2>Erstelle deinen ersten Zähler.</h2>
       <p>Ein Zähler zählt z. B. Subs für eine Zielleiste.</p>
-    </section> : <section className="card counter-collection">
-      <div className="card-head"><h2>Deine Zähler</h2></div>
-      <div className="counter-list">
-        {counters.map((counter) => {
-          const progress = counter.goal !== null ? Math.max(0, Math.min(100, counter.value / counter.goal * 100)) : 0;
-          const rowFeedback = feedback?.name === counter.name ? feedback : null;
-          return <article className="counter-row" key={counter.name} data-counter={counter.name}>
-            <div className="counter-row-heading">
-              <h3>{counter.label}</h3>
-              <div className="counter-value"><strong>{numberFormat.format(counter.value)}</strong>
-                {counter.goal === null
-                  ? <span>Kein Ziel</span>
-                  : <span>Ziel: {numberFormat.format(counter.goal)}</span>}
-              </div>
-            </div>
-            {counter.goal !== null && <div className="counter-progress-track" role="progressbar"
-              aria-label={`Fortschritt für ${counter.label}`} aria-valuemin={0} aria-valuemax={counter.goal}
-              aria-valuenow={Math.max(0, Math.min(counter.goal, counter.value))}>
-              <span className="counter-progress-fill" style={{ width: `${String(progress)}%` }} />
-            </div>}
-            <div className="counter-actions">
-              <button type="button" className="btn-small" disabled={mutationPending}
-                aria-label={`Anzeigename umbenennen: ${counter.label}`} onClick={() => {
-                  setRenameName(counter.name); setRenameDraft(counter.label); setGoalName(null);
-                  setResetName(null); setDeleteName(null); setFeedback(null);
-                }}>Umbenennen</button>
-              <button type="button" className="btn-small" disabled={mutationPending}
-                aria-label={`${counter.goal === null ? "Ziel setzen" : "Ziel bearbeiten"}: ${counter.label}`} onClick={() => {
-                  setGoalName(counter.name); setGoalDraft(counter.goal === null ? "" : String(counter.goal));
-                  setRenameName(null); setResetName(null); setDeleteName(null); setFeedback(null);
-                }}>{counter.goal === null ? "Ziel setzen" : "Ziel bearbeiten"}</button>
-              {counter.goal !== null && <button type="button" className="btn-small" disabled={mutationPending}
-                aria-label={`Ziel entfernen: ${counter.label}`} onClick={() => { void clearGoal(counter.name); }}>Ziel entfernen</button>}
-              <button type="button" className="btn-small" disabled={mutationPending || !linksQuery.data?.links?.goal}
-                aria-label={`Zielleisten-Link für ${counter.label} kopieren`} onClick={() => { void copyGoalLink(counter); }}>
-                Link kopieren
-              </button>
-              <button type="button" className="btn-small" disabled={mutationPending}
-                aria-label={`Zurücksetzen: ${counter.label}`} onClick={() => {
-                  setResetName(counter.name); setDeleteName(null); setRenameName(null); setGoalName(null); setFeedback(null);
-                }}>Zurücksetzen</button>
-              <button type="button" className="btn-small counter-delete-button" disabled={mutationPending}
-                aria-label={`Zähler löschen: ${counter.label}`} onClick={() => {
-                  setDeleteName(counter.name); setResetName(null); setRenameName(null); setGoalName(null); setFeedback(null);
-                }}>Löschen</button>
-            </div>
+    </section> : <div className="mt-split">
+      <ul className="mt-counters" aria-label="Deine Zähler">
+        {counters.map((counter) => <li key={counter.name} data-counter-row={counter.name}
+          data-selected={counter.name === selected.name || undefined}>
+          <button type="button" className="mt-counter-name" aria-pressed={counter.name === selected.name}
+            onClick={(event) => {
+              select(counter.name);
+              const page = event.currentTarget.closest(".mt-page");
+              revealStacked(() => page?.querySelector(".mt-detail"));
+            }}>{counter.label}</button>
+          <strong className="mt-counter-value">{numberFormat.format(shownValue(counter))}</strong>
+          {stepButtons(counter)}
+          {counter.goal === null
+            ? <button type="button" className="mt-link" aria-label={`Ziel setzen: ${counter.label}`} onClick={() => {
+              select(counter.name);
+              window.requestAnimationFrame(() => goalInput.current?.focus());
+            }}>Ziel setzen</button>
+            : <span className="mt-goal">
+              {goalBar(counter)}<span className="mono">{numberFormat.format(counter.goal)}</span>
+              <small>{shownValue(counter) >= counter.goal ? "Ziel erreicht" : `noch ${numberFormat.format(counter.goal - shownValue(counter))}`}</small>
+            </span>}
+        </li>)}
+      </ul>
 
-            {renameName === counter.name && <form className="counter-editor" onSubmit={(event) => {
-              event.preventDefault(); void saveLabel(counter.name);
-            }}>
-              <label>Neuer Anzeigename
-                <input type="text" maxLength={50} value={renameDraft} aria-label={`Neuer Anzeigename für ${counter.label}`}
-                  disabled={updateWrite.isPending}
-                  onChange={(event) => setRenameDraft(event.currentTarget.value)} />
-              </label>
-              <button type="submit" className="btn-small" disabled={mutationPending}>Anzeigename speichern</button>
-              <button type="button" className="btn-small" onClick={() => setRenameName(null)}>Abbrechen</button>
-            </form>}
-            {goalName === counter.name && <form className="counter-editor" onSubmit={(event) => {
-              event.preventDefault(); void saveGoal(counter.name);
-            }}>
-              <label>Ziel
-                <input type="number" min={1} step={1} value={goalDraft} aria-label={`Ziel für ${counter.label}`}
-                  disabled={updateWrite.isPending}
-                  onChange={(event) => setGoalDraft(event.currentTarget.value)} />
-              </label>
-              <button type="submit" className="btn-small" disabled={mutationPending}>Ziel speichern</button>
-              <button type="button" className="btn-small" onClick={() => setGoalName(null)}>Abbrechen</button>
-            </form>}
-            {resetName === counter.name && <div className="counter-confirm" role="group"
-              aria-label={`Zurücksetzen von ${counter.label}`}>
-              <p>Soll „{counter.label}“ wirklich auf 0 gesetzt werden?</p>
-              <button type="button" className="btn-small" disabled={mutationPending}
-                onClick={() => { void resetCounter(counter.name); }}>Auf 0 zurücksetzen</button>
-              <button type="button" className="btn-small" onClick={() => setResetName(null)}>Abbrechen</button>
-            </div>}
-            {deleteName === counter.name && <div className="counter-confirm" role="group"
-              aria-label={`Löschen von ${counter.label}`}>
-              <p>„{counter.label}“ wirklich löschen?</p>
-              <button type="button" className="btn-small counter-delete-button" disabled={mutationPending}
-                onClick={() => { void deleteCounter(counter.name); }}>Löschen bestätigen</button>
-              <button type="button" className="btn-small" onClick={() => setDeleteName(null)}>Abbrechen</button>
-            </div>}
-            <div className="counter-row-feedback" aria-live="polite" data-kind={rowFeedback?.error ? "error" : "ok"}>
-              {rowFeedback?.text ?? ""}
-            </div>
-          </article>;
-        })}
-      </div>
-    </section>}
-  </>;
+      <article className="mt-detail" key={selected.name} data-counter={selected.name}>
+        {renameDraft === null ? <div className="mt-title">
+          <h2>{selected.label}</h2>
+          <button type="button" className="mt-link" disabled={mutationPending}
+            aria-label={`Anzeigename umbenennen: ${selected.label}`}
+            onClick={() => { setRenameDraft(selected.label); setFeedback(null); }}>Umbenennen</button>
+        </div> : <form className="mt-title" onSubmit={(event) => { event.preventDefault(); void saveLabel(selected.name); }}
+          onKeyDown={(event) => { if (event.key === "Escape") setRenameDraft(null); }}>
+          <input type="text" autoFocus maxLength={50} value={renameDraft} aria-label={`Neuer Anzeigename für ${selected.label}`}
+            disabled={updateWrite.isPending} onChange={(event) => setRenameDraft(event.currentTarget.value)} />
+          <button type="submit" className="btn-small" disabled={mutationPending}>Anzeigename speichern</button>
+          <button type="button" className="mt-link" onClick={() => setRenameDraft(null)}>Abbrechen</button>
+        </form>}
+
+        <div className="mt-summary">
+          <strong>{numberFormat.format(shownValue(selected))}</strong>
+          <span>{selected.goal === null ? "Kein Ziel" : `Ziel: ${numberFormat.format(selected.goal)}`}</span>
+          {goalBar(selected)}
+        </div>
+
+        <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveValue(selected.name); }}>
+          <label>Stand<input type="number" step={1} value={valueDraft ?? String(shownValue(selected))}
+            aria-label={`Stand für ${selected.label}`} onChange={(event) => setValueDraft(event.currentTarget.value)} /></label>
+          <button type="submit" className="btn-small" disabled={mutationPending || valueDraft === null}>Stand setzen</button>
+        </form>
+        <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveGoal(selected); }}>
+          <label>Ziel<input ref={goalInput} type="number" min={1} step={1} placeholder="Kein Ziel"
+            value={goalDraft ?? String(selected.goal ?? "")} aria-label={`Ziel für ${selected.label}`}
+            disabled={updateWrite.isPending} onChange={(event) => setGoalDraft(event.currentTarget.value)} /></label>
+          <button type="submit" className="btn-small" disabled={mutationPending}>Ziel speichern</button>
+          {selected.goal !== null && <button type="button" className="mt-link" disabled={mutationPending}
+            aria-label={`Ziel entfernen: ${selected.label}`} onClick={() => { void clearGoal(selected.name); }}>Ziel entfernen</button>}
+        </form>
+
+        <div className="mt-actions">
+          {confirm === null ? <>
+            <button type="button" className="mt-link" disabled={!linksQuery.data?.links?.goal}
+              aria-label={`Zielleisten-Link für ${selected.label} kopieren`}
+              onClick={() => { void copyGoalLink(selected); }}>Link kopieren</button>
+            <button type="button" className="mt-link" disabled={mutationPending} aria-label={`Zurücksetzen: ${selected.label}`}
+              onClick={() => { setConfirm("reset"); setFeedback(null); }}>Zurücksetzen</button>
+            <button type="button" className="mt-link mt-danger" disabled={mutationPending}
+              aria-label={`Zähler löschen: ${selected.label}`}
+              onClick={() => { setConfirm("delete"); setFeedback(null); }}>Löschen</button>
+          </> : <div className="mt-confirm" role="group"
+            aria-label={`${confirm === "reset" ? "Zurücksetzen" : "Löschen"} von ${selected.label}`}>
+            <span>{confirm === "reset" ? `„${selected.label}“ auf 0 setzen?` : `„${selected.label}“ wirklich löschen?`}</span>
+            {confirm === "reset"
+              ? <button type="button" className="btn-small" disabled={mutationPending}
+                onClick={() => { void resetCounter(selected.name); }}>Auf 0 zurücksetzen</button>
+              : <button type="button" className="btn-small mt-danger" disabled={mutationPending}
+                onClick={() => { void deleteCounter(selected.name); }}>Löschen bestätigen</button>}
+            <button type="button" className="mt-link" onClick={() => setConfirm(null)}>Abbrechen</button>
+          </div>}
+        </div>
+        <div className="mt-feedback counter-row-feedback" aria-live="polite" data-kind={rowFeedback?.error ? "error" : "ok"}>
+          {rowFeedback?.text ?? ""}
+        </div>
+
+        <h3>Wer zählt</h3>
+        {counting.length ? <ul className="mt-uses">
+          {counting.map(({ rule, step: what }) => <li key={rule.id}>
+            <a href="#regeln">{rule.name || eventLabels[rule.event_type] || "Unbenannte Regel"}</a><span>{what}</span>
+          </li>)}
+        </ul> : <p className="mt-muted">{rules ? "Keine Regel zählt diesen Zähler." : ""}</p>}
+      </article>
+    </div>}
+  </div>;
 }
 
 function channelApi(channelId: string, path: string): string {

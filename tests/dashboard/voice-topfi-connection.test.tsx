@@ -467,8 +467,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     openView("Stimme");
     const voiceTab = viewLink("Stimme");
     expect(voiceTab).toHaveAttribute("aria-current", "page");
-    const select = await screen.findByLabelText("Standardstimme");
-    fireEvent.change(select, { target: { value: "de-DE-Neural2-A" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Als Standard: Deutsch, Stimme A" }));
     const save = screen.getByRole("button", { name: "Speichern" });
     expect(save).toBeEnabled();
     fireEvent.click(save);
@@ -635,13 +634,17 @@ describe("Stimme, Topfi und Verbindung", () => {
   });
 });
 
-describe("Stimme: Vorhören in der Spalte", () => {
+describe("Stimme: Vorhören in der Seite", () => {
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
   const preview = () => find("[data-voice-preview]") as HTMLButtonElement;
   const sentence = () => find("[data-voice-text]") as HTMLInputElement;
   const audio = () => find("[data-voice-audio]") as HTMLAudioElement;
   const openVoice = () => openView("Stimme");
-  const chooseVoice = (voice: string) => fireEvent.change(screen.getByLabelText("Standardstimme"), { target: { value: voice } });
+  // Die Stimmen stehen als Zeilen mit „Als Standard“ da; die gewählte steht oben.
+  const chooseVoice = (voice: string) => fireEvent.click(screen.getByRole("button",
+    { name: `Als Standard: ${voice.replace("de-DE-Neural2-", "Deutsch, Stimme ")}` }));
+  const chosen = () => find("[data-default-voice]").getAttribute("data-default-voice");
+  const loaded = () => screen.findByRole("button", { name: "Als Standard: Deutsch, Stimme A" });
   const previewCalls = (app: { calls: Array<{ path: string }> }) => app.calls.filter((call) => call.path.endsWith("/voices/preview"));
   const toastHidden = () => expect(document.querySelector("[data-toast]")).toHaveAttribute("hidden");
   let play: ReturnType<typeof vi.spyOn>;
@@ -659,20 +662,20 @@ describe("Stimme: Vorhören in der Spalte", () => {
     finishPlay = (error) => { if (error) reject(error); else resolve(); };
   }));
 
-  it("keeps the test sentence and the play button only in the column", async () => {
+  it("keeps the test sentence and the play button in the panel, without a column", async () => {
     await setup();
     openVoice();
-    expect(find("[data-panel=voice] [data-voice-text]")).toBeNull();
-    expect(find("[data-panel=voice] [data-voice-preview]")).toBeNull();
-    expect(find("[data-aside-slot=voice] [data-voice-text]")).toBe(sentence());
+    expect(find("[data-panel=voice] [data-voice-text]")).toBe(sentence());
+    expect(find("[data-panel=voice] [data-voice-preview]")).toBe(preview());
+    expect((find("[data-settings-aside]") as HTMLElement).hidden).toBe(true);
     expect(preview()).toHaveTextContent("Vorhören");
   });
 
-  it("plays the unsaved voice from the column", async () => {
+  it("plays the unsaved voice", async () => {
     const app = await setup();
     openVoice();
-    const select = await screen.findByLabelText("Standardstimme");
-    await waitFor(() => expect(select).toHaveValue("de-DE-Neural2-B"));
+    await loaded();
+    await waitFor(() => expect(chosen()).toBe("de-DE-Neural2-B"));
     expect(find("[data-voice-unsaved]")).toBeNull();
     chooseVoice("de-DE-Neural2-A");
     expect(find("[data-voice-unsaved]")).toHaveTextContent("Ungespeicherte Stimme");
@@ -689,7 +692,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("does not mark the draft dirty when the sentence changes", async () => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     fireEvent.change(sentence(), { target: { value: "Noch ein Satz." } });
     expect(hasDirtyDrafts(getDraftSnapshot())).toBe(false);
     expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
@@ -707,7 +710,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("keeps the sentence and stops the sample on discard", async () => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.change(sentence(), { target: { value: "Mein Satz." } });
     fireEvent.click(preview());
@@ -715,7 +718,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
 
-    expect(screen.getByLabelText("Standardstimme")).toHaveValue("de-DE-Neural2-B");
+    expect(chosen()).toBe("de-DE-Neural2-B");
     expect(pause).toHaveBeenCalled();
     expect(preview()).toHaveTextContent("Vorhören");
     expect(sentence()).toHaveValue("Mein Satz.");
@@ -724,7 +727,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("leaves a running sample alone when saving", async () => {
     const app = await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(preview()).toHaveTextContent("Anhalten"));
@@ -745,7 +748,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   ])("drops a late sample after %s", async (_name, act) => {
     const app = await setup({ deferVoicePreview: true });
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(preview()).toHaveAttribute("aria-busy", "true"));
@@ -768,7 +771,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   ])("stops a sample that was invalidated while play was pending and play() %s", async (_name, end) => {
     await setup();
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     holdPlay();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
@@ -789,7 +792,7 @@ describe("Stimme: Vorhören in der Spalte", () => {
   it("does not let an old sample reset a new one", async () => {
     const app = await setup({ deferVoicePreview: true });
     openVoice();
-    await screen.findByLabelText("Standardstimme");
+    await loaded();
     chooseVoice("de-DE-Neural2-A");
     fireEvent.click(preview());
     await waitFor(() => expect(previewCalls(app)).toHaveLength(1));
