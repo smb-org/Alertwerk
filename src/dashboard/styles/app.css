@@ -551,7 +551,9 @@ body {
 .satz-advanced-field,.satz-own-text .satz-template-field{display:grid;align-content:start;gap:6px;min-width:0}
 .satz-advanced-fields label{color:var(--color-muted);font-size:13px}
 .satz-advanced-fields>.satz-own-text{grid-column:1/-1}
-.satz-own-text .satz-template-field{max-width:520px}
+.satz-own-text,.satz-own-text .satz-template-field{min-width:0}
+.satz-own-text .satz-template-field{grid-template-columns:minmax(0,1fr);max-width:520px}
+.satz-own-text .satz-text-preview{overflow-wrap:anywhere}
 .satz-template-hint{margin:0;color:var(--color-muted);font-size:12px}
 .satz-gifts{display:grid;gap:6px;margin-top:10px;min-width:0}
 .satz-check{display:flex;align-items:flex-start;gap:8px;min-height:30px;color:var(--color-ink);font-size:14px;cursor:pointer}

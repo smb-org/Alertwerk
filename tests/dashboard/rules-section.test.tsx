@@ -2659,7 +2659,8 @@ describe("rules page editor", () => {
     expect(options(viewer)).toEqual([["default", "Vorlesen, wenn im Alert an"], ["true", "Immer vorlesen"],
       ["false", "Nie vorlesen"]]);
     const text = advanced.getByRole("textbox", { name: "Eigener Text für diese Regel" });
-    expect(text).toHaveAccessibleDescription("Leer = Text aus dem Alert. Gilt für Anzeige und Stimme.");
+    expect(text).toHaveAccessibleDescription(
+      "Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang.");
     expect(advanced.getByText("Eigener Text für diese Regel")).toBeVisible();
     expect(section.querySelector(".satz-text-preview")?.textContent).toMatch(/^Vorschau: Mara /u);
     expect(section).toHaveTextContent("Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.");
@@ -2671,7 +2672,7 @@ describe("rules page editor", () => {
     expect(saved!.priority).toBe(1);
     expect(saved!.tts_user_text).toBe(false);
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77'] .rule-tags"))
-      .toHaveTextContent("Vor den normalen Alerts"));
+      .toHaveTextContent("Vorrang"));
   });
 
   it("shows and edits existing side effects inside variant details", async () => {

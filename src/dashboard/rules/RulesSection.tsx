@@ -1319,7 +1319,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
                 </ControlSelect>
               </div>
               <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions}
-                label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme."
+                label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang."
                 value={draft.text_override ?? ""} onChange={(value) => updateField("text_override", value || null)} /></div>
               <p className="satz-tts-note">Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.</p>
             </div>
@@ -1463,7 +1463,7 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
     <div className="rule-tags">
       {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>
         {isLegacyFallback && <span className="chip">Umstellung</span>}
-        {rule.priority === 1 && <span className="chip">Vor den normalen Alerts</span>}
+        {rule.priority === 1 && <span className="chip">Vorrang</span>}
         {rule.cooldown_s > 0 && <span className="chip">Cooldown {rule.cooldown_s} s</span>}
         {topfi && <span className="chip">Topfi</span>}
         <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
