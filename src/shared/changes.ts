@@ -112,7 +112,10 @@ export interface ChangeDetailElement extends Omit<ChangeListElement, "summary_om
   refs: unknown;
   /** Null for a new element, for an entry that keeps no state, and if the state is gone (`available` is false). */
   before: ChangeState | null;
-  /** Null for a deleted element, for an entry that keeps no state, and if the state is unknown (`available` is false). */
+  /**
+   * Null for a deleted element, for an entry that keeps no state, and if the state is unknown (`available` is false): it
+   * is only given if it is proven to be the outcome of this change. A counter has `value` only if the entry tells it.
+   */
   after: ChangeState | null;
   /** False if `before` or `after` should have a state but it is not known any more. */
   available: boolean;

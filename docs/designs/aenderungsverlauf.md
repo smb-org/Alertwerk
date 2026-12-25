@@ -376,7 +376,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
 | `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
-`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
+`deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. Für entfernte Listenmitglieder liest die Liste dafür als Ausnahme von 3.1 den Stand davor, weil nur dort die Twitch-IDs stehen. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
 ## 10 Oberfläche
 

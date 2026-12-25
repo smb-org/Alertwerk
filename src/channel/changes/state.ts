@@ -83,6 +83,14 @@ const DERIVED = ["needs_remote"];
 const DERIVED_SETTINGS = ["scene_place"];
 
 /**
+ * The print of a state that was read before, to compare with a stored `after_print`; `row` as `ElementState.row` holds it.
+ * Throws if the row lacks what its kind needs.
+ */
+export function statePrint(kind: ChangeElementKind, row: Record<string, unknown>): string {
+  return contentPrint(elementContent(kind, row));
+}
+
+/**
  * The current state of an alert, a rule, a list with its members, a counter, a medium, a group of settings or the order of
  * the rules of an event type; null if it does not exist, but an order and settings always do. The key is the `record_id`,
  * the name of a counter, the id of a medium, the `SettingsGroup` or the event type. For some members of a list there is

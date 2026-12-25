@@ -431,6 +431,142 @@ describe("GET /changes/<seq>", () => {
   });
 });
 
+describe("Stand danach nur, wenn er belegt ist", () => {
+  const only = async (channel: Channel, seq: number): Promise<Json> => (await detail(channel, seq)).elements[0] as Json;
+
+  it("Reihenfolgen: unbekannt, sobald Regeln ohne Sortieren dazukommen", async () => {
+    const channel = await addChannel();
+    const add = (name: string): Promise<Json> =>
+      call(channel, "POST", "/rules", { ...ruleBody({ name, event_type: "channel.raid" }), expected_revision: 0 });
+    for (const name of ["Eins", "Zwei"]) await add(name);
+    const rules = (await call(channel, "GET", "/rules?event_type=channel.raid")).rules as Json[];
+    const sorted = rules.filter((rule) => !rule.is_fallback).reverse();
+    await call(channel, "POST", "/rules/reorder", { event_type: "channel.raid", ids: sorted.map((rule) => rule.id),
+      expected_revisions: Object.fromEntries(rules.map((rule) => [rule.id, rule.revision])),
+      expected_record_ids: Object.fromEntries(rules.map((rule) => [rule.id, rule.record_id])) });
+    const { seq } = await latest(channel);
+    const element = await only(channel, seq);
+    expect(element.available).toBe(true);
+    expect(element.after.record_ids.slice(0, 2)).toEqual(sorted.slice(0, 2).map((rule) => rule.record_id));
+    await add("Drei");
+    expect(await only(channel, seq)).toMatchObject({ after: null, available: false });
+  });
+
+  it("Liste: unbekannt, wenn die Mitglieder später geändert wurden", async () => {
+    const channel = await addChannel();
+    const guests = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
+    const { seq } = await latest(channel);
+    expect(await only(channel, seq)).toMatchObject({ after: { name: "Gäste", members: [] }, available: true });
+    await call(channel, "POST", `/lists/${String(guests.id)}/members`,
+      { user_id: "71", login: "gast", display_name: "Gast", ...identity(guests) });
+    expect(await only(channel, seq)).toMatchObject({ after: null, available: false });
+  });
+
+  it("Zähler: nach dem Zurücksetzen ist der Stand danach 0, sonst wird kein Wert genannt", async () => {
+    const channel = await addChannel();
+    const { id } = await call(channel, "POST", "/counters", { label: "Tore" });
+    const name = String(id ?? "tore");
+    const created = await latest(channel);
+    await sql(channel, "UPDATE counter SET value = 8 WHERE name = ?", name);
+    await call(channel, "POST", `/counters/${name}/reset`);
+    const reset = await latest(channel);
+    await sql(channel, "UPDATE counter SET value = 5 WHERE name = ?", name);
+    expect(await only(channel, reset.seq)).toMatchObject({ before: { value: 8 }, after: { value: 0 }, available: true });
+    const element = await only(channel, created.seq);
+    expect(element).toMatchObject({ after: { label: "Tore" }, available: true });
+    expect(element.after).not.toHaveProperty("value");
+  });
+
+  it("unbekannt nach Aufräumen des nächsten Eintrags, Schreiben ohne Verlauf und fehlendem Datensatz", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "Eins");
+    const created = await latest(channel);
+    const path = `/alerts/${String(alert.id)}`;
+    const second = await call(channel, "PUT", path, { name: "Zwei", doc: alert.doc, ...identity(alert) });
+    const toSecond = await latest(channel);
+    await call(channel, "PUT", path, { name: "Drei", doc: alert.doc, ...identity({ ...alert, ...second }) });
+    const third = await latest(channel);
+    await sql(channel, "DELETE FROM change_element WHERE seq = ?", toSecond.seq);
+    expect(await only(channel, created.seq)).toMatchObject({ after: null, available: false });
+    expect((await only(channel, third.seq)).available).toBe(true);
+    await sql(channel, "UPDATE alert SET name = 'Vier' WHERE record_id = ?", alert.record_id);
+    expect(await only(channel, third.seq)).toMatchObject({ after: null, available: false });
+    await sql(channel, "DELETE FROM alert WHERE record_id = ?", alert.record_id);
+    expect(await only(channel, third.seq)).toMatchObject({ after: null, available: false });
+    // An update is no deletion, although its record is gone.
+    expect((await list(channel, "?deleted=1")).entries).toEqual([]);
+  });
+
+  it("Mitglieder: unbekannt, wenn die Liste ohne Verlauf geändert wurde", async () => {
+    const channel = await addChannel();
+    const guests = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
+    await call(channel, "POST", `/lists/${String(guests.id)}/members`,
+      { user_id: "71", login: "gast", display_name: "Gast", ...identity(guests) });
+    const { seq } = await latest(channel);
+    await sql(channel, "DELETE FROM list_member WHERE user_id = '71'");
+    expect(await only(channel, seq)).toMatchObject({ after: null, available: false });
+  });
+});
+
+describe("deleted=1: Mitglieder, defekte Einträge, Medien", () => {
+  async function removedMember(): Promise<{ channel: Channel; add: (id: string, login: string) => Promise<unknown> }> {
+    const channel = await addChannel();
+    await clearHistory(channel);
+    const guests = await call(channel, "POST", "/lists", { name: "Gäste", expected_revision: 0 });
+    const path = `/lists/${String(guests.id)}/members`;
+    const current = async (): Promise<Json> => ({ expected_record_id: guests.record_id,
+      expected_revision: (await call(channel, "GET", `/lists/${String(guests.id)}`)).revision });
+    const add = async (id: string, login: string): Promise<unknown> =>
+      call(channel, "POST", path, { user_id: id, login, display_name: login, ...await current() });
+    await add("71", "gast");
+    await call(channel, "DELETE", `${path}/71`, await current());
+    return { channel, add };
+  }
+
+  it("erkennt ein zurückgekehrtes Mitglied auch nach einer Umbenennung", async () => {
+    const { channel, add } = await removedMember();
+    await add("71", "neu");
+    expect(await list(channel, "?deleted=1")).toMatchObject({ entries: [], deleted_count: 0 });
+  });
+
+  it("hält eine andere Person mit demselben Login nicht für das Mitglied", async () => {
+    const { channel, add } = await removedMember();
+    await add("72", "gast");
+    expect((await list(channel, "?deleted=1")).deleted_count).toBe(1);
+  });
+
+  it("verträgt defektes JSON in summary und before", async () => {
+    const { channel } = await removedMember();
+    const [guests] = await sql(channel, "SELECT record_id FROM user_list WHERE system = 0");
+    for (const [summary, before] of [["{kaputt", "{}"], ['{"removed":["a"]}', "{kaputt"]]) {
+      const seq = await insertEntry(channel, { action: "delete" });
+      await insertElement(channel, seq, { element_kind: "list_members", element_key: guests!.record_id, summary,
+        state_version: 17, before, after_print: "p" });
+    }
+    expect((await list(channel, "?deleted=1")).deleted_count).toBe(1);
+    expect((await list(channel)).entries).toHaveLength(5);
+  });
+
+  it("bietet für ein erneut gelöschtes Medium nur die jüngste Löschung an", async () => {
+    const channel = await addChannel();
+    await clearHistory(channel);
+    const media = await uploaded(channel);
+    await call(channel, "DELETE", `/media/${String(media.id)}`);
+    const first = await latest(channel);
+    await call(channel, "POST", `/media/${String(media.id)}/restore`);
+    await call(channel, "DELETE", `/media/${String(media.id)}`);
+    const entries = (await list(channel)).entries as Json[];
+    const deletions = entries.filter((entry) => entry.action === "delete");
+    const older = deletions.find((entry) => entry.seq === first.seq)!;
+    const newer = deletions.find((entry) => entry.seq !== first.seq)!;
+    expect(older.restorable).toBe(false);
+    expect(older.expires_at - older.at).toBe(CHANGE_RETENTION_MS);
+    expect(newer.restorable).toBe(true);
+    expect(newer.expires_at - newer.at).toBeLessThanOrEqual(MEDIA_TRASH_RETENTION_MS + 5);
+    expect((await list(channel, "?deleted=1")).entries.map((entry: Json) => entry.seq)).toEqual([newer.seq]);
+  });
+});
+
 describe("Zugriff und Geheimnisse", () => {
   it("Besitzer, Manager und Super-Admin lesen, andere nicht", async () => {
     const channel = await addChannel();

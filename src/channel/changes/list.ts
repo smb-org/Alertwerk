@@ -6,7 +6,7 @@ import {
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { readSettings } from "./settings";
-import { readElementState, readMembersState } from "./state";
+import { readElementState, readMembersState, statePrint, type StoredListMember } from "./state";
 
 // Reading the history. Nothing here writes, and whatever has expired is left out although it may still be stored.
 
@@ -137,10 +137,10 @@ function listEntry(ctx: ReadContext, entry: EntryRow, now: number): ChangeListEn
   const counted = ctx.sql.exec<{ count: number; lost: number | null }>(
     `SELECT COUNT(*) AS count, MAX(state_version IS NOT NULL AND before IS NULL) AS lost
      FROM change_element WHERE seq = ?`, entry.seq).one();
-  const trash = MEDIA_OPERATION.exec(entry.operation_id ?? "");
+  const trashedAt = trashedByEntry(ctx, entry);
   return {
     seq: entry.seq, at: entry.at,
-    expires_at: trash ? Number(trash[2]) + MEDIA_TRASH_RETENTION_MS : entry.expires_at,
+    expires_at: trashedAt === null ? entry.expires_at : trashedAt + MEDIA_TRASH_RETENTION_MS,
     actor: { kind: entry.actor_kind, id: entry.actor_id, login: entry.actor_login, role: entry.actor_role } as ChangeActor,
     action: entry.action as ChangeListEntry["action"], origin: entry.origin as ChangeListEntry["origin"], reason: entry.reason,
     elements: elements.map(listElement), element_count: counted.count,
@@ -164,16 +164,23 @@ function readSummary(text: string): Record<string, unknown> {
   return isRecord(summary) ? summary : {};
 }
 
+/**
+ * Since when the medium of this entry is in the trash because of it; null for other entries, and if the medium has been
+ * restored, deleted again or deleted for good since.
+ */
+function trashedByEntry(ctx: ReadContext, entry: EntryRow): number | null {
+  const trash = MEDIA_OPERATION.exec(entry.operation_id ?? "");
+  if (!trash) return null;
+  return ctx.sql.exec("SELECT 1 FROM media WHERE id = ? AND trashed_at = ?", Number(trash[1]), Number(trash[2]))
+    .toArray().length > 0 ? Number(trash[2]) : null;
+}
+
 /** See `ChangeListEntry.restorable`. */
 function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
   if (entry.origin === "rollback") return false;
   const trashedSince = now - MEDIA_TRASH_RETENTION_MS;
   // Also without a state: media deleted during a rollback.
-  const trash = MEDIA_OPERATION.exec(entry.operation_id ?? "");
-  if (trash) {
-    return ctx.sql.exec("SELECT 1 FROM media WHERE id = ? AND trashed_at > ?", Number(trash[1]), trashedSince)
-      .toArray().length > 0;
-  }
+  if (MEDIA_OPERATION.test(entry.operation_id ?? "")) return (trashedByEntry(ctx, entry) ?? 0) > trashedSince;
   const hasState = ctx.sql.exec(
     `SELECT 1 FROM change_element WHERE seq = ? AND element_kind IN (SELECT value FROM json_each(?)) AND before IS NOT NULL
      LIMIT 1`, entry.seq, JSON.stringify(RESTORABLE)).toArray().length > 0;
@@ -187,7 +194,11 @@ function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
 /**
  * The entries that deleted something which is still missing and has a stored state or is in the trash, each with the kinds
  * of what is missing. For every element only its newest deletion counts. It looks up what is missing instead of looking
- * through the states: apart from the members of lists only the keys in the index are read, and one row per missing record.
+ * through the states, except for the members of lists.
+ *
+ * Its cost, paid by every page of the list for `deleted_count`: the index rows of all alerts, rules, lists and counters in
+ * the history, one row per missing one, the media, every removal of members with its `summary` and `before`, and all
+ * members of each list such a removal is from.
  */
 function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
   const found = new Map<number, Set<string>>();
@@ -203,7 +214,8 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
        JOIN change_element AS element
          ON element.element_kind = ? AND element.element_key = latest.element_key AND element.seq = latest.seq
        JOIN change_entry AS entry ON entry.seq = latest.seq
-       WHERE element.state_version IS NOT NULL AND element.before IS NOT NULL AND entry.expires_at > ?`,
+       WHERE element.state_version IS NOT NULL AND element.before IS NOT NULL AND element.after_print IS NULL
+         AND entry.expires_at > ?`,
       kind, kind, now)) add(seq, kind);
   }
   for (const { seq } of ctx.sql.exec<{ seq: number }>(
@@ -214,29 +226,40 @@ function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>>
   return found;
 }
 
-/** Entries that removed somebody who is still not on the list; for every person only the newest removal. */
+/**
+ * Entries that removed somebody who is still not on the list; for every person only the newest removal. `summary` names the
+ * removed by login, which can change or pass to somebody else, so their ids come from `before`: the one place where
+ * the list reads states.
+ */
 function removedMembers(ctx: ReadContext, now: number): Set<number> {
   const found = new Set<number>();
   const seen = new Set<string>();
   const present = new Map<string, Set<string>>();
-  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; login: string }>(
-    `SELECT element.seq AS seq, element.element_key AS list, user_list.id AS list_id, removed.value AS login
+  // Row by row, so only one state is in memory. A broken `summary` must not fail the query.
+  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; summary: string; before: string }>(
+    `SELECT element.seq AS seq, element.element_key AS list, user_list.id AS list_id, element.summary AS summary,
+       element.before AS before
      FROM change_element AS element
      JOIN change_entry AS entry ON entry.seq = element.seq
      JOIN user_list ON user_list.record_id = element.element_key
-     JOIN json_each(element.summary, '$.removed') AS removed
      WHERE element.element_kind = 'list_members' AND element.before IS NOT NULL AND entry.expires_at > ?
+       AND CASE WHEN json_valid(element.summary) THEN json_type(element.summary, '$.removed') END = 'array'
      ORDER BY element.seq DESC`, now)) {
-    const person = `${row.list}\n${row.login}`;
-    if (seen.has(person)) continue;
-    seen.add(person);
-    let logins = present.get(row.list);
-    if (!logins) {
-      logins = new Set(ctx.sql.exec<{ login: string }>("SELECT login FROM list_member WHERE list_id = ?", row.list_id)
-        .toArray().map((member) => member.login));
-      present.set(row.list, logins);
+    const state = parseJson(row.before);
+    if (!isRecord(state) || !Array.isArray(state.members)) continue;
+    const removed = new Set<unknown>(readSummary(row.summary).removed as unknown[]);
+    let members = present.get(row.list);
+    if (!members) {
+      members = new Set(ctx.sql.exec<{ user_id: string }>("SELECT user_id FROM list_member WHERE list_id = ?", row.list_id)
+        .toArray().map((member) => member.user_id));
+      present.set(row.list, members);
     }
-    if (!logins.has(row.login)) found.add(row.seq);
+    for (const [userId, login] of state.members as StoredListMember[]) {
+      const person = `${row.list}\n${userId}`;
+      if (!removed.has(login) || seen.has(person)) continue;
+      seen.add(person);
+      if (!members.has(userId)) found.add(row.seq);
+    }
   }
   return found;
 }
@@ -255,7 +278,7 @@ function detailElement(ctx: ReadContext, entry: EntryRow, row: ElementRow): Chan
   const isLost = stored.state_version !== null && stored.before === null;
   const before = stored.before === null ? null : publicState(kind, stored.before);
   // Without a print there is nothing afterwards: a deletion, or an entry that only names the element.
-  const after = stored.after_print === null ? NOTHING : stateAfter(ctx, entry.seq, row, before);
+  const after = stored.after_print === null ? NOTHING : stateAfter(ctx, entry, row, before, stored.after_print);
   return {
     id: row.id, kind: kind as ChangeElementKind, key: row.element_key, name: row.element_name,
     summary: readSummary(row.summary), refs: parseJson(stored.refs), before, after: after.state,
@@ -278,10 +301,30 @@ function parsedColumns(kind: string, row: Record<string, unknown>): Record<strin
   }));
 }
 
-/** The state before the next change of the element, or else what there is today. */
-function stateAfter(ctx: ReadContext, seq: number, element: ElementRow, before: ChangeState | null): Known {
+/**
+ * The state before the next change of the element, or else what there is today, but only if it has the content that was
+ * recorded as the outcome: changes without an entry, of another kind (members of a list, a new rule for an order) or with
+ * a removed entry would otherwise be shown as part of this one.
+ */
+function stateAfter(ctx: ReadContext, entry: EntryRow, element: ElementRow, before: ChangeState | null,
+  print: string): Known {
   const { element_kind: kind, element_key: key } = element;
-  if (kind === "list_members") return membersAfter(ctx, seq, key, before);
+  const { seq } = entry;
+  if (kind === "list_members") return membersAfter(ctx, seq, key, before, print);
+  const proven = (row: unknown): Known => {
+    if (!isRecord(row)) return UNKNOWN;
+    try {
+      if (statePrint(kind as ChangeElementKind, row) !== print) return UNKNOWN;
+    } catch { return UNKNOWN; }
+    const state = parsedColumns(kind, row);
+    // The value of a counter is no part of the print and moves with events: only what the entry itself tells.
+    if (kind === "counter") {
+      const value = entry.action === "reset" ? 0 : readSummary(element.summary).value;
+      delete state.value;
+      if (typeof value === "number") state.value = value;
+    }
+    return { state, known: true };
+  };
   // Entries that only name the element, with neither a state nor a print, changed nothing of it.
   const next = ctx.sql.exec<{ state_version: number | null; before: string | null }>(
     `SELECT element.state_version, element.before FROM change_element AS element
@@ -289,17 +332,17 @@ function stateAfter(ctx: ReadContext, seq: number, element: ElementRow, before: 
      WHERE element.element_kind = ? AND element.element_key = ? AND element.seq > ?
        AND (element.state_version IS NOT NULL OR element.after_print IS NOT NULL OR entry.origin = 'rollback')
      ORDER BY element.seq LIMIT 1`, kind, key, seq).toArray()[0];
-  if (next) return next.before === null ? UNKNOWN : { state: publicState(kind, next.before), known: true };
+  if (next) return proven(parseJson(next.before));
   if (!READABLE.includes(kind) || (kind === "settings" && readSettings(ctx, key) === null)) return UNKNOWN;
-  const current = readElementState(ctx, kind as ChangeElementKind, key);
-  return current ? { state: parsedColumns(kind, current.row), known: true } : NOTHING;
+  return proven(readElementState(ctx, kind as ChangeElementKind, key)?.row);
 }
 
 /**
  * The same for some members of a list: every person from the next change that names them, or from the next state of the
  * whole list, or else from the list today.
  */
-function membersAfter(ctx: ReadContext, seq: number, listRecordId: string, before: ChangeState | null): Known {
+function membersAfter(ctx: ReadContext, seq: number, listRecordId: string, before: ChangeState | null,
+  print: string): Known {
   if (!isRecord(before) || !Array.isArray(before.user_ids)) return UNKNOWN;
   const userIds = before.user_ids as string[];
   const open = new Set(userIds);
@@ -328,10 +371,12 @@ function membersAfter(ctx: ReadContext, seq: number, listRecordId: string, befor
   }
   if (open.size > 0) {
     const current = readMembersState(ctx, listRecordId, [...open]);
-    take(current?.row ?? {}, open);
+    if (!current) return UNKNOWN;
+    take(current.row, open);
   }
   members.sort((left, right) => left[0] < right[0] ? -1 : 1);
-  return { state: { user_ids: userIds, members }, known: true };
+  const state = { user_ids: userIds, members };
+  return statePrint("list_members", state) === print ? { state, known: true } : UNKNOWN;
 }
 
 function answer(body: unknown, status = 200): Response {
