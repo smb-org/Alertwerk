@@ -256,6 +256,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     setDocument(doc, name, alert = {}, saved = true) {
       flushTextHistory();
       geometryDragStart = null;
+      transactionStart = null;
       const clonedDoc = doc ? clone(doc) : null;
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },

@@ -115,4 +115,11 @@ describe("editor panel tab", () => {
     store.actions.commitGeometryDrag();
     expect(store.isDragging()).toBe(false);
   });
+
+  it("ends an open history transaction with another document", () => {
+    const store = createEditorStore({ doc });
+    store.actions.beginHistoryTransaction();
+    store.actions.setDocument(doc, "Anderer");
+    expect(store.isDragging()).toBe(false);
+  });
 });

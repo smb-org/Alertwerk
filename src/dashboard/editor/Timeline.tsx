@@ -23,6 +23,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
+  const pressedOnAnchor = useRef(false);
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
   const { type: previewType, state: previewState, media: previewMedia } = preview;
@@ -107,6 +108,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
 
   function onTimelinePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
     const target = event.target as HTMLElement;
+    pressedOnAnchor.current = target.closest("[data-timeline-anchor]") !== null;
     const marker = target.closest<HTMLElement>("[data-timeline-playhead]");
     if (marker) {
       if (store.getSnapshot().preview.playing) store.actions.setPreview({ playing: false });
@@ -164,6 +166,13 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     timeline.addEventListener("pointercancel", up);
     try { timeline.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional in test environments. */ }
     event.preventDefault();
+  }
+
+  /** A drag from a mark ends in a click on the track around it: it chooses nothing. */
+  function onTrackClick(layerId: string): void {
+    const fromMark = pressedOnAnchor.current;
+    pressedOnAnchor.current = false;
+    if (!fromMark) store.actions.setSelectedLayer(layerId);
   }
 
   function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
@@ -247,7 +256,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
             style={spanStyle(axisSpan(voice, visibleMs))} />
         </div>}
         {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          data-timeline-track={layer.id} onClick={() => store.actions.setSelectedLayer(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
+          data-timeline-track={layer.id} onClick={() => onTrackClick(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
       </div>
     </div>
   </section>;

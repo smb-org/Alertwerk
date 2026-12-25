@@ -727,13 +727,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     alertReloadInFlight.current = true;
     setAlertReloading(true);
     const token = generation.current;
-    const state = JSON.stringify({ doc: before.doc, name: before.name });
+    const state = editorSnapshotOf(before.doc, before.name);
     try {
       const latest = await queryClient.fetchQuery({ queryKey: keys.alerts(channelId, before.alert.id),
         queryFn: ({ signal }) => request<EditorAlert>(`${api}/alerts/${String(before.alert.id)}`, { signal }), staleTime: 0 });
       const current = store.getSnapshot();
       if (generation.current !== token || current.alert.id !== before.alert.id ||
-          JSON.stringify({ doc: current.doc, name: current.name }) !== state) return;
+          editorSnapshotOf(current.doc, current.name) !== state) return;
       store.actions.setDocument(latest.doc, latest.name, { id: latest.id, recordId: latest.record_id, revision: latest.revision }, true);
       clearEditorConflictToast();
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (data) => ({

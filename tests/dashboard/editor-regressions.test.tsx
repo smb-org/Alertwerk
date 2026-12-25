@@ -796,6 +796,33 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("applies a reloaded alert although a field was set anew in the meantime", async () => {
+    const alert = fixtureAlert();
+    alert.doc.layers[0] = { start: "after_voice", ...alert.doc.layers[0]! } as AlertDocument["layers"][number];
+    let finishReload!: (response: Response) => void;
+    let reading = false;
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
+      if (method === "GET" && path.endsWith("/alerts/1")) {
+        reading = true;
+        return new Promise<Response>((resolve) => { finishReload = resolve; });
+      }
+      return Response.json({});
+    }, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Local name").blur();
+    save(window);
+    const reload = () => [...window.document.querySelectorAll("button")]
+      .find((button) => button.textContent === "Neu laden und vergleichen");
+    await vi.waitFor(() => expect(reload()).toBeDefined());
+    act(() => { fireEvent.click(reload() as unknown as Element); });
+    await vi.waitFor(() => expect(reading).toBe(true));
+    changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "");
+    changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "after_voice");
+    finishReload(Response.json({ ...alert, name: "Server name", revision: 2 }));
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Server name"));
+    await window.happyDOM.abort();
+  });
+
   it("forces Alert-Box conflict reloads to fetch the latest server version", async () => {
     let configReads = 0;
     const { window, client } = await initializeEditor(() => Response.json({}), (method) => {

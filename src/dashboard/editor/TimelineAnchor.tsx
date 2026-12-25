@@ -6,6 +6,8 @@ import type { EditorStore } from "./store";
 
 /** A press that has moved further than this is a drag, not a click. */
 const DRAG_PX = 4;
+/** The click of a drag follows its release at once; later ones count again. */
+const CLICK_AFTER_DRAG_MS = 100;
 
 const TEXTS: Record<LayerEdge, { side: string; free: string; anchored: string; locked: string }> = {
   start: { side: "Start", free: "Sofort", anchored: "Nach der Sprachausgabe", locked: "weil die Ebene mit der Sprachausgabe endet" },
@@ -26,8 +28,9 @@ interface TimelineAnchorProps {
  */
 export function TimelineAnchor({ store, layer, edge, style }: TimelineAnchorProps) {
   const dragged = useRef(false);
+  const forget = useRef<number | undefined>(undefined);
   const unwatch = useRef<() => void>(() => undefined);
-  useEffect(() => () => unwatch.current(), []);
+  useEffect(() => () => { unwatch.current(); window.clearTimeout(forget.current); }, []);
 
   const texts = TEXTS[edge];
   const locked = anchorLocked(layer, edge);
@@ -38,6 +41,7 @@ export function TimelineAnchor({ store, layer, edge, style }: TimelineAnchorProp
   /** Watches the whole window: the pointer may leave the mark and come back before it is released. */
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>): void {
     unwatch.current();
+    window.clearTimeout(forget.current);
     dragged.current = false;
     const view = event.currentTarget.ownerDocument.defaultView ?? window;
     const { pointerId, clientX, clientY } = event;
@@ -48,6 +52,8 @@ export function TimelineAnchor({ store, layer, edge, style }: TimelineAnchorProp
       if (next.pointerId !== pointerId) return;
       follow(next);
       unwatch.current();
+      // Released beside the mark, no click follows: a later one, without a press, must not be dropped.
+      forget.current = window.setTimeout(() => { dragged.current = false; }, CLICK_AFTER_DRAG_MS);
     };
     view.addEventListener("pointermove", follow, true);
     view.addEventListener("pointerup", release, true);

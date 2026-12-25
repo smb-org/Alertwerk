@@ -1757,9 +1757,14 @@ test("dragging an anchor never toggles it", async ({ page }) => {
   const start = anchorOf(page, "clip", "start");
   const before = await start.getAttribute("aria-label");
   const undo = page.locator("[data-editor-undo]");
+  // Eine andere Ebene ist gewählt und „Alert“ offen: Ein Zug an einer Marke ändert auch daran nichts.
+  await page.locator('[data-layer-list] [data-layer-id="text"] .layer-select').click();
+  await openPanelTab(page, "Alert");
   const unchanged = async () => {
     await expect(start).toHaveAttribute("aria-label", before!);
     await expect(undo).toBeDisabled();
+    await expect(page.locator('[data-layer-list] .layer-row.is-selected')).toHaveAttribute("data-layer-id", "text");
+    await expect(page.getByRole("tab", { name: "Alert", exact: true })).toHaveAttribute("aria-selected", "true");
   };
   const from = await centerOf(start);
   // Nach außen.
@@ -1775,7 +1780,15 @@ test("dragging an anchor never toggles it", async ({ page }) => {
   await page.mouse.move(from.x, from.y, { steps: 4 });
   await page.mouse.up();
   await unchanged();
-  // Auf einer anderen Marke loslassen, und ein Zug vom Balken auf die Marke.
+  // Auf der eigenen Spur und auf der anderen Marke derselben Zeile loslassen.
+  for (const target of [{ x: from.x + 14, y: from.y }, await centerOf(anchorOf(page, "clip", "end"))]) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(target.x, target.y, { steps: 4 });
+    await page.mouse.up();
+    await unchanged();
+  }
+  // Auf einer Marke einer anderen Zeile loslassen.
   const other = await centerOf(anchorOf(page, "text", "end"));
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();

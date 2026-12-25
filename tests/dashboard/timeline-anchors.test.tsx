@@ -42,13 +42,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+const workspace = (store: ReturnType<typeof createEditorStore>, items: EditorMedia[]) => <AlertEditor store={store} media={items}
+  voices={[]} onClose={() => undefined} onOpenScene={() => undefined} onPreviewTypeChange={() => undefined}
+  onReloadAlert={() => undefined} onReloadConfig={() => undefined} alertReloading={false} configReloading={false}
+  testSending={false} onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false}
+  backgroundPending={false} onBackgroundChange={() => undefined} />;
+
 function editor(doc: AlertDocument = alertDoc()) {
   const store = createEditorStore({ doc });
-  renderDashboard(<AlertEditor store={store} media={media} voices={[]} onClose={() => undefined}
-    onOpenScene={() => undefined} onPreviewTypeChange={() => undefined} onReloadAlert={() => undefined}
-    onReloadConfig={() => undefined} alertReloading={false} configReloading={false} testSending={false}
-    onSendTest={() => undefined} savedSceneSize={{ w: 1920, h: 1080 }} sceneSizeDraft={false} backgroundPending={false}
-    onBackgroundChange={() => undefined} />);
+  renderDashboard(workspace(store, media));
   return store;
 }
 
@@ -162,6 +164,55 @@ describe("Anker-Marken", () => {
     act(() => { fireEvent.keyDown(start, { key: "Enter" }); });
     click(start);
     expect("start" in layerOf(store, "clip")).toBe(false);
+  });
+
+  it("counts a click that comes well after the drag, without a new press", async () => {
+    const store = editor();
+    const start = mark("clip", "start")!;
+    act(() => { fireEvent.pointerDown(start, { pointerId: 1, button: 0, clientX: 300, clientY: 40 }); });
+    act(() => { fireEvent.pointerUp(window, { pointerId: 1, clientX: 360, clientY: 40 }); });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+    click(start);
+    expect(layerOf(store, "clip").start).toBe("after_voice");
+  });
+
+  it("does not choose the layer when a press on a mark is released on its track", () => {
+    const store = editor();
+    act(() => store.actions.setSelectedLayer("main"));
+    act(() => store.actions.setPanelTab("alert"));
+    const track = document.querySelector('[data-timeline-track="clip"]')!;
+    // The browser sends the click to the common ancestor of press and release: the track.
+    act(() => { fireEvent.pointerDown(mark("clip", "start")!, { pointerId: 1, button: 0, clientX: 300, clientY: 40 }); });
+    act(() => { fireEvent.pointerUp(track, { pointerId: 1, clientX: 380, clientY: 40 }); });
+    click(track);
+    expect(store.getSnapshot()).toMatchObject({ selectedLayerId: "main", panelTab: "alert" });
+    act(() => { fireEvent.pointerDown(track, { pointerId: 1, button: 0, clientX: 380, clientY: 40 }); });
+    click(track);
+    expect(store.getSnapshot()).toMatchObject({ selectedLayerId: "clip", panelTab: "layer" });
+  });
+
+  it("closes a canvas drag that a redraw interrupts", () => {
+    const errors = vi.spyOn(console, "error");
+    const store = createEditorStore({ doc: alertDoc() });
+    const view = renderDashboard(workspace(store, media));
+    const canvas = document.querySelector<HTMLElement>("[data-canvas-stage]")!;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 450);
+    const x = layerOf(store, "clip").x;
+    act(() => { fireEvent.pointerDown(document.querySelector('[data-canvas] [data-layer-id="clip"]')!,
+      { pointerId: 1, button: 0, clientX: 100, clientY: 100 }); });
+    act(() => { fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 180, clientY: 100, altKey: true }); });
+    expect(store.isDragging()).toBe(true);
+    // The media are loaded again, so the canvas is set up anew.
+    view.rerender(workspace(store, [...media]));
+    expect(store.isDragging()).toBe(false);
+    expect(layerOf(store, "clip").x).toBeCloseTo(x + 10, 5);
+    click(mark("clip", "start"));
+    expect(layerOf(store, "clip").start).toBe("after_voice");
+    act(() => { store.actions.undo(); });
+    act(() => { store.actions.undo(); });
+    expect(layerOf(store, "clip").x).toBe(x);
+    expect(store.getSnapshot().canUndo).toBe(false);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("suppresses the repetition of a held key", () => {
