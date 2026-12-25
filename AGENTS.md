@@ -20,6 +20,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `admin.ts`: `ChannelAdmin`: Verwaltungs-API (Regeln, Alerts, Medien, Listen, Event-Log, Webhooks, Zähler).
   - `test-hooks.ts`: `ChannelTestHooks`: alle `…ForTest`-Methoden, nur mit `TEST_MODE` nutzbar.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
+  - `alert-usage.ts`: freie Funktionen dazu, welche Regeln und Ereignisse einen Alert verwenden, und wie die Regeln beim Löschen umgestellt werden.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
   - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).

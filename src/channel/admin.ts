@@ -53,6 +53,7 @@ import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
+import { alertEvents, alertRuleUsage, planAlertReplacement } from "./alert-usage";
 import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
@@ -194,6 +195,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return this.createAlert(parsed.value, actor!);
     }
+    const usageMatch = path.match(/^\/alerts\/([1-9][0-9]*)\/usage$/u);
+    if (usageMatch && request.method === "GET") return this.readAlertUsage(Number(usageMatch[1]));
     const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
     if (alertMatch && request.method === "GET") {
       const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
@@ -207,7 +210,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.updateAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (alertMatch && request.method === "DELETE") {
-      const parsed = await readApiJson(request, 4 * 1024);
+      // Room for one entry per rule that is switched over along with the deletion.
+      const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
@@ -855,6 +859,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
   }
 
+  private readAlertUsage(id: number): Response {
+    const alert = this.ctx.storage.sql.exec<{ id: number; revision: number; record_id: string }>(
+      "SELECT id, revision, record_id FROM alert WHERE id = ?", id).toArray()[0];
+    return alert ? apiJson({ alert, rules: alertRuleUsage(this.allRules(), id),
+      events: alertEvents(this.ctx.storage.sql, id) }) : apiError("alert_not_found", 404);
+  }
+
   private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
@@ -917,8 +928,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (conflict) return conflict;
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
+    let replaced: Rule[] = [];
+    if (value.rules !== undefined) {
+      const plan = planAlertReplacement(this.allRules(), id, value.rules, (other) =>
+        this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE id = ?", other).toArray().length > 0);
+      if ("error" in plan) return apiError(plan.error, plan.status, plan.extra);
+      replaced = plan.rules;
+    }
     const usedBy: Array<Record<string, unknown>> = [];
     for (const rule of this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule").toArray()) {
+      if (replaced.some((item) => item.id === rule.id)) continue;
       const actions = parseJson(rule.always_actions);
       const choices = parseJson(rule.choices);
       const mentions = (items: unknown): boolean => Array.isArray(items) && items.some((item) => isRecord(item) &&
@@ -931,12 +950,39 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     const changes = this.changeContext();
     const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
-    this.ctx.storage.transactionSync(() => changeElement(changes, change, () => {
+    const remove = (): void => changeElement(changes, change, () => {
       raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
-    }));
+    });
+    if (replaced.length === 0) this.ctx.storage.transactionSync(remove);
+    else this.replaceRuleActions(replaced, remove);
     return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private allRules(): Rule[] {
+    return this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule ORDER BY event_type, position, id").toArray()
+      .map((row) => this.ruleFromRow(row));
+  }
+
+  /** Writes the new actions of several rules and whatever `also` does in one transaction. */
+  private replaceRuleActions(rules: Rule[], also: () => void): void {
+    const now = Date.now();
+    const beforeTypes = this.eventSubTypes();
+    this.applySubscriptionCoverageChange(now, () => {
+      for (const rule of rules) {
+        this.ctx.storage.sql.exec(
+          "UPDATE rule SET always_actions = ?, choices = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+          JSON.stringify(rule.always_actions), JSON.stringify(rule.choices), now, rule.id);
+      }
+      also();
+    });
+    this.invalidateRuleCache();
+    const afterTypes = this.eventSubTypes();
+    if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
+    if (beforeTypes.includes("channel.chat.message") !== afterTypes.includes("channel.chat.message")) {
+      this.bumpChatRuleRevision();
+    }
   }
 
   private alertNameIsTaken(name: string, exceptId = 0): boolean {
