@@ -1,4 +1,5 @@
 import { openView } from "./navigation";
+import { pickBackground, pickFormat } from "./scene-controls";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -161,7 +162,7 @@ async function startSession(page: Page): Promise<E2ESession> {
 /** Die Option „Bild aus Medien“ ist gesperrt, bis die Medienliste Bilder enthält. */
 async function chooseSceneImage(toolbar: Locator): Promise<void> {
   await expect(toolbar.locator('[data-scene-bg] option[value="image"]')).toBeEnabled();
-  await toolbar.locator("[data-scene-bg]").selectOption("image");
+  await pickBackground(toolbar.page(), "image");
 }
 
 async function waitForSceneLayout(page: Page): Promise<void> {
@@ -181,8 +182,8 @@ test("saves scene size after background autosave advances the config revision", 
   const background = initialConfig.config.scene_bg?.kind === "black" ? "white" : "black";
   const preset = initialConfig.config.alert_box.preset === "9:16" ? "4:1" : "9:16";
 
-  await page.locator("[data-box-preset]").selectOption(preset);
-  await page.locator('[data-panel="scene"] [data-scene-bg]').selectOption(background);
+  await pickFormat(page, preset);
+  await pickBackground(page, background);
   await expect.poll(() => page.evaluate(async () => fetch("/api/c/4567/config").then((response) => response.json()) as Promise<{
     config: { scene_bg?: { kind?: string } };
   }>).then((config) => config.config.scene_bg?.kind)).toBe(background);
@@ -249,8 +250,8 @@ test("keeps alert conflict reload available from the overview after the toast ch
   await expect(page.getByText("Entwurf im Konflikt", { exact: true })).toBeVisible();
   const desktopChipBox = (await page.locator("[data-editor-conflict-overview]").boundingBox())!;
   const desktopCreateBox = (await createButton.boundingBox())!;
-  expect(desktopChipBox.x + desktopChipBox.width).toBeLessThan(desktopCreateBox.x);
-  expect(desktopCreateBox.x - desktopChipBox.x - desktopChipBox.width).toBeCloseTo(8, 0);
+  // Der Hinweis steht in der Filterzeile unter den Aktionen, rechtsbündig mit ihnen.
+  expect(desktopChipBox.y).toBeGreaterThanOrEqual(desktopCreateBox.y + desktopCreateBox.height);
   await captureIssueState(page, "scene-rest-alert-conflict-overview");
   await page.setViewportSize({ width: 360, height: 740 });
   expect(page.viewportSize()).toEqual({ width: 360, height: 740 });
@@ -259,7 +260,7 @@ test("keeps alert conflict reload available from the overview after the toast ch
   const mobileCreateBox = (await createButton.boundingBox())!;
   expect(mobileHeaderBox.height).toBeCloseTo(initialMobileHeaderHeight, 0);
   expect(mobileCreateBox.x).toBeCloseTo(initialMobileCreateX, 0);
-  expect(mobileChipBox.x + mobileChipBox.width).toBeLessThanOrEqual(mobileCreateBox.x);
+  expect(mobileChipBox.y).toBeGreaterThanOrEqual(mobileCreateBox.y + mobileCreateBox.height);
   expect(mobileChipBox.y).toBeGreaterThanOrEqual(mobileHeaderBox.y);
   expect(mobileChipBox.y + mobileChipBox.height).toBeLessThanOrEqual(mobileHeaderBox.y + mobileHeaderBox.height + 1);
   expect(mobileCreateBox.y).toBeGreaterThanOrEqual(mobileHeaderBox.y);
@@ -396,6 +397,9 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   const alertX = page.locator(`[data-scene-field="x"][data-scene-id="${String(alert!.id)}"]`);
   const alertWidth = page.locator(`[data-scene-field="width"][data-scene-id="${String(alert!.id)}"]`);
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+  const alertRow = page.locator(`.scene-list-row[data-target-id="${String(alert!.id)}"]`);
+  const topfiRow = page.locator('.scene-list-row[data-target-id="topfi"]');
+  await alertRow.click();
   await alertX.fill("18");
   await alertX.press("Tab");
   await expect.poll(() => page.evaluate(async (id) => {
@@ -410,6 +414,7 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
     const saved = await response.json() as { doc?: { frame?: { sw: number } } };
     return saved.doc?.frame?.sw;
   }, alert!.id)).toBe(70);
+  await topfiRow.click();
   await topfiX.fill("50");
   await topfiX.press("Tab");
   await expect.poll(() => page.evaluate(async () => {
@@ -424,8 +429,10 @@ test("saves alert and Topfi placements, then renders the persisted scene in the 
   const savedAlertX = page.locator(`[data-scene-field="x"][data-scene-id="${String(alert!.id)}"]`);
   const savedAlertWidth = page.locator(`[data-scene-field="width"][data-scene-id="${String(alert!.id)}"]`);
   const savedTopfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+  await alertRow.click();
   await expect(savedAlertX).toHaveValue("18");
   await expect(savedAlertWidth).toHaveValue("70");
+  await topfiRow.click();
   await expect(savedTopfiX).toHaveValue("50");
   const placement = await page.evaluate((id) => {
     const stage = document.querySelector<HTMLElement>("[data-scene-stage]")!;
@@ -493,6 +500,7 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await openView(page, "alerts");
   await openView(page, "scene");
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+  await page.locator('.scene-list-row[data-target-id="topfi"]').click();
   await topfiX.fill("0");
   await topfiX.press("Tab");
   await expect.poll(() => page.evaluate(async () => {
@@ -561,7 +569,7 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toHaveCount(0);
   await expect(gammaRow).toHaveAttribute("aria-current", "true");
 
-  await gammaRow.getByRole("button", { name: `An Inhalt anpassen: ${names[2]}` }).click();
+  await page.getByRole("button", { name: `An Inhalt anpassen: ${names[2]}` }).click();
   await expect.poll(() => page.evaluate(async (id) => {
     const response = await fetch(`/api/c/4567/alerts/${String(id)}`);
     const saved = await response.json() as { doc?: { frame?: { sw: number } }; revision?: number };
@@ -601,6 +609,7 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
   await openView(page, "scene");
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(alpha)}"]`)).toBeVisible();
   await expect(page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`)).toBeVisible();
+  await gammaRow.click();
   await expect(page.locator(`[data-scene-field="x"][data-scene-id="${String(gamma)}"]`))
     .toHaveValue(String(Number(draggedFrame!.x.toFixed(2))));
   await expect(page.locator(`[data-scene-field="width"][data-scene-id="${String(gamma)}"]`))
@@ -854,10 +863,10 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await expect(toolbar).toBeVisible();
-  await expect(toolbar.getByLabel("Format")).toBeVisible();
+  await expect(toolbar.getByRole("group", { name: "Format" })).toBeVisible();
   await expect(toolbar.locator("[data-obs-size]")).toHaveText("1920 × 1080");
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
-  await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
+  await expect(toolbar.getByRole("group", { name: "Hintergrund" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg-image]")).toHaveCount(0);
   await expect(toolbar.getByRole("button", { name: "Overlay-URL kopieren" })).toBeVisible();
   const help = toolbar.locator("[data-scene-help] > summary");
@@ -888,7 +897,7 @@ test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page 
   ]);
   expect(imageRow).toBeLessThanOrEqual(1);
   expect(stageWithImage?.y).toBeCloseTo(stageBeforeImage!.y, 0);
-  await toolbar.locator("[data-scene-bg]").selectOption("checker");
+  await pickBackground(page, "checker");
   await expect(toolbar.locator("[data-scene-bg]")).toHaveValue("checker");
 
   await help.click();
@@ -903,7 +912,7 @@ test("wraps the custom scene toolbar without overlapping controls at 1280 pixels
   await waitForSceneLayout(page);
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
-  await toolbar.locator("[data-box-preset]").selectOption("custom");
+  await pickFormat(page, "custom");
   await expect(toolbar.locator("[data-box-width]")).toBeVisible();
   await expect(toolbar.locator("[data-box-height]")).toBeVisible();
   await chooseSceneImage(toolbar);
@@ -938,6 +947,8 @@ test("keeps scene placement controls reachable by page scrolling in a short wind
   await waitForSceneLayout(page);
 
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+  await page.locator('.scene-list-row[data-target-id="topfi"]').click();
+  await page.evaluate(() => window.scrollTo(0, 0));
   await expect(topfiX).toBeVisible();
   await page.mouse.move(800, 300);
   await page.mouse.wheel(0, 600);
@@ -973,7 +984,7 @@ test("a short placement list ends with its last entry and leaves the stage heigh
   });
   expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
   expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
-  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 360, 0);
+  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 232, 0);
 });
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
@@ -1007,7 +1018,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
     const start = await layout();
     expect(start.scrollers, "kein eigener Scrollbereich").toBe(0);
     expect(start.lastRow).toBeLessThanOrEqual(start.list.bottom);
-    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 360, 0);
+    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 232, 0);
     expect(start.stage.width / start.stage.height).toBeCloseTo(16 / 9, 2);
 
     await page.evaluate(() => { window.scrollTo(0, 200); });
@@ -1033,7 +1044,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
 
   const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await expect(toolbar).toBeVisible();
-  await expect(toolbar.getByLabel("Format")).toBeVisible();
+  await expect(toolbar.locator("[data-box-preset]")).toBeVisible();
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
@@ -1047,7 +1058,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
   await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
   const imageLayout = await measureSceneToolbar(page);
   expect(imageLayout.intersections, "the image selector stays separated from other toolbar controls").toEqual([]);
-  await toolbar.locator("[data-scene-bg]").selectOption("checker");
+  await pickBackground(page, "checker");
   await expect(toolbar.locator("[data-scene-bg]")).toHaveValue("checker");
 
   await page.locator("[data-scene-stage]").evaluate((stage) => {
@@ -1074,7 +1085,7 @@ test("keeps scene toolbar controls clear of each other and the section tabs at 3
     document.querySelector<HTMLElement>(".workspace-main")!.scrollTop = 0;
     window.scrollTo(0, 0);
   });
-  await expect(toolbar.getByLabel("Format")).toBeVisible();
+  await expect(toolbar.locator("[data-box-preset]")).toBeVisible();
   await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
   await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
@@ -1140,6 +1151,8 @@ test("keeps the Topfi coordinate input focused when its placement row becomes se
   expect(alertId).toBeTruthy();
   await alertRow.click();
   const topfiX = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
+  // Die Wertefelder gehören zum gewählten Ziel.
+  await page.locator('.scene-list-row[data-target-id="topfi"]').click();
   await topfiX.click();
   await expect(topfiX).toBeFocused();
 

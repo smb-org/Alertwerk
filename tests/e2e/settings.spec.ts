@@ -1,4 +1,5 @@
 import { openView } from "./navigation";
+import { pickFormat } from "./scene-controls";
 import { Buffer } from "node:buffer";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -176,7 +177,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   const initialObsSize = await page.locator("[data-obs-size]").textContent();
   const customWidth = initialWidth === 4096 ? initialWidth - 1 : initialWidth + 1;
   const customHeight = initialHeight === 4096 ? initialHeight - 1 : initialHeight + 1;
-  await page.locator("[data-box-preset]").selectOption("9:16");
+  await pickFormat(page, "9:16");
   expect(await page.evaluate(() => window.scrollY)).toBe(pageScrollBeforePreset);
   await expect(page.locator("[data-obs-size]")).toHaveText("1080 × 1920");
   await expect(page.locator("[data-page-save]")).toBeEnabled();
@@ -185,7 +186,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await expect(page.locator("[data-obs-size]")).toHaveText(initialObsSize!);
   await expect(page.locator("[data-page-save]")).toBeDisabled();
 
-  await page.locator("[data-box-preset]").selectOption("custom");
+  await pickFormat(page, "custom");
   await expect(page.locator("[data-custom-size]")).toBeVisible();
   await page.locator("[data-box-width]").fill("");
   await page.locator("[data-box-width]").press("Tab");

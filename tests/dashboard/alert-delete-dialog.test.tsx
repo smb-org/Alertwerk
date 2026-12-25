@@ -1,0 +1,80 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AlertDeleteDialog } from "../../src/dashboard/editor/AlertDeleteDialog";
+import type { EditorAlert } from "../../src/dashboard/editor/preview";
+import { ApiError } from "../../src/dashboard/data/api";
+
+const alert = { id: 1, record_id: "a", name: "Standard", revision: 2 } as EditorAlert;
+const other = { id: 2, record_id: "b", name: "Anderer", revision: 1 } as EditorAlert;
+const rule = (id: number, extra: Record<string, unknown> = {}) => ({ id, record_id: `r${String(id)}`, revision: 3,
+  event_type: "channel.follow", name: "Sonst", enabled: true, topfi_fallback: false, ...extra });
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function open(usage: { rules?: unknown[]; events?: unknown[] }, alerts: EditorAlert[] = [alert, other],
+  onDelete = vi.fn(async () => undefined)) {
+  const fetcher = vi.fn(async () => Response.json({ alert: { id: 1, revision: 2, record_id: "a" },
+    rules: usage.rules ?? [], events: usage.events ?? [] }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<QueryClientProvider client={new QueryClient()}>
+    <AlertDeleteDialog channelId="kanal" alert={alert} alerts={alerts} onDelete={onDelete} onClose={() => undefined} />
+  </QueryClientProvider>);
+  return { onDelete, fetcher };
+}
+
+const confirmButton = () => screen.getByRole("button", { name: "Löschen" });
+
+describe("Löschdialog für Alerts", () => {
+  it("lists every rule with event and name and applies one choice with per rule exceptions", async () => {
+    const { onDelete } = open({ rules: [rule(5), rule(6, { event_type: "channel.raid", name: "Groß", enabled: false })] });
+    expect(await screen.findByText("Neuer Follower: Sonst")).toBeInTheDocument();
+    expect(screen.getByText("ausgeschaltet")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/In allen 2 Regeln/u), { target: { value: "2" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Raid: Groß" }), { target: { value: "none" } });
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith({ expected_revision: 2, expected_record_id: "a", rules: [
+      { id: 5, expected_revision: 3, expected_record_id: "r5", replacement_alert_id: 2 },
+      { id: 6, expected_revision: 3, expected_record_id: "r6", replacement_alert_id: null }
+    ] }));
+  });
+
+  it("requires a replacement where Topfi speaks", async () => {
+    open({ rules: [rule(5, { topfi_fallback: true })] });
+    await screen.findByText("Neuer Follower: Sonst");
+    expect(confirmButton()).toBeDisabled();
+    expect(screen.queryByRole("option", { name: "Nichts abspielen", hidden: false })
+      ?.closest("select")).not.toBe(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" }), { target: { value: "2" } });
+    expect(confirmButton()).toBeEnabled();
+  });
+
+  it("stays blocked without another alert where Topfi speaks", async () => {
+    open({ rules: [rule(5, { topfi_fallback: true })] }, [alert]);
+    expect(await screen.findByText(/Lege erst einen anderen Alert an/u)).toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+  });
+
+  it("offers a new check instead of deleting while the alert waits or plays", async () => {
+    const { fetcher } = open({ events: [{ seq: 1, status: "playing" }] });
+    fireEvent.click(await screen.findByRole("button", { name: "Erneut prüfen" }));
+    expect(screen.queryByRole("button", { name: "Löschen" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("wartet oder läuft");
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows the new rules and asks again after usage_changed", async () => {
+    const onDelete = vi.fn().mockRejectedValueOnce(new ApiError(409, "usage_changed",
+      { rules: [rule(5), rule(7, { name: "Neu" })] }));
+    open({ rules: [rule(5)] }, [alert, other], onDelete);
+    await screen.findByText("Neuer Follower: Sonst");
+    fireEvent.click(confirmButton());
+    expect(await screen.findByText("Neuer Follower: Neu")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("bestätige erneut");
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+});

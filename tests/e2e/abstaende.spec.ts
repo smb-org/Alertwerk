@@ -96,11 +96,8 @@ for (const { width, height } of viewports) {
       const left = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
       const title = left(".scene-list-title strong");
       const actions = left(".scene-list-title-actions");
-      const controls = left("[data-scene-placement-controls]");
-      return { box, titleLeft: title.left, actionsRight: actions.right, titleTop: title.top - box.top, controlsBottom: controls.bottom,
-        controlsRight: controls.right, controlsLeft: controls.left,
-        heading: document.querySelector(".scene-list h2")!.getBoundingClientRect().left,
-        clipped: [...element.querySelectorAll<HTMLInputElement>("input")].filter((input) => input.scrollWidth > input.clientWidth).length };
+      return { box, iconLeft: left(":scope > .ev-icon").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
+        heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });
     const second = rows.nth(1);
     const before = await measure(second);
@@ -110,14 +107,16 @@ for (const { width, height } of viewports) {
     expect(after.titleLeft, "Text springt nicht").toBe(before.titleLeft);
     expect(after.actionsRight, "Knöpfe springen nicht").toBe(before.actionsRight);
     expect(after.titleTop, "Zeile springt nicht").toBe(before.titleTop);
-    expect(after.heading, "Überschrift und Inhalt auf einer Kante").toBeCloseTo(after.titleLeft, 0);
-    expect(after.titleLeft - after.box.left, "links").toBeGreaterThanOrEqual(4);
-    expect(after.box.right - Math.max(after.actionsRight, after.controlsRight), "rechts").toBeGreaterThanOrEqual(4);
+    expect(after.heading, "Überschrift und Inhalt auf einer Kante").toBeCloseTo(after.iconLeft, 0);
+    expect(after.iconLeft - after.box.left, "links").toBeGreaterThanOrEqual(4);
+    expect(after.box.right - after.actionsRight, "rechts").toBeGreaterThanOrEqual(4);
     expect(after.titleTop, "oben").toBeGreaterThanOrEqual(4);
-    expect(after.box.bottom - after.controlsBottom, "unten").toBeGreaterThanOrEqual(4);
+    expect(after.box.bottom - after.actionsBottom, "unten").toBeGreaterThanOrEqual(4);
     // 64.84 muss in die Zahlenfelder passen (Topfi-Zeile).
-    const topfi = await measure(page.locator('.scene-list-row[data-target-id="topfi"]'));
-    expect(topfi.clipped, "Zahlenfelder abgeschnitten").toBe(0);
+    await page.locator('.scene-list-row[data-target-id="topfi"]').click();
+    const clipped = await page.locator(".scene-values input").evaluateAll((inputs: HTMLInputElement[]) =>
+      inputs.filter((input) => input.scrollWidth > input.clientWidth).length);
+    expect(clipped, "Zahlenfelder abgeschnitten").toBe(0);
   });
 }
 

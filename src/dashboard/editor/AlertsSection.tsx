@@ -14,6 +14,8 @@ import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
 import { AlertEditor } from "./AlertEditor";
 import { AlertOverview } from "./AlertOverview";
+import { AlertDeleteDialog, type AlertDeleteBody } from "./AlertDeleteDialog";
+import { eventLabels as eventNames } from "../labels";
 import { mapTopfiWidgetStatus, topfiStatusQueryOptions } from "./topfi-status";
 import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
@@ -83,6 +85,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [scenePlacementBusyIds, setScenePlacementBusyIds] = useState<ReadonlySet<number>>(() => new Set());
   const [pendingSceneFrames, setPendingSceneFrames] = useState<Readonly<Record<number, AlertFrame>>>({});
   const [deletePending, setDeletePending] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<EditorAlert | null>(null);
   const [topfiPlacementBusy, setTopfiPlacementBusy] = useState(false);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
   const [backgroundPending, setBackgroundPending] = useState(false);
@@ -246,14 +249,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       method: "POST", body: { name, doc: alert.doc, expected_revision: 0 }
     })
   });
-  const deleteWrite = useWrite<EditorAlert, true>({
+  const deleteWrite = useWrite<{ alert: EditorAlert; body: AlertDeleteBody }, true>({
     channelId, resource: "alerts",
-    fn: async (alert) => {
-      await request<void>(`${api}/alerts/${String(alert.id)}`, {
-        method: "DELETE", body: { expected_revision: alert.revision, expected_record_id: alert.record_id }
-      });
+    fn: async ({ alert, body }) => {
+      await request<void>(`${api}/alerts/${String(alert.id)}`, { method: "DELETE", body });
       return true;
-    }
+    },
+    // Der Löschdialog zeigt Fehler selbst.
+    onError: () => undefined
   });
   const configWrite = useWrite<ConfigSaveVariables, ConfigResponse>({
     channelId, resource: "config", queue: true,
@@ -677,25 +680,20 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     } finally { setPending(alert.id, false); }
   }
 
-  async function remove(alert: EditorAlert): Promise<void> {
-    if (deleteInFlight.current || pendingIdsRef.current.has(alert.id) || !confirm(`Alert „${alert.name}“ löschen?`)) return;
+  async function remove(alert: EditorAlert, body: AlertDeleteBody): Promise<void> {
+    if (deleteInFlight.current || pendingIdsRef.current.has(alert.id)) return;
     deleteInFlight.current = true;
     deletingIdRef.current = alert.id;
     setDeletePending(true);
     setPending(alert.id, true);
     try {
-      const deleted = await deleteWrite.run(alert);
+      const deleted = await deleteWrite.run({ alert, body });
       if (!deleted) return;
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => ({ alerts: (current?.alerts ?? alerts).filter((item) => item.id !== alert.id) }));
+      setDeleteTarget(null);
       toast("Alert gelöscht.");
-    } catch (error) {
-      const usedBy = error instanceof ApiError && Array.isArray(error.data?.used_by) ?
-        (error.data.used_by as Array<{ name?: string }>).map((entry) => entry.name).filter(Boolean).join(", ") : "";
-      toast(error instanceof ApiError && error.code === "in_use" ? (usedBy ? `Dieser Alert wird noch verwendet: ${usedBy}` : "Dieser Alert wird noch verwendet.") :
-        historyError(error) ?? "Alert konnte nicht gelöscht werden.", "error");
     } finally { deleteInFlight.current = false; deletingIdRef.current = null; setDeletePending(false); setPending(alert.id, false); }
   }
-
   async function reloadConfig(): Promise<void> {
     if (configReloadInFlight.current) return;
     configReloadInFlight.current = true;
@@ -883,15 +881,17 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   return <div id="composition-editor" ref={rootRef}>
+    {deleteTarget && <AlertDeleteDialog channelId={channelId} alert={deleteTarget} alerts={alerts}
+      onDelete={(body) => remove(deleteTarget, body)} onClose={() => setDeleteTarget(null)} />}
     <AlertOverview store={store} activeSection={activeSection} alerts={alertsWithUsage} media={media} savedSceneSize={savedSceneSize} overlayUrl={overlayUrl} pendingIds={pendingIds}
       sceneRequest={sceneRequest}
       deletePending={deleteWrite.isPending || deletePending}
       onReloadAlert={() => { void reloadAlert(); }} alertReloading={alertReloading}
-      alertsLoadError={Boolean(alertsQuery.error)} onRetryAlerts={() => { void alertsQuery.refetch(); }}
+      alertsLoadError={Boolean(alertsQuery.error)} alertsLoading={alertsQuery.isPending} onRetryAlerts={() => { void alertsQuery.refetch(); }}
       scenePlacementReady={scenePlacementReady} topfiPlacementReady={topfiPlacementReady} scenePlacementMessage={scenePlacementMessage} scenePlacementError={scenePlacementError}
       scenePlacementRetrying={placementRetrying} scenePlacementBusyIds={scenePlacementBusyIds}
       topfiPlacementPending={topfiPlacementBusy}
-      onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { void remove(alert); }}
+      onCreate={create} onOpen={open} onDuplicate={(alert) => { void duplicate(alert); }} onDelete={(alert) => { if (!deleteInFlight.current && !pendingIdsRef.current.has(alert.id)) setDeleteTarget(alert); }}
       onReloadConfig={() => { void reloadConfig(); }} configReloading={configReloading} pendingSceneFrames={pendingSceneFrames}
       onRetryPlacements={() => { void retryScenePlacements(); }} topfiFrame={topfiFrame}
       sceneBackground={sceneBackground} backgroundPending={backgroundPending}
@@ -985,23 +985,25 @@ function isPlacementConflict(error: unknown): error is ApiError {
 }
 
 function applyUsage(alerts: readonly EditorAlert[], rules: readonly RuleRow[]): EditorAlert[] {
-  const names = new Map<number, Set<string>>();
-  const visit = (actions: RuleAction[] | undefined, name: string): void => {
+  const uses = new Map<number, Map<string, { name: string; event?: string }>>();
+  const visit = (actions: RuleAction[] | undefined, rule: RuleRow): void => {
     for (const action of actions ?? []) {
       const id = action.type === "alert" ? action.alert_id : action.type === "topfi" ? action.fallback_alert_id : undefined;
       if (!Number.isSafeInteger(id)) continue;
-      const forAlert = names.get(id!) ?? new Set<string>();
-      forAlert.add(name);
-      names.set(id!, forAlert);
+      const event = rule.event_type;
+      const name = event ? `${eventNames[event] ?? "Weiteres Ereignis"}: ${rule.name!}` : rule.name!;
+      const forAlert = uses.get(id!) ?? new Map<string, { name: string; event?: string }>();
+      forAlert.set(name, { name, ...(event ? { event } : {}) });
+      uses.set(id!, forAlert);
     }
   };
   for (const rule of rules) {
     if (!rule.name) continue;
-    visit(rule.always_actions, rule.name);
-    for (const choice of rule.choices ?? []) visit(choice.actions, rule.name);
+    visit(rule.always_actions, rule);
+    for (const choice of rule.choices ?? []) visit(choice.actions, rule);
   }
   return alerts.map((alert) => {
-    const usedBy = [...(names.get(alert.id) ?? [])].map((name) => ({ name }));
+    const usedBy = [...(uses.get(alert.id)?.values() ?? [])];
     if (JSON.stringify(alert.used_by ?? []) === JSON.stringify(usedBy)) return alert;
     return { ...alert, used_by: usedBy };
   });

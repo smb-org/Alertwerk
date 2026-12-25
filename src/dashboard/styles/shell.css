@@ -180,13 +180,6 @@ body[data-editor-open=true] .place-head{display:none}
 .toast-region[hidden]{display:block;visibility:hidden;opacity:0;pointer-events:none}
 .toast-region:not([hidden]){opacity:1}
 
-/* Die versteckte Überschrift der Szene belegt keine Rasterzeile mehr. */
-.app-shell[data-switcher] .scene-overview{grid-template-rows:auto 20px minmax(0,1fr)}
-@media(max-width:899px),(max-height:559px){.app-shell[data-switcher] .scene-overview{grid-template-rows:auto 20px auto}}
-
-/* Ohne sichtbare Überschrift bleiben die Kopfaktionen rechts stehen. */
-.app-shell[data-switcher] .overview-actions{margin-left:auto}
-
 /* Niedrige Telefone: Im Editor rückt der Kopf zusammen, sonst passt die Eigenschaftenzeile nicht ins Bild. */
 @media(max-width:899px) and (max-height:699px){
   body[data-editor-open=true]{--header-height:72px}

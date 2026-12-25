@@ -201,6 +201,10 @@ export function renderSceneSection(alert = sceneAlert(), options: {
       }
       return Response.json({ alerts: latestAlerts });
     }
+    if (url.pathname.endsWith("/usage")) {
+      const id = Number(url.pathname.split("/").at(-2));
+      return Response.json({ alert: { id, revision: 1, record_id: "record" }, rules: [], events: [] });
+    }
     const alertId = Number(url.pathname.split("/").at(-1));
     const alertRecord = latestAlerts.find((item) => item.id === alertId);
     if (url.pathname.includes("/alerts/") && method === "DELETE" && alertRecord) {
