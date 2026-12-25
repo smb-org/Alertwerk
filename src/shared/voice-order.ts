@@ -129,6 +129,8 @@ export function sceneSpans(
   const order = scene.after_voice;
   // Without a block there is no transition and every layer shares the exit window.
   const transitionMs = order ? Math.min(order.voice_end_ms, scene.visible_ms) : 0;
+  // Literals because this function is embedded: `VOICE_ORDER_VISIBLE_MAX_MS` (compose.ts) and `EXACT_VISIBLE_MAX_MS`
+  // (media-list.ts) hold the same values; change them together.
   const limitMs = scene.start_wait_ms === undefined ? 58_000 : 56_000;
   const playLate = order !== undefined && limitMs - order.voice_end_ms >= 1_000;
   const spans = new Map<string, LayerWindow | null>();

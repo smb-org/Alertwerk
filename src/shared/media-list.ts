@@ -6,6 +6,7 @@ export const EXACT_MIN_MS = 1_000;
 export const EXACT_MAX_MS = 30_000;
 export const EXACT_STILL_DEFAULT_MS = 6_000;
 export const EXACT_START_WAIT_MS = 2_000;
+/** Latest end with a start reserve. `sceneSpans` (voice-order.ts) repeats the value as a literal; change both together. */
 export const EXACT_VISIBLE_MAX_MS = 56_000;
 
 export type MediaKind = "image" | "video" | "audio";

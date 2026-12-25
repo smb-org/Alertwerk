@@ -252,6 +252,10 @@ describe("order after the voice: budget", () => {
     const s21 = compose({ layers: [video("clip", V12, late)], duration: inexact, soundId: S30 });
     expect(s21.scene).toMatchObject({ visible_ms: 21_000, audio_end_ms: 21_000 });
     expect(s21.deadlineMs).toBe(25_000);
+    // The immediate video lasts longest: 2 s start reserve, its 30 s and 2 s.
+    const reserve = compose({ layers: [image("still", late), video("clip", V30)] });
+    expect(reserve.scene).toMatchObject({ start_wait_ms: 2_000, visible_ms: 30_000 });
+    expect(reserve.deadlineMs).toBe(34_000);
   });
 });
 

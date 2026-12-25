@@ -354,7 +354,10 @@ function resolveVoice(doc: AlertDocument, options: ResolveSceneOptions): { url: 
 
 /** The voice waits for the fixed sound, but not longer than this. */
 const VOICE_START_MAX_MS = 4_000;
-/** Latest end of a scene with an order and no start reserve: 2 s before the deadline of 60 s. */
+/**
+ * Latest end of a scene with an order and no start reserve: 2 s before the deadline of 60 s. `sceneSpans`
+ * (voice-order.ts) repeats the value as a literal; change both together.
+ */
 const VOICE_ORDER_VISIBLE_MAX_MS = 58_000;
 /** How long the overlay waits for a hanging voice or a late video. */
 const VOICE_ORDER_WAIT_MS = 2_000;
