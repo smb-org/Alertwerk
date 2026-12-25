@@ -4,7 +4,7 @@ import { compositionLayerIndexFromErrorPath, uniqueAlertCopyName } from "../../c
 import { validateComposition } from "../../shared/compose";
 import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "../../shared/types";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
-import { ApiError, displayError, request } from "../data/api";
+import { ApiError, displayError, historyError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { linksQueryOptions } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
@@ -492,7 +492,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
           toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${field.field}${field.code ? ` (${field.code})` : ""}.` :
             `Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
         } else toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
-      } else toast(current?.message ?? displayError(error), "error");
+      } else toast(historyError(error) ?? current?.message ?? displayError(error), "error");
       throw error;
     } finally { saveInFlight.current = false; setManualSavePending(false); }
   }, [alertSaveWrite, channelId, media, mediaStatus, queryClient, showEditorConflict, store]);
@@ -655,7 +655,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       ] }));
       toast("Alert dupliziert.");
     } catch (error) {
-      toast(error instanceof ApiError && error.code === "alert_name_exists" ? "Ein Alert mit diesem Namen existiert bereits." : "Alert konnte nicht dupliziert werden.", "error");
+      toast(error instanceof ApiError && error.code === "alert_name_exists" ? "Ein Alert mit diesem Namen existiert bereits." :
+        historyError(error) ?? "Alert konnte nicht dupliziert werden.", "error");
     } finally { setPending(alert.id, false); }
   }
 
@@ -674,7 +675,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const usedBy = error instanceof ApiError && Array.isArray(error.data?.used_by) ?
         (error.data.used_by as Array<{ name?: string }>).map((entry) => entry.name).filter(Boolean).join(", ") : "";
       toast(error instanceof ApiError && error.code === "in_use" ? (usedBy ? `Dieser Alert wird noch verwendet: ${usedBy}` : "Dieser Alert wird noch verwendet.") :
-        "Alert konnte nicht gelöscht werden.", "error");
+        historyError(error) ?? "Alert konnte nicht gelöscht werden.", "error");
     } finally { deleteInFlight.current = false; deletingIdRef.current = null; setDeletePending(false); setPending(alert.id, false); }
   }
 

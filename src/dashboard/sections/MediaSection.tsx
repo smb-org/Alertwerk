@@ -7,9 +7,8 @@ import { markDeleting, useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
-import type { MediaUsage as Usage } from "../../shared/media-limits";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
-import { MediaUsage } from "./MediaUsage";
+import { MediaUsage, type ReportedUsage } from "./MediaUsage";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 
 interface MediaItem {
@@ -27,7 +26,7 @@ interface MediaItem {
 
 interface MediaResponse {
   media: MediaItem[];
-  usage?: Usage;
+  usage?: ReportedUsage;
 }
 
 interface DeleteVariables {
@@ -165,11 +164,12 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
       return;
     }
     const text = apiError?.code === "change_log_failed"
-      ? "Medium konnte nicht gelöscht werden."
+      ? `Medium konnte nicht gelöscht werden. ${displayError(error)}`
       : displayError(error);
-    setFeedback({ text, kind: "error", hidden: false, retry: () => {
+    // With a full history, trying again cannot succeed.
+    setFeedback({ text, kind: "error", hidden: false, ...(apiError?.code === "change_history_full" ? {} : { retry: () => {
       void retry();
-    } });
+    } }) });
   }
 
   function beginDelete(): void {
@@ -452,12 +452,12 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
-function loadedUsage(queryClient: QueryClient, channelId: string): Usage | undefined {
+function loadedUsage(queryClient: QueryClient, channelId: string): ReportedUsage | undefined {
   const key = keys.media(channelId);
   return queryClient.getQueryState(key)?.status === "success" ? queryClient.getQueryData<MediaResponse>(key)?.usage : undefined;
 }
 
-function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined): string {
+function uploadErrorMessage(error: unknown, file: File, usage: ReportedUsage | undefined): string {
   let code = typeof error === "string" ? error : error instanceof Error ? error.message : "upload_failed";
   // The server refuses before it has read a large file; the browser then only sees a broken connection.
   if (code === "upload_failed" && usage && (usage.count >= usage.max_count || usage.bytes + file.size > usage.max_bytes)) {

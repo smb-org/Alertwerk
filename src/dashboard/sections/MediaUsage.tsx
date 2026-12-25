@@ -4,6 +4,9 @@ const bytesPerMb = 1024 * 1024;
 /** From this share of either limit on, the display warns. */
 const lowShare = 0.9;
 
+/** As a worker reports it: the version a rollback returns to knows no trash and sends no `trashed`. */
+export type ReportedUsage = Omit<Usage, "trashed"> & Partial<Pick<Usage, "trashed">>;
+
 export interface MediaUsageDescription {
   count: string;
   storage: string;
@@ -14,24 +17,23 @@ export interface MediaUsageDescription {
 }
 
 /** `canPurge`: whether the person may delete for good from the trash, which only the owner and super admins may. */
-export function describeMediaUsage(usage: Usage, canPurge = false): MediaUsageDescription {
+export function describeMediaUsage(usage: ReportedUsage, canPurge = false): MediaUsageDescription {
+  const trashed = usage.trashed ?? { count: 0, bytes: 0 };
   const free = Math.max(0, usage.max_bytes - usage.bytes);
   const share = Math.max(usage.count / usage.max_count, usage.bytes / usage.max_bytes);
   const hints: string[] = [];
   let level: MediaUsageDescription["level"] = "ok";
   if (usage.count >= usage.max_count) {
     level = "full";
-    hints.push(`Voll: Mehr als ${String(usage.max_count)} eigene Medien sind nicht möglich. ${roomHint(usage, canPurge)}`);
+    hints.push(`Voll: Mehr als ${String(usage.max_count)} eigene Medien sind nicht möglich. ${roomHint(trashed.count, canPurge)}`);
   } else if (free === 0) {
     level = "full";
-    hints.push(`Voll: Der Speicher ist belegt. ${roomHint(usage, canPurge)}`);
+    hints.push(`Voll: Der Speicher ist belegt. ${roomHint(trashed.count, canPurge)}`);
   } else if (share >= lowShare) {
     level = "low";
     hints.push("Fast voll.");
   }
-  if (usage.trashed.count > 0) {
-    hints.push(`${String(usage.trashed.count)} davon im Papierkorb (${sizeText(usage.trashed.bytes)}).`);
-  }
+  if (trashed.count > 0) hints.push(`${String(trashed.count)} davon im Papierkorb (${sizeText(trashed.bytes)}).`);
   if (usage.deleting > 0) hints.push(`${String(usage.deleting)} davon ${usage.deleting === 1 ? "wird" : "werden"} noch gelöscht.`);
   return {
     count: `${String(usage.count)} von ${String(usage.max_count)} eigenen Medien`,
@@ -43,14 +45,14 @@ export function describeMediaUsage(usage: Usage, canPurge = false): MediaUsageDe
 }
 
 /** Deleting only moves a medium to the trash, where it still counts. */
-function roomHint(usage: Usage, canPurge: boolean): string {
-  const purge = `${canPurge ? "du" : "der Besitzer"} im Papierkorb „Endgültig löschen“ ${canPurge ? "wählst" : "wählt"}.`;
-  if (usage.trashed.count > 0) return `Platz wird frei, wenn ${purge}`;
-  return `Lösche Medien, die du nicht brauchst. Platz wird erst frei, wenn ${purge}`;
+function roomHint(trashedCount: number, canPurge: boolean): string {
+  const free = `Platz wird frei, wenn ${canPurge ? "du" : "der Besitzer"} im Papierkorb „Endgültig löschen“ ` +
+    `${canPurge ? "wählst" : "wählt"}, sonst nach 30 Tagen von selbst.`;
+  return trashedCount > 0 ? free : `Lösche Medien, die du nicht brauchst. ${free}`;
 }
 
 /** `usage` is missing while loading, after a failed request and with a worker that does not report it yet. */
-export function MediaUsage({ usage, canPurge }: { usage: Usage | undefined; canPurge: boolean }) {
+export function MediaUsage({ usage, canPurge }: { usage: ReportedUsage | undefined; canPurge: boolean }) {
   if (!usage) return <div className="media-usage" data-media-usage>
     <p className="media-usage-text">
       <span>Bis zu {MAX_CHANNEL_MEDIA_COUNT} eigene Medien · {megabytes(MAX_CHANNEL_MEDIA_BYTES)} MB je Kanal</span>

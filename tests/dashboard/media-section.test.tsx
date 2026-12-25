@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { describeMediaUsage } from "../../src/dashboard/sections/MediaUsage";
+import { describeMediaUsage, type ReportedUsage } from "../../src/dashboard/sections/MediaUsage";
 import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { keys } from "../../src/dashboard/data/keys";
 import type { MediaUsage } from "../../src/shared/media-limits";
@@ -91,10 +91,31 @@ describe("describeMediaUsage", () => {
     expect(manager).not.toMatch(/Lösche/u);
   });
 
+  it("reads a usage without a trash, as the worker of the fallback version sends it", async () => {
+    const old: Partial<MediaUsage> = usage({ count: 100 });
+    delete old.trashed;
+    expect(describeMediaUsage(old as ReportedUsage, true).hint).toMatch(/^Voll: .*Lösche/u);
+    expect(describeMediaUsage(old as ReportedUsage, true).hint).not.toContain("davon im Papierkorb");
+    stubApi(() => Response.json({ media: [], usage: old }));
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    await screen.findByRole("meter");
+    expect(usageBox()).toHaveTextContent("100 von 100 eigenen Medien");
+  });
+
+  it("says that space also becomes free by itself after 30 days", () => {
+    for (const trashed of [{ count: 0, bytes: 0 }, { count: 1, bytes: MB }]) {
+      for (const canPurge of [true, false]) {
+        const { hint } = describeMediaUsage(usage({ count: 100, trashed }), canPurge);
+        expect(hint).toContain("sonst nach 30 Tagen von selbst");
+        expect(hint).not.toContain("erst");
+      }
+    }
+  });
+
   it("says that deleting alone frees nothing when space is gone and the trash is empty", () => {
     const values = usage({ count: 100 });
     expect(describeMediaUsage(values, true).hint).toMatch(/Lösche .*Papierkorb „Endgültig löschen“/u);
-    expect(describeMediaUsage(values, false).hint).toMatch(/Lösche .*erst .*der Besitzer im Papierkorb „Endgültig löschen“/u);
+    expect(describeMediaUsage(values, false).hint).toMatch(/Lösche .*der Besitzer im Papierkorb „Endgültig löschen“/u);
   });
 });
 

@@ -183,6 +183,22 @@ async function listAlert(test: Fixture, names = ["a", "b"], doc: Partial<AlertDo
 }
 
 describe("media choice before playback", () => {
+  it("never chooses a medium that was deleted through the route", async () => {
+    const test = await setup();
+    const { alertId, ids } = await listAlert(test, ["a", "b", "c"]);
+    const doc = (listed: number[]): string => JSON.stringify(mediaDocument([videoLayer(ids[0]!, listed)]));
+    // A listed medium cannot be deleted, so it leaves the list for the deletion and comes back, as with an old state.
+    await test.sql("UPDATE alert SET doc = ? WHERE id = ?", doc([ids[0]!, ids[2]!]), alertId);
+    expect((await test.request(`/media/${String(ids[1])}`, "DELETE", {})).status).toBe(204);
+    await test.sql("UPDATE alert SET doc = ? WHERE id = ?", doc(ids), alertId);
+    await test.instance.setAlertMediaStateForTest(alertId, ids[0]!, ids[1]!);
+    for (const [index, random] of [0, 0.5, 0.99].entries()) {
+      await test.instance.setMediaRandomForTest([random]);
+      await test.play(`deleted-${String(index)}`);
+      expect([ids[0], ids[2]]).toContain(await test.chosen(`deleted-${String(index)}`));
+    }
+  });
+
   it("alternates two entries over 20 events", async () => {
     const test = await setup();
     const { alertId, ids } = await listAlert(test);

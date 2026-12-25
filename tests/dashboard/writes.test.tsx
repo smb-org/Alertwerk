@@ -27,6 +27,17 @@ describe("displayError", () => {
     expect(displayError(new ApiError(503, "delete_locked")))
       .toBe("Löschen und Entfernen ist vorübergehend gesperrt. Bitte später erneut versuchen.");
   });
+
+  it("explains a full history and a change that could not be recorded", () => {
+    expect(displayError(new ApiError(409, "change_history_full"))).toBe("Der Änderungsverlauf ist voll, deshalb wurde nichts " +
+      "geändert. Löschen und Entfernen geht wieder, sobald ältere Einträge nach 90 Tagen ablaufen.");
+    expect(displayError(new ApiError(500, "change_log_failed"))).toBe("Die Änderung ließ sich nicht im Änderungsverlauf " +
+      "festhalten und wurde deshalb nicht ausgeführt. Bitte erneut versuchen.");
+  });
+
+  it("says that a medium in the trash is already deleted", () => {
+    expect(displayError(new ApiError(409, "media_delete_pending"))).toBe("Das Medium ist bereits gelöscht.");
+  });
 });
 
 describe("useWrite", () => {

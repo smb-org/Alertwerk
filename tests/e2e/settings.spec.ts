@@ -716,13 +716,17 @@ test.describe("media library length", () => {
     await page.setViewportSize({ width: 320, height: 568 });
     for (const answer of [
       { status: 503, json: { error: "down" } },
-      { status: 200, json: { media: [], usage: { count: 100, bytes: 499 * 1024 * 1024, ...limits, deleting: 2 } } }
+      { status: 200, json: { media: [], usage: { count: 100, bytes: 499 * 1024 * 1024, ...limits, deleting: 2 } } },
+      // Der längste Hinweis: voll, mit Papierkorb und laufenden Löschungen.
+      { status: 200, json: { media: [], usage: { count: 100, bytes: 499 * 1024 * 1024, ...limits, deleting: 2,
+        trashed: { count: 97, bytes: 488 * 1024 * 1024 } } } }
     ]) {
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await page.route("**/api/c/4567/media", (route) => route.fulfill(answer));
       await page.reload();
       await openMedia(page);
       await expect(page.locator("[data-media-usage]")).toContainText(/Medien/u);
+      if (answer.json.usage?.trashed?.count) await expect(page.locator("[data-media-usage]")).toContainText("97 davon im Papierkorb");
       // Andere Schrift oder größere Textdarstellung machen die Zeilen länger als die Spalte.
       await page.locator(".media-usage-text").evaluate((element) => { element.style.fontSize = "18px"; });
       // Die Belegung wächst sonst über ihre Spalte hinaus und schiebt die Seite oder die Karte breit.
