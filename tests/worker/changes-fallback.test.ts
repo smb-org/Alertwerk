@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { alertReferences, losesReferences, ruleReferences } from "../../src/channel/changes/references";
 import { raiseRevisionHighWater, nextRestoredRevision } from "../../src/channel/changes/revision";
 import { channelRequest, isRollbackRequest } from "../../src/channel-request";
-import { createSessionCookie } from "../../src/crypto";
+import { createSessionCookie, signLink } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { uniqueTwitchId } from "./test-ids";
@@ -183,6 +183,84 @@ describe("fallback state on schema 17", () => {
     await sql(channel, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
   });
 
+  it("loses nothing while the history of a later version is out of reach", async () => {
+    const channel = await addChannel();
+    const stub = channelStub(channel.id);
+    const videos = [await addMedia(channel, "aktiv.mp4"), await addMedia(channel, "ohne-verweis.mp4")];
+    await sql(channel, "UPDATE media SET kind = 'video', mime = 'video/mp4'");
+
+    // The later version deleted an alert that showed the first video.
+    const gone = await createAlert(channel, "Gelöscht");
+    const doc = { ...gone.doc, layers: [...gone.doc.layers, { id: "clip", type: "video", name: "clip", x: 0, y: 0, w: 10,
+      h: 10, z: 0, opacity: 1, states: ["normal"], enter: { type: "none", delay_ms: 0, duration_ms: 0 },
+      exit: { type: "none", delay_ms: 0, duration_ms: 0 }, media_id: videos[0]!.id, fit: "contain", audio: false,
+      loop: false }] };
+    const saved = await apiJson(channel, `/alerts/${gone.id}`, "PUT", { name: gone.name, doc, ...identity(gone) });
+    const [goneRow] = await sql(channel, "SELECT * FROM alert WHERE id = ?", gone.id);
+    expect((await api(channel, `/alerts/${gone.id}`, "DELETE", identity(saved))).status).toBe(204);
+
+    const alert = await createAlert(channel, "Bleibt");
+    const other = await createAlert(channel, "Zweite Variante");
+    const rule = await apiJson(channel, "/rules", "POST", {
+      event_type: "channel.cheer", name: "Bleibt", enabled: true, priority: 0, conditions: { v: 1, all: [] },
+      text_override: null, cooldown_s: 0, cooldown_scope: "rule", tts_user_text: null, always_actions: [],
+      choices: [{ weight_pct: 60, actions: [{ type: "alert", alert_id: alert.id }] },
+        { weight_pct: 40, actions: [{ type: "alert", alert_id: other.id }] }], expected_revision: 0 }, 201);
+
+    await stub.prepareSchema17ForTest();
+    const now = Date.now();
+    await sql(channel, `INSERT INTO change_entry (seq, at, expires_at, actor_kind, action)
+      VALUES (1, ?, ?, 'unknown', 'delete')`, now, now + 90 * 24 * 60 * 60_000);
+    await sql(channel, `INSERT INTO change_element (seq, element_kind, element_key, element_name, summary, state_version,
+      before, guarded) VALUES (1, 'alert', ?, 'Gelöscht', '{}', 17, ?, 1)`, String(gone.id), JSON.stringify(goneRow));
+    const history = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM change_entry ORDER BY seq"),
+      await sql(channel, "SELECT * FROM change_element ORDER BY id")];
+    const configuration = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM alert ORDER BY id"),
+      await sql(channel, "SELECT * FROM rule ORDER BY id")];
+    const historyBefore = await history();
+    const configurationBefore = await configuration();
+
+    const token = await signLink(testEnv.LINK_KEY!, channel.id, "o", 0);
+    const fetchStatus = async (key: string): Promise<number[]> => {
+      const url = `https://alertwerk.test/media/${encodeURIComponent(key)}`;
+      const responses = [
+        await handleRequest(new Request(`${url}?t=${encodeURIComponent(token)}`), testEnv),
+        await handleRequest(new Request(url, { headers: { cookie: channel.cookie } }), testEnv)];
+      for (const response of responses) await response.arrayBuffer();
+      return responses.map((response) => response.status);
+    };
+    for (const { key } of videos) expect(await fetchStatus(key)).toEqual([200, 200]);
+
+    for (const { id } of videos) expect((await api(channel, `/media/${id}`, "DELETE", {})).status).toBe(204);
+    for (const [path, body] of [[`/alerts/${alert.id}`, identity(alert)], [`/rules/${rule.id}`, identity(rule)]] as const) {
+      const response = await api(channel, path, "DELETE", body);
+      expect(await response.json(), path).toEqual({ error: "delete_locked" });
+      expect(response.status, path).toBe(503);
+    }
+    const { rules } = await apiJson(channel, "/rules?event_type=channel.cheer");
+    const current = (rules as Json[]).find((item) => item.id === rule.id)!;
+    const edit = await api(channel, `/rules/${rule.id}`, "PUT", { event_type: current.event_type, name: current.name,
+      enabled: true, priority: 0, conditions: current.conditions, text_override: null, cooldown_s: 0,
+      cooldown_scope: "rule", tts_user_text: null, always_actions: [],
+      choices: [{ ...current.choices[0], weight_pct: 100 }], ...identity(current) });
+    expect(await edit.json()).toEqual({ error: "delete_locked" });
+    expect(edit.status).toBe(503);
+    const exported = JSON.parse((await stub.exportConfig()).json) as Json;
+    const imported = await stub.importConfig(exported, true);
+    expect(imported.status, imported.json).toBe(503);
+    expect(JSON.parse(imported.json)).toEqual({ error: "delete_locked" });
+
+    for (const { id, key } of videos) {
+      const [row] = await sql(channel, "SELECT pending_deletion, trashed_at FROM media WHERE id = ?", id);
+      expect(row!.pending_deletion).toBe(1);
+      expect(row!.trashed_at).toBeGreaterThanOrEqual(now);
+      expect(await env.MEDIA.head(key)).not.toBeNull();
+      expect(await fetchStatus(key)).toEqual([404, 404]);
+    }
+    expect(await configuration()).toEqual(configurationBefore);
+    expect(await history()).toEqual(historyBefore);
+  });
+
   it("moves media to the trash on schema 17", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
@@ -275,88 +353,6 @@ describe("fallback state on schema 17", () => {
     });
   }
 
-  const tables = { alerts: "alert", rules: "rule", lists: "user_list" } as const;
-
-  it("raises the revision high water to the deleted record on schema 16, never below", async () => {
-      const channel = await addChannel();
-      const used = await createAlert(channel, "Verwendet");
-      const create: Record<keyof typeof tables, () => Promise<Json>> = {
-        alerts: () => createAlert(channel, "Unbenutzt"),
-        rules: () => createRule(channel, "Löschbar", used.id),
-        lists: () => apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)
-      };
-      expect(await highWater(channel)).toBeNull();
-      let expected = 0;
-      for (const [path, table] of Object.entries(tables) as Array<[keyof typeof tables, string]>) {
-        const record = await create[path]();
-        const revision = expected + 5;
-        await sql(channel, `UPDATE ${table} SET revision = ? WHERE id = ?`, revision, record.id);
-        expect((await api(channel, `/${path}/${record.id}`, "DELETE", identity({ ...record, revision }))).status).toBe(204);
-        expected = revision;
-        expect(await highWater(channel), path).toBe(expected);
-      }
-      const low = await create.alerts();
-      expect((await api(channel, `/alerts/${low.id}`, "DELETE", identity(low))).status).toBe(204);
-      expect(await highWater(channel)).toBe(expected);
-  });
-
-  it("leaves the high water alone when deleting fails", async () => {
-    const channel = await addChannel();
-    const used = await createAlert(channel, "Verwendet");
-    const records: Array<[string, string, Json]> = [
-      ["alerts", "alert", await createAlert(channel, "Unbenutzt")],
-      ["rules", "rule", await createRule(channel, "Bleibt", used.id)],
-      ["lists", "user_list", await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)]];
-    for (const [path, table, record] of records) {
-      await sql(channel, `CREATE TRIGGER block_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
-      expect(await deleteInObject(channel, `/${path}/${record.id}`, identity(record))).toContain("blocked");
-      await sql(channel, "DROP TRIGGER block_delete");
-      expect(await highWater(channel), path).toBeNull();
-    }
-  });
-
-  it("raises the high water to the highest revision an import replaces", async () => {
-    const channel = await addChannel();
-    const stub = channelStub(channel.id);
-    const alert = await createAlert(channel, "Alt");
-    await createRule(channel, "Alte Regel", alert.id);
-    await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
-    const exported = JSON.parse((await stub.exportConfig()).json) as Json;
-    const tableNames = Object.values(tables);
-    /** Gives one record of `top` the highest revision; every other record stays far below. */
-    const raise = async (top: string, revision: number): Promise<void> => {
-      for (const table of tableNames) await sql(channel, `UPDATE ${table} SET revision = 2`);
-      await sql(channel, `UPDATE ${top} SET revision = ? WHERE id = (SELECT MAX(id) FROM ${top})`, revision);
-    };
-    await raise("alert", 9);
-
-    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
-    expect(rejected.status).toBe(400);
-    // Fails inside the transaction: the rule points at an alert the file does not contain.
-    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true);
-    expect(aborted.status, aborted.json).toBe(400);
-    expect(await highWater(channel)).toBeNull();
-
-    for (const [index, table] of tableNames.entries()) {
-      const revision = 9 + index * 10;
-      await raise(table, revision);
-      const imported = await stub.importConfig(exported, true);
-      expect(imported.status, imported.json).toBe(200);
-      expect(await highWater(channel), table).toBe(revision);
-    }
-  });
-
-  it("numbers restored records above the high water", () => {
-    const kv = new Map<string, string>();
-    const ctx = { readKv: (key: string) => kv.get(key) ?? null,
-      writeKv: (key: string, value: string) => { kv.set(key, value); } };
-    raiseRevisionHighWater(ctx, 7);
-    raiseRevisionHighWater(ctx, 3);
-    expect(nextRestoredRevision(ctx)).toBe(8);
-    expect(nextRestoredRevision(ctx)).toBe(9);
-    expect(kv.get("revision_high_water")).toBe("9");
-  });
-
   it("applies the given method to a passed-on client request", async () => {
     const source = new Request("https://alertwerk.test/x", { method: "POST", body: "inhalt",
       headers: { "x-alertwerk-origin": "rollback" } });
@@ -404,6 +400,92 @@ describe("fallback state on schema 17", () => {
   });
 });
 
+describe("revision high water", () => {
+  const tables = { alerts: "alert", rules: "rule", lists: "user_list" } as const;
+
+  it("raises the revision high water to the deleted record on schema 16, never below", async () => {
+    const channel = await addChannel();
+    const used = await createAlert(channel, "Verwendet");
+    const create: Record<keyof typeof tables, () => Promise<Json>> = {
+      alerts: () => createAlert(channel, "Unbenutzt"),
+      rules: () => createRule(channel, "Löschbar", used.id),
+      lists: () => apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)
+    };
+    expect(await highWater(channel)).toBeNull();
+    let expected = 0;
+    for (const [path, table] of Object.entries(tables) as Array<[keyof typeof tables, string]>) {
+      const record = await create[path]();
+      const revision = expected + 5;
+      await sql(channel, `UPDATE ${table} SET revision = ? WHERE id = ?`, revision, record.id);
+      expect((await api(channel, `/${path}/${record.id}`, "DELETE", identity({ ...record, revision }))).status).toBe(204);
+      expected = revision;
+      expect(await highWater(channel), path).toBe(expected);
+    }
+    const low = await create.alerts();
+    expect((await api(channel, `/alerts/${low.id}`, "DELETE", identity(low))).status).toBe(204);
+    expect(await highWater(channel)).toBe(expected);
+  });
+
+  it("leaves the high water alone when deleting fails", async () => {
+    const channel = await addChannel();
+    const used = await createAlert(channel, "Verwendet");
+    const records: Array<[string, string, Json]> = [
+      ["alerts", "alert", await createAlert(channel, "Unbenutzt")],
+      ["rules", "rule", await createRule(channel, "Bleibt", used.id)],
+      ["lists", "user_list", await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)]];
+    for (const [path, table, record] of records) {
+      await sql(channel, `CREATE TRIGGER block_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+      expect(await deleteInObject(channel, `/${path}/${record.id}`, identity(record))).toContain("blocked");
+      await sql(channel, "DROP TRIGGER block_delete");
+      expect(await highWater(channel), path).toBeNull();
+    }
+  });
+
+  it("raises the high water to the highest revision an import replaces", async () => {
+    const channel = await addChannel();
+    const stub = channelStub(channel.id);
+    const alert = await createAlert(channel, "Alt");
+    await createRule(channel, "Alte Regel", alert.id);
+    await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
+    const exported = JSON.parse((await stub.exportConfig()).json) as Json;
+    const tableNames = Object.values(tables);
+    /** Gives one record of `top` the highest revision; every other record stays far below. */
+    const raise = async (top: string, revision: number): Promise<void> => {
+      for (const table of tableNames) await sql(channel, `UPDATE ${table} SET revision = 2`);
+      await sql(channel, `UPDATE ${top} SET revision = ? WHERE id = (SELECT MAX(id) FROM ${top})`, revision);
+    };
+    await raise("alert", 9);
+
+    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
+    expect(rejected.status).toBe(400);
+    // Fails inside the transaction: the rule points at an alert the file does not contain.
+    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true);
+    expect(aborted.status, aborted.json).toBe(400);
+    expect(JSON.parse(aborted.json)).toMatchObject({ error: "validation_failed",
+      fields: expect.arrayContaining([expect.objectContaining({ code: "alert_reference" })]) });
+    expect(await highWater(channel)).toBeNull();
+
+    for (const [index, table] of tableNames.entries()) {
+      const revision = 9 + index * 10;
+      await raise(table, revision);
+      const imported = await stub.importConfig(exported, true);
+      expect(imported.status, imported.json).toBe(200);
+      expect(await highWater(channel), table).toBe(revision);
+    }
+  });
+
+  it("numbers restored records above the high water", () => {
+    const kv = new Map<string, string>();
+    const ctx = { readKv: (key: string) => kv.get(key) ?? null,
+      writeKv: (key: string, value: string) => { kv.set(key, value); } };
+    raiseRevisionHighWater(ctx, 7);
+    raiseRevisionHighWater(ctx, 3);
+    expect(nextRestoredRevision(ctx)).toBe(8);
+    expect(nextRestoredRevision(ctx)).toBe(9);
+    expect(kv.get("revision_high_water")).toBe("9");
+  });
+});
+
 describe("references on schema 17", () => {
   interface Setup { channel: Channel; a: Json; b: Json; list: Json; other: Json; rule: Json }
 
@@ -442,6 +524,15 @@ describe("references on schema 17", () => {
     "include_gifts"].map((key) => [key, cloneOf(rule)[key]])), ...identity(rule) });
   const readRow = async (channel: Channel, table: "rule" | "alert", id: number): Promise<Json> =>
     (await sql(channel, `SELECT * FROM ${table} WHERE id = ?`, id))[0]!;
+
+  const RULE_CONTENT = ["name", "enabled", "priority", "conditions", "text_override", "cooldown_s", "cooldown_scope",
+    "tts_user_text", "always_actions", "choices"] as const;
+  const storedPart = (body: Json): Json => Object.fromEntries(RULE_CONTENT.map((key) => [key, body[key]]));
+  /** A row of `rule` in the shape of the request body. */
+  const storedRule = (row: Json): Json => storedPart({ ...row, enabled: row.enabled === 1,
+    tts_user_text: row.tts_user_text === null ? null : row.tts_user_text === 1,
+    conditions: JSON.parse(row.conditions), always_actions: JSON.parse(row.always_actions),
+    choices: JSON.parse(row.choices) });
 
   type RuleEdit = (body: Json, setup: Setup) => void;
   const lockedRuleEdits: Record<string, RuleEdit> = {
@@ -492,6 +583,7 @@ describe("references on schema 17", () => {
       edit(body, context);
       const response = await api(context.channel, `/rules/${rule.id}`, "PUT", body);
       expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      expect(storedRule(await readRow(context.channel, "rule", rule.id)), name).toEqual(storedPart(body));
       // The next edit starts from the original content again.
       await sql(context.channel, "UPDATE rule SET conditions = ?, always_actions = ?, choices = ? WHERE id = ?",
         JSON.stringify(context.rule.conditions), JSON.stringify(context.rule.always_actions),
@@ -581,6 +673,8 @@ describe("references on schema 17", () => {
       edit(body, media);
       const response = await api(channel, `/alerts/${alert.id}`, "PUT", body);
       expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      const stored = await readRow(channel, "alert", alert.id);
+      expect({ name: stored.name, doc: JSON.parse(stored.doc) }, name).toEqual({ name: body.name, doc: body.doc });
       revision = (await response.json() as Json).revision;
     }
   });

@@ -14,7 +14,11 @@ class Counts extends Map<ReferenceKind, Map<number | string, number>> {
   }
 }
 
-/** What a rule points to. Null if a part of it is unreadable, so nobody can tell what it pointed to. */
+/**
+ * What a rule points to. Null if `conditions.all`, `always_actions`, `choices` or the actions of a variant are not the
+ * list they should be, so nobody can tell what the rule pointed to. A single unreadable condition or action inside
+ * such a list is skipped.
+ */
 export function ruleReferences(rule: { conditions?: unknown; always_actions?: unknown; choices?: unknown }):
   ReferenceCounts | null {
   const { conditions, always_actions: always, choices } = rule;
@@ -38,7 +42,10 @@ export function ruleReferences(rule: { conditions?: unknown; always_actions?: un
   return counts;
 }
 
-/** The media of an alert document from sound, layers and media list. Null if the document is unreadable. */
+/**
+ * The media of an alert document from sound, layers and media list. Null if the document or its list of layers is
+ * unreadable. A single unreadable layer is skipped.
+ */
 export function alertReferences(doc: unknown): ReferenceCounts | null {
   if (!isRecord(doc) || !Array.isArray(doc.layers)) return null;
   const counts = new Counts();
