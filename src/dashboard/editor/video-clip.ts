@@ -39,7 +39,7 @@ export function videoFileEndMs(video: HTMLVideoElement, media: readonly EditorMe
 /** Video time in seconds for a local time, inside the clip; before the start it is the start of the clip. */
 export function previewVideoSeconds(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): number {
   const trim = readVideoTrim(video);
-  return clipTimeSeconds(trim, localMs, trim ? trim.loop : video.loop, videoFileEndMs(video, media));
+  return clipTimeSeconds(trim, localMs, clipRepeats(video), videoFileEndMs(video, media));
 }
 
 /**
@@ -48,7 +48,7 @@ export function previewVideoSeconds(video: HTMLVideoElement, localMs: number, me
  */
 export function previewClipOver(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): boolean {
   const trim = readVideoTrim(video);
-  if (trim ? trim.loop : video.loop) return false;
+  if (clipRepeats(video)) return false;
   const ends = [trim?.end_ms ?? null, videoFileEndMs(video, media)].filter((end): end is number => end !== null);
   if (ends.length === 0) return video.ended;
   return (trim?.start_ms ?? 0) + Math.max(0, localMs) >= Math.min(...ends);
@@ -64,16 +64,26 @@ export function previewFrameSeconds(video: HTMLVideoElement, media: readonly Edi
   return previewVideoSeconds(video, 50, media);
 }
 
+/** Trim and repetition of a video as one value: when it changes, the video belongs at another place. */
+export function clipMark(video: HTMLVideoElement): string {
+  const trim = readVideoTrim(video);
+  return trim ? `${String(trim.start_ms)}:${String(trim.end_ms)}:${String(trim.loop)}` : `untrimmed:${String(video.loop)}`;
+}
+
+/** Whether the video repeats; a trimmed one repeats its clip without the native `loop`. */
+export function clipRepeats(video: HTMLVideoElement): boolean {
+  return readVideoTrim(video)?.loop ?? video.loop;
+}
+
 /**
- * Keeps a reused video on the playhead when its trim changed (new start or end, trim added or removed): paused at 0
+ * Keeps a reused video on the playhead when its trim or its repetition changed: paused at 0
  * it shows the still frame like a fresh preview (once the metadata are there), otherwise the position of the
- * playhead in the clip. The trim last seen is kept at the element; a new element and an unchanged trim are left
+ * playhead in the clip. The state last seen is kept at the element; a new element and an unchanged state are left
  * alone. `elapsedMs` is local. Static previews pass 0 and `playing: false`.
  */
 export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playing: boolean,
   media: readonly EditorMedia[]): void {
-  const trim = readVideoTrim(video);
-  const mark = trim ? `${String(trim.start_ms)}:${String(trim.end_ms)}:${String(trim.loop)}` : "";
+  const mark = clipMark(video);
   const previous = video.dataset.previewTrim;
   video.dataset.previewTrim = mark;
   if (previous === undefined || previous === mark || video.getAttribute("data-trim-error") === "empty") return;

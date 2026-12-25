@@ -233,6 +233,22 @@ describe("Zeitleiste mit Beispielstimme", () => {
     expect(store.getSnapshot().doc!.layers.map((layer) => [layer.start, layer.end])).toEqual([[undefined, "with_voice"], ["after_voice", undefined]]);
   });
 
+  it("speaks {ai} only as the text of the AI", () => {
+    // Wie auf dem Server: Der Platzhalter bleibt im Sprechtext leer, der KI-Text braucht einen Haupttext.
+    const doc = voiceDoc([text(), clip({ start: "after_voice" })]);
+    doc.tts.text = "{ai}";
+    const store = show(doc);
+    expect(line()).toBeNull();
+    near(visible("clip"), 0, 1, 1);
+    act(() => store.actions.mutate((next) => { next.ai.enabled = true; }));
+    expect(line()).not.toBeNull();
+    act(() => store.actions.mutate((next) => { next.layers = next.layers.filter((layer) => layer.id === "clip"); }));
+    expect(line()).toBeNull();
+    // Übriger Text um den leeren Platzhalter wird gesprochen.
+    act(() => store.actions.mutate((next) => { next.tts.text = "Hallo {ai}"; }));
+    expect(line()).not.toBeNull();
+  });
+
   it("has no example voice for a blocked text", () => {
     const doc = voiceDoc([text(), clip({ start: "after_voice" })]);
     doc.tts.text = "Pfuiwort";

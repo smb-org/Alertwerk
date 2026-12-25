@@ -158,6 +158,8 @@ export function editorSampleVoiceMs(doc: AlertDocument,
   const placeholders = examplePlaceholdersForType(type, true);
   const phrase = renderTemplate(eventPhrase(type, placeholders), placeholders);
   placeholders.event = phrase;
+  // No event fills `{ai}`: on the server it stays empty in the spoken text, the text of the AI comes as `aiText`.
+  placeholders.ai = "";
   const hasMain = doc.layers.some((layer) => layer.type === "text" && layer.role === "main");
   const speech = alertSpeech({ doc, placeholders, phrase, neutral: state === "neutral",
     aiText: doc.ai.enabled && hasMain ? examples.ai! : null, textOverride: null, readUserText: null, blockTerms: [...blockTerms] });

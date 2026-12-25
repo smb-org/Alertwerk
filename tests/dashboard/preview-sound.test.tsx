@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertEditor } from "../../src/dashboard/editor/AlertEditor";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
@@ -71,15 +71,24 @@ describe("Vorschau: Ton und Videos", () => {
   }
 
   it("keeps the sound running when the document changes", () => {
-    const { store, toggle, frame } = editor(quiet());
+    const { store, toggle, frame } = editor(quiet({ layers: [main({ exit: { type: "fade", delay_ms: 0, duration_ms: 400 } })] }));
     toggle(); frame(0); frame(1_000);
     const [sound] = sounds();
     const seeks = vi.fn();
     Object.defineProperty(sound!, "currentTime", { configurable: true, get: () => 1, set: seeks });
     act(() => store.actions.mutate((next) => { next.volume = 0.3; }));
-    act(() => { store.actions.beginHistoryTransaction();
-      store.actions.mutate((next) => { next.layers[0]!.exit = { type: "fade", delay_ms: 0, duration_ms: 400 }; }, "none");
-      store.actions.commitHistoryTransaction(); });
+    // Ein Zug am Balken in der Zeitleiste.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".timeline-track-column") ? new DOMRect(100, 0, 800, 100) : new DOMRect(0, 0, 0, 0);
+    });
+    const list = document.querySelector<HTMLElement>("[data-timeline]")!;
+    const handle = document.querySelector('[data-timeline-layer="main"][data-timeline-field="exit"] .timeline-end-handle')!;
+    act(() => { fireEvent.pointerDown(handle, { pointerId: 1, clientX: 500 }); });
+    act(() => { fireEvent.pointerMove(list, { pointerId: 1, clientX: 520 }); });
+    frame(1_050);
+    act(() => { fireEvent.pointerMove(list, { pointerId: 1, clientX: 540 }); fireEvent.pointerUp(list, { pointerId: 1 }); });
+    expect(store.getSnapshot().doc!.layers[0]!.exit.duration_ms).toBe(800);
+    expect(store.getSnapshot().preview.playing).toBe(true);
     frame(1_100); frame(1_200);
     expect(sounds()).toEqual([sound]);
     expect(playing.has(sound!)).toBe(true);
@@ -232,5 +241,94 @@ describe("Vorschau: Ton und Videos", () => {
     expect(clip("spaet").muted).toBe(true);
     frame(5_100);
     expect(clip("spaet").muted).toBe(false);
+  });
+
+  it("leaves neither sound nor timers behind when it is removed while playing", () => {
+    const alert = quiet({ layers: [main(), video("sofort", 20)], duration: { mode: "fixed", min_ms: 3_000, max_ms: 3_000, exact: true } });
+    const { store, view, toggle, frame, clip } = editor(alert);
+    act(() => store.actions.setPreview({ loop: true }));
+    toggle(); frame(0); frame(1_000);
+    const [sound] = sounds();
+    const film = clip("sofort");
+    expect(playing).toEqual(new Set([sound, film]));
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    const before = started.length;
+    view.unmount();
+    expect(playing.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => { vi.advanceTimersByTime(20_000); });
+    act(() => store.actions.setPreviewTime(0));
+    expect(started).toHaveLength(before);
+  });
+
+  it("switches the sound off and on again at the playhead", () => {
+    const { store, toggle, frame } = editor(quiet());
+    const button = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>("[data-preview-sound]")!;
+    toggle(); frame(0); frame(1_000);
+    act(() => { button().click(); });
+    expect(playing.size).toBe(0);
+    expect(store.getSnapshot().preview.playing).toBe(true);
+    frame(1_100); frame(2_100);
+    expect(sounds()).toHaveLength(1);
+    const at = store.getTimeSnapshot();
+    expect(at).toBeGreaterThan(1_500);
+    act(() => { button().click(); });
+    expect(sounds()).toHaveLength(2);
+    expect(sounds()[1]!.currentTime).toBeCloseTo(at / 1_000, 5);
+    expect([...playing]).toEqual([sounds()[1]]);
+  });
+
+  it("stops at the playhead when an arrow key moves it", () => {
+    const { store, toggle, frame, clip } = editor(quiet({ layers: [main(), video("sofort", 20)] }));
+    toggle(); frame(0); frame(1_000);
+    expect(playing.size).toBe(2);
+    act(() => { fireEvent.keyDown(document.querySelector("[data-timeline-playhead]")!, { key: "ArrowRight" }); });
+    expect(store.getSnapshot().preview.playing).toBe(false);
+    expect(store.getTimeSnapshot()).toBe(1_050);
+    expect(playing.size).toBe(0);
+    expect(clip("sofort").currentTime).toBeCloseTo(1.05, 5);
+    frame(3_000);
+    act(() => { vi.advanceTimersByTime(20_000); });
+    expect(store.getTimeSnapshot()).toBe(1_050);
+    expect(started).toHaveLength(2);
+  });
+
+  it("does not start an ended video again when the document changes", () => {
+    const { store, toggle, frame, clip } = editor(quiet({ layers: [main(), video("film", 3)] }), false);
+    toggle(); frame(0); frame(2_900);
+    // Die Datei endet etwas früher als ihre gespeicherte Länge.
+    const film = clip("film");
+    playing.delete(film);
+    Object.defineProperty(film, "ended", { configurable: true, get: () => true });
+    film.currentTime = 2.9;
+    act(() => store.actions.mutate((next) => { next.volume = 0.3; }));
+    expect(playing).not.toContain(film);
+    expect(film.currentTime).toBe(2.9);
+    // Mit Wiederholung läuft es weiter, auch wenn der Browser noch das alte Ende meldet.
+    act(() => store.actions.mutate((next) => { (next.layers[1] as { loop: boolean }).loop = true; }));
+    expect(playing).toContain(film);
+  });
+
+  it("moves an untrimmed video when its repetition is switched", () => {
+    const { store, toggle, frame, clip } = editor(quiet({ layers: [main(), video("film", 3), video("andere", 20)] }), false);
+    const repeat = (loop: boolean) => act(() => store.actions.mutate((next) => { (next.layers[1] as { loop: boolean }).loop = loop; }));
+    // Im Stillstand: Das 3-s-Video steht bei 5 s auf 2 s, ohne Wiederholung an seinem Ende.
+    act(() => store.actions.setPreviewTime(5_000));
+    expect(clip("film").currentTime).toBe(3);
+    repeat(true);
+    expect(clip("film").currentTime).toBe(2);
+    repeat(false);
+    expect(clip("film").currentTime).toBe(3);
+
+    toggle(); frame(0);
+    expect(playing).not.toContain(clip("film"));
+    clip("andere").currentTime = 1.23;
+    repeat(true);
+    expect(clip("film").currentTime).toBeCloseTo(2, 5);
+    expect(playing).toContain(clip("film"));
+    repeat(false);
+    expect(clip("film").currentTime).toBe(3);
+    expect(playing).not.toContain(clip("film"));
+    expect(clip("andere").currentTime).toBe(1.23);
   });
 });
