@@ -5,6 +5,7 @@ import { signLink } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, ResolvedScene, TextLayer, VideoLayer } from "../../src/shared/types";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -79,7 +80,7 @@ async function setup(trimmed: boolean) {
 
   const request = async (path: string, method: string, body: unknown, status: number): Promise<Record<string, unknown>> => {
     const response = await instance.fetch(new Request(`https://channel.internal${path}`, { method,
-      headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+      headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
     expect(response.status, await response.clone().text()).toBe(status);
     return await response.json() as Record<string, unknown>;
   };

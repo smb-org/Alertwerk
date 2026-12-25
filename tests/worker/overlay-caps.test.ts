@@ -66,7 +66,7 @@ async function setup() {
     const layer = doc.layers.find((entry) => entry.type === "text")!;
     Object.assign(layer, fields);
     const response = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 })
     }));
     expect(response.status, await response.clone().text()).toBe(201);
@@ -193,7 +193,7 @@ describe("overlay capability after_voice", () => {
     const { hello, instance } = await setup();
     await hello("overlay");
     const created = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Kaputt", doc: createStandardAlertDocument(), expected_revision: 0 })
     }));
     expect(created.status, await created.clone().text()).toBe(201);
