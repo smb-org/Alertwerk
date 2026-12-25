@@ -33,15 +33,19 @@ import { getUsers } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
-  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isListName, isLogin,
-  isDisplayName, validateAlertName
+  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
+  isDisplayName, validateAlertName,
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders
 } from "./helpers";
-import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { updateMediaRecord } from "./media-update";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
+import {
+  addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
+} from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
@@ -51,8 +55,6 @@ import { isRollbackRequest } from "../channel-request";
 import type { ChangeActor } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
-
-const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
 
 function slugCounterLabel(label: string): string {
   const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
@@ -219,10 +221,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/lists" && request.method === "POST") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createList(parsed.value);
+      return createList(this.changeContext(), parsed.value);
     }
     const listMembersMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members$/u);
-    if (listMembersMatch && request.method === "GET") return this.readListMembers(Number(listMembersMatch[1]), url);
+    if (listMembersMatch && request.method === "GET") {
+      return readListMembers(this.changeContext(), Number(listMembersMatch[1]), url);
+    }
     if (listMembersMatch && request.method === "POST") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
@@ -250,7 +254,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
           const missing = (logins as string[]).filter((login) => !byLogin.has(login.toLowerCase()));
           if (members.length === 0) return apiJson({ error: "validation_failed",
             fields: [{ field: "logins", code: "user_not_found", values: missing }] }, 400);
-          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing);
+          return addResolvedListMembers(this.changeContext(), Number(listMembersMatch[1]), parsed.value,
+            members, missing);
         } catch {
           return apiError("helix_unavailable", 502);
         }
@@ -272,18 +277,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
           const missing = (userIds as string[]).filter((userId) => !byId.has(userId));
           if (members.length === 0) return apiJson({ error: "validation_failed",
             fields: [{ field: "user_ids", code: "user_not_found", values: missing }] }, 400);
-          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing, "user_ids");
+          return addResolvedListMembers(this.changeContext(), Number(listMembersMatch[1]), parsed.value,
+            members, missing, "user_ids");
         } catch {
           return apiError("helix_unavailable", 502);
         }
       }
-      return this.addListMember(Number(listMembersMatch[1]), parsed.value);
+      return addListMember(this.changeContext(), Number(listMembersMatch[1]), parsed.value);
     }
     const listMemberMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members\/([0-9]{1,25})$/u);
     if (listMemberMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteListMember(Number(listMemberMatch[1]), listMemberMatch[2]!, parsed.value);
+      return deleteListMember(this.changeContext(), Number(listMemberMatch[1]), listMemberMatch[2]!, parsed.value);
     }
     const listMatch = path.match(/^\/lists\/([1-9][0-9]*)$/u);
     if (listMatch && request.method === "GET") {
@@ -295,12 +301,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (listMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateList(Number(listMatch[1]), parsed.value);
+      return updateList(this.changeContext(), Number(listMatch[1]), parsed.value);
     }
     if (listMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteList(Number(listMatch[1]), parsed.value);
+      return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value);
     }
     return apiError("not_found", 404);
   }
@@ -1314,181 +1320,6 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return references;
   }
 
-  private createList(value: Record<string, unknown>): Response {
-    if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
-    const name = typeof value.name === "string" ? value.name.trim() : "";
-    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
-    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
-    const count = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM user_list WHERE system = 0").one().n;
-    if (count >= USER_LIST_LIMIT) return apiError("list_limit", 409);
-    try { this.ctx.storage.sql.exec("INSERT INTO user_list (name, system, record_id) VALUES (?, 0, ?)",
-      name, crypto.randomUUID()); }
-    catch { return apiError("list_name_exists", 409); }
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; revision: number }>(
-      "SELECT id, record_id, name, revision FROM user_list WHERE name = ?", name
-    ).one();
-    return apiJson({ ...row, system: false }, 201);
-  }
-
-  private updateList(id: number, value: Record<string, unknown>): Response {
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
-      "SELECT id, record_id, name, system, revision FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!row) return apiError("list_not_found", 404);
-    if (row.system === 1) return apiError("system_list_protected", 403);
-    const conflict = checkRevision(value.expected_revision, row.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
-      { revision: row.revision, record_id: row.record_id });
-    const name = typeof value.name === "string" ? value.name.trim() : "";
-    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
-    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
-    try { this.ctx.storage.sql.exec("UPDATE user_list SET name = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-      name, id, row.revision, row.record_id); }
-    catch { return apiError("list_name_exists", 409); }
-    return apiJson({ id, record_id: row.record_id, name, system: false, revision: row.revision + 1 });
-  }
-
-  private deleteList(id: number, value: Record<string, unknown>): Response {
-    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
-    const row = this.ctx.storage.sql.exec<{ system: number; revision: number; record_id: string }>(
-      "SELECT system, revision, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!row) return apiError("list_not_found", 404);
-    if (row.system === 1) return apiError("system_list_protected", 403);
-    const conflict = checkRevision(value.expected_revision, row.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
-      { revision: row.revision, record_id: row.record_id });
-    const usedBy: Array<Record<string, unknown>> = [];
-    for (const rule of this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule").toArray()) {
-      const conditions = parseJson(rule.conditions);
-      if (isRecord(conditions) && Array.isArray(conditions.all) && conditions.all.some((condition) => isRecord(condition) &&
-          (condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value) &&
-          condition.value.list_id === id)) usedBy.push({ kind: "rule", id: rule.id, name: String(rule.name) });
-    }
-    if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.transactionSync(() => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
-      this.ctx.storage.sql.exec("DELETE FROM user_list WHERE id = ? AND revision = ? AND record_id = ?",
-        id, row.revision, row.record_id);
-    });
-    return new Response(null, { status: 204, headers: noStoreHeaders() });
-  }
-
-  private readListMembers(id: number, url: URL): Response {
-    const list = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM user_list WHERE id = ?", id).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const requestedLimit = Number(url.searchParams.get("limit") ?? 100);
-    const offset = Number(url.searchParams.get("after") ?? 0);
-    const search = (url.searchParams.get("search") ?? "").trim();
-    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100 ||
-        !Number.isSafeInteger(offset) || offset < 0 || search.length > 64) return apiValidation([{ field: "pagination", code: "range" }]);
-    const pattern = `%${search.replace(/[\\%_]/gu, "\\$&")}%`;
-    const filter = search ? " AND (LOWER(login) LIKE LOWER(?) ESCAPE '\\' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '\\')" : "";
-    const parameters = search ? [id, pattern, pattern] : [id];
-    const total = this.ctx.storage.sql.exec<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?${filter}`, ...parameters).one().n;
-    const rows = this.ctx.storage.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
-      `SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ?${filter}
-       ORDER BY display_name COLLATE NOCASE, user_id LIMIT ? OFFSET ?`,
-      ...parameters, requestedLimit + 1, offset
-    ).toArray();
-    const hasMore = rows.length > requestedLimit;
-    return apiJson({ members: rows.slice(0, requestedLimit), next_cursor: hasMore ? String(offset + requestedLimit) : null, total });
-  }
-
-  private addListMember(id: number, value: Record<string, unknown>): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
-      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    if (!isTwitchId(value.user_id) || typeof value.login !== "string" || !isLogin(value.login) ||
-        typeof value.display_name !== "string" || !isDisplayName(value.display_name)) {
-      return apiValidation([{ field: "user_id", code: "member" }]);
-    }
-    const existing = this.ctx.storage.sql.exec<{ user_id: string }>(
-      "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", id, value.user_id).toArray().length > 0;
-    const count = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
-    if (!existing && count >= LIST_MEMBER_LIMIT) return apiError("list_member_limit", 409);
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
-           added_at = excluded.added_at`, value.user_id, id, String(value.login).toLowerCase(), value.display_name, Date.now()
-      );
-      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        id, list.revision, list.record_id);
-    });
-    return apiJson({ ok: true, revision: list.revision + 1 }, 201);
-  }
-
-  private addResolvedListMembers(id: number, value: Record<string, unknown>, members: Array<{
-    user_id: string; login: string; display_name: string
-  }>, missing: string[] = [], source: "logins" | "user_ids" = "logins"): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
-      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    if (members.length < 1 || members.length > 100 || members.some((member) =>
-      !isTwitchId(member.user_id) || !isLogin(member.login) || !isDisplayName(member.display_name))) {
-      return apiValidation([{ field: "logins", code: "members" }]);
-    }
-    const uniqueIds = [...new Set(members.map((member) => member.user_id))];
-    const existingIds = new Set<string>();
-    for (let offset = 0; offset < uniqueIds.length; offset += LIST_MEMBER_LOOKUP_CHUNK_SIZE) {
-      const chunk = uniqueIds.slice(offset, offset + LIST_MEMBER_LOOKUP_CHUNK_SIZE);
-      for (const row of this.ctx.storage.sql.exec<{ user_id: string }>(
-        `SELECT user_id FROM list_member WHERE list_id = ? AND user_id IN (${chunk.map(() => "?").join(",")})`,
-        id, ...chunk).toArray()) existingIds.add(row.user_id);
-    }
-    const total = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
-    if (total + uniqueIds.filter((userId) => !existingIds.has(userId)).length > LIST_MEMBER_LIMIT) {
-      return apiError("list_member_limit", 409);
-    }
-    this.ctx.storage.transactionSync(() => {
-      for (const member of members) this.ctx.storage.sql.exec(
-        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
-           added_at = excluded.added_at`, member.user_id, id, member.login.toLowerCase(), member.display_name, Date.now()
-      );
-      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        id, list.revision, list.record_id);
-    });
-    return apiJson({ ok: true, added: members.length, revision: list.revision + 1,
-      ...(missing.length > 0 ? { not_found: { field: source, values: missing } } : {}) }, 201);
-  }
-
-  private deleteListMember(id: number, userId: string, value: Record<string, unknown>): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
-      "SELECT revision, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    const removed = this.ctx.storage.transactionSync(() => {
-      const count = this.ctx.storage.sql.exec("DELETE FROM list_member WHERE list_id = ? AND user_id = ?", id, userId).rowsWritten;
-      if (count > 0) this.ctx.storage.sql.exec(
-        "UPDATE user_list SET revision = revision + 1 WHERE id = ? AND record_id = ?", id, list.record_id);
-      return count;
-    });
-    if (removed === 0) return apiError("member_not_found", 404);
-    return apiJson({ ok: true, revision: list.revision + 1 });
-  }
-
   async listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>> {
     return this.readWebhookTargetRows().map(({ id, name, host }) => ({ target_id: id, name, host }));
   }
@@ -1923,25 +1754,6 @@ function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string
     target[segments.at(-1)!] = value;
   }
   return merged;
-}
-
-function noStoreHeaders(): HeadersInit { return { "Cache-Control": "no-store" }; }
-
-function apiJson(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: noStoreHeaders() });
-}
-
-function apiError(error: string, status: number, extra: Record<string, unknown> = {}): Response {
-  return apiJson({ error, ...extra }, status);
-}
-
-function apiValidation(fields: Array<{ field: string; code: string }>): Response {
-  return apiJson({ error: "validation_failed", fields }, 400);
-}
-
-function checkRevision(expected: unknown, current: number): Response | null {
-  if (!Number.isSafeInteger(expected) || (expected as number) < 0) return apiError("invalid_expected_revision", 400);
-  return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
 }
 
 async function readApiJson(request: Request, maxBytes: number): Promise<

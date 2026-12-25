@@ -25,6 +25,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `changes/`: freie Funktionen zum Schutz vor endgültigem Löschen: schmaler Kontext (`context.ts`), Papierkorb und Auslieferbarkeit von Medien (`trash.ts`), Höchststand der Revision (`revision.ts`), Verweise von Regeln und Alerts (`references.ts`).
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
+  - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
   - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
