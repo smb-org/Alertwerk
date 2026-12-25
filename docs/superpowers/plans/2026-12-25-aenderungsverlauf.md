@@ -225,10 +225,10 @@ Branch `feat/verlauf-rueckfallstand`. Auf Schema 16 ändert sich für Nutzer nic
 
 ### Freigabe Schritt 0 (Menschen)
 
-**Vor dem Release:** CI grün; kein Stream nutzt gerade das Overlay; auf der Testinstanz (`pnpm run deploy:test`) Alert auslösen, Medium hochladen, im Overlay sehen, löschen.
+**Vor dem Release:** CI auf `main` grün; kein Stream nutzt gerade das Overlay. Eine Testinstanz ist für diesen Schritt nicht nötig: Das Schema bleibt unverändert, der Rückweg ist ein erneuter Deploy des Ausgangs-Tags.
 **Ausgangs-Tag:** Vor dem Release von Schritt 0 setzt ein Mensch einen reinen Git-Tag `vX.Y.Z` ohne Release auf den Commit, der gerade in Produktion läuft. Welcher das ist, stellt der Mensch fest. Der Commit muss auf `main` liegen und dort eine grüne CI haben, sonst lehnt der Release-Workflow den Rückweg ab.
 **Release:** eigenes Release mit eigenem Tag für Schritt 0.
-**Nach dem Deploy:** `/health` grün. In der Produktion: Overlay verbindet sich neu, ein Test-Alert spielt Video und Ton, die Mediathek zeigt Vorschauen, eine Sprachausgabe ist zu hören. Danach mindestens einen Stream damit laufen lassen, bevor Schritt 1 gemergt und veröffentlicht wird.
+**Nach dem Deploy:** `/health` grün. In der Produktion: Overlay verbindet sich neu, ein Test-Alert spielt Video und Ton, die Mediathek zeigt Vorschauen, eine Sprachausgabe ist zu hören. Ein kleines Testmedium hochladen, im Overlay sehen und löschen. Hakt etwas, sofort den Rückweg gehen. Erst wenn alles davon klappt, wird Schritt 1 gemergt und veröffentlicht.
 **Rückweg:** `gh workflow run release.yml -f tag=<Ausgangs-Tag>`, nur durch Menschen und nur, wenn kein Stream läuft. Beide Schemas sind unverändert (16 und 7).
 
 ---
