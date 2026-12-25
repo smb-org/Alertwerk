@@ -318,6 +318,11 @@ describe("channel export and import", () => {
     expect(noOrigin.status).toBe(403);
     const notJson = await importInto(source.id, "not json");
     expect(notJson.status).toBe(400);
+    for (const body of ["[]", "null", "\"text\""]) {
+      const response = await importInto(source.id, body);
+      expect(response.status, body).toBe(400);
+      expect(await response.json(), body).toEqual({ error: "invalid_export" });
+    }
 
     const exported = await exportJson(source.id);
     const before = (await exportOf(source.id)).text;
@@ -373,6 +378,16 @@ describe("channel export and import", () => {
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: "delete_locked" });
     }
+    // Valid JSON that is no object is locked too; the Worker still rejects what it cannot read.
+    for (const body of ["[]", "null", "\"text\""]) {
+      const response = await importInto(target.id, body);
+      expect(response.status, body).toBe(503);
+      expect(await response.json(), body).toEqual({ error: "delete_locked" });
+    }
+    expect((await importInto(target.id, "not json")).status).toBe(400);
+    const oversized = await handleRequest(new Request(`https://alertwerk.test/admin/c/${target.id}/import`, {
+      method: "POST", headers: { ...adminHeaders(), "content-length": String(9 * 1024 * 1024) }, body: "{}" }), testEnv);
+    expect(oversized.status).toBe(413);
     const after = await exportOf(target.id);
     expect(after.response.status).toBe(200);
     expect(after.text).toBe(before.text);

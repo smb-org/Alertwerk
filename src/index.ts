@@ -113,7 +113,7 @@ interface ChannelRpc {
     latency_ms?: number
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: Record<string, unknown>, allowMissing: boolean): Promise<{ status: number; json: string }>;
+  importConfig(body: unknown, allowMissing: boolean): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
@@ -408,11 +408,10 @@ export async function handleRequest(
     if (!(await directory(env).allChannels()).some((channel) => channel.channelId === channelId)) {
       return errorResponse("channel_not_found", 404);
     }
-    let payload: Record<string, unknown> = {};
+    let payload: unknown = {};
     if (importing) {
       const parsed = await readJson(request, IMPORT_MAX_BYTES);
       if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
-      if (!isRecord(parsed.value)) return errorResponse("invalid_export", 400);
       payload = parsed.value;
     }
     const stub = env.CHANNEL.getByName(channelId);
@@ -1376,11 +1375,11 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
     if (!verified || (channelId !== null && verified.channelId !== channelId) ||
         (segments[0] !== "c" && segments[0] !== "default" &&
           !(segments[0] === "tts" && segments.length >= 3 && channelId !== undefined))) {
-      return new Response(null, { status: 404 });
+      return new Response(null, { status: 404, headers: noStoreHeaders() });
     }
     const stub = env.CHANNEL.getByName(verified.channelId);
     if (!await stub.checkLink(verified.channelId, verified.role, verified.generation, key)) {
-      return new Response(null, { status: 404 });
+      return new Response(null, { status: 404, headers: noStoreHeaders() });
     }
     return serveMedia(request, env, key);
   }
@@ -1390,13 +1389,13 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
     if (!session) return new Response(null, { status: 404, headers: noStoreHeaders() });
     return serveMedia(request, env, key);
   }
-  if (!channelId) return new Response(null, { status: 404 });
+  if (!channelId) return new Response(null, { status: 404, headers: noStoreHeaders() });
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
   const session = await currentSession(request, env);
   // Only own files can be in the trash; TTS clips have no media row.
   if (!session || !await directory(env).authorize(session.uid, session.epoch, channelId) ||
       segments[0] === "c" && !await env.CHANNEL.getByName(channelId).mediaIsServable(key)) {
-    return new Response(null, { status: 404 });
+    return new Response(null, { status: 404, headers: noStoreHeaders() });
   }
   return serveMedia(request, env, key);
 }

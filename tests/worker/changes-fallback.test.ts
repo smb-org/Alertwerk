@@ -142,6 +142,7 @@ beforeEach(suspendActiveChannels);
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   await suspendActiveChannels();
   await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
 });

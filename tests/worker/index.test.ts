@@ -434,6 +434,44 @@ describe("multichannel Worker routes", () => {
     expect(seen[3]!.headers.get("sec-websocket-protocol")).toBe(`alertwerk.v1, tok.${token}`);
   });
 
+  it("does not let a media rejection be cached while a deletion is pending", async () => {
+    const { channelId, login } = await addActiveChannel();
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).suppressAlarmsForTest(true);
+    const cookie = await sessionCookie(channelId, login);
+    const key = `c/${channelId}/media/loeschen.png`;
+    await env.MEDIA.put(key, "bild");
+    const setPending = (pending: number): Promise<void> => runInDurableObject(env.CHANNEL.getByName(channelId),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.sql.exec("UPDATE media SET pending_deletion = ? WHERE r2_key = ?", pending, key);
+      });
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec(`INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+        VALUES (?, 'image', 'image/png', 4, 'loeschen.png', ?)`, key, Date.now());
+    });
+    const path = `/media/${encodeURIComponent(key)}`;
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const requests = {
+      session: () => sessionRequest(path, cookie),
+      overlay: () => request(`${path}?t=${encodeURIComponent(token)}`)
+    };
+
+    await setPending(1);
+    const rejected = { ...requests, "invalid link": () => request(`${path}?t=invalid`),
+      "unknown prefix": () => request("/media/unknown%2Ffile.png") };
+    for (const [name, build] of Object.entries(rejected)) {
+      const response = await handleRequest(build(), testEnv);
+      expect(response.status, name).toBe(404);
+      expect(response.headers.get("cache-control"), name).toBe("no-store");
+    }
+
+    await setPending(0);
+    for (const [name, build] of Object.entries(requests)) {
+      const response = await handleRequest(build(), testEnv);
+      expect(response.status, name).toBe(200);
+      await response.arrayBuffer();
+    }
+  });
+
   it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 3_600_000));

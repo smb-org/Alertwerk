@@ -91,11 +91,12 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
  * webhook actions are dropped.
  */
-export function applyImport(ctx: ConfigTransferContext, body: Record<string, unknown>,
+export function applyImport(ctx: ConfigTransferContext, body: unknown,
   allowMissing: boolean): TransferResult {
   const fail = (error: string, status: number, extra: Record<string, unknown> = {}): TransferResult =>
     ({ status, body: { error, ...extra } });
   if (runsOnNewerSchema(ctx)) return fail("delete_locked", 503);
+  if (!isRecord(body)) return fail("invalid_export", 400);
   if (body.format !== EXPORT_FORMAT) return fail("unsupported_format", 400);
   if (body.version !== EXPORT_VERSION) return fail("unsupported_version", 400, { supported: [EXPORT_VERSION] });
   const unknownKey = Object.keys(body).find((key) => !(EXPORT_KEYS as readonly string[]).includes(key));

@@ -1765,7 +1765,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
-  async importConfig(body: Record<string, unknown>, allowMissing: boolean): Promise<{ status: number; json: string }> {
+  async importConfig(body: unknown, allowMissing: boolean): Promise<{ status: number; json: string }> {
     const result = applyImport(this.configTransferContext(), body, allowMissing);
     return { status: result.status, json: JSON.stringify(result.body) };
   }
