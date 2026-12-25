@@ -1,4 +1,5 @@
 import type { ChangeElementKind } from "../../shared/changes";
+import { parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { elementChange, membersChange } from "./element";
 import { recording, type ElementChange } from "./record";
@@ -18,7 +19,8 @@ const IMPORTED_SETTINGS: readonly SettingsGroup[] = [...CONFIG_ROUTE_GROUPS, "vo
 /**
  * All elements of an import, whose writes are made by `replace` on the way: first every record it deletes, with its state,
  * then what it changed in place (members of the blocklist, counters, settings), then every record it created, with only
- * its print. All states are protected. An imported counter has its new value in `summary`.
+ * its print. All states are protected. An imported counter has its new value in `summary`, and `was_reserved` if its
+ * name was reserved for a deleted counter; `replace` lifts that.
  *
  * The states of the deleted records are given away one by one, because together they can be nearly as large as the memory
  * of the object. So use the result once, and only for `recordChange` within the transaction of the import. Errors of
@@ -38,6 +40,10 @@ export function* importElements(ctx: ChangeContext, replace: () => void): Genera
   const lists = readAll("list", keys(SYSTEM_LISTS));
   const counters = readAll("counter", keys(COUNTERS));
   const settings = readAll("settings", IMPORTED_SETTINGS);
+  const reserved = recording(() => {
+    const names = parseJson(ctx.readKv("counter_name_tombstones"));
+    return new Set<unknown>(Array.isArray(names) ? names : []);
+  });
 
   replace();
 
@@ -50,7 +56,8 @@ export function* importElements(ctx: ChangeContext, replace: () => void): Genera
     const [before, after] = [counters.get(key) ?? null, read("counter", key)];
     if (before && after && before.print === after.print && before.row.value === after.row.value) continue;
     const element = change("counter", key, before, after);
-    yield after ? { ...element, summary: { ...element.summary, value: after.row.value } } : element;
+    yield after ? { ...element, summary: { ...element.summary, value: after.row.value,
+      ...(reserved.has(key) ? { was_reserved: true } : {}) } } : element;
   }
   for (const [key, before] of settings) {
     const after = read("settings", key);

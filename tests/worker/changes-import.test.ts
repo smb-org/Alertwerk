@@ -277,6 +277,22 @@ describe("Import im Verlauf", () => {
       before: { conditions: "{kaputt", always_actions: "[" }, refs: { unreadable: true, alerts: [{ record_id: alert.record_id }] } });
   });
 
+  it("nennt bei einem importierten Zähler, dass sein Name vorher gesperrt war", async () => {
+    const channel = await addChannel();
+    await call(channel, "PUT", "/counters/gesperrt", { label: "Gesperrt" });
+    const body = await exportOf(channel);
+    await call(channel, "DELETE", "/counters/gesperrt");
+    body.counters.push({ name: "nie_angelegt", label: "Nie angelegt", value: 3, goal: null });
+    await clearHistory(channel);
+    await imported(channel, body);
+
+    const counters = (await elements(channel)).filter((element) => element.element_kind === "counter");
+    expect(counters.map((element) => [element.element_key, element.summary]).sort()).toEqual([
+      ["gesperrt", { value: 0, was_reserved: true }], ["nie_angelegt", { value: 3 }]]);
+    const [stored] = await sql(channel, "SELECT value FROM kv WHERE key = 'counter_name_tombstones'");
+    expect(JSON.parse(stored!.value as string)).toEqual([]);
+  });
+
   it("Person: Bearer-Token ohne Konto, Session eines Super-Admins mit Rolle, auch wenn beides kommt", async () => {
     const channel = await addChannel();
     const body = await exportOf(channel);
@@ -478,7 +494,7 @@ describe("Importierte Datensätze", () => {
     expect(unrelated!.expires_at).toBe(unrelated!.at + CHANGE_RETENTION_MS);
   });
 
-  it("100 Alerts, 100 Listen und eine Liste mit 5.000 Mitgliedern", async () => {
+  it("100 Alerts, 100 Listen, eine Liste und eine ganz getauschte Blockliste mit je 5.000 Personen", async () => {
     const channel = await addChannel();
     await inChannel(channel, (state) => {
       const store = state.storage.sql;
@@ -489,8 +505,18 @@ describe("Importierte Datensätze", () => {
       store.exec(`${numbers(100)} INSERT INTO user_list (name, system, record_id) SELECT 'Liste ' || i, 0, 'liste-' || i FROM n`);
       store.exec(`${numbers(5_000)} INSERT INTO list_member (user_id, list_id, login, display_name, added_at)
         SELECT CAST(10000 + i AS TEXT), (SELECT id FROM user_list WHERE record_id = 'liste-1'), 'gast_' || i, 'Gast_' || i, 1 FROM n`);
+      // 25 characters, the longest login Twitch allows.
+      store.exec(`${numbers(5_000)} INSERT INTO list_member (user_id, list_id, login, display_name, added_at)
+        SELECT CAST(100 * 1000 + i AS TEXT), (SELECT id FROM user_list WHERE system = 1 AND name = 'blocklist'),
+          printf('gesperrt_langer_name_%04d', i), printf('Gesperrt_Langer_Name_%04d', i), 1 FROM n`);
     });
     const body = await exportOf(channel);
+    const blocklist = (body.lists as Json[]).find((item) => item.system && item.name === "blocklist")!;
+    expect(blocklist.members).toHaveLength(5_000);
+    blocklist.members = Array.from({ length: 5_000 }, (_, index) => {
+      const login = `anderer_langer_name_x${String(index).padStart(4, "0")}`;
+      return { user_id: String(200_000 + index), login, display_name: login.toUpperCase() };
+    });
     await clearHistory(channel);
     await imported(channel, body);
 
@@ -498,6 +524,10 @@ describe("Importierte Datensätze", () => {
     expect(await sql(channel, `SELECT element_kind AS kind, before IS NOT NULL AS saved, COUNT(*) AS n FROM change_element
       WHERE element_kind IN ('alert', 'list') GROUP BY 1, 2 ORDER BY 1, 2`)).toEqual([
       { kind: "alert", saved: 0, n: 100 }, { kind: "alert", saved: 1, n: 100 }, { kind: "list", saved: 0, n: 100 }, { kind: "list", saved: 1, n: 100 }]);
+    const [blocked] = await sql(channel, `SELECT json_array_length(before, '$.members') AS before_members,
+      json_array_length(before, '$.user_ids') AS people, json_array_length(summary, '$.added') AS added,
+      json_array_length(summary, '$.removed') AS removed FROM change_element WHERE element_kind = 'list_members'`);
+    expect(blocked).toEqual({ before_members: 5_000, people: 10_000, added: 5_000, removed: 5_000 });
     const [list] = await sql(channel, "SELECT json_array_length(before, '$.members') AS members FROM change_element WHERE element_key = 'liste-1'");
     expect(list).toEqual({ members: 5_000 });
     const [row] = await sql(channel, `SELECT MAX(LENGTH(CAST(before AS BLOB)) + LENGTH(CAST(summary AS BLOB))
