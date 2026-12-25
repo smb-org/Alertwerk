@@ -1,0 +1,204 @@
+import {
+  CHANGE_RETENTION_MS, CHANGE_STATE_LIMIT_BYTES, type ChangeAction, type ChangeActor, type ChangeElementKind, type ChangeOrigin
+} from "../../shared/changes";
+import { isRecord, parseJson } from "../helpers";
+import { SCHEMA_VERSION } from "../schema";
+import type { ChangeContext } from "./context";
+import { ruleRemoved, type ElementState } from "./state";
+
+/** Bytes of all stored states and of the protected ones among them, kept in step with `change_element.state_bytes`. */
+export const STATE_BYTES_KEY = "change_state_bytes";
+export const GUARDED_BYTES_KEY = "change_guarded_bytes";
+/** How many old states are looked at in one go while making room. */
+const EVICTION_BATCH = 50;
+
+export interface ElementChange {
+  kind: ChangeElementKind;
+  key: string;
+  name: string;
+  /** Null for a new element. */
+  before: ElementState | null;
+  /** Null for a deleted element. */
+  after: ElementState | null;
+  /** Codes of the changed fields and harmless details, never the value of a secret. */
+  summary: Record<string, unknown>;
+  /** Protects the state although nothing is deleted. Deletions and rule states with `removed` are always protected. */
+  guarded: boolean;
+  /** The entry this element was restored from. */
+  sourceSeq?: number;
+}
+
+export interface ChangeInput {
+  actor: ChangeActor;
+  action: ChangeAction;
+  now: number;
+  origin?: ChangeOrigin;
+  /** Code, for `system` and `unknown`. */
+  reason?: string;
+  /** Can be used only once; a second entry with it fails. */
+  operationId?: string;
+  /** Taken one by one, so a generator never holds more than one state in memory. */
+  elements: Iterable<ElementChange>;
+}
+
+export class ChangeLogError extends Error {
+  constructor(readonly code: "change_log_failed" | "change_history_full", options?: ErrorOptions) {
+    super(code, options);
+    this.name = "ChangeLogError";
+  }
+}
+
+/** The answer to a change that was not made because it could not be recorded; null for any other error. */
+export function changeErrorResponse(error: unknown): Response | null {
+  if (!(error instanceof ChangeLogError)) return null;
+  return Response.json({ error: error.code },
+    { status: error.code === "change_history_full" ? 409 : 500, headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * Writes one entry with all its elements and returns its `seq`. Call it inside the transaction that makes the change: if
+ * it throws, nothing of the change may stay. Errors from `elements` itself pass through unchanged.
+ */
+export function recordChange(ctx: ChangeContext, input: ChangeInput): number {
+  const expiresAt = input.now + CHANGE_RETENTION_MS;
+  const { actor } = input;
+  const seq = recording(() => ctx.sql.exec<{ seq: number }>(
+    `INSERT INTO change_entry (at, expires_at, actor_kind, actor_id, actor_login, actor_role, action, origin, reason, operation_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    input.now, expiresAt, actor.kind, actor.id, actor.login, actor.role, input.action, input.origin ?? null,
+    input.reason ?? null, input.operationId ?? null).one().seq);
+  const room = recording(() => new StateRoom(ctx));
+  const deletedAlerts = new Set<string>();
+  for (const element of input.elements) {
+    recording(() => { writeElement(ctx, seq, element, input.origin === "rollback", room); });
+    if (element.kind === "alert" && isDeletion(element) && input.origin !== "rollback") deletedAlerts.add(element.key);
+  }
+  recording(() => {
+    room.save();
+    if (deletedAlerts.size > 0) extendLinkedEntries(ctx, deletedAlerts, input.now, expiresAt);
+  });
+  return seq;
+}
+
+function recording<T>(run: () => T): T {
+  try { return run(); } catch (error) {
+    throw error instanceof ChangeLogError ? error : new ChangeLogError("change_log_failed", { cause: error });
+  }
+}
+
+function isDeletion(element: ElementChange): boolean {
+  return element.before !== null && element.after === null;
+}
+
+/**
+ * A rollback only drops the version that was just rejected. It keeps no state and names nothing as removed, so it can
+ * neither fail on a full history nor offer the rejected version for restoring.
+ */
+function writeElement(ctx: ChangeContext, seq: number, element: ElementChange, rollback: boolean, room: StateRoom): void {
+  const before = rollback ? null : element.before;
+  const removed = before && element.kind === "rule" ? ruleRemoved(before, element.after) : [];
+  const unreadableRule = element.kind === "rule" && before?.refs != null && "unreadable" in before.refs;
+  const guarded = before !== null && (element.guarded || element.after === null || removed.length > 0 || unreadableRule);
+  const state = before && JSON.stringify(before.row);
+  const bytes = state === null ? 0 : new TextEncoder().encode(state).byteLength;
+  const stored = state !== null && room.take(bytes, guarded);
+  ctx.sql.exec(
+    `INSERT INTO change_element (seq, element_kind, element_key, element_name, summary, refs, removed, state_version,
+       state_bytes, before, after_print, guarded, source_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    seq, element.kind, element.key, element.name, JSON.stringify(element.summary),
+    before?.refs ? JSON.stringify(before.refs) : null, removed.length > 0 ? JSON.stringify(removed) : null,
+    before ? SCHEMA_VERSION : null, stored ? bytes : 0, stored ? state : null, element.after?.print ?? null,
+    guarded ? 1 : 0, element.sourceSeq ?? null);
+}
+
+/** The space for states. Keeps the sums in memory while an entry is written and saves them once. */
+class StateRoom {
+  private readonly saved: { total: number; guarded: number };
+  private total: number;
+  private guarded: number;
+
+  constructor(private readonly ctx: ChangeContext) {
+    this.total = Number(ctx.readKv(STATE_BYTES_KEY) ?? 0);
+    this.guarded = Number(ctx.readKv(GUARDED_BYTES_KEY) ?? 0);
+    this.saved = { total: this.total, guarded: this.guarded };
+  }
+
+  /** Whether the state may be stored. Throws if a protected one does not fit; takes nothing from others in vain. */
+  take(bytes: number, guarded: boolean): boolean {
+    const limit = this.ctx.stateLimitBytes ?? CHANGE_STATE_LIMIT_BYTES;
+    if (this.guarded + bytes > limit) {
+      if (guarded) throw new ChangeLogError("change_history_full");
+      return false;
+    }
+    this.evictUntil(limit - bytes);
+    this.total += bytes;
+    if (guarded) this.guarded += bytes;
+    return true;
+  }
+
+  save(): void {
+    if (this.total !== this.saved.total) this.ctx.writeKv(STATE_BYTES_KEY, String(this.total));
+    if (this.guarded !== this.saved.guarded) this.ctx.writeKv(GUARDED_BYTES_KEY, String(this.guarded));
+  }
+
+  /** Ordinary changes lose their state, oldest first. The entry stays. */
+  private evictUntil(allowed: number): void {
+    while (this.total > allowed) {
+      const oldest = this.ctx.sql.exec<{ id: number; state_bytes: number }>(
+        `SELECT id, state_bytes FROM change_element WHERE guarded = 0 AND before IS NOT NULL ORDER BY seq, id LIMIT ?`,
+        EVICTION_BATCH).toArray();
+      if (oldest.length === 0) {
+        // Nothing ordinary is left, so the sum was too high. A wrong sum must not block every further change.
+        this.total = this.guarded;
+        return;
+      }
+      for (const element of oldest) {
+        if (this.total <= allowed) break;
+        this.ctx.sql.exec("UPDATE change_element SET before = NULL, state_bytes = 0 WHERE id = ?", element.id);
+        this.total -= element.state_bytes;
+      }
+    }
+  }
+}
+
+/**
+ * Rule states that lost one of the deleted alerts must live as long as the alert's own state, together with the deleted
+ * lists and counters those rules need. Reads the rule elements once, however many alerts are deleted.
+ */
+function extendLinkedEntries(ctx: ChangeContext, alerts: ReadonlySet<string>, now: number, expiresAt: number): void {
+  const entries = new Set<number>();
+  const lists = new Set<string>();
+  const counters = new Set<string>();
+  for (const element of ctx.sql.exec<{ seq: number; removed: string; refs: string | null }>(
+    `SELECT element.seq, element.removed, element.refs FROM change_element AS element
+     JOIN change_entry AS entry ON entry.seq = element.seq
+     WHERE element.element_kind = 'rule' AND element.removed IS NOT NULL AND entry.expires_at > ? AND entry.expires_at < ?`,
+    now, expiresAt)) {
+    const removed = parseJson(element.removed);
+    if (!Array.isArray(removed) || !removed.some((variant: unknown) => namesAlert(variant, alerts))) continue;
+    entries.add(element.seq);
+    const refs = parseJson(element.refs);
+    if (!isRecord(refs)) continue;
+    for (const list of Array.isArray(refs.lists) ? refs.lists as unknown[] : []) {
+      if (isRecord(list) && typeof list.record_id === "string") lists.add(list.record_id);
+    }
+    for (const name of Array.isArray(refs.counters) ? refs.counters as unknown[] : []) counters.add(String(name));
+  }
+  if (entries.size === 0) return;
+  ctx.sql.exec("UPDATE change_entry SET expires_at = ? WHERE seq IN (SELECT value FROM json_each(?))",
+    expiresAt, JSON.stringify([...entries]));
+  for (const [kind, keys] of [["list", lists], ["counter", counters]] as const) {
+    // An element with a state and without a content afterwards is a deletion, also within an import.
+    if (keys.size > 0) ctx.sql.exec(
+      `UPDATE change_entry SET expires_at = ? WHERE expires_at > ? AND expires_at < ? AND seq IN (
+         SELECT seq FROM change_element WHERE element_kind = ? AND element_key IN (SELECT value FROM json_each(?))
+           AND state_version IS NOT NULL AND after_print IS NULL)`,
+      expiresAt, now, expiresAt, kind, JSON.stringify([...keys]));
+  }
+}
+
+function namesAlert(variant: unknown, alerts: ReadonlySet<string>): boolean {
+  if (!isRecord(variant)) return false;
+  if (Array.isArray(variant.alert_record_ids) && variant.alert_record_ids.some((id) => alerts.has(id as string))) return true;
+  return typeof variant.fallback_alert_record_id === "string" && alerts.has(variant.fallback_alert_record_id);
+}

@@ -6,6 +6,8 @@ export interface ChangeContext {
   transaction(run: () => void): void;
   readKv(key: string): string | null;
   writeKv(key: string, value: string): void;
+  /** Replaces `CHANGE_STATE_LIMIT_BYTES`, so tests need not write 100 MB. */
+  stateLimitBytes?: number;
 }
 
 export function storedSchemaVersion(ctx: ChangeContext): number {
