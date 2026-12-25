@@ -281,7 +281,6 @@ describe("settings column", () => {
   const column = () => document.querySelector<HTMLElement>("[data-settings-aside]")!;
   const details = () => column().querySelector("details")!;
   const summary = () => column().querySelector("summary")!;
-  const slot = () => undefined;
   // Ein bedienbares Element in der Regelspalte, wie es die Regelseite per Portal setzt.
   const testSlot = (element: HTMLDivElement | null) => {
     if (element && !element.firstChild) element.appendChild(Object.assign(document.createElement("select"), { className: "test-control" }));
@@ -303,8 +302,8 @@ describe("settings column", () => {
   }
 
   // Alle Plätze haben einen Abnehmer, also hat jeder Bereich aus der Tabelle seine Spalte.
-  const aside = (section: string) => <Aside channelId="1234" activeSection={section}
-    onRuleTestMount={testSlot} onVoiceMount={slot} />;
+  const aside = (section: string) => <Aside activeSection={section}
+    onRuleTestMount={testSlot} />;
 
   afterEach(() => resizeTo(1440));
 
@@ -321,7 +320,7 @@ describe("settings column", () => {
 
   it("shows no column for a section that does not fill its place", async () => {
     stubApi();
-    renderDashboard(<Aside channelId="1234" activeSection="topfi" />);
+    renderDashboard(<Aside activeSection="topfi" />);
     expect(column().hidden).toBe(true);
   });
 
@@ -332,8 +331,7 @@ describe("settings column", () => {
       .map((heading) => heading.textContent);
     expect(cards()).toEqual(["Vorschau", "Testen"]);
     view.rerender(aside("voice"));
-    expect(cards()).toEqual([]);
-    expect(column().querySelector(`[data-aside-slot="voice"]`)!.closest("[hidden]")).toBeNull();
+    expect(column().hidden).toBe(true);
   });
 
   it("names the collapsed column per section", () => {
@@ -341,8 +339,7 @@ describe("settings column", () => {
     resizeTo(1024);
     const view = renderDashboard(aside("rules"));
     for (const [section, label, open] of [
-      ["rules", "Vorschau und Test", false],
-      ["voice", "Vorhören", true]
+      ["rules", "Vorschau und Test", false]
     ] as const) {
       view.rerender(aside(section));
       expect(column().hidden).toBe(false);
@@ -375,18 +372,16 @@ describe("settings column", () => {
     resizeTo(1279);
     const view = renderDashboard(aside("rules"));
     fireEvent.click(summary());
-    view.rerender(aside("voice"));
-    fireEvent.click(summary());
-    expect(details().open).toBe(false);
+    expect(details().open).toBe(true);
 
     resizeTo(1280);
-    for (const section of ["voice", "rules"]) {
+    for (const section of ["rules"]) {
       view.rerender(aside(section));
       expect(details().open, section).toBe(true);
     }
 
     resizeTo(1279);
-    for (const [section, open] of [["rules", true], ["voice", false]] as const) {
+    for (const [section, open] of [["rules", true]] as const) {
       view.rerender(aside(section));
       expect(details().open, section).toBe(open);
     }

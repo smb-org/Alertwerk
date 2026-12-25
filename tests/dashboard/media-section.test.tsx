@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { describeMediaUsage, type ReportedUsage } from "../../src/dashboard/sections/MediaUsage";
+import { describeMediaUsage, trashShare, type ReportedUsage } from "../../src/dashboard/sections/MediaUsage";
 import { MediaSection } from "../../src/dashboard/sections/MediaSection";
 import { keys } from "../../src/dashboard/data/keys";
 import type { MediaUsage } from "../../src/shared/media-limits";
@@ -29,6 +29,18 @@ function stubApi(handler: (method: string, path: string, body: unknown) => Respo
   }));
 }
 
+/** Vorschau, Name, Zuschnitt und Löschen stehen rechts, sobald das Medium in der Bibliothek gewählt ist. */
+async function pick(name: string): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name }));
+}
+
+/** Öffnet das Namensfeld der gewählten Datei, falls es nicht schon offen ist. */
+function rename(name: string): HTMLInputElement {
+  const button = screen.queryByRole("button", { name: `Umbenennen: ${name}` });
+  if (button) fireEvent.click(button);
+  return screen.getByRole<HTMLInputElement>("textbox", { name: `Name von ${name}` });
+}
+
 const usageBox = () => document.querySelector<HTMLElement>("[data-media-usage]")!;
 
 afterEach(() => {
@@ -38,17 +50,17 @@ afterEach(() => {
 
 describe("describeMediaUsage", () => {
   it.each([
-    ["empty", { count: 0, bytes: 0 }, "0 von 100 eigenen Medien", "0 von 500 MB belegt · 500 MB frei", "ok"],
-    ["some", {}, "12 von 100 eigenen Medien", "184 von 500 MB belegt · 316 MB frei", "ok"],
-    ["tiny files", { count: 1, bytes: 9 }, "1 von 100 eigenen Medien", "1 kB von 500 MB belegt · 499,9 MB frei", "ok"],
-    ["used is rounded like on the cards", { bytes: 183.96 * MB }, "12 von 100 eigenen Medien", "184 von 500 MB belegt · 316 MB frei", "ok"],
-    ["free is never rounded up", { bytes: 183.91 * MB }, "12 von 100 eigenen Medien", "183,9 von 500 MB belegt · 316 MB frei", "ok"],
-    ["just below the warning", { count: 89, bytes: 449 * MB }, "89 von 100 eigenen Medien", "449 von 500 MB belegt · 51 MB frei", "ok"],
-    ["count is tight", { count: 90, bytes: MB }, "90 von 100 eigenen Medien", "1 von 500 MB belegt · 499 MB frei", "low"],
-    ["storage is tight", { count: 3, bytes: 450 * MB }, "3 von 100 eigenen Medien", "450 von 500 MB belegt · 50 MB frei", "low"],
-    ["a few bytes left", { bytes: 500 * MB - 30.9 * KB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt · 30 kB frei", "low"],
-    ["storage is full", { bytes: 500 * MB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt · 0 MB frei", "full"],
-    ["count is full", { count: 100, bytes: MB }, "100 von 100 eigenen Medien", "1 von 500 MB belegt · 499 MB frei", "full"]
+    ["empty", { count: 0, bytes: 0 }, "0 von 100 eigenen Medien", "0 von 500 MB belegt, 500 MB frei", "ok"],
+    ["some", {}, "12 von 100 eigenen Medien", "184 von 500 MB belegt, 316 MB frei", "ok"],
+    ["tiny files", { count: 1, bytes: 9 }, "1 von 100 eigenen Medien", "1 kB von 500 MB belegt, 499,9 MB frei", "ok"],
+    ["used is rounded like on the cards", { bytes: 183.96 * MB }, "12 von 100 eigenen Medien", "184 von 500 MB belegt, 316 MB frei", "ok"],
+    ["free is never rounded up", { bytes: 183.91 * MB }, "12 von 100 eigenen Medien", "183,9 von 500 MB belegt, 316 MB frei", "ok"],
+    ["just below the warning", { count: 89, bytes: 449 * MB }, "89 von 100 eigenen Medien", "449 von 500 MB belegt, 51 MB frei", "ok"],
+    ["count is tight", { count: 90, bytes: MB }, "90 von 100 eigenen Medien", "1 von 500 MB belegt, 499 MB frei", "low"],
+    ["storage is tight", { count: 3, bytes: 450 * MB }, "3 von 100 eigenen Medien", "450 von 500 MB belegt, 50 MB frei", "low"],
+    ["a few bytes left", { bytes: 500 * MB - 30.9 * KB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt, 30 kB frei", "low"],
+    ["storage is full", { bytes: 500 * MB }, "12 von 100 eigenen Medien", "500 von 500 MB belegt, 0 MB frei", "full"],
+    ["count is full", { count: 100, bytes: MB }, "100 von 100 eigenen Medien", "1 von 500 MB belegt, 499 MB frei", "full"]
   ])("%s", (_name, values, count, storage, level) => {
     const result = describeMediaUsage(usage(values));
     expect([result.count, result.storage, result.level]).toEqual([count, storage, level]);
@@ -72,11 +84,10 @@ describe("describeMediaUsage", () => {
     expect(describeMediaUsage(usage({ deleting: 2, count: 95 })).hint).toBe("Fast voll. 2 davon werden noch gelöscht.");
   });
 
-  it("names what is in the trash", () => {
-    expect(describeMediaUsage(usage({ trashed: { count: 12, bytes: 140 * MB } }), true).hint)
-      .toBe("12 davon im Papierkorb (140 MB).");
-    expect(describeMediaUsage(usage({ count: 95, trashed: { count: 1, bytes: 4 * KB } }), true).hint)
-      .toBe("Fast voll. 1 davon im Papierkorb (4 kB).");
+  it("leaves the share of the trash to the trash itself", () => {
+    expect(describeMediaUsage(usage({ count: 95, trashed: { count: 1, bytes: 4 * KB } }), true).hint).toBe("Fast voll.");
+    expect(trashShare({ count: 12, bytes: 140 * MB })).toBe("12 Medien mit 140 MB");
+    expect(trashShare({ count: 1, bytes: 4 * KB })).toBe("1 Medium mit 4 kB");
   });
 
   it.each([
@@ -136,7 +147,7 @@ describe("Medien usage", () => {
     renderDashboard(<MediaSection channelId="fixture" active />);
     const meter = await screen.findByRole("meter", { name: "Belegung der Medien" });
     expect(meter).toHaveAttribute("aria-valuenow", "95");
-    expect(meter).toHaveAttribute("aria-valuetext", "95 von 100 eigenen Medien, 184 von 500 MB belegt · 316 MB frei");
+    expect(meter).toHaveAttribute("aria-valuetext", "95 von 100 eigenen Medien, 184 von 500 MB belegt, 316 MB frei");
     expect(usageBox()).toHaveAttribute("data-level", "low");
     expect(usageBox()).toHaveTextContent("Fast voll.");
     const zone = document.querySelector("[data-media-drop]")!;
@@ -153,7 +164,7 @@ describe("Medien usage", () => {
     renderDashboard(<MediaSection channelId="fixture" active />);
     await waitFor(() => expect(handler).toHaveBeenCalled());
     await waitFor(() => expect(document.querySelector("[data-media-list]")!.childElementCount).toBe(1));
-    expect(usageBox()).toHaveTextContent("Bis zu 100 eigene Medien · 500 MB je Kanal");
+    expect(usageBox()).toHaveTextContent("Bis zu 100 eigene Medien, 500 MB je Kanal");
     expect(usageBox()).not.toHaveTextContent(/belegt|frei/u);
     expect(screen.queryByRole("meter")).toBeNull();
   });
@@ -170,10 +181,11 @@ describe("Medien usage", () => {
     stubApi(() => fail ? Response.json({ error: "unavailable" }, { status: 503 }) : Response.json({ media: [clip()], usage: usage() }));
     const { client } = renderDashboard(<MediaSection channelId="fixture" active />);
     await screen.findByRole("meter");
+    await pick("Clip.mp4");
     fail = true;
     await client.refetchQueries({ queryKey: keys.media("fixture") });
     await waitFor(() => expect(screen.queryByRole("meter")).toBeNull());
-    expect(screen.getByDisplayValue("Clip.mp4")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Clip.mp4" })).toBeVisible();
   });
 
   it("follows a deletion", async () => {
@@ -185,6 +197,7 @@ describe("Medien usage", () => {
     });
     renderDashboard(<MediaSection channelId="fixture" active />);
     await waitFor(() => expect(usageBox()).toHaveTextContent("1 von 100 eigenen Medien"));
+    await pick("Clip.mp4");
     fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
     await waitFor(() => expect(usageBox()).toHaveTextContent("0 von 100 eigenen Medien"));
     expect(usageBox()).toHaveTextContent("500 MB frei");
@@ -208,7 +221,8 @@ describe("Medien usage", () => {
       return method === "PATCH" ? Response.json({ id: 14, name }) : Response.json({ media: [clip({ name })], usage: usage() });
     });
     renderDashboard(<MediaSection channelId="fixture" active />);
-    const field = await screen.findByDisplayValue("Clip.mp4");
+    await pick("Clip.mp4");
+    const field = rename("Clip.mp4");
     fireEvent.change(document.querySelector("[data-media-upload]")!,
       { target: { files: [new File(["a"], "a.png", { type: "image/png" })] } });
     await waitFor(() => expect(uploads).toHaveLength(1));
@@ -230,7 +244,8 @@ describe("Medien usage", () => {
       return Response.json({ media: [clip({ duration_ms: 18_000 })], usage: usage() });
     });
     renderDashboard(<MediaSection channelId="fixture" active />);
-    const field = await screen.findByDisplayValue("Clip.mp4");
+    await pick("Clip.mp4");
+    const field = rename("Clip.mp4");
     fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
     await waitFor(() => expect(field).toHaveAttribute("readonly"));
     fireEvent.change(field, { target: { value: "Neu" } });
@@ -380,7 +395,8 @@ describe("Medien rename", () => {
       return Response.json({ media: (names?.() ?? [name]).map((entry, index) => clip({ id: 14 + index, name: entry })), usage: usage() });
     });
     const view = renderDashboard(<><MediaSection channelId="fixture" active /><Toasts /></>);
-    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name von Clip.mp4" });
+    await pick("Clip.mp4");
+    const field = rename("Clip.mp4");
     return { ...view, field };
   }
   const type = (field: HTMLElement, value: string) => { field.focus(); fireEvent.change(field, { target: { value } }); };
@@ -391,18 +407,21 @@ describe("Medien rename", () => {
 
   it("neither saves nor discards a typed name when the field loses focus", async () => {
     const { field } = await open();
-    expect([save(), cancel()]).toEqual([null, null]);
+    expect([save(), cancel()]).not.toContain(null);
     type(field, "Jubel.mp4");
     field.blur();
     expect(field).toHaveValue("Jubel.mp4");
     expect(save()).toBeEnabled();
     expect(cancel()).toBeEnabled();
     expect(renames).toEqual([]);
+    // Unverändert gespeichert schließt das Feld, ohne etwas zu senden.
     type(field, "Clip.mp4");
+    fireEvent.click(save()!);
     expect(save()).toBeNull();
+    expect(renames).toEqual([]);
   });
 
-  it("saves with the button, confirms, and puts the focus back into the field", async () => {
+  it("saves with the button, confirms, and puts the focus back on „Umbenennen“", async () => {
     const { field } = await open();
     type(field, "  Jubel.mp4 ");
     save()!.focus();
@@ -410,22 +429,24 @@ describe("Medien rename", () => {
     expect(await screen.findByText("Medienname gespeichert.")).toBeVisible();
     await waitFor(() => expect(save()).toBeNull());
     expect(renames).toEqual(["Jubel.mp4"]);
-    expect(field).toHaveValue("Jubel.mp4");
-    expect(field).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Jubel.mp4" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Umbenennen: Jubel.mp4" })).toHaveFocus();
   });
 
   it("restores the stored name with Escape and with the button", async () => {
     const { field } = await open();
     type(field, "Jubel.mp4");
     fireEvent.keyDown(field, { key: "Escape" });
-    expect(field).toHaveValue("Clip.mp4");
-    expect(field).toHaveFocus();
+    expect(field).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Umbenennen: Clip.mp4" })).toHaveFocus();
     expect(save()).toBeNull();
-    type(field, "Jubel.mp4");
+    const again = rename("Clip.mp4");
+    expect(again).toHaveValue("Clip.mp4");
+    type(again, "Jubel.mp4");
     cancel()!.focus();
     fireEvent.click(cancel()!);
-    expect(field).toHaveValue("Clip.mp4");
-    expect(field).toHaveFocus();
+    expect(again).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Umbenennen: Clip.mp4" })).toHaveFocus();
     expect(renames).toEqual([]);
   });
 
@@ -458,7 +479,7 @@ describe("Medien rename", () => {
     finish(Response.json({ id: 14, name: "Jubel.mp4" }));
     await waitFor(() => expect(cancel()).toBeNull());
     expect(renames).toHaveLength(1);
-    expect(field.readOnly).toBe(false);
+    expect(screen.getByRole("heading", { name: "Jubel.mp4" })).toBeVisible();
   });
 
   it("keeps the typed name when saving fails", async () => {
@@ -476,17 +497,20 @@ describe("Medien rename", () => {
     type(field, "Jubel.mp4");
     names = ["Extern.mp4", "Extern.png", "Neu.gif"];
     await client.refetchQueries({ queryKey: keys.media("fixture") });
-    expect(await screen.findByRole("textbox", { name: "Name von Extern.png" })).toHaveValue("Extern.png");
+    await pick("Extern.png");
+    expect(screen.getByRole("heading", { name: "Extern.png" })).toBeVisible();
+    // Ein offener Name bleibt stehen, auch wenn inzwischen ein anderes Medium gewählt war.
     expect(field).toHaveValue("Jubel.mp4");
+    await pick("Extern.mp4");
     fireEvent.keyDown(field, { key: "Escape" });
-    expect(field).toHaveValue("Extern.mp4");
+    expect(screen.getByRole("heading", { name: "Extern.mp4" })).toBeVisible();
 
-    type(field, "Extern.mp");
-    type(field, "Extern.mp4");
+    const again = rename("Extern.mp4");
+    type(again, "Extern.mp");
+    type(again, "Extern.mp4");
     names = ["Nochmal.mp4"];
     await client.refetchQueries({ queryKey: keys.media("fixture") });
-    await waitFor(() => expect(field).toHaveValue("Nochmal.mp4"));
-    expect(save()).toBeNull();
+    await waitFor(() => expect(again).toHaveValue("Nochmal.mp4"));
   });
 
   it("shows the saved name even when the list cannot be reloaded", async () => {
@@ -520,7 +544,8 @@ describe("Medien previews", () => {
     });
     stubApi(() => Response.json({ media: [clip(), clip({ id: 15, name: "Bild.png", kind: "image", url: "/bild" })], usage: usage() }));
     renderDashboard(<MediaSection channelId="fixture" active />);
-    expect(await screen.findByRole("img", { name: "Bild.png" })).toHaveAttribute("loading", "lazy");
+    await screen.findByRole("button", { name: "Bild.png" });
+    expect(document.querySelector(".media-tile img")).toHaveAttribute("loading", "lazy");
     const video = document.querySelector("video")!;
     expect(video).not.toHaveAttribute("src");
     const notify = (isIntersecting: boolean) => act(() => observed.get(video)!(
@@ -543,24 +568,33 @@ describe("Medien trim", () => {
       clip({ id: 18, name: "Ton.mp3", kind: "audio", mime: "audio/mpeg", url: "/ton", duration_ms: 4_000 })
     ], usage: usage() }));
     renderDashboard(<MediaSection channelId="fixture" active />);
-    const trimButton = await screen.findByRole("button", { name: "Kurz.webm zuschneiden" });
+    const card = async (name: string) => {
+      await pick(name);
+      return screen.getByRole("button", { name: `Medium ${name} löschen` }).closest(".media-card")!;
+    };
+    await pick("Clip.mp4");
     expect(screen.getByRole("button", { name: "Clip.mp4 zuschneiden" })).toHaveTextContent("Zuschneiden");
+    expect((await card("Clip.mp4")).querySelector("[data-trim-label]")).toBeNull();
+    expect((await card("Clip.mp4")).querySelector(".media-meta")).toHaveTextContent("18,0 s");
+    expect((await card("Bild.png")).querySelector(".media-trim-button")).toBeNull();
+    // Der Name einer Tonzeile nennt auch ihre Länge.
+    fireEvent.click(screen.getByRole("button", { name: /^Ton\.mp3/u }));
+    const sound = screen.getByRole("button", { name: "Medium Ton.mp3 löschen" }).closest(".media-card")!;
+    expect(sound.querySelector(".media-meta")).toHaveTextContent("4,0 s");
+    expect(sound.querySelector(".media-trim-button")).toBeNull();
+    const open = await card("Offen.webm");
     expect(screen.getByRole("button", { name: "Offen.webm zuschneiden" })).toHaveClass("btn-small");
-    expect(screen.queryByRole("button", { name: "Bild.png zuschneiden" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Ton.mp3 zuschneiden" })).toBeNull();
+    expect(open.querySelector("[data-trim-label]")).toHaveTextContent("0:02,5–Ende · zugeschnitten");
+    expect(open.querySelector(".media-meta")).toHaveTextContent("15,5 s");
 
-    const card = (name: string) => screen.getByRole("button", { name: `Medium ${name} löschen` }).closest(".media-card")!;
-    expect(card("Kurz.webm").querySelector("[data-trim-label]")).toHaveTextContent("0:02–0:08 · zugeschnitten");
-    expect(card("Kurz.webm").querySelector("[data-trim-label] .mono")).toHaveTextContent("0:02–0:08");
-    expect(card("Kurz.webm").querySelector(".media-meta")).toHaveTextContent("6,0 s");
-    expect(card("Offen.webm").querySelector("[data-trim-label]")).toHaveTextContent("0:02,5–Ende · zugeschnitten");
-    expect(card("Offen.webm").querySelector(".media-meta")).toHaveTextContent("15,5 s");
-    expect(card("Clip.mp4").querySelector("[data-trim-label]")).toBeNull();
-    expect(card("Clip.mp4").querySelector(".media-meta")).toHaveTextContent("18,0 s");
-    expect(card("Ton.mp3").querySelector(".media-meta")).toHaveTextContent("4,0 s");
+    const short = await card("Kurz.webm");
+    const trimButton = screen.getByRole("button", { name: "Kurz.webm zuschneiden" });
+    expect(short.querySelector("[data-trim-label]")).toHaveTextContent("0:02–0:08 · zugeschnitten");
+    expect(short.querySelector("[data-trim-label] .mono")).toHaveTextContent("0:02–0:08");
+    expect(short.querySelector(".media-meta")).toHaveTextContent("6,0 s");
     // The button sits below "Benutzt von", the label right above it.
-    const parts = [...card("Kurz.webm").children].map((element) => element.matches("[data-trim-label]") ? "label"
-      : element === trimButton ? "button" : element.textContent?.startsWith("Nicht verwendet") ? "used" : "");
+    const parts = [...short.children].map((element) => element.matches("[data-trim-label]") ? "label"
+      : element.contains(trimButton) ? "button" : element.textContent?.startsWith("Nicht verwendet") ? "used" : "");
     expect(parts.filter(Boolean)).toEqual(["used", "label", "button"]);
 
     // A click does not focus the button in every browser (Safari); the dialog still hands the focus back to it.
@@ -587,7 +621,8 @@ describe("Medien names in the save bar", () => {
       return method === "PATCH" ? Response.json({ id: 14, name }) : Response.json({ media: [clip({ name })], usage: usage() });
     });
     const view = renderDashboard(<><MediaSection channelId="fixture" active /><Toasts /><SaveBar activeSection={section} /></>);
-    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name von Clip.mp4" });
+    await pick("Clip.mp4");
+    const field = rename("Clip.mp4");
     return { ...view, field };
   }
 
@@ -745,7 +780,7 @@ describe("Papierkorb", () => {
       : { media: [], usage: usage({ trashed: { count: 1, bytes: MB } }) }));
     open(true);
     await screen.findByRole("meter");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Zum Papierkorb" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Papierkorb \(\d+\)$/u })).toBeNull());
     expect(card()).toBeNull();
   });
 
@@ -811,7 +846,8 @@ describe("Papierkorb", () => {
     vi.stubGlobal("confirm", confirm);
     stubApi(() => Response.json({ media: [clip()], usage: usage() }));
     open(true);
-    fireEvent.click(await screen.findByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    await pick("Clip.mp4");
+    fireEvent.click(screen.getByRole("button", { name: "Medium Clip.mp4 löschen" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("In den Papierkorb legen? 30 Tage zurückholbar"));
   });
 
@@ -819,8 +855,11 @@ describe("Papierkorb", () => {
     stubTrash([inTrash(1)]);
     open(true);
     await row("weg-1.mp4");
-    fireEvent.click(screen.getByRole("button", { name: "Zum Papierkorb" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Papierkorb \(\d+\)$/u }));
     expect(screen.getByRole("heading", { name: "Papierkorb" })).toHaveFocus();
+    // Der Anteil am Kontingent steht im Papierkorb, nicht mehr in der Belegungszeile.
+    expect(card()).toHaveTextContent(/zurzeit \d+ (Medium|Medien) mit /u);
+    expect(usageBox()).not.toHaveTextContent("Papierkorb");
   });
 
   it("says so if the trash cannot be loaded", async () => {
@@ -848,7 +887,7 @@ describe("Papierkorb", () => {
     old = true;
     await act(() => client.refetchQueries({ queryKey: keys.media("fixture") }));
     await waitFor(() => expect(card()).toBeNull());
-    expect(screen.queryByRole("button", { name: "Zum Papierkorb" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Papierkorb \(\d+\)$/u })).toBeNull();
     expect(usageBox()).toHaveTextContent("Lösche Medien, die du nicht brauchst.");
     expect(usageBox()).not.toHaveTextContent(/Endgültig löschen|Papierkorb/u);
   });

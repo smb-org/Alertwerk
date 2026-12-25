@@ -41,7 +41,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const [rulePreviewMount, setRulePreviewMount] = useState<HTMLDivElement | null>(null);
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
-  const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
   const [activeSection, select, show] = useViewHistory(canLeaveView);
   const channelsQuery = useQuery({
     queryKey: keys.channels,
@@ -96,13 +95,13 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   const panelContent = {
-    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
+    voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
     connection: <ConnectionSection channelId={channelId} role={channel.role} />,
     team: <TeamSection channelId={channelId} role={channel.role} />,
-    lists: <ListsSection channelId={channelId} />,
+    lists: <ListsSection channelId={channelId} active={activeSection === "lists"} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} canPurge={channel.role !== "manager"} />,
     rules: <RulesSection channelId={channelId} active={activeSection === "rules"} asideMount={ruleTestMount}
@@ -147,8 +146,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 id={`panel-${item.id}`} aria-label={item.label} data-panel={item.id} hidden={activeSection !== item.id}
               >{panelContent[item.id as keyof typeof panelContent]}</section>)}
             </div>
-            <Aside channelId={channelId} activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
-              onRuleTestMount={setRuleTestMount} onVoiceMount={setVoiceMount} />
+            <Aside activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
+              onRuleTestMount={setRuleTestMount} />
           </div>
         </main>
       </div>

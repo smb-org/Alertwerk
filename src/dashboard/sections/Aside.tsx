@@ -8,24 +8,21 @@ const NARROW = "(max-width: 1279px)";
 const CONTROLS = "a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)";
 
 type MountRef = (element: HTMLDivElement | null) => void;
-type AsideSection = "rules" | "voice";
+type AsideSection = "rules";
 
 /** Aufklappzeile unter 1280 px und ob sie dort zu Beginn offen ist. */
 const columns: Record<AsideSection, { summary: string; open: boolean }> = {
-  rules: { summary: "Vorschau und Test", open: false },
-  voice: { summary: "Vorhören", open: true }
+  rules: { summary: "Vorschau und Test", open: false }
 };
 
 /**
  * Rahmen der Seitenspalte. Bereiche füllen ihren Platz per Portal, `on…Mount` reicht das Element dafür
- * hinaus. Die Stimme hat nur dann eine Spalte, wenn jemand ihren Platz abnimmt.
+ * hinaus. Nur die Regeln haben noch eine Spalte.
  */
-export function Aside({ activeSection, onRulePreviewMount, onRuleTestMount, onVoiceMount }: {
-  channelId: string; activeSection: string;
-  onRulePreviewMount?: MountRef; onRuleTestMount?: MountRef; onVoiceMount?: MountRef;
+export function Aside({ activeSection, onRulePreviewMount, onRuleTestMount }: {
+  activeSection: string; onRulePreviewMount?: MountRef; onRuleTestMount?: MountRef;
 }) {
-  const filled = activeSection === "voice" ? onVoiceMount !== undefined : Object.hasOwn(columns, activeSection);
-  const section = filled ? activeSection as AsideSection : null;
+  const section = Object.hasOwn(columns, activeSection) ? activeSection as AsideSection : null;
   const { detailsRef, contentRef, summaryProps, onToggle } = useColumnState(section);
   return <aside className="section-aside" data-settings-aside hidden={section === null}>
     <details ref={detailsRef} onToggle={onToggle}>
@@ -39,7 +36,6 @@ export function Aside({ activeSection, onRulePreviewMount, onRuleTestMount, onVo
           <h2>Testen</h2>
           <div className="contents" data-rule-test-mount ref={onRuleTestMount} />
         </section>
-        <div className="contents" data-aside-slot="voice" hidden={section !== "voice"} ref={onVoiceMount} />
       </div>
     </details>
   </aside>;

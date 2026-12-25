@@ -1,5 +1,5 @@
 import { openView, openViewWhenReady } from "./navigation";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { renderDashboard } from "./test-utils";
@@ -74,6 +74,12 @@ function installSettingsApi(initialCounters: CounterFixture[] = seedCounters,
     if (counterMatch && method === "DELETE") {
       return Response.json({ error: "counter_in_use", rules: ["Subs zählen", "Resubs zählen"] }, { status: 409 });
     }
+    const valueMatch = path.match(/^\/api\/c\/1234\/counters\/([a-z0-9_-]+)\/value$/u);
+    if (valueMatch && method === "POST") {
+      counters = counters.map((counter) => counter.name === valueMatch[1] ? { ...counter,
+        value: typeof body?.value === "number" ? body.value : counter.value + Number(body?.delta) } : counter);
+      return Response.json(counters.find((counter) => counter.name === valueMatch[1]));
+    }
     const resetMatch = path.match(/^\/api\/c\/1234\/counters\/([a-z0-9_-]+)\/reset$/u);
     if (resetMatch && method === "POST") {
       counters = counters.map((counter) => counter.name === resetMatch[1] ? { ...counter, value: 0 } : counter);
@@ -110,6 +116,15 @@ function installSettingsApi(initialCounters: CounterFixture[] = seedCounters,
   };
 }
 
+/** Die rechte Seite mit dem gewählten Zähler; Name und Stand stehen auch links in der Zeile. */
+async function detail(name = "subs") {
+  return within(await waitFor(() => {
+    const element = document.querySelector<HTMLElement>(`[data-counter="${name}"]`);
+    if (!element) throw new Error("counter_detail_missing");
+    return element;
+  }));
+}
+
 async function openCounters(): Promise<void> {
   renderDashboard(<SettingsPage channelId="1234" />);
   await openViewWhenReady("Zähler");
@@ -132,10 +147,10 @@ describe("Zähler section", () => {
 
     await openCounters();
 
-    expect(await screen.findByText("Subs")).toBeInTheDocument();
-    expect(screen.getByText("25")).toBeInTheDocument();
+    expect((await detail()).getByRole("heading", { name: "Subs" })).toBeInTheDocument();
+    expect((await detail()).getByText("25")).toBeInTheDocument();
     expect(screen.getByText("Ziel: 50")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "Fortschritt für Subs" })).toHaveAttribute("aria-valuenow", "25");
+    expect((await detail()).getByRole("progressbar", { name: "Fortschritt für Subs" })).toHaveAttribute("aria-valuenow", "25");
     fireEvent.click(screen.getByRole("button", { name: "Zielleisten-Link für Subs kopieren" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://alertwerk.test/goal/signed-token?counter=subs"));
     expect(api.calls.some((call) => call.path === "/api/c/1234/links")).toBe(true);
@@ -170,6 +185,8 @@ describe("Zähler section", () => {
     await waitFor(() => expect(createInput).not.toBeDisabled());
     expect(createInput).toHaveValue("");
 
+    // Der neue Zähler ist gewählt; zurück zu Subs.
+    fireEvent.click(screen.getByRole("button", { name: "Subs" }));
     fireEvent.click(screen.getByRole("button", { name: "Anzeigename umbenennen: Subs" }));
     const renameInput = screen.getByRole("textbox", { name: "Neuer Anzeigename für Subs" });
     fireEvent.change(renameInput, { target: { value: "Renamed Subs" } });
@@ -179,26 +196,25 @@ describe("Zähler section", () => {
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Neuer Anzeigename für Subs" }))
       .not.toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: "Ziel bearbeiten: Renamed Subs" }));
     const goalInput = screen.getByRole("spinbutton", { name: "Ziel für Renamed Subs" });
     fireEvent.change(goalInput, { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Ziel speichern" }));
     await waitFor(() => expect(goalInput).toBeDisabled());
     api.releaseWrite("PATCH");
-    await waitFor(() => expect(screen.queryByRole("spinbutton", { name: "Ziel für Renamed Subs" }))
-      .not.toBeInTheDocument());
+    await waitFor(() => expect(goalInput).not.toBeDisabled());
+    expect(goalInput).toHaveValue(100);
   });
 
   it("refreshes counter values after returning to the section", async () => {
     const api = installSettingsApi();
     await openCounters();
-    expect(await screen.findByText("25")).toBeInTheDocument();
+    expect((await detail()).getByText("25")).toBeInTheDocument();
 
     api.setCounters([{ name: "subs", label: "Subs", value: 26, goal: 50 }]);
     openView("Listen");
     openView("Zähler");
 
-    expect(await screen.findByText("26")).toBeInTheDocument();
+    await waitFor(async () => expect((await detail()).getByText("26")).toBeInTheDocument());
   });
 
   it("creates a counter using only its display label", async () => {
@@ -210,7 +226,7 @@ describe("Zähler section", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Zähler anlegen" }));
 
-    expect(await screen.findByText("Twitch Subs")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Twitch Subs" })).toBeInTheDocument();
     expect(api.calls.find((call) => call.path === "/api/c/1234/counters" && call.method === "POST")?.body)
       .toEqual({ label: "Twitch Subs" });
   });
@@ -218,7 +234,7 @@ describe("Zähler section", () => {
   it("shows the reserved message when a new counter label is already taken", async () => {
     installSettingsApi();
     await openCounters();
-    expect(await screen.findByText("Subs")).toBeInTheDocument();
+    expect((await detail()).getByRole("heading", { name: "Subs" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: "Anzeigename des neuen Zählers" }), {
       target: { value: "  sUBS  " }
@@ -239,21 +255,21 @@ describe("Zähler section", () => {
       target: { value: "Abo-Zähler" }
     });
     fireEvent.click(screen.getByRole("button", { name: "Anzeigename speichern" }));
-    await screen.findByText("Abo-Zähler");
+    await screen.findByRole("heading", { name: "Abo-Zähler" });
     expect(api.calls.find((call) => call.path.endsWith("/counters/subs") && call.method === "PATCH")?.body)
       .toEqual({ label: "Abo-Zähler" });
 
     fireEvent.click(screen.getByRole("button", { name: "Ziel entfernen: Abo-Zähler" }));
     await waitFor(() => expect(api.calls.some((call) => call.path.endsWith("/counters/subs") && call.method === "PATCH" &&
       Object.hasOwn(call.body ?? {}, "goal") && call.body?.goal === null)).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Ziel setzen: Abo-Zähler" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ziel setzen: Abo-Zähler" }));
     fireEvent.change(screen.getByRole("spinbutton", { name: "Ziel für Abo-Zähler" }), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Ziel speichern" }));
     await screen.findByText("Ziel: 100");
     expect(api.calls.find((call) => call.path.endsWith("/counters/subs") && call.method === "PATCH" && call.body?.goal)
       ?.body).toEqual({ goal: 100 });
 
-    fireEvent.click(screen.getByRole("button", { name: "Ziel entfernen: Abo-Zähler" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ziel entfernen: Abo-Zähler" }));
     await waitFor(() => expect(api.calls.some((call) => call.path.endsWith("/counters/subs") && call.method === "PATCH" &&
       Object.hasOwn(call.body ?? {}, "goal") && call.body?.goal === null)).toBe(true));
   });
@@ -265,7 +281,8 @@ describe("Zähler section", () => {
     ]);
     await openCounters();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Anzeigename umbenennen: Raids" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Raids" }));
+    fireEvent.click(screen.getByRole("button", { name: "Anzeigename umbenennen: Raids" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Neuer Anzeigename für Raids" }), {
       target: { value: "  sUBS  " }
     });
@@ -273,7 +290,8 @@ describe("Zähler section", () => {
 
     const message = await screen.findByText("Diesen Namen gibt es schon.");
     expect(message.closest('[data-counter="raids"]')).toBeInTheDocument();
-    expect(document.querySelector('[data-counter="raids"] h3')).toHaveTextContent("Raids");
+    // Der gespeicherte Name steht weiter in der Zeile links; rechts ist das Feld noch offen.
+    expect(screen.getByRole("button", { name: "Raids" })).toBeInTheDocument();
   });
 
   it("confirms reset in the page before sending the reset request", async () => {
@@ -284,12 +302,12 @@ describe("Zähler section", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Zurücksetzen: Subs" }));
 
-    expect(screen.getByText("Soll „Subs“ wirklich auf 0 gesetzt werden?")).toBeInTheDocument();
+    expect(screen.getByText("„Subs“ auf 0 setzen?")).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Auf 0 zurücksetzen" }));
     await waitFor(() => expect(api.calls.some((call) => call.path === "/api/c/1234/counters/subs/reset" &&
       call.method === "POST")).toBe(true));
-    expect(document.querySelector("[data-counter=subs] .counter-value strong")).toHaveTextContent("0");
+    await waitFor(async () => expect((await detail()).getByText("0")).toBeInTheDocument());
   });
 
   it("shows the referencing rules when counter deletion is blocked", async () => {
@@ -310,6 +328,34 @@ describe("Zähler section", () => {
     expect(await screen.findByText("Erstelle deinen ersten Zähler.")).toBeInTheDocument();
     expect(screen.getByText("Ein Zähler zählt z. B. Subs für eine Zielleiste.")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Anzeigename des neuen Zählers" })).toBeInTheDocument();
+  });
+
+  it("verliert bei schnellen Klicks auf Plus keinen Schritt", async () => {
+    const api = installSettingsApi();
+    await openCounters();
+
+    const plus = await screen.findByRole("button", { name: "Eins dazuzählen: Subs" });
+    fireEvent.click(plus);
+    fireEvent.click(plus);
+    fireEvent.click(plus);
+
+    // Sofort sichtbar, noch bevor die erste Antwort da ist.
+    expect((await detail()).getByText("28")).toBeInTheDocument();
+    await waitFor(() => expect(api.calls.filter((call) => call.path.endsWith("/counters/subs/value"))
+      .map((call) => call.body)).toEqual([{ delta: 1 }, { delta: 1 }, { delta: 1 }]));
+    await waitFor(async () => expect((await detail()).getByText("28")).toBeInTheDocument());
+  });
+
+  it("setzt den Stand auf einen eingegebenen Wert", async () => {
+    const api = installSettingsApi();
+    await openCounters();
+
+    fireEvent.change(await screen.findByRole("spinbutton", { name: "Stand für Subs" }), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stand setzen" }));
+
+    await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/counters/subs/value"))?.body)
+      .toEqual({ value: 40 }));
+    await waitFor(async () => expect((await detail()).getByText("40")).toBeInTheDocument());
   });
 
   it("shows a retry action when counters fail to load", async () => {

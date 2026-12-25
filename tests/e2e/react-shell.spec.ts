@@ -499,7 +499,7 @@ test.describe("save bar on phones", () => {
       },
       media: async () => {
         // Der Fehlerzustand rendert ebenfalls .media-empty, hat aber den Knopf „Erneut laden“.
-        await expect(page.locator("[data-media-list] :is(.media-card, .media-empty:not(:has(button)))").first()).toBeVisible();
+        await expect(page.locator("[data-media-list] :is(.media-tile, .media-empty:not(:has(button)))").first()).toBeVisible();
       }
     };
     for (const section of ["rules", "media"] as const) {
@@ -869,7 +869,7 @@ for (const width of [900, 1024, 1280, 1440]) {
   test(`list names stay inside their buttons at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await openView(page, "lists");
-    const row = page.locator("[data-list-items] .list-row", { hasText: "Sperrliste" });
+    const row = page.locator(".mt-names button", { hasText: "Sperrliste" });
     await expect(row).toBeVisible();
     const fit = await row.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
@@ -902,7 +902,7 @@ test.describe("side column and full-width sections", () => {
   }
 
   for (const [id, hasColumn] of [
-    ["topfi", false], ["voice", true], ["connection", false], ["team", false], ["lists", false], ["counters", false], ["media", false]
+    ["topfi", false], ["voice", false], ["connection", false], ["team", false], ["lists", false], ["counters", false], ["media", false]
   ] as const) {
     test(`changed sections fit a 360 px wide window: ${id}`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
@@ -944,7 +944,6 @@ test.describe("side column and full-width sections", () => {
     await expect(sentence).toBeVisible();
     await expect(sentence).toBeFocused();
     await expect(sentence).toHaveValue("Ein kurzer Satz zum Hören");
-    await expect(page.locator("[data-settings-aside] details")).toHaveAttribute("open", "");
   });
 
   test("places Topfi from the Topfi page", async ({ page }) => {
@@ -996,7 +995,7 @@ test.describe("side column and full-width sections", () => {
       const panel = await page.locator(`[data-panel=${id}]`).boundingBox();
       const main = await page.locator(".workspace-main").boundingBox();
       // Die Karten füllen die Breite, es bleibt keine leere Spalte rechts davon.
-      const cardsRight = await page.locator(`[data-panel=${id}] .card`).evaluateAll((cards) =>
+      const cardsRight = await page.locator(`[data-panel=${id}] .mt-page`).evaluateAll((cards) =>
         Math.max(...cards.map((card) => card.getBoundingClientRect().right)));
       expect(cardsRight).toBeGreaterThanOrEqual(panel!.x + panel!.width - 1);
       expect(panel!.x + panel!.width).toBeGreaterThan(main!.x + main!.width - 60);
@@ -1006,7 +1005,7 @@ test.describe("side column and full-width sections", () => {
     }
   });
 
-  const columnSections = ["rules", "voice"];
+  const columnSections = ["rules"];
 
   /** Lage der ersten Karten in Inhalt und Spalte, des letzten Bedienelements der Spalte und der Speichern-Leiste. */
   const columnLayout = (page: Page) => page.evaluate(() => {
@@ -1074,7 +1073,7 @@ test.describe("side column and full-width sections", () => {
     // Nach dem Besuch bleibt die leere Hülle des Alert-Editors neben den Bereichen stehen.
     await openSection(page, "alerts");
     await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
-    for (const [id, control] of [["rules", "[data-new-rule]"], ["voice", "[data-default-voice]"]] as const) {
+    for (const [id, control] of [["rules", "[data-new-rule]"]] as const) {
       await openSection(page, id);
       await page.locator(control).click({ trial: true, timeout: 5_000 });
       const { content, column } = await columnLayout(page);
@@ -1158,8 +1157,8 @@ test.describe("long lists", () => {
 
       for (const { section, list, last } of [
         { section: "rules", list: "#rules", last: "[data-rule-id]" },
-        { section: "lists", list: "[data-list-items]", last: ".list-row" },
-        { section: "lists", list: ".member-table-scroll", last: ".member-row" },
+        { section: "lists", list: "[data-list-items]", last: "li" },
+        { section: "lists", list: ".mt-member-list", last: ".member-row" },
         { section: "team", list: "[data-manager-list]", last: ".member-row" }
       ]) {
         await openView(page, section as ViewId);
@@ -1174,7 +1173,7 @@ test.describe("long lists", () => {
         }), last);
         expect.soft(layout.inner, `${list}: kein senkrechter innerer Scroll`).toBeLessThanOrEqual(1);
         expect.soft(layout.last, `${list}: letzter Eintrag sichtbar`).toBeLessThanOrEqual(layout.bottom + 1);
-        if (list !== ".member-table-scroll") expect.soft(layout.sideways, `${list}: nichts ragt heraus`).toBeLessThanOrEqual(0);
+        expect.soft(layout.sideways, `${list}: nichts ragt heraus`).toBeLessThanOrEqual(0);
         expect.soft(layout.page, `${list}: Seite scrollt nicht seitwärts`).toEqual([0, 0]);
       }
     });
@@ -1187,7 +1186,7 @@ test.describe("long lists", () => {
       await mockManyEntries(page, 8);
       await page.reload();
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
-        { section: "scene", root: ".scene-list" }, { section: "lists", root: ".member-table-scroll" },
+        { section: "scene", root: ".scene-list" }, { section: "lists", root: ".mt-member-list" },
         { section: "team", root: "[data-manager-list]" }]) {
         await openView(page, section as ViewId);
         const controls = page.locator(root).locator(
@@ -1358,16 +1357,18 @@ test.describe("long lists", () => {
       await mockManyEntries(page, 30);
       await page.reload();
       await openView(page, "lists");
+      // Sperrbegriffe gibt es nur bei der Sperrliste.
+      await page.getByRole("button", { name: "Sperrliste" }).click();
       await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
       // Bis die Konfiguration da ist, sind die Blockbegriffe gesperrt und fehlen in der Tab-Reihenfolge.
       await expect(page.locator("[data-block-term-input]")).toBeEnabled();
       const boxes = await page.evaluate(() => ["[data-member-logins]", "[data-member-add]", "[data-block-term-input]", "[data-block-term-add]",
-        "[data-member-search]", "[data-member-next]", ".member-table"].map((selector) => {
+        "[data-member-search]", "[data-member-next]", ".mt-member-list"].map((selector) => {
         const { top, bottom, left, right } = document.querySelector(selector)!.getBoundingClientRect();
         return { selector, top, bottom, left, right };
       }));
       const table = boxes.pop()!;
-      const card = (await page.locator(".list-layout > .card").nth(1).locator(".card-head").boundingBox())!;
+      const card = (await page.locator(".mt-pane").boundingBox())!;
       for (const control of boxes) {
         expect(control.bottom, `${control.selector} über der Tabelle`).toBeLessThanOrEqual(table.top);
         expect(control.left, control.selector).toBeGreaterThanOrEqual(card.x);
@@ -1375,11 +1376,11 @@ test.describe("long lists", () => {
       }
       await page.locator("[data-member-logins]").focus();
       const order: string[] = [];
-      for (let step = 0; step < 4; step += 1) {
+      for (let step = 0; step < 2; step += 1) {
         await page.keyboard.press("Tab");
         order.push(await page.evaluate(() => Object.keys((document.activeElement as HTMLElement).dataset)[0] ?? document.activeElement!.textContent!));
       }
-      expect(order).toEqual(["memberAdd", "blockTermInput", "blockTermAdd", "memberSearch"]);
+      expect(order).toEqual(["memberAdd", "memberSearch"]);
     });
   }
 });
@@ -1392,7 +1393,7 @@ test("without subgrid the column stands beside the content and covers nothing", 
   });
   await page.setViewportSize({ width: 1519, height: 739 });
   await page.reload();
-  for (const id of ["rules", "voice"]) {
+  for (const id of ["rules"]) {
     await openView(page, id as ViewId);
     await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
     const { panel, aside } = await page.evaluate((section) => {

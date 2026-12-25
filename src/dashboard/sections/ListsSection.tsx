@@ -5,6 +5,9 @@ import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
+import { eventLabels } from "../labels";
+import { rulesUsingList, useRules } from "./rule-usage";
+import { revealStacked } from "./stacked";
 
 interface ListItem {
   id: number;
@@ -59,8 +62,9 @@ interface ListMutationResult {
 const emptyTerms: string[] = [];
 const emptyLists: ListItem[] = [];
 
-export function ListsSection({ channelId }: { channelId: string }) {
+export function ListsSection({ channelId, active = true }: { channelId: string; active?: boolean }) {
   const queryClient = useQueryClient();
+  const [showGifts, setShowGifts] = useState(false);
   const [selectedListId, setSelectedListId] = useState<number | null>(null);
   const selectedListIdRef = useRef<number | null>(null);
   const [memberCursor, setMemberCursor] = useState(0);
@@ -75,10 +79,13 @@ export function ListsSection({ channelId }: { channelId: string }) {
     queryFn: ({ signal }) => request<ListsResponse>(channelApi(channelId, "/lists"), { signal })
   });
   const lists = listsQuery.data?.lists ?? emptyLists;
+  const ownLists = lists.filter((item) => !item.system);
+  const blocklist = lists.find((item) => item.system);
+  const activeList = lists.find((item) => item.id === selectedListId) ?? ownLists[0] ?? lists[0] ?? null;
   useEffect(() => {
-    if (selectedListIdRef.current === null && lists.length > 0) selectedListIdRef.current = lists[0]!.id;
-  }, [lists]);
-  const activeList = lists.find((item) => item.id === selectedListId) ?? lists[0] ?? null;
+    if (selectedListIdRef.current === null && activeList) selectedListIdRef.current = activeList.id;
+  }, [activeList]);
+  const rules = useRules(channelId, active);
   const configQuery = useQuery({
     queryKey: keys.config(channelId),
     queryFn: ({ signal }) => request<ConfigResponse>(channelApi(channelId, "/config"), { signal })
@@ -132,9 +139,15 @@ export function ListsSection({ channelId }: { channelId: string }) {
     }
   });
 
+  const revealPane = (from: HTMLElement): void => {
+    const page = from.closest(".mt-page");
+    revealStacked(() => page?.querySelector(".mt-pane"));
+  };
+
   const selectList = useCallback((item: ListItem) => {
     selectedListIdRef.current = item.id;
     setSelectedListId(item.id);
+    setShowGifts(false);
     setMemberCursor(0);
     setMemberState(null);
   }, []);
@@ -156,6 +169,7 @@ export function ListsSection({ channelId }: { channelId: string }) {
     onSaved: (item) => {
       selectedListIdRef.current = item.id;
       setSelectedListId(item.id);
+      setShowGifts(false);
       setMemberCursor(0);
       toast("Liste angelegt.");
     }
@@ -273,49 +287,148 @@ export function ListsSection({ channelId }: { channelId: string }) {
   const nextCursor = membersQuery.isPlaceholderData ? null : membersQuery.data?.next_cursor ?? null;
   const placeholderMemberRows = membersQuery.isPlaceholderData ? Math.max(1, membersQuery.data?.members.length ?? 0) : 0;
 
-  return <>
-    <div>
-      <h1 className="panel-title" data-panel-heading="lists">Listen</h1>
-      <p className="panel-intro">Listen speichern Twitch-Nutzer anhand ihrer stabilen Nutzer-ID.</p>
+  const isBlocklist = activeList?.name.toLowerCase() === "blocklist";
+  const usedBy = activeList && rules ? rulesUsingList(rules, activeList.id) : [];
+  const giftsOn = serverGiftUserId !== "" || serverSuppressAnonymous;
+  const giftIdValid = giftUserIdValid(blockTermsDraft.draft.giftUserId);
+  const ruleLinks = usedBy.map((rule, index) => <span key={rule.id}>{index > 0 && ", "}
+    <a href="#regeln">{rule.name || eventLabels[rule.event_type] || "Unbenannte Regel"}</a></span>);
+
+  const listButton = (item: ListItem) => {
+    const count = rules ? rulesUsingList(rules, item.id).length : 0;
+    return <li key={item.id}>
+      <button type="button" aria-label={shownListName(item.name)} aria-describedby={`list-note-${String(item.id)}`}
+        aria-pressed={!showGifts && activeList?.id === item.id} onClick={(event) => { selectList(item); revealPane(event.currentTarget); }}>
+        <span>{shownListName(item.name)}</span>
+        <small id={`list-note-${String(item.id)}`}>{item.system ? "sperrt Namen und Chat"
+          : !rules ? "" : count === 0 ? "ohne Regel" : `${String(count)} ${count === 1 ? "Regel" : "Regeln"}`}</small>
+      </button>
+    </li>;
+  };
+
+  const members = <div className="mt-members">
+    <form className="mt-row member-add-row" onSubmit={(event) => { event.preventDefault(); void addMembers(); }}>
+      <input data-member-logins autoComplete="off" aria-label="Logins hinzufügen" placeholder="Login hinzufügen, mehrere mit Komma"
+        value={memberLogins} onChange={(event) => setMemberLogins(event.currentTarget.value)} />
+      <button type="submit" className={isBlocklist ? "btn-small" : "btn-primary"} data-member-add
+        disabled={!activeList || memberMutationPending}>Hinzufügen</button>
+    </form>
+    <div className="mt-row member-toolbar">
+      <input data-member-search aria-label="Mitglieder suchen" placeholder="Mitglieder suchen" value={searchInput}
+        onChange={(event) => { setSearchInput(event.currentTarget.value); setMemberCursor(0); }} />
+      <span className="mt-pager">
+        <span className="mt-muted" data-member-page>{membersQuery.isPlaceholderData ? "Mitglieder werden geladen …" :
+          `Seite ${String(Math.floor(memberCursor / 30) + 1)} · ${String(total)} Treffer`}</span>
+        <button type="button" className="mt-icon" aria-label="Vorherige Seite" data-member-previous disabled={memberCursor === 0}
+          onClick={() => setMemberCursor(Math.max(0, memberCursor - 30))}>‹</button>
+        <button type="button" className="mt-icon" aria-label="Nächste Seite" data-member-next disabled={!nextCursor}
+          onClick={() => { if (nextCursor !== null) setMemberCursor(Number(nextCursor)); }}>›</button>
+      </span>
     </div>
-    <div className="list-layout">
-      <section className="card">
-        <div className="card-head">
-          <h2>Eigene Listen</h2>
-          <div className="toolbar">
-            <label className="list-name-field">Neue Liste<input data-list-name maxLength={64} value={listName}
-              onChange={(event) => setListName(event.currentTarget.value)} /></label>
-            <button type="button" data-list-create disabled={createListWrite.isPending} onClick={() => { void createList(); }}>Anlegen</button>
-          </div>
-        </div>
-        <div data-list-items>
-          {lists.length === 0 && !listsQuery.isPending ? "Keine Listen vorhanden." : lists.map((item) => <div className="list-row" key={item.id}>
-            <button type="button" aria-pressed={activeList?.id === item.id} onClick={() => selectList(item)}>{shownListName(item.name)}</button>
-            {item.system
-              ? <span className="badge">Systemliste · nicht löschbar</span>
-              : <>
-                <button type="button" disabled={renameListWrite.isPending} onClick={() => { void renameList(item); }}>Umbenennen</button>
-                <button type="button" disabled={deleteListWrite.isPending} onClick={() => { void deleteList(item); }}>Löschen</button>
-              </>}
-          </div>)}
-        </div>
-        <div className="section-state" data-list-state aria-live="polite" data-kind={listState?.error ? "error" : "ok"} hidden>
+    <ul className="mt-member-list" aria-label="Listenmitglieder" data-member-items aria-busy={membersQuery.isPlaceholderData}>
+      {!activeList
+        ? <li className="member-empty">Wähle eine Liste aus.</li>
+        : membersQuery.isPlaceholderData
+          ? Array.from({ length: placeholderMemberRows }, (_, index) => <li className="member-row member-row-placeholder"
+            key={`loading-${String(index)}`} aria-hidden={index > 0}>{index === 0 ? "Mitglieder werden geladen …" : "\u00a0"}</li>)
+          : membersQuery.error
+            ? <li className="member-empty">Mitglieder konnten nicht geladen werden: {displayError(membersQuery.error)}</li>
+            : currentMembers.length === 0 && !membersQuery.isPending
+              ? <li className="member-empty">Keine passenden Mitglieder.</li>
+              : currentMembers.map((member) => <li className="member-row" key={member.user_id}>
+                <span>{member.display_name} <small>· @{member.login}</small></span>
+                <button type="button" className="mt-icon" aria-label={`${member.display_name} entfernen`}
+                  disabled={memberMutationPending} onClick={() => { void removeMember(member); }}>×</button>
+              </li>)}
+    </ul>
+    <div className="mt-feedback" data-member-state aria-live="polite" data-kind={memberState?.error ? "error" : "ok"}>
+      {memberState?.text ?? ""}
+    </div>
+  </div>;
+
+  return <div className="mt-page">
+    <h1 className="panel-title" data-panel-heading="lists">Listen</h1>
+    <p className="mt-hint mt-intro">Eine Liste ist eine Gruppe von Zuschauern, die Regeln abfragen. Gespeichert wird die stabile Nutzer-ID.</p>
+    <div className="mt-lists">
+      <nav className="mt-index" aria-label="Listen">
+        <form className="mt-row" onSubmit={(event) => { event.preventDefault(); void createList(); }}>
+          <input data-list-name aria-label="Neue Liste" placeholder="Neue Liste" maxLength={64} value={listName}
+            onChange={(event) => setListName(event.currentTarget.value)} />
+          <button type="submit" className="btn-small" data-list-create disabled={createListWrite.isPending}>Anlegen</button>
+        </form>
+        <div className="mt-feedback" data-list-state aria-live="polite" data-kind={listState?.error ? "error" : "ok"}>
           {listState?.text ?? ""}
         </div>
-      </section>
-      <section className="card">
-        <div className="card-head">
-          <h2 data-members-title>{activeList ? `Mitglieder von ${shownListName(activeList.name)}` : "Mitglieder"}</h2>
-          <div className="toolbar member-add-row">
-            <label>Logins hinzufügen<input data-member-logins autoComplete="off" placeholder="Login oder Anzeigename"
-              value={memberLogins} onChange={(event) => setMemberLogins(event.currentTarget.value)} /></label>
-            <button type="button" data-member-add disabled={!activeList || memberMutationPending}
-              onClick={() => { void addMembers(); }}>Hinzufügen</button>
-          </div>
+        <ul className="mt-names mt-system">
+          {blocklist && listButton(blocklist)}
+          <li><button type="button" data-gifts-open aria-label="Geschenke" aria-describedby="list-note-gifts" aria-pressed={showGifts}
+            onClick={(event) => { setShowGifts(true); revealPane(event.currentTarget); }}>
+            <span>Geschenke</span><small id="list-note-gifts">{giftsOn ? "Filter an" : "Filter aus"}</small></button></li>
+        </ul>
+        <ul className="mt-names" data-list-items>
+          {ownLists.map(listButton)}
+          {listsQuery.error && !listsQuery.data
+            ? <li role="alert">Listen konnten nicht geladen werden.{" "}
+              <button type="button" className="mt-link" onClick={() => { void listsQuery.refetch(); }}>Listen erneut laden</button></li>
+            : ownLists.length === 0 && !listsQuery.isPending && <li className="mt-muted">Keine eigenen Listen.</li>}
+        </ul>
+        <p className="mt-muted">Umbenannte Konten bleiben auf der Liste.</p>
+      </nav>
+
+      {showGifts ? <section className="mt-pane mt-narrow" data-gift-filters>
+        <div className="mt-title"><h2>Geschenke</h2><span className="mt-muted">Filter für Geschenk-Abos (Gift-Subs)</span></div>
+        <p className="mt-muted">Ein gefilterter Geschenk-Alert erscheint nicht; die Beschenkten werden weiterhin gezählt.</p>
+        <label className="mt-stack gift-user-id">Nutzer-ID des Twitch-Absenders
+          <input data-gift-user-id disabled={!configReady || configWrite.isPending} inputMode="numeric" autoComplete="off"
+            placeholder="leer = Filter aus" aria-invalid={!giftIdValid} aria-describedby="gift-user-id-help"
+            value={blockTermsDraft.draft.giftUserId}
+            onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, giftUserId: event.currentTarget.value })} />
+        </label>
+        <p id="gift-user-id-help" className="mt-help" data-kind={giftIdValid ? "ok" : "error"}>
+          {giftIdValid
+            ? "Nur Ziffern, nicht der Name. So erscheinen Twitch-Geschenke nicht doppelt."
+            : "Die Nutzer-ID darf nur aus Ziffern bestehen (höchstens 25)."}
+        </p>
+        <label className="mt-check"><input type="checkbox" data-suppress-anonymous
+          disabled={!configReady || configWrite.isPending} checked={blockTermsDraft.draft.suppressAnonymous}
+          onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, suppressAnonymous: event.currentTarget.checked })} />
+          <span>Anonyme Geschenke nicht anzeigen</span></label>
+        <p className="mt-help">Gilt auch für Aufstockungen durch Twitch selbst: Twitch markiert sie ebenfalls als anonym.</p>
+      </section> : <section className="mt-pane">
+        <div className="mt-title">
+          <h2 data-members-title>{activeList ? shownListName(activeList.name) : "Mitglieder"}</h2>
+          {activeList && (activeList.system
+            ? <span className="mt-muted mt-push">Systemliste · nicht löschbar</span>
+            : <>
+              <button type="button" className="mt-link" disabled={renameListWrite.isPending}
+                onClick={() => { void renameList(activeList); }}>Umbenennen</button>
+              <button type="button" className="mt-link mt-danger mt-push" disabled={deleteListWrite.isPending}
+                onClick={() => { void deleteList(activeList); }}>Liste löschen</button>
+            </>)}
         </div>
-        <div className="block-term-group" data-block-terms-wrap hidden={activeList?.name.toLowerCase() !== "blocklist"}>
-          <label>Sperrbegriffe
-            <div className="term-chips" data-block-term-chips aria-label="Aktuelle Sperrbegriffe">
+        {isBlocklist ? <>
+          <dl className="mt-facts" aria-label="Was Sperren bewirkt">
+            <div><dt>Follow, Abo oder Raid</dt><dd>Alert ohne Name, Bild und Nachricht</dd></div>
+            <div><dt>Chat</dt><dd>Es passiert nichts</dd></div>
+            <div><dt>Topfi</dt><dd>Erfährt nichts davon</dd></div>
+            {usedBy.length > 0 && <div><dt>Zusätzlich abgefragt von</dt><dd>{ruleLinks}</dd></div>}
+          </dl>
+        </> : <p className="mt-effect" data-list-effect>
+          {!activeList || !rules ? "" : usedBy.length
+            ? <>Abgefragt von {ruleLinks}</>
+            : <span className="mt-muted">Noch ohne Wirkung. Keine Regel fragt diese Liste ab.</span>}
+        </p>}
+        <div className={isBlocklist ? "mt-two" : undefined}>
+          <div className="mt-stack">{activeList && <h3>{isBlocklist ? "Konten" : "Mitglieder"}</h3>}{members}</div>
+          <div className="mt-stack mt-terms" data-block-terms-wrap hidden={!isBlocklist}>
+            <h3>Sperrbegriffe</h3>
+            <div className="mt-row">
+              <input data-block-term-input aria-label="Sperrbegriff" disabled={!configReady} placeholder="Begriff eingeben"
+                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addBlockTerm(); } }} />
+              <button type="button" className="btn-small" data-block-term-add disabled={!configReady}
+                onClick={addBlockTerm}>Hinzufügen</button>
+            </div>
+            <div className="mt-chips" data-block-term-chips aria-label="Aktuelle Sperrbegriffe">
               {blockTermsDraft.draft.terms.map((term) => <span className="term-chip" key={term}>
                 <span>{term}</span>
                 <button type="button" className="term-chip-remove" aria-label={`Sperrbegriff „${term}“ entfernen`}
@@ -323,79 +436,17 @@ export function ListsSection({ channelId }: { channelId: string }) {
                     terms: blockTermsDraft.draft.terms.filter((value) => value !== term) })}>×</button>
               </span>)}
             </div>
-            <div className="term-entry-row">
-              <input data-block-term-input disabled={!configReady} placeholder="Begriff eingeben" onKeyDown={(event) => {
-                if (event.key === "Enter") { event.preventDefault(); addBlockTerm(); }
-              }} />
-              <button type="button" className="btn-small" data-block-term-add disabled={!configReady} onClick={addBlockTerm}>Hinzufügen</button>
-            </div>
+            <p className="mt-help">Ein Begriff sperrt auch jeden, dessen Name ihn enthält.</p>
             <textarea className="sr-only" data-block-terms aria-hidden="true" tabIndex={-1}
               value={blockTermsDraft.draft.terms.join("\n")} onChange={(event) => {
                 blockTermsDraft.setDraft({ ...blockTermsDraft.draft,
                   terms: event.currentTarget.value.split(/[\n,]/u).map((term) => term.trim()).filter(Boolean) });
               }} />
-          </label>
+          </div>
         </div>
-        <div className="member-toolbar">
-          <label>Suche<input data-member-search placeholder="Login oder Anzeigename" value={searchInput}
-            onChange={(event) => { setSearchInput(event.currentTarget.value); setMemberCursor(0); }} /></label>
-          <span data-member-page>{membersQuery.isPlaceholderData ? "Mitglieder werden geladen …" :
-            `Seite ${String(Math.floor(memberCursor / 30) + 1)} · ${String(total)} Treffer`}</span>
-          <button type="button" aria-label="Vorherige Seite" data-member-previous disabled={memberCursor === 0}
-            onClick={() => setMemberCursor(Math.max(0, memberCursor - 30))}>‹</button>
-          <button type="button" aria-label="Nächste Seite" data-member-next disabled={!nextCursor}
-            onClick={() => { if (nextCursor !== null) setMemberCursor(Number(nextCursor)); }}>›</button>
-        </div>
-        <div className="member-table-scroll">
-          <table className="member-table" aria-label="Listenmitglieder">
-            <thead><tr><th>Mitglied</th><th>Aktion</th></tr></thead>
-            <tbody data-member-items aria-busy={membersQuery.isPlaceholderData}>
-              {!activeList
-                ? <tr><td className="member-empty" colSpan={2}>Wähle eine Liste aus.</td></tr>
-              : membersQuery.isPlaceholderData
-                ? Array.from({ length: placeholderMemberRows }, (_, index) => <tr className="member-row member-row-placeholder"
-                  key={`loading-${String(index)}`} aria-hidden={index > 0}>
-                  <td colSpan={2}>{index === 0 ? "Mitglieder werden geladen …" : "\u00a0"}</td>
-                </tr>)
-                : membersQuery.error
-                  ? <tr><td className="member-empty" colSpan={2}>Mitglieder konnten nicht geladen werden: {displayError(membersQuery.error)}</td></tr>
-                  : currentMembers.length === 0 && !membersQuery.isPending
-                    ? <tr><td className="member-empty" colSpan={2}>Keine passenden Mitglieder.</td></tr>
-                    : currentMembers.map((member) => <tr className="member-row" key={member.user_id}>
-                      <td>{member.display_name} · @{member.login}</td>
-                      <td><button type="button" disabled={memberMutationPending} onClick={() => { void removeMember(member); }}>Entfernen</button></td>
-                    </tr>)}
-            </tbody>
-          </table>
-        </div>
-        <div className="section-state" data-member-state aria-live="polite" data-kind={memberState?.error ? "error" : "ok"} hidden>
-          {memberState?.text ?? ""}
-        </div>
-      </section>
+      </section>}
     </div>
-    <section className="card gift-card" data-gift-filters>
-      <div className="card-head"><h2>Geschenke</h2></div>
-      <p className="panel-intro">Filter für Geschenk-Abos (Gift-Subs). Ein gefilterter Geschenk-Alert erscheint nicht;
-        die beschenkten Zuschauer werden weiterhin gezählt.</p>
-      <label className="gift-user-id">Nutzer-ID des Twitch-Absenders
-        <input data-gift-user-id disabled={!configReady || configWrite.isPending} inputMode="numeric" autoComplete="off" placeholder="leer = Filter aus"
-          aria-invalid={!giftUserIdValid(blockTermsDraft.draft.giftUserId)}
-          aria-describedby="gift-user-id-help" value={blockTermsDraft.draft.giftUserId}
-          onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, giftUserId: event.currentTarget.value })} />
-      </label>
-      <p id="gift-user-id-help" className="section-state" data-kind={giftUserIdValid(blockTermsDraft.draft.giftUserId) ? "ok" : "error"}>
-        {giftUserIdValid(blockTermsDraft.draft.giftUserId)
-          ? "Geschenke dieses Kontos werden nicht als Alert gezeigt, damit Twitch-Geschenke nicht doppelt erscheinen. Die Nutzer-ID besteht nur aus Ziffern, nicht aus dem Namen."
-          : "Die Nutzer-ID darf nur aus Ziffern bestehen (höchstens 25)."}
-      </p>
-      <label className="property-check"><input type="checkbox" data-suppress-anonymous
-        disabled={!configReady || configWrite.isPending} checked={blockTermsDraft.draft.suppressAnonymous}
-        onChange={(event) => blockTermsDraft.setDraft({ ...blockTermsDraft.draft, suppressAnonymous: event.currentTarget.checked })} />
-        <span>Anonyme Geschenke nicht anzeigen</span></label>
-      <p className="section-state">Twitch markiert Aufstockungen durch Twitch selbst ebenfalls als anonym. Mit diesem Schalter
-        entfällt deshalb jedes anonyme Geschenk, auch das eines Zuschauers.</p>
-    </section>
-  </>;
+  </div>;
 }
 
 function giftUserIdValid(value: string): boolean {
