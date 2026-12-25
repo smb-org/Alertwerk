@@ -1,0 +1,340 @@
+{
+  "version": 17,
+  "states": [
+    {
+      "kind": "alert",
+      "key": "alert-tanz",
+      "name": "Tanz",
+      "refs": {
+        "media": [
+          4,
+          3
+        ]
+      },
+      "before": {
+        "id": 11,
+        "name": "Tanz",
+        "doc": "{\"v\":2,\"duration\":{\"mode\":\"media\",\"min_ms\":3000,\"max_ms\":20000},\"volume\":0.8,\"sound_media_id\":4,\"ai\":{\"enabled\":false,\"prompt\":\"\"},\"tts\":{\"enabled\":true,\"provider\":\"google\",\"voice\":\"de-DE-Chirp3-HD-Kore\",\"read_user_text\":false,\"text\":\"Danke, {name}\"},\"layers\":[{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"video\",\"type\":\"video\",\"name\":\"Video\",\"x\":0,\"y\":0,\"w\":100,\"h\":60,\"z\":1,\"media_id\":3,\"fit\":\"contain\",\"audio\":true,\"loop\":false},{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"text\",\"type\":\"text\",\"name\":\"Text\",\"x\":10,\"y\":70,\"w\":80,\"h\":20,\"z\":2,\"text\":\"{name} feiert mit\",\"role\":\"main\",\"font\":\"Schibsted Grotesk\",\"weight\":700,\"size_pct\":8,\"color\":\"#ffffff\",\"stroke\":null,\"shadow\":null,\"align\":\"center\",\"valign\":\"middle\",\"max_lines\":2,\"bg\":null}]}",
+        "updated_at": 7000,
+        "revision": 3,
+        "record_id": "alert-tanz"
+      }
+    },
+    {
+      "kind": "alert",
+      "key": "alert-jubel",
+      "name": "Jubel",
+      "refs": {
+        "media": [
+          4,
+          3
+        ]
+      },
+      "before": {
+        "id": 12,
+        "name": "Jubel",
+        "doc": "{\"v\":2,\"duration\":{\"mode\":\"media\",\"min_ms\":3000,\"max_ms\":20000},\"volume\":0.8,\"sound_media_id\":4,\"ai\":{\"enabled\":false,\"prompt\":\"\"},\"tts\":{\"enabled\":true,\"provider\":\"google\",\"voice\":\"de-DE-Chirp3-HD-Kore\",\"read_user_text\":false,\"text\":\"Danke, {name}\"},\"layers\":[{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"video\",\"type\":\"video\",\"name\":\"Video\",\"x\":0,\"y\":0,\"w\":100,\"h\":60,\"z\":1,\"media_id\":3,\"fit\":\"contain\",\"audio\":true,\"loop\":false,\"start\":\"after_voice\"},{\"opacity\":1,\"enter\":{\"type\":\"fade\",\"delay_ms\":0,\"duration_ms\":400},\"exit\":{\"type\":\"none\",\"delay_ms\":0,\"duration_ms\":0},\"states\":[\"normal\",\"neutral\"],\"id\":\"text\",\"type\":\"text\",\"name\":\"Text\",\"x\":10,\"y\":70,\"w\":80,\"h\":20,\"z\":2,\"text\":\"{name} feiert mit\",\"role\":\"main\",\"font\":\"Schibsted Grotesk\",\"weight\":700,\"size_pct\":8,\"color\":\"#ffffff\",\"stroke\":null,\"shadow\":null,\"align\":\"center\",\"valign\":\"middle\",\"max_lines\":2,\"bg\":null,\"end\":\"with_voice\"}]}",
+        "updated_at": 7000,
+        "revision": 3,
+        "record_id": "alert-jubel"
+      }
+    },
+    {
+      "kind": "rule",
+      "key": "regel-bits",
+      "name": "Große Bits",
+      "refs": {
+        "alerts": [
+          {
+            "id": 11,
+            "record_id": "alert-tanz",
+            "name": "Tanz"
+          },
+          {
+            "id": 12,
+            "record_id": "alert-jubel",
+            "name": "Jubel"
+          }
+        ],
+        "lists": [
+          {
+            "id": 31,
+            "record_id": "liste-gaeste",
+            "name": "Gäste"
+          }
+        ],
+        "counters": [
+          "jubel"
+        ],
+        "webhooks": [
+          {
+            "id": "ziel-licht",
+            "name": "Licht"
+          }
+        ]
+      },
+      "before": {
+        "id": 21,
+        "event_type": "channel.cheer",
+        "position": 1,
+        "enabled": 1,
+        "name": "Große Bits",
+        "conditions": "{\"v\":1,\"all\":[{\"field\":\"twitch.bits\",\"op\":\"gte\",\"value\":100},{\"field\":\"twitch.user_id\",\"op\":\"in_list\",\"value\":{\"list_id\":31}}]}",
+        "text_override": null,
+        "cooldown_s": 0,
+        "cooldown_scope": "rule",
+        "priority": 0,
+        "is_fallback": 0,
+        "is_legacy_fallback": 0,
+        "always_actions": "[{\"type\":\"counter\",\"counter\":\"jubel\",\"delta\":1}]",
+        "choices": "[{\"weight_pct\":60,\"actions\":[{\"type\":\"alert\",\"alert_id\":11},{\"type\":\"chat_reply\",\"mode\":\"fixed\",\"text\":\"Danke\"}]},{\"weight_pct\":30,\"actions\":[{\"type\":\"topfi\",\"fallback_alert_id\":12,\"after_busy\":\"fallback\"}]},{\"weight_pct\":10,\"actions\":[{\"type\":\"ignore\",\"count_as\":null},{\"type\":\"webhook\",\"target_id\":\"ziel-licht\",\"template\":\"{name}\"}]}]",
+        "needs_remote": 0,
+        "tts_user_text": null,
+        "updated_at": 7000,
+        "revision": 5,
+        "record_id": "regel-bits",
+        "include_gifts": 0,
+        "activation_state": null,
+        "activation_revision": null,
+        "activation_operation": null
+      }
+    },
+    {
+      "kind": "rule",
+      "key": "regel-sonst",
+      "name": "Sonst",
+      "refs": {
+        "alerts": [
+          {
+            "id": 11,
+            "record_id": "alert-tanz",
+            "name": "Tanz"
+          }
+        ],
+        "lists": [],
+        "counters": [],
+        "webhooks": []
+      },
+      "before": {
+        "id": 22,
+        "event_type": "channel.cheer",
+        "position": 2,
+        "enabled": 1,
+        "name": "Sonst",
+        "conditions": "{\"v\":1,\"all\":[]}",
+        "text_override": null,
+        "cooldown_s": 0,
+        "cooldown_scope": "rule",
+        "priority": 0,
+        "is_fallback": 1,
+        "is_legacy_fallback": 0,
+        "always_actions": "[]",
+        "choices": "[{\"weight_pct\":100,\"actions\":[{\"type\":\"alert\",\"alert_id\":11}]}]",
+        "needs_remote": 0,
+        "tts_user_text": null,
+        "updated_at": 7000,
+        "revision": 5,
+        "record_id": "regel-sonst",
+        "include_gifts": 0,
+        "activation_state": null,
+        "activation_revision": null,
+        "activation_operation": null
+      }
+    },
+    {
+      "kind": "rule_order",
+      "key": "channel.cheer",
+      "name": "channel.cheer",
+      "refs": null,
+      "before": {
+        "record_ids": [
+          "regel-bits",
+          "regel-sonst"
+        ]
+      }
+    },
+    {
+      "kind": "list",
+      "key": "liste-gaeste",
+      "name": "Gäste",
+      "refs": null,
+      "before": {
+        "id": 31,
+        "name": "Gäste",
+        "system": 0,
+        "revision": 2,
+        "record_id": "liste-gaeste",
+        "members": [
+          [
+            "gast-a",
+            "gast_a",
+            "Gast A",
+            5000
+          ],
+          [
+            "gast-b",
+            "gast_b",
+            "Gast B",
+            6000
+          ]
+        ]
+      }
+    },
+    {
+      "kind": "list_members",
+      "key": "liste-gaeste",
+      "name": "Gäste",
+      "refs": null,
+      "before": {
+        "user_ids": [
+          "gast-a",
+          "gast-c"
+        ],
+        "members": [
+          [
+            "gast-a",
+            "gast_a",
+            "Gast A",
+            5000
+          ]
+        ]
+      }
+    },
+    {
+      "kind": "counter",
+      "key": "jubel",
+      "name": "Jubel",
+      "refs": null,
+      "before": {
+        "name": "jubel",
+        "label": "Jubel",
+        "value": 42,
+        "goal": 100,
+        "updated_at": 7000
+      }
+    },
+    {
+      "kind": "media",
+      "key": "3",
+      "name": "Clip",
+      "refs": null,
+      "before": {
+        "id": 3,
+        "kind": "video",
+        "mime": "video/webm",
+        "bytes": 9000,
+        "duration_ms": 8000,
+        "width": 1920,
+        "height": 1080,
+        "name": "Clip",
+        "created_at": 1000,
+        "pending_deletion": 0,
+        "trim_start_ms": 1000,
+        "trim_end_ms": 6000,
+        "trashed_at": null
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "scene",
+      "name": "scene",
+      "refs": null,
+      "before": {
+        "alert_box": {
+          "preset": "custom",
+          "w": 1920,
+          "h": 1080
+        }
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "background",
+      "name": "background",
+      "refs": null,
+      "before": {
+        "scene_bg": {
+          "kind": "image",
+          "media_id": 5
+        }
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "timezone",
+      "name": "timezone",
+      "refs": null,
+      "before": {
+        "timezone": "Europe/Berlin"
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "follow_wave",
+      "name": "follow_wave",
+      "refs": null,
+      "before": {
+        "follow_wave": {
+          "threshold": 5,
+          "window_s": 10
+        }
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "gift_filter",
+      "name": "gift_filter",
+      "refs": null,
+      "before": {
+        "platform_gift_user_id": null,
+        "suppress_anonymous_gifts": true
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "limits",
+      "name": "limits",
+      "refs": null,
+      "before": {
+        "queue_max": 50,
+        "chat_global_cap_per_min": 20
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "block_terms",
+      "name": "block_terms",
+      "refs": null,
+      "before": {
+        "block_terms": [
+          "Beispielwort"
+        ]
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "voice",
+      "name": "voice",
+      "refs": null,
+      "before": {
+        "provider": "google",
+        "voice": "de-DE-Chirp3-HD-Kore"
+      }
+    },
+    {
+      "kind": "settings",
+      "key": "topfi",
+      "name": "topfi",
+      "refs": null,
+      "before": {
+        "enabled": false,
+        "embed": {
+          "x": 1245,
+          "foot": 818,
+          "size": 510,
+          "subtitles": true
+        }
+      }
+    }
+  ]
+}
