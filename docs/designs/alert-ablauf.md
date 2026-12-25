@@ -356,7 +356,7 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 - [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, Symbol nur an verankerten Seiten, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie und keine Marken, die gespeicherten Felder bleiben.
 - [x] Marken: Umschalten per Klick, Enter und Leertaste, Rückgängig und Wiederholen in je einem Schritt, Panel und Zeitleiste zeigen denselben Wert, `aria-label` in allen sechs Fällen.
 - [x] Bei 360 px liegen Balken, Marken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
-- [ ] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.
+- [x] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.
 - [x] Keine Beispielstimme, wenn beim Vorschauereignis nichts gesprochen würde.
 - [x] Die widersprüchliche Kombination ist in Panel und Zeitleiste gesperrt.
 - [x] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke und bei deckungsgleichen Balken; Ziehen an einer Marke ändert nichts, auch wenn es auf ihr endet. Umschalten während eines Zugs ist wirkungslos. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.

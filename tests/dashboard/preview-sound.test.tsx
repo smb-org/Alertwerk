@@ -102,6 +102,23 @@ describe("Vorschau: Ton und Videos", () => {
     expect(sounds()[1]!.currentTime).toBeCloseTo(at, 5);
   });
 
+  // Werte, bei denen `playhead + frameTime - frameTime` durch Rundung unter `playhead` liegt.
+  it.each([[1_033.3, 20_016.7], [1_016.7, 54_321.3], [1_316.7, 33_333.3]])(
+    "does not take rounding for a new round when the clock restarts at %s ms", (playhead, frameTime) => {
+      expect(playhead + frameTime - frameTime).toBeLessThan(playhead);
+      const { store, toggle, frame } = editor(quiet());
+      toggle(); frame(0); frame(playhead);
+      const [sound] = sounds();
+      // Eine andere Länge startet die Uhr der Zeitleiste am Abspielkopf neu.
+      act(() => store.actions.mutate((next) => { next.duration.min_ms = 9_000; next.duration.max_ms = 9_000; }));
+      frame(frameTime);
+      expect(store.getTimeSnapshot()).toBe(playhead);
+      frame(frameTime + 16.7);
+      expect(store.getTimeSnapshot()).toBeCloseTo(playhead + 16.7, 5);
+      expect(sounds()).toEqual([sound]);
+      expect(playing.has(sound!)).toBe(true);
+    });
+
   it("starts the sound at the playhead and stays silent behind its end", () => {
     const { store, toggle } = editor(quiet());
     toggle();

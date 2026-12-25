@@ -87,7 +87,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
       // Somebody else set the time (a new round): the clock runs on from there.
       if (store.getTimeSnapshot() !== last) { initial = store.getTimeSnapshot(); started = null; }
       started ??= time;
-      let next = initial + time - started;
+      // The parentheses matter: `initial + time - started` can round to just below the playhead, which reads as a new round.
+      let next = initial + (time - started);
       if (next >= visibleMs) {
         // A repetition that waits for the start again is restarted by AlertEditor; until then the clock holds at the end.
         if (preview.loop && waitsForStart) next = visibleMs;

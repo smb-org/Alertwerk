@@ -295,12 +295,7 @@ const previewProbe = (page: Page): Promise<PreviewProbe> =>
   page.evaluate(() => (window as unknown as { previewProbe: PreviewProbe }).previewProbe);
 const lastSample = async (page: Page): Promise<PreviewSample> => (await previewProbe(page)).samples.at(-1)!;
 
-/*
- * TODO: `fixme`, bis `tick` in `Timeline.tsx` die vergangene Zeit geklammert rechnet: `initial + (time - started)`. Ohne
- * Klammern liegt das erste Bild nach einer Änderung durch Rundung oft um einen Bruchteil vor dem Abspielkopf. Die
- * Wiedergabe hält das für eine neue Runde und startet den Sound neu, der Test ist dann zufällig rot.
- */
-test.fixme("Umschalten während der Wiedergabe: Sound läuft ohne Sprung weiter, Video folgt dem Abspielkopf", async ({ page }) => {
+test("Umschalten während der Wiedergabe: Sound läuft ohne Sprung weiter, Video folgt dem Abspielkopf", async ({ page }) => {
   test.setTimeout(90_000);
   const sound = await uploadTone(page, 20_000);
   const video = await uploadVideo(page, 4_000);
