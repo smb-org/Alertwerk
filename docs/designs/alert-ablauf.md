@@ -2,8 +2,6 @@
 
 Diese Spec ergänzt [alertwerk-spec.md](alertwerk-spec.md), vor allem die Abschnitte 7.1 (Alert-Dokument), 7.4 und 7.6 (Frist, Overlay), sowie [medienliste-und-geschenke.md](medienliste-und-geschenke.md) (genaue Dauer).
 
-**(Vorschlag)** markiert eine Festlegung dieser Spec, die der Nutzer noch nicht freigegeben hat. Alles andere ist freigegeben oder beschreibt den heutigen Stand.
-
 ## Ziel und Nicht-Ziele
 
 Ein Sub-Alert spricht zuerst den Ansagetext und die Sub-Nachricht. Erst danach startet das Video mit Ton. Wie lange die Stimme braucht, steht vorher nicht fest, feste Verzögerungen reichen deshalb nicht.
@@ -21,10 +19,10 @@ Nicht-Ziele:
 |---|---|---|
 | „Start“ und „Ende“ je Ebene | Ein Schalter je Alert nur für Videos | Auch der Text soll mit der Stimme enden können |
 | Zwei feste Bezugspunkte | Freie Zeitleiste mit Zeiten | Passt nicht zu einer Stimme mit wechselnder Länge |
-| Start beim tatsächlichen Ende der Stimme, mit Obergrenze **(Vorschlag)** | Start nach berechneter Zeit | Lädt die Stimme verzögert, spräche sie sonst ins Video |
-| Ein Zeitbudget ab Empfang **(Vorschlag)** | Eigene Reserven je Abschnitt | Plan, Übergang und Fehlerfälle enden an derselben Grenze |
-| Kein vorzeitiges Ende (`early_end`) mit der neuen Reihenfolge **(Vorschlag)** | Umrechnung auf den Übergang | Ein zweiter Weg zum Ende; alte Seiten würden ihn falsch auswerten |
-| Eine Szene für alle Overlay-Seiten **(Vorschlag)** | Eigene Fassung für alte Seiten | Alte Seiten spielen sie ohne Hänger, nur ohne Reihenfolge |
+| Start beim tatsächlichen Ende der Stimme, mit Obergrenze | Start nach berechneter Zeit | Lädt die Stimme verzögert, spräche sie sonst ins Video |
+| Ein Zeitbudget ab Empfang | Eigene Reserven je Abschnitt | Plan, Übergang und Fehlerfälle enden an derselben Grenze |
+| Kein vorzeitiges Ende (`early_end`) mit der neuen Reihenfolge | Umrechnung auf den Übergang | Ein zweiter Weg zum Ende; alte Seiten würden ihn falsch auswerten |
+| Eine Szene für alle Overlay-Seiten | Eigene Fassung für alte Seiten | Alte Seiten spielen sie ohne Hänger, nur ohne Reihenfolge |
 
 ## Verhalten
 
@@ -50,7 +48,7 @@ Video                        █████████████████
 
 ## Datenmodell und Validierung
 
-**(Vorschlag)** Zwei optionale Felder an jeder Ebene außer der Sprechanzeige:
+Zwei optionale Felder an jeder Ebene außer der Sprechanzeige:
 
 ```ts
 start?: "after_voice";
@@ -66,7 +64,7 @@ end?: "with_voice";
 
 ## Zeitberechnung
 
-**(Vorschlag)** `sceneTiming` (`src/shared/compose.ts`) bleibt die einzige Rechenstelle für Server und Editor. Auch der Beginn der Stimme zieht dorthin um. Heute rechnet ihn der Server in `scene-media.ts`, die Vorschau lässt ihn weg, und die Zeitleiste hat eine eigene Formel.
+`sceneTiming` (`src/shared/compose.ts`) bleibt die einzige Rechenstelle für Server und Editor. Auch der Beginn der Stimme zieht dorthin um. Heute rechnet ihn der Server in `scene-media.ts`, die Vorschau lässt ihn weg, und die Zeitleiste hat eine eigene Formel.
 
 Die neue Rechnung gilt nur, wenn die Szene eine Stimme und mindestens eine sichtbare Ebene mit einem der Felder hat. Sonst bleiben alle Werte wie heute.
 
@@ -94,9 +92,9 @@ Die neue Rechnung gilt nur, wenn die Szene eine Stimme und mindestens eine sicht
 |---|---|
 | „Wie Medium“, genau | nach den heutigen Regeln (`exactVisual`), nur auf diese Gruppe angewandt: Video mit der Länge seines Ausschnitts, höchstens 30 s. Bild, GIF, Text, Formen und Videos ohne bekannte Länge zählen mit „Bilder und GIFs zeigen“, ein kürzeres wiederholtes Video ebenso |
 | „Wie Medium“, ungenau | nach den heutigen Regeln (`resolveDuration`) zwischen Mindest- und Höchstdauer, gezählt ab dem späten Start |
-| „Feste Dauer“ | die feste Dauer, gezählt ab dem späten Start **(Vorschlag)**. Ab Alert-Beginn gezählt bliebe bei langer Stimme nichts vom Video übrig |
+| „Feste Dauer“ | die feste Dauer, gezählt ab dem späten Start. Ab Alert-Beginn gezählt bliebe bei langer Stimme nichts vom Video übrig |
 
-Weitere Regeln, alle **(Vorschlag)**:
+Weitere Regeln:
 
 - **Medienliste:** Der gewählte Eintrag bestimmt allein die Länge seiner Gruppe. Die andere Gruppe rechnet wie ein Alert ohne Liste.
 - **Fester Sound:** Er startet bei 0 und endet spätestens mit dem Bild. Ist er länger als 4 s, läuft er wie heute unter der Stimme weiter, bei kurzer Stimme auch ins Video.
@@ -105,7 +103,7 @@ Weitere Regeln, alle **(Vorschlag)**:
 
 ### Zeitbudget von 60 s
 
-**(Vorschlag)** Es gibt eine Grenze: Der Alert endet regulär spätestens 2 s vor seiner Frist, beides ab Empfang gerechnet. Die Frist beträgt höchstens 60 s, das reguläre Ende liegt also spätestens bei 58 s.
+Es gibt eine Grenze: Der Alert endet regulär spätestens 2 s vor seiner Frist, beides ab Empfang gerechnet. Die Frist beträgt höchstens 60 s, das reguläre Ende liegt also spätestens bei 58 s.
 
 - **Frist** = Startreserve (2 s, falls vorhanden) + das Größte aus `A`, `N` und (`V` + 2 s + `R`) + 2 s bis zur Frist, zusammen höchstens 60 s. Sie deckt damit einen späten Übergang und den Ausfall der Stimme ab.
 - **Plan:** Server und Editor begrenzen die sichtbare Länge auf 58 s, mit Startreserve auf 56 s.
@@ -115,7 +113,7 @@ Weitere Regeln, alle **(Vorschlag)**:
 
 ## Wiedergabe im Overlay
 
-**(Vorschlag)** Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechnete Zeit ist nur die Sicherung.
+Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechnete Zeit ist nur die Sicherung.
 
 **Abschluss der Stimme:** Jede Szene mit dem Block `after_voice` schließt die Stimme genau einmal ab, auch wenn nur Ebenen mit „Mit der Sprachausgabe“ vorkommen. Es zählt, was zuerst eintritt. Danach ist die Stimme gestoppt, spätere Rückmeldungen werden ignoriert.
 
@@ -147,7 +145,7 @@ Das Video behält so seine volle Länge, wenn die Stimme kürzer oder länger l�
 
 ### Szene, Replay und offene Overlay-Seiten
 
-**(Vorschlag)** Die Szene bekommt die beiden Felder an ihren Ebenen und einen Block mit den Zeiten:
+Die Szene bekommt die beiden Felder an ihren Ebenen und einen Block mit den Zeiten:
 
 ```ts
 after_voice?: {
@@ -190,7 +188,7 @@ ANIMATION                              Lautstärke, Sound, Dauer
 - Der Hinweis zum eigenen Text sagt auch, dass er angezeigten und gesprochenen Text ersetzt.
 - „Die Stimme spricht über den Ton des Videos.“ erscheint nur noch, wenn das hörbare Video sofort startet.
 
-Verhalten der Reiter, alle Punkte **(Vorschlag)**:
+Verhalten der Reiter:
 
 - Ein vorhandener Alert öffnet mit „Ebene“, ein neuer mit „Alert“, wie heute der Aufklappblock.
 - Wer eine Ebene in Liste, Leinwand oder Zeitleiste anwählt, landet auf „Ebene“, auch wenn sie schon gewählt war. Der Tastaturfokus bleibt, wo er ist. Rückgängig und Wiederholen wechseln den Reiter nicht.
@@ -206,8 +204,6 @@ Tastatur, Screenreader und Platz:
 
 ### Einstellungen „Start“ und „Ende“
 
-**(Vorschlag)**
-
 - Zwei Auswahlfelder nebeneinander in der Gruppe „Ablauf“ direkt über „Animation“. Die Sprechanzeige hat die Gruppe nicht.
 - Ist ein Feld auf die Stimme eingestellt, ist die passende Option im anderen gesperrt. So entsteht die unsinnige Kombination nicht, und nichts stellt sich von selbst um.
 - Beide Felder bleiben bei ausgeschalteter Sprachausgabe bedienbar. In einer reservierten Zeile steht dann: „Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr.“ Die Zeile ist den Feldern als Beschreibung zugeordnet.
@@ -215,13 +211,13 @@ Tastatur, Screenreader und Platz:
 
 ### Zeitleiste und Vorschau
 
-- Im Editor hat die Stimme eine Beispiellänge von 5 s **(Vorschlag)**. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt.
+- Im Editor hat die Stimme eine Beispiellänge von 5 s. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt.
 - Die Spur heißt „Sprachausgabe (Beispiel)“ und endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen. Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
 - Damit zeigt die Zeitleiste auch bei bestehenden Alerts mit Stimme eine andere, richtigere Länge. Im Stream ändert sich dort nichts.
 - **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Die Stimme selbst ist wie heute nicht zu hören. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
 - **Vorspulen:** Der Abspielkopf zeigt den Zustand an dieser Stelle. Die Stelle im Video folgt aus der Zeit seit dem Start der Ebene, der Länge des Ausschnitts und „Video wiederholen“, auch ohne Zuschnitt. Heute rechnet `clipTimeSeconds` die Wiederholung nur bei zugeschnittenen Videos ein. Abspielen, Vorspulen und Schleife zeigen so dasselbe Bild.
 - **Schleife:** Jeder Durchlauf beginnt mit dem Anfangszustand, späte Videos wieder am Startpunkt.
-- **Bearbeiten (Vorschlag):** Steht der Kopf bei 0 und läuft nichts, zeigt die Leinwand alle Ebenen. An anderen Stellen behält eine gewählte, gerade unsichtbare Ebene ihren Umriss.
+- **Bearbeiten:** Steht der Kopf bei 0 und läuft nichts, zeigt die Leinwand alle Ebenen. An anderen Stellen behält eine gewählte, gerade unsichtbare Ebene ihren Umriss.
 - Kacheln, Szenen- und Regel-Vorschau bleiben Standbilder ohne Beispielstimme und zeigen alle Ebenen.
 - Die echte Länge prüft „Test senden“.
 
