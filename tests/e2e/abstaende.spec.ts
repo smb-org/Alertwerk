@@ -218,3 +218,56 @@ test("the rule list placeholders are as tall as the rows and reserve exactly the
   expect(list, "die Liste füllt die Reserve genau").toBeLessThanOrEqual(reserve + 1);
   expect(reserve, "keine leere Reserve übrig").toBeLessThanOrEqual(rows.reduce((sum, height) => sum + height, 0) + 1);
 });
+
+/** Je Reiter: eine Regel mit allen drei Chips, eine normale, „Alle Verlängerungen“ und „Sonst“. */
+const mockNarrowList = async (page: Page) => {
+  await page.route(/\/api\/c\/4567\/rules\?event_type=/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const type = new URL(route.request().url()).searchParams.get("event_type")!;
+    const response = await route.fetch();
+    const { rules } = await response.json() as { rules: Array<Record<string, unknown> & { is_fallback: boolean }> };
+    const fallback = rules.find((rule) => rule.is_fallback)!;
+    const rule = (id: number, name: string, change: object) => ({ ...fallback, id, record_id: `narrow-${String(id)}`,
+      event_type: type, name, is_fallback: false, is_legacy_fallback: false, include_gifts: type === "alertwerk.sub",
+      priority: 0, cooldown_s: 0, always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "ignore", count_as: null }] }],
+      conditions: { v: 1, all: [{ field: "twitch.viewers", op: "gte", value: id }] }, ...change });
+    const own = type === "channel.subscription.gift" ? [] : [
+      rule(9002, "Große Unterstützung", { priority: 1, cooldown_s: 3600,
+        choices: [{ weight_pct: 100, actions: [{ type: "topfi", fallback_alert_id: 1, after_busy: "fallback" }] }] }),
+      rule(9001, "Normale Regel", {}),
+      rule(9000, "Umstellung", { is_legacy_fallback: true, include_gifts: false })
+    ];
+    await route.fulfill({ response, json: { rules: [...own, { ...fallback, event_type: type }] } });
+  });
+};
+
+for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
+  test(`rule names and sentences stay readable at ${String(width)} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 739 });
+    await mockNarrowList(page);
+    await page.reload();
+    for (const [tab, rowCount] of [["channel.raid", 4], ["channel.subscription.gift", 3]] as const) {
+      await page.locator(`[data-rule-tabs] [data-event="${tab}"]`).click();
+      const rows = page.locator("#rules [data-rule-id]");
+      await expect(rows).toHaveCount(rowCount);
+      await page.evaluate(() => document.fonts.ready);
+      const geometry = await rows.evaluateAll((elements) => elements.map((row) => {
+        const box = row.getBoundingClientRect();
+        const info = row.querySelector(".rule-info")!.getBoundingClientRect();
+        const end = box.right - Number.parseFloat(getComputedStyle(row).paddingRight);
+        const outside = [...row.querySelectorAll("button, .chip")].filter((element) => {
+          const part = element.getBoundingClientRect();
+          return part.width > 0 && (part.left < box.left - 0.5 || part.right > box.right + 0.5);
+        }).length;
+        return { id: row.getAttribute("data-rule-id"), width: info.width, missing: end - info.right, outside };
+      }));
+      for (const row of geometry) {
+        expect(row.width >= 200 || row.missing <= 1, `${tab} ${row.id!}: ${String(Math.round(row.width))} px`).toBe(true);
+        expect(row.outside, `${tab} ${row.id!}: außerhalb der Zeile`).toBe(0);
+      }
+      for (const button of await rows.locator(".rule-tags button:enabled").all()) await button.click({ trial: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        "kein waagerechtes Scrollen").toBeLessThanOrEqual(0);
+    }
+  });
+}
