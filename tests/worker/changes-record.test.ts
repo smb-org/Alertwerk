@@ -190,7 +190,11 @@ describe("element state", () => {
     expect(read(ctx, "list", "l")).toMatchObject({ key: "l", name: "Gäste", row: { id: 50, record_id: "l", revision: 1,
       members: [["eins", "eins", "Gast", 3], ["zwei", "zwei", "Gast", 3]] } });
     expect(readElementState(ctx, "alert", "fehlt")).toBeNull();
-    expect(() => readElementState(ctx, "settings", "timezone")).toThrow(TypeError);
+    expect(readElementState(ctx, "settings", "timezone")).toMatchObject({ row: { timezone: "Europe/Berlin" }, refs: null });
+    // Nothing is ever read of these, and a group nobody knows is a mistake.
+    for (const [kind, key] of [["link", "overlay"], ["topfi_secret", "topfi"], ["settings", "fehlt"]] as const) {
+      expect(() => readElementState(ctx, kind, key), kind).toThrow(TypeError);
+    }
   }));
 });
 

@@ -100,7 +100,7 @@ interface ChannelRpc {
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
-  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | "actor_missing" | null>;
+  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | string | null>;
   setSuspended(suspended: boolean, channelId: string, actor: ChangeActor): Promise<SuspensionResult>;
   setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
@@ -571,7 +571,7 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       scopes: identity.scopes
     }, userActor(current, "owner"));
     if (!stored.ok) return oauthFailure(stored.error ?? "token_storage_failed",
-      stored.error === "actor_missing" ? 500 : 503, clearCookie);
+      rpcErrorStatus(stored.error, 503), clearCookie);
     const activated = await activateChannel(env, channelId);
     if (!activated.ok) return oauthFailure(activated.error, 409, clearCookie);
     const liveWebhook = eventSubWebhookSupported(base);
@@ -1020,7 +1020,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (channelStatus !== "active") return errorResponse("channel_not_active", 409);
     const stub = env.CHANNEL.getByName(channelId);
     const generation = await stub.rotateLink(linkRole, actor);
-    if (generation === "actor_missing") return errorResponse(generation, 500);
+    if (typeof generation === "string") return rpcErrorResponse(generation, 500);
     if (generation === null) return errorResponse("channel_not_active", 409);
     const token = await signLink(linkConfig.key, channelId, code, generation);
     return Response.json({ role: linkRole, generation, url: `${linkConfig.base}/${linkRole === "overlay" ? "o" : linkRole}/${token}` }, {
@@ -1696,9 +1696,15 @@ function errorResponse(error: string, status: number): Response {
   return Response.json({ error }, { status, headers: noStoreHeaders() });
 }
 
-/** For a failed RPC method. A missing person is a fault of the Worker, whatever status the caller expects otherwise. */
+/** For a failed RPC method; `status` is for the errors that only this method has. */
 function rpcErrorResponse(error: string, status: number): Response {
-  return errorResponse(error, error === "actor_missing" ? 500 : status);
+  return errorResponse(error, rpcErrorStatus(error, status));
+}
+
+/** A missing person is a fault of the Worker, and a change without an entry is not made, whatever the method. */
+function rpcErrorStatus(error: string | undefined, status: number): number {
+  if (error === "actor_missing" || error === "change_log_failed") return 500;
+  return error === "change_history_full" ? 409 : status;
 }
 
 function noStoreHeaders(): Record<string, string> {

@@ -27,7 +27,8 @@ import {
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
-import { changeErrorResponse } from "./channel/changes/record";
+import { recordNamed } from "./channel/changes/element";
+import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
@@ -335,13 +336,20 @@ export class ChannelObject extends ChannelTestHooks {
     return true;
   }
 
-  async rotateLink(role: SocketAttachment["role"], actor: ChangeActor): Promise<number | "actor_missing" | null> {
+  /** The new generation, null for a channel without links, or the code of an error. */
+  async rotateLink(role: SocketAttachment["role"], actor: ChangeActor):
+      Promise<number | "actor_missing" | ChangeRefusal["error"] | null> {
     if (!isChangeActor(actor)) return ACTOR_MISSING.error;
     const channelId = this.readKv("channel_id");
     if (!channelId || !isSocketRole(role) || this.isSuspended()) return null;
     const generations = this.readLinkGenerations();
     generations[role] += 1;
-    this.writeKv("link_gen", JSON.stringify(generations));
+    const changes = this.changeContext();
+    const refused = tryChange(changes, () => {
+      this.writeKv("link_gen", JSON.stringify(generations));
+      recordNamed(changes, { kind: "link", key: role, action: "rotate", actor, now: Date.now() });
+    });
+    if (refused) return refused.error;
     for (const socket of this.ctx.getWebSockets(role)) closeSocket(socket, "link_rotated");
     if (role === "overlay") await this.refreshOverlayMediaToken(channelId);
     return generations[role];

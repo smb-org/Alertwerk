@@ -3,8 +3,10 @@ import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
 import { alertReferences, ruleReferences, type ReferenceCounts, type ReferenceKind } from "./references";
+import { readSettings } from "./settings";
 
 type SqlContext = Pick<ChangeContext, "sql">;
+type ReadContext = Pick<ChangeContext, "sql" | "readKv">;
 
 /** A referenced record when the state was read. `record_id` is null if there was none with this id. */
 export interface RecordReference { id: number; record_id: string | null }
@@ -25,7 +27,8 @@ export interface ElementState {
   name: string;
   /**
    * All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`. The
-   * order of the rules of an event type has only `record_ids`, from the first rule to the last.
+   * order of the rules of an event type has only `record_ids`, from the first rule to the last. Settings have their keys.
+   * Some members of a list have `user_ids`, whom a change was about, and `members`, who of them was on the list.
    */
   row: Record<string, unknown>;
   print: string;
@@ -69,26 +72,40 @@ const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "
 /** Follows from the conditions, so it is no change of its own. */
 const DERIVED = ["needs_remote"];
 
+/** Follows from the placement of Topfi and the size of the scene, which is another group of settings. */
+const DERIVED_SETTINGS = ["scene_place"];
+
 /**
- * The current state of an alert, a rule, a list with its members, a counter, a medium or the order of the rules of an
- * event type; null if it does not exist, but an order always does. The key is the `record_id`, the name of a counter, the
- * id of a medium or the event type. Read it before anything it points to is deleted.
+ * The current state of an alert, a rule, a list with its members, a counter, a medium, a group of settings or the order of
+ * the rules of an event type; null if it does not exist, but an order and settings always do. The key is the `record_id`,
+ * the name of a counter, the id of a medium, the `SettingsGroup` or the event type. For some members of a list there is
+ * `readMembersState`. Read it before anything it points to is deleted.
  */
-export function readElementState(ctx: SqlContext, kind: ChangeElementKind, key: string): ElementState | null {
+export function readElementState(ctx: ReadContext, kind: ChangeElementKind, key: string): ElementState | null {
   if (kind === "rule_order") return readRuleOrder(ctx, key);
+  if (kind === "settings") {
+    const row = readSettings(ctx, key);
+    if (row === null) throw new TypeError("no_settings_group");
+    return { key, name: key, row, print: contentPrint(elementContent(kind, row)), refs: null };
+  }
   const source = RECORD_KINDS[kind];
   if (!source) throw new TypeError(`no_record_kind:${kind}`);
   const stored = ctx.sql.exec(`SELECT * FROM ${source.table} WHERE ${source.keyColumn} = ?`, key).toArray()[0];
   if (!stored) return null;
   const row: Record<string, unknown> = Object.fromEntries(
     Object.entries(stored).filter(([column]) => !source.omitted.includes(column)));
-  if (kind === "list") {
-    row.members = ctx.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
-      "SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ? ORDER BY user_id", Number(row.id)
-    ).toArray().map((member): StoredListMember => [member.user_id, member.login, member.display_name, member.added_at]);
-  }
+  if (kind === "list") row.members = readMembers(ctx, Number(row.id), null);
   return { key, name: String(row[source.nameColumn]), row, print: contentPrint(elementContent(kind, row)),
     refs: elementRefs(ctx, kind, row) };
+}
+
+/** Who of these people is on the list with this `record_id`, and with which values; null if there is no such list. */
+export function readMembersState(ctx: SqlContext, listRecordId: string, userIds: readonly string[]): ElementState | null {
+  const list = ctx.sql.exec<{ id: number; name: string }>(
+    "SELECT id, name FROM user_list WHERE record_id = ?", listRecordId).toArray()[0];
+  if (!list) return null;
+  const row = { user_ids: [...new Set(userIds)].sort(), members: readMembers(ctx, list.id, userIds) };
+  return { key: listRecordId, name: list.name, row, print: contentPrint(elementContent("list_members", row)), refs: null };
 }
 
 /**
@@ -143,6 +160,15 @@ export function ruleRemoved(before: ElementState, after: ElementState | null): R
   ];
 }
 
+/** All members, or only these people. One parameter for all of them: a query takes at most 100. */
+function readMembers(ctx: SqlContext, listId: number, userIds: readonly string[] | null): StoredListMember[] {
+  return ctx.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
+    `SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ?
+     ${userIds ? "AND user_id IN (SELECT value FROM json_each(?))" : ""} ORDER BY user_id`,
+    listId, ...(userIds ? [JSON.stringify(userIds)] : [])
+  ).toArray().map((member) => [member.user_id, member.login, member.display_name, member.added_at]);
+}
+
 function readRuleOrder(ctx: SqlContext, eventType: string): ElementState {
   const row = { record_ids: ctx.sql.exec<{ record_id: string }>(
     "SELECT record_id FROM rule WHERE event_type = ? ORDER BY position, id", eventType).toArray().map((rule) => rule.record_id) };
@@ -153,9 +179,10 @@ function readRuleOrder(ctx: SqlContext, eventType: string): ElementState {
 function elementContent(kind: ChangeElementKind, row: Record<string, unknown>): Record<string, unknown> {
   const json = RECORD_KINDS[kind]?.json ?? [];
   const content = Object.fromEntries(Object.entries(row)
-    .filter(([column]) => !NOT_CONTENT.includes(column) && !(kind === "counter" && column === "value"))
+    .filter(([column]) => !NOT_CONTENT.includes(column) && !(kind === "counter" && column === "value") &&
+      !(kind === "settings" && DERIVED_SETTINGS.includes(column)))
     .map(([column, value]) => [column, json.includes(column) ? readableJson(value) : value]));
-  if (kind === "list") content.members = (row.members as StoredListMember[])
+  if (kind === "list" || kind === "list_members") content.members = (row.members as StoredListMember[])
     .map(([userId, login, displayName]) => [userId, login, displayName]);
   return content;
 }

@@ -55,6 +55,23 @@ export function changeErrorResponse(error: unknown): Response | null {
     { status: error.code === "change_history_full" ? 409 : 500, headers: { "Cache-Control": "no-store" } });
 }
 
+/** The same for an RPC method, which answers without a status. */
+export interface ChangeRefusal { ok: false; error: ChangeLogError["code"] }
+
+export function changeRefusal(error: unknown): ChangeRefusal | null {
+  return error instanceof ChangeLogError ? { ok: false, error: error.code } : null;
+}
+
+/** Makes a change in its transaction. Returns why it was refused, or null if it was made; other errors pass through. */
+export function tryChange(ctx: Pick<ChangeContext, "transaction">, change: () => void): ChangeRefusal | null {
+  try { ctx.transaction(change); } catch (error) {
+    const refused = changeRefusal(error);
+    if (refused) return refused;
+    throw error;
+  }
+  return null;
+}
+
 /**
  * Writes one entry with all its elements and returns its `seq`. Call it inside the transaction that makes the change: if
  * it throws, nothing of the change may stay. Errors from `elements` itself pass through unchanged.
