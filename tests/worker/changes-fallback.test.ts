@@ -231,9 +231,9 @@ describe("schema 17 and the fallback from a later schema", () => {
     await simulateLaterSchema(channel);
     const now = Date.now();
     await sql(channel, `INSERT INTO change_entry (seq, at, expires_at, actor_kind, action)
-      VALUES (1, ?, ?, 'unknown', 'delete')`, now, now + 90 * 24 * 60 * 60_000);
+      VALUES (1000, ?, ?, 'unknown', 'delete')`, now, now + 90 * 24 * 60 * 60_000);
     await sql(channel, `INSERT INTO change_element (seq, element_kind, element_key, element_name, summary, state_version,
-      before, guarded) VALUES (1, 'alert', ?, 'Gelöscht', '{}', 17, ?, 1)`, String(gone.id), JSON.stringify(goneRow));
+      before, guarded) VALUES (1000, 'alert', ?, 'Gelöscht', '{}', 17, ?, 1)`, String(gone.id), JSON.stringify(goneRow));
     const history = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM change_entry ORDER BY seq"),
       await sql(channel, "SELECT * FROM change_element ORDER BY id")];
     const configuration = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM alert ORDER BY id"),

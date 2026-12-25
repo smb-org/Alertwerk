@@ -23,7 +23,10 @@ export type ElementRefs =
 export interface ElementState {
   key: string;
   name: string;
-  /** All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`. */
+  /**
+   * All columns as stored; JSON columns stay text, so a broken one is kept as it is. Lists also have `members`. The
+   * order of the rules of an event type has only `record_ids`, from the first rule to the last.
+   */
   row: Record<string, unknown>;
   print: string;
   /** Null for kinds that point to nothing. */
@@ -63,28 +66,43 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
 const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "trashed_at",
   "activation_state", "activation_revision", "activation_operation"];
 
+/** Follows from the conditions, so it is no change of its own. */
+const DERIVED = ["needs_remote"];
+
 /**
- * The current state of an alert, a rule, a list with its members, a counter or a medium; null if it does not exist. The
- * key is the `record_id`, the name of a counter or the id of a medium. Read it before anything it points to is deleted.
+ * The current state of an alert, a rule, a list with its members, a counter, a medium or the order of the rules of an
+ * event type; null if it does not exist, but an order always does. The key is the `record_id`, the name of a counter, the
+ * id of a medium or the event type. Read it before anything it points to is deleted.
  */
 export function readElementState(ctx: SqlContext, kind: ChangeElementKind, key: string): ElementState | null {
+  if (kind === "rule_order") return readRuleOrder(ctx, key);
   const source = RECORD_KINDS[kind];
   if (!source) throw new TypeError(`no_record_kind:${kind}`);
   const stored = ctx.sql.exec(`SELECT * FROM ${source.table} WHERE ${source.keyColumn} = ?`, key).toArray()[0];
   if (!stored) return null;
   const row: Record<string, unknown> = Object.fromEntries(
     Object.entries(stored).filter(([column]) => !source.omitted.includes(column)));
-  const content: Record<string, unknown> = Object.fromEntries(Object.entries(row)
-    .filter(([column]) => !NOT_CONTENT.includes(column) && !(kind === "counter" && column === "value"))
-    .map(([column, value]) => [column, source.json.includes(column) ? readableJson(value) : value]));
   if (kind === "list") {
-    const members = ctx.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
+    row.members = ctx.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
       "SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ? ORDER BY user_id", Number(row.id)
     ).toArray().map((member): StoredListMember => [member.user_id, member.login, member.display_name, member.added_at]);
-    row.members = members;
-    content.members = members.map(([userId, login, displayName]) => [userId, login, displayName]);
   }
-  return { key, name: String(row[source.nameColumn]), row, print: contentPrint(content), refs: elementRefs(ctx, kind, row) };
+  return { key, name: String(row[source.nameColumn]), row, print: contentPrint(elementContent(kind, row)),
+    refs: elementRefs(ctx, kind, row) };
+}
+
+/**
+ * Codes of the fields with another content: the columns, for an alert `doc.<key>` for each part of its document, or `doc`
+ * if one of the two documents is unreadable. A counter's value is not among them.
+ */
+export function changedFields(kind: ChangeElementKind, before: ElementState, after: ElementState): string[] {
+  const [old, now] = [elementContent(kind, before.row), elementContent(kind, after.row)];
+  const differences = (a: Record<string, unknown>, b: Record<string, unknown>): string[] =>
+    [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => canonicalJson(a[key]) !== canonicalJson(b[key]));
+  const readable = kind === "alert" && isRecord(parseJson(String(before.row.doc))) && isRecord(parseJson(String(after.row.doc)));
+  return differences(old, now).filter((field) => !DERIVED.includes(field)).flatMap((field) => field === "doc" && readable
+    ? differences(old.doc as Record<string, unknown>, now.doc as Record<string, unknown>).map((key) => `doc.${key}`)
+    : [field]).sort();
 }
 
 /**
@@ -123,6 +141,23 @@ export function ruleRemoved(before: ElementState, after: ElementState | null): R
       return recordId ? [{ fallback_alert_record_id: recordId, path }] : [];
     })
   ];
+}
+
+function readRuleOrder(ctx: SqlContext, eventType: string): ElementState {
+  const row = { record_ids: ctx.sql.exec<{ record_id: string }>(
+    "SELECT record_id FROM rule WHERE event_type = ? ORDER BY position, id", eventType).toArray().map((rule) => rule.record_id) };
+  return { key: eventType, name: eventType, row, print: contentPrint(row), refs: null };
+}
+
+/** What of a stored state counts as content, with JSON columns parsed. */
+function elementContent(kind: ChangeElementKind, row: Record<string, unknown>): Record<string, unknown> {
+  const json = RECORD_KINDS[kind]?.json ?? [];
+  const content = Object.fromEntries(Object.entries(row)
+    .filter(([column]) => !NOT_CONTENT.includes(column) && !(kind === "counter" && column === "value"))
+    .map(([column, value]) => [column, json.includes(column) ? readableJson(value) : value]));
+  if (kind === "list") content.members = (row.members as StoredListMember[])
+    .map(([userId, login, displayName]) => [userId, login, displayName]);
+  return content;
 }
 
 /** Broken JSON is content too, but must not look like the string it could be mistaken for. */

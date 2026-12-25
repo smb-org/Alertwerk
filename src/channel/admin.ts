@@ -51,6 +51,7 @@ import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { raiseRevisionHighWater } from "./changes/revision";
+import { changeElement } from "./changes/element";
 import { isRollbackRequest } from "../channel-request";
 import type { ChangeActor } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
@@ -147,12 +148,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/rules" && request.method === "POST") {
       const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createRule(parsed.value);
+      return this.createRule(parsed.value, actor!);
     }
     if (path === "/rules/reorder" && request.method === "POST") {
       const parsed = await readApiJson(request, 16 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.reorderRules(parsed.value);
+      return this.reorderRules(parsed.value, actor!);
     }
     const ruleMatch = path.match(/^\/rules\/([1-9][0-9]*)$/u);
     const previewMatch = path.match(/^\/rules\/([1-9][0-9]*)\/preview$/u);
@@ -164,12 +165,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (ruleMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
+      return this.updateRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (ruleMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
+      return this.deleteRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (path === "/alerts" && request.method === "GET") {
       return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
@@ -180,7 +181,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/alerts" && request.method === "POST") {
       const parsed = await readApiJson(request, 72 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createAlert(parsed.value);
+      return this.createAlert(parsed.value, actor!);
     }
     const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
     if (alertMatch && request.method === "GET") {
@@ -192,12 +193,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (alertMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 72 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateAlert(Number(alertMatch[1]), parsed.value);
+      return this.updateAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (alertMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteAlert(Number(alertMatch[1]), parsed.value);
+      return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request);
@@ -518,7 +519,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counts;
   }
 
-  private createRule(value: Record<string, unknown>): Response {
+  private createRule(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     if (!(RULE_EVENT_TYPES as readonly unknown[]).includes(value.event_type)) {
       return apiValidation([{ field: "event_type", code: "event_type" }]);
@@ -538,7 +539,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
        AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
     ).toArray()[0]?.position ?? count;
-    const id = this.applySubscriptionCoverageChange(now, () => {
+    const changes = this.changeContext();
+    const recordId = crypto.randomUUID();
+    const id = this.applySubscriptionCoverageChange(now, () => changeElement(changes, { kind: "rule", key: recordId, actor, now }, () => {
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
         eventType, fallbackPosition);
@@ -552,11 +555,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
         value.cooldown_s, value.cooldown_scope, value.priority,
         JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(eventType, conditions) ? 1 : 0,
-        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, recordId,
         value.include_gifts === true ? 1 : 0
       );
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
-    });
+    }));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -566,7 +569,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
-  private updateRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
+  private updateRule(id: number, value: Record<string, unknown>, actor: ChangeActor, rollback: boolean): Response {
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
     const conflict = checkRevision(value.expected_revision, row.revision);
@@ -589,7 +592,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const beforeTypes = this.eventSubTypes();
     const nextRevision = row.revision + 1;
     const now = Date.now();
-    this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
+    const changes = this.changeContext();
+    const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
+    this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
            revision = ?, include_gifts = ?
@@ -601,7 +606,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
         typeof value.include_gifts === "boolean" ? (value.include_gifts ? 1 : 0) : row.include_gifts,
         id, row.revision, row.record_id
-      ));
+      )));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -611,7 +616,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(this.readRule(id));
   }
 
-  private deleteRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
+  private deleteRule(id: number, value: Record<string, unknown>, actor: ChangeActor, rollback: boolean): Response {
     // A rejected new rule must not stay behind, so the Worker may take back its own write.
     if (!rollback && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; event_type: string; position: number; is_fallback: number; revision: number }>(
@@ -624,14 +629,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
     const beforeTypes = this.eventSubTypes();
-    this.applySubscriptionCoverageChange(Date.now(), () => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
+    const now = Date.now();
+    const changes = this.changeContext();
+    const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
+    this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => {
+      raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position - 1 WHERE event_type = ? AND position > ?",
         row.event_type, row.position);
-    });
+    }));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -641,7 +649,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
-  private reorderRules(value: Record<string, unknown>): Response {
+  private reorderRules(value: Record<string, unknown>, actor: ChangeActor): Response {
     const unknown = Object.keys(value).find((key) =>
       !["event_type", "ids", "expected_revisions", "expected_record_ids"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
@@ -665,14 +673,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (value.expected_record_ids[String(row.id)] !== row.record_id) return apiError("record_identity_conflict", 409,
         { revision: row.revision, record_id: row.record_id });
     }
-    this.ctx.storage.transactionSync(() => {
+    const now = Date.now();
+    const change = { kind: "rule_order", key: value.event_type as RuleEventType, action: "reorder", actor, now } as const;
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), change, () => {
       ids.forEach((id, position) => {
         const row = rows.find((candidate) => candidate.id === id);
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", id)
           .toArray()[0]?.position;
         if (row && current !== position) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          position, Date.now(), id
+          position, now, id
         );
       });
       const legacyFallback = rows.find((row) => row.is_legacy_fallback === 1);
@@ -681,7 +691,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           legacyFallback.id).toArray()[0]?.position;
         if (current !== ids.length) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          ids.length, Date.now(), legacyFallback.id);
+          ids.length, now, legacyFallback.id);
       }
       const fallback = rows.find((row) => row.is_fallback === 1);
       if (fallback) {
@@ -690,9 +700,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const fallbackPosition = ids.length + (legacyFallback ? 1 : 0);
         if (current !== fallbackPosition) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          fallbackPosition, Date.now(), fallback.id);
+          fallbackPosition, now, fallback.id);
       }
-    });
+    }));
     this.invalidateRuleCache();
     return apiJson({ rules: this.readRules(value.event_type as RuleEventType) });
   }
@@ -873,7 +883,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return null;
   }
 
-  private createAlert(value: Record<string, unknown>): Response {
+  private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
@@ -881,17 +891,20 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
     const validation = this.validateAlertDocument(value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
-    try {
+    const name = String(value.name).trim();
+    if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
+    const now = Date.now();
+    const recordId = crypto.randomUUID();
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () =>
       this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), crypto.randomUUID());
-    } catch { return apiError("alert_name_exists", 409); }
+        name, JSON.stringify(value.doc), now, recordId)));
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
-      "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", String(value.name).trim()
+      "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", name
     ).one();
     return apiJson({ ...row, doc: parseJson(row.doc) }, 201);
   }
 
-  private updateAlert(id: number, value: Record<string, unknown>): Response {
+  private updateAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).toArray()[0];
@@ -904,18 +917,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (nameIssue) return apiValidation([nameIssue]);
     const validation = this.validateAlertDocument(value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
-    if (runsOnNewerSchema(this.changeContext()) &&
-        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) {
-      const nameTaken = this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?",
-        String(value.name).trim(), id).toArray().length > 0;
-      return nameTaken ? apiError("alert_name_exists", 409) : apiError("delete_locked", 503);
-    }
-    try {
+    const name = String(value.name).trim();
+    if (this.alertNameIsTaken(name, id)) return apiError("alert_name_exists", 409);
+    const changes = this.changeContext();
+    if (runsOnNewerSchema(changes) &&
+        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) return apiError("delete_locked", 503);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => changeElement(changes, { kind: "alert", key: row.record_id, actor, now }, () =>
       this.ctx.storage.sql.exec(
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), id, row.revision, row.record_id
-      );
-    } catch { return apiError("alert_name_exists", 409); }
+        name, JSON.stringify(value.doc), now, id, row.revision, row.record_id
+      )));
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
@@ -924,7 +936,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson({ ...updated, doc: parseJson(updated.doc) });
   }
 
-  private deleteAlert(id: number, value: Record<string, unknown>): Response {
+  private deleteAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
     if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
       "SELECT revision, record_id FROM alert WHERE id = ?", id).toArray()[0];
@@ -954,12 +966,18 @@ export abstract class ChannelAdmin extends ChannelIngest {
       }
     }
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.transactionSync(() => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
+    const changes = this.changeContext();
+    const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
+    this.ctx.storage.transactionSync(() => changeElement(changes, change, () => {
+      raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
-    });
+    }));
     return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private alertNameIsTaken(name: string, exceptId = 0): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?", name, exceptId).toArray().length > 0;
   }
 
   private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {

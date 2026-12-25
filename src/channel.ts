@@ -27,6 +27,7 @@ import {
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
+import { changeErrorResponse } from "./channel/changes/record";
 import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
@@ -106,7 +107,11 @@ export class ChannelObject extends ChannelTestHooks {
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      return this.handleRulesCrud(request);
+      try { return await this.handleRulesCrud(request); } catch (error) {
+        const refused = changeErrorResponse(error);
+        if (refused) return refused;
+        throw error;
+      }
     }
     const url = new URL(request.url);
     const role = url.searchParams.get("r");
