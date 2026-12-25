@@ -22,6 +22,7 @@ export function TeamSection({ channelId, role }: { channelId: string; role: stri
     enabled: manages
   });
   const write = useWrite<ManagerMutation, unknown>({
+    ask: false,
     channelId,
     resource: "members",
     fn: (mutation) => mutation.kind === "invite"

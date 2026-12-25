@@ -9,6 +9,7 @@ import { copyText } from "../shell/clipboard";
 import { eventLabels } from "../labels";
 import { rulesCounting, useRules } from "./rule-usage";
 import { revealStacked } from "./stacked";
+import { confirmLive, mayBeLive } from "../shell/live-ask";
 
 interface Counter {
   name: string;
@@ -96,6 +97,7 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     onError: (error, variables) => reportError(error, variables.name)
   });
   const resetWrite = useWrite<{ name: string }, Counter>({
+    ask: "reset",
     channelId,
     resource: "counters",
     fn: ({ name }) => request<Counter>(channelApi(channelId, `/counters/${encodeURIComponent(name)}/reset`), {
@@ -117,6 +119,8 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
   const addSteps = (name: string, delta: number) => setSteps((current) => ({ ...current, [name]: (current[name] ?? 0) + delta }));
   // Jeder Klick ist ein eigener Schritt, nacheinander gesendet: Der Server addiert, so geht keiner verloren.
   const stepWrite = useWrite<{ name: string; delta: number }, Counter>({
+    // Gezählt wird während des Streams.
+    ask: false,
     channelId,
     resource: "counters",
     queue: true,
@@ -132,6 +136,8 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     onError: (error, variables) => reportError(error, variables.name)
   });
   const valueWrite = useWrite<{ name: string; value: number }, Counter>({
+    // Gezählt wird während des Streams.
+    ask: false,
     channelId,
     resource: "counters",
     fn: ({ name, value }) => postValue(name, { value }),
@@ -203,13 +209,17 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     catch { /* The write hook reports the error. */ }
   }
 
-  async function resetCounter(name: string): Promise<void> {
+  async function resetCounter(name: string, message?: string): Promise<void> {
+    const ok = confirmLive("reset", message);
+    if (ok !== true && !(await ok)) return;
     setFeedback(null);
     try { if (await resetWrite.run({ name })) { setConfirm(null); setValueDraft(null); } }
     catch { /* The write hook reports the error. */ }
   }
 
-  async function deleteCounter(name: string): Promise<void> {
+  async function deleteCounter(name: string, message?: string): Promise<void> {
+    const ok = confirmLive("delete", message);
+    if (ok !== true && !(await ok)) return;
     setFeedback(null);
     try {
       await deleteWrite.run({ name });
@@ -337,10 +347,17 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
               aria-label={`Zielleisten-Link für ${selected.label} kopieren`}
               onClick={() => { void copyGoalLink(selected); }}>Link kopieren</button>
             <button type="button" className="mt-link" disabled={mutationPending} aria-label={`Zurücksetzen: ${selected.label}`}
-              onClick={() => { setConfirm("reset"); setFeedback(null); }}>Zurücksetzen</button>
+              onClick={() => {
+                // Mit Stream verschmilzt die Bestätigung in der Zeile mit der Rückfrage.
+                if (mayBeLive()) void resetCounter(selected.name, `„${selected.label}“ auf 0 setzen?`);
+                else { setConfirm("reset"); setFeedback(null); }
+              }}>Zurücksetzen</button>
             <button type="button" className="mt-link mt-danger" disabled={mutationPending}
               aria-label={`Zähler löschen: ${selected.label}`}
-              onClick={() => { setConfirm("delete"); setFeedback(null); }}>Löschen</button>
+              onClick={() => {
+                if (mayBeLive()) void deleteCounter(selected.name, `„${selected.label}“ wirklich löschen?`);
+                else { setConfirm("delete"); setFeedback(null); }
+              }}>Löschen</button>
           </> : <div className="mt-confirm" role="group"
             aria-label={`${confirm === "reset" ? "Zurücksetzen" : "Löschen"} von ${selected.label}`}>
             <span>{confirm === "reset" ? `„${selected.label}“ auf 0 setzen?` : `„${selected.label}“ wirklich löschen?`}</span>

@@ -4,6 +4,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, displayError } from "./api";
 import { keys, resourceKey } from "./keys";
 import { discardDraft } from "../shell/drafts";
+import { confirmWrite } from "../shell/live-ask";
+import type { LiveKind } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 
 const dependents: Record<string, readonly string[]> = {
@@ -34,12 +36,14 @@ export interface UseWriteOptions<TVariables, TData> {
    * touch one existing record and need no ordering against the others (rename, trim).
    */
   parallel?: boolean;
+  /** Rückfrage bei laufendem Stream; `false`, wenn die Aktion nichts am Kanal ändert oder der Aufrufer selbst fragt. */
+  ask?: LiveKind | false | ((variables: TVariables) => LiveKind | false);
   fn: (variables: TVariables) => Promise<TData>;
   onSaved?: (data: TData, variables: TVariables) => void;
   onError?: (error: unknown, variables: TVariables) => void;
 }
 
-export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
+export function useWrite<TVariables, TData>({ channelId, resource, queue = false, parallel = false, ask = "save", fn, onSaved, onError }: UseWriteOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const key = resourceKey(channelId, resource);
   const inFlight = useRef(false);
@@ -94,9 +98,15 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
   const run = useCallback(async (variables: TVariables): Promise<TData | undefined> => {
     if (!queue && (inFlight.current || mutation.isPending)) return undefined;
     inFlight.current = true;
-    try { return await mutation.mutateAsync(variables); }
+    try {
+      const kind = typeof ask === "function" ? ask(variables) : ask;
+      const ok = kind === false || confirmWrite(kind);
+      // Ohne Frage kein zusätzlicher Takt: der Schreibvorgang beginnt wie bisher sofort.
+      if (ok !== true && !(await ok)) return undefined;
+      return await mutation.mutateAsync(variables);
+    }
     finally { inFlight.current = false; }
-  }, [mutation, queue]);
+  }, [mutation, queue, ask]);
 
   return { run, isPending: mutation.isPending, error: mutation.error };
 }

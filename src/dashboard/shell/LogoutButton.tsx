@@ -3,7 +3,7 @@ import { useWrite } from "../data/writes";
 import { toast } from "./toast";
 
 export function LogoutButton() {
-  const logoutWrite = useWrite<void, null>({ channelId: "session", resource: "logout",
+  const logoutWrite = useWrite<void, null>({ channelId: "session", resource: "logout", ask: false,
     fn: () => request<null>("/auth/logout", { method: "POST", body: {} }) });
 
   async function logout(): Promise<void> {

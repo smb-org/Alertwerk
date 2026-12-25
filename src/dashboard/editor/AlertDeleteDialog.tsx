@@ -5,6 +5,7 @@ import { keys } from "../data/keys";
 import { eventLabels } from "../labels";
 import { getDraftSnapshot } from "../shell/drafts";
 import type { EditorAlert } from "./preview";
+import { useLiveHint } from "../shell/live-ask";
 
 interface UsingRule {
   id: number;
@@ -44,6 +45,7 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
   const [note, setNote] = useState("");
   const [forAll, setForAll] = useState("");
   const [perRule, setPerRule] = useState<Record<number, string>>({});
+  const streamHint = useLiveHint(channelId, "delete");
   const [ruleDraftOpen] = useState(() => getDraftSnapshot().get("rules")?.dirty === true);
   const others = alerts.filter((item) => item.id !== alert.id);
 
@@ -130,11 +132,12 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
   const ruleCount = usage ? rules.length : alert.used_by?.length ?? 0;
   const options = others.map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>);
   return <dialog ref={dialogRef} className="alert-delete" aria-labelledby="alert-delete-title" data-alert-delete-dialog
-    style={ruleCount > 0 ? { height: `min(640px, calc(100dvh - 32px), ${String(300 + ruleCount * 53)}px)` } : undefined}
+    style={ruleCount > 0 ? { height: `min(640px, calc(100dvh - 32px), ${String((streamHint ? 352 : 300) + ruleCount * 53)}px)` } : undefined}
     onCancel={(event) => { event.preventDefault(); if (!deleting) onClose(); }}>
     <header><h2 id="alert-delete-title" title={alert.name}>„{alert.name}“ löschen</h2>
       <p data-alert-delete-summary>{ruleCount === 1 ? "1 Regel nutzt ihn. " : ruleCount > 1 ? `${String(ruleCount)} Regeln nutzen ihn. ` : ""}
-        Der Alert wird endgültig gelöscht, seine Medien bleiben erhalten.</p></header>
+        Der Alert wird endgültig gelöscht, seine Medien bleiben erhalten.</p>
+      {streamHint && <p className="live-hint" data-live-hint>{streamHint}</p>}</header>
     <div className="alert-delete-body">
       {!usage ? <p className="muted">{loading ? "Verwendung wird geprüft …" : ""}</p>
         : rules.length === 0 ? <p>Keine Regel nutzt diesen Alert.</p>

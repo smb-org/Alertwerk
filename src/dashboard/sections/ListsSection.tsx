@@ -4,6 +4,7 @@ import { displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
+import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { eventLabels } from "../labels";
 import { rulesUsingList, useRules } from "./rule-usage";
@@ -160,7 +161,16 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     } : current);
   }, [channelId, queryClient]);
 
+  /** Keine Wirkung im Stream: keine Systemliste und in den schon geladenen Regeln nicht verwendet. Sonst fragen. */
+  function unused(listId: number): boolean {
+    const rules = queryClient.getQueryState(keys.rules(channelId));
+    return lists.some((list) => list.id === listId && !list.system) && rules?.data !== undefined && !rules.isInvalidated &&
+      !new RegExp(`"list_id":${String(listId)}\\b`, "u").test(JSON.stringify(rules.data));
+  }
+
   const createListWrite = useWrite<{ name: string }, ListItem>({
+    // Eine neue Liste verwendet noch keine Regel.
+    ask: false,
     channelId,
     resource: "lists",
     fn: ({ name }) => request<ListItem>(channelApi(channelId, "/lists"), {
@@ -175,6 +185,7 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     }
   });
   const renameListWrite = useWrite<{ id: number; name: string; revision: number; record_id: string }, ListItem>({
+    ask: ({ id }) => unused(id) ? false : "save",
     channelId,
     resource: "lists",
     fn: ({ id, name, revision, record_id }) => request<ListItem>(channelApi(channelId, `/lists/${String(id)}`), {
@@ -183,6 +194,7 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     onSaved: () => toast("Liste umbenannt.")
   });
   const deleteListWrite = useWrite<{ id: number; revision: number; record_id: string }, void>({
+    ask: ({ id }) => unused(id) ? false : "delete",
     channelId,
     resource: "lists",
     fn: ({ id, revision, record_id }) => request<void>(channelApi(channelId, `/lists/${String(id)}`), {
@@ -200,6 +212,7 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     list: ListItem;
     logins: string[];
   }, ListMutationResult>({
+    ask: ({ list }) => unused(list.id) ? false : "save",
     channelId,
     resource: "lists",
     fn: ({ list, logins }) => request<ListMutationResult>(channelApi(channelId, `/lists/${String(list.id)}/members`), {
@@ -212,6 +225,7 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     }
   });
   const removeMemberWrite = useWrite<{ list: ListItem; member: Member }, ListMutationResult>({
+    ask: ({ list }) => unused(list.id) ? false : "delete",
     channelId,
     resource: "lists",
     fn: ({ list, member }) => request<ListMutationResult>(
@@ -246,7 +260,9 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
   }
 
   async function deleteList(item: ListItem): Promise<void> {
-    if (!window.confirm(`Liste „${item.name}“ löschen?`)) return;
+    const message = `Liste „${item.name}“ löschen?`;
+    const ok = unused(item.id) ? window.confirm(message) : confirmLive("delete", message);
+    if (ok !== true && !(await ok)) return;
     await deleteListWrite.run({ id: item.id, revision: item.revision, record_id: item.record_id });
   }
 

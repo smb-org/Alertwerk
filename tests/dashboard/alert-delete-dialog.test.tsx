@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { keys } from "../../src/dashboard/data/keys";
 import { AlertDeleteDialog } from "../../src/dashboard/editor/AlertDeleteDialog";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
 import { ApiError } from "../../src/dashboard/data/api";
@@ -41,6 +42,16 @@ describe("Löschdialog für Alerts", () => {
       { id: 5, expected_revision: 3, expected_record_id: "r5", replacement_alert_id: 2 },
       { id: 6, expected_revision: 3, expected_record_id: "r6", replacement_alert_id: null }
     ] }));
+  });
+
+  it("says in the same dialog that a running stream is affected", async () => {
+    const client = new QueryClient();
+    client.setQueryData(keys.status("kanal"), { live_since: Date.now() - 60_000 });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ rules: [], events: [] })));
+    render(<QueryClientProvider client={client}>
+      <AlertDeleteDialog channelId="kanal" alert={alert} alerts={[alert]} onDelete={vi.fn()} onClose={() => undefined} />
+    </QueryClientProvider>);
+    expect(await screen.findByText(/Das Löschen wirkt sofort im Stream/u)).toBeInTheDocument();
   });
 
   it("requires a replacement where Topfi speaks", async () => {

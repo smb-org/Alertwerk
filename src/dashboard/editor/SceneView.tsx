@@ -8,6 +8,7 @@ import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { ScenePreview } from "./ScenePreview";
 import { TopfiWidgetPreview } from "./TopfiWidgetPreview";
 import { resolveEditorScene, tilePreviewType, type EditorAlert, type EditorMedia } from "./preview";
+import { confirmLive, mayBeLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph } from "../event-log/icons";
 
@@ -69,6 +70,9 @@ interface ActiveDrag {
   moved: boolean;
   altKey: boolean;
 }
+
+/** So lange müssen die Pfeiltasten ruhen, bis eine Verschiebung geschrieben wird. */
+const NUDGE_REST_MS = 600;
 
 export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placementReady, topfiPlacementReady, disabledAlertIds, topfiDisabled, selectedId, hiddenTargets,
   visibleTargetCount, active = true, topfiFrame, topfiSubtitles = true, topfiPreviewUrl, background, onSelect, onOpen,
@@ -172,6 +176,13 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
       onAlertPlacementCommit(alert, cropped.doc.frame, cropped.doc);
       return;
     }
+    if (mayBeLive()) {
+      // Eine Frage statt zwei: die Zuschnitt-Warnung steht in der Stream-Rückfrage.
+      const { frame } = cropped.doc;
+      const warning = `Beim Zuschneiden werden Werte begrenzt: ${describeCropClamps(cropped.clampedFields).join(", ")}.`;
+      void Promise.resolve(confirmLive("save", warning)).then((ok) => { if (ok) onAlertPlacementCommit(alert, frame, cropped.doc); });
+      return;
+    }
     const rect = button.getBoundingClientRect();
     const view = button.ownerDocument.defaultView;
     const width = Math.min(300, (view?.innerWidth ?? 1024) - 32);
@@ -207,6 +218,19 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     }
   }, [allPositions, hiddenTargets, onSelect, selectedId]);
 
+  const nudge = useRef<{ id: number | "topfi"; alert?: { alert: EditorAlert; frame: AlertFrame };
+    topfi?: { x: number; y: number; sw: number }; next: { x: number; y: number }; commit: () => void; timer: number } | null>(null);
+  const flushNudge = useCallback((): void => {
+    const pending = nudge.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    nudge.current = null;
+    setDragPreview(null);
+    pending.commit();
+  }, []);
+  // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren.
+  useEffect(() => () => flushNudge(), [flushNudge]);
+
   const handleNudge = useCallback((event: ReactKeyboardEvent<HTMLElement>): void => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     if ((event.target as HTMLElement).closest("button,input,select,textarea,[contenteditable=true]")) return;
@@ -217,18 +241,41 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     const step = event.shiftKey ? 5 : 0.5;
     const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
     const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-    if (selectedId === "topfi") {
-      if (!topfiPlacementReady || topfiDisabled) return;
-      onTopfiPlacementCommit({ ...topfiFrame }, { ...topfiFrame, x: topfiFrame.x + dx, y: topfiFrame.y + dy });
-    } else {
-      const alert = alerts.find((item) => item.id === selectedId);
-      if (!placementReady || !alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
-      const frame = frameForAlert(alert);
-      onAlertPlacementCommit(alert, { ...frame, x: frame.x + dx, y: frame.y + dy });
-    }
+    const alert = selectedId === "topfi" ? null : alerts.find((item) => item.id === selectedId);
+    if (selectedId === "topfi" ? !topfiPlacementReady || topfiDisabled
+      : !placementReady || !alert || disabledAlertIds.has(alert.id) || hiddenTargets.has(alert.id)) return;
     event.preventDefault();
-  }, [alerts, disabledAlertIds, frameForAlert, hiddenTargets, onAlertPlacementCommit, onTopfiPlacementCommit,
-    placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
+
+    // Eine Tastenfolge ist eine Verschiebung: geschrieben (und gefragt) wird erst nach einer kurzen Ruhe.
+    if (nudge.current && nudge.current.id !== selectedId) flushNudge();
+    const shown = allPositions().find((item) => item.id === String(selectedId));
+    if (!shown) return;
+    const pending = nudge.current;
+    if (pending) window.clearTimeout(pending.timer);
+    let geometry: Geometry;
+    let commit: () => void;
+    let next: { x: number; y: number };
+    if (alert) {
+      const base = pending?.alert ?? { alert, frame: frameForAlert(alert) };
+      const from = pending?.next ?? base.frame;
+      const moved = clampSceneAlert({ ...base.frame, x: from.x + dx, y: from.y + dy });
+      next = moved;
+      geometry = { x: shown.x + moved.x - from.x, y: shown.y + moved.y - from.y, w: shown.w, h: shown.h };
+      commit = () => onAlertPlacementCommit(base.alert, moved);
+      nudge.current = { id: alert.id, alert: base, next, commit, timer: 0 };
+    } else {
+      const base = pending?.topfi ?? { ...topfiFrame };
+      const from = pending?.next ?? base;
+      const moved = clampSceneTopfi({ ...base, x: from.x + dx, y: from.y + dy });
+      next = moved;
+      geometry = { x: moved.x, y: moved.y, w: shown.w, h: shown.h };
+      commit = () => onTopfiPlacementCommit(base, moved);
+      nudge.current = { id: "topfi", topfi: base, next, commit, timer: 0 };
+    }
+    setDragPreview({ id: String(selectedId), geometry });
+    nudge.current.timer = window.setTimeout(flushNudge, NUDGE_REST_MS);
+  }, [alerts, allPositions, disabledAlertIds, flushNudge, frameForAlert, hiddenTargets, onAlertPlacementCommit,
+    onTopfiPlacementCommit, placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
 
   useEffect(() => {
     const stage = sceneStageRef.current;
@@ -624,9 +671,14 @@ function SceneNumber({ label, field, id, value, disabled = false, snapshot, onCo
   const committed = useRef(false);
   const edited = useRef(false);
   const [draft, setDraft] = useState(() => numberText(value));
+  const latest = useRef(snapshot);
+  useEffect(() => { latest.current = snapshot; });
 
   useEffect(() => {
-    if (!editing.current) setDraft(numberText(value));
+    if (editing.current && edited.current) return;
+    // Nach „Abbrechen“ liegt der Fokus noch im Feld: Anzeige und Ausgangsstand folgen dem gespeicherten Wert.
+    setDraft(numberText(value));
+    if (editing.current) start.current = structuredClone(latest.current);
   }, [value]);
 
   function begin(): void {

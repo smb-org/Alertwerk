@@ -13,6 +13,7 @@ import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
 import { MediaUsage, type ReportedUsage } from "./MediaUsage";
 import { revealStacked } from "./stacked";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
+import { confirmLive } from "../shell/live-ask";
 
 interface MediaItem {
   id: number;
@@ -130,6 +131,8 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
   const uploadWrite = useWrite<UploadVariables, UploadResult>({
     channelId,
     resource: "media",
+    // Gefragt wird einmal beim Auswählen, nicht je Datei der Warteschlange.
+    ask: false,
     fn: async ({ file, onProgress }) => {
       try {
         const validation = validateUpload(file);
@@ -178,8 +181,13 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
 
   useEffect(() => { pumpQueue(); }, [pumpQueue, queueVersion]);
 
-  function enqueue(files: FileList | File[]): void {
-    uploadQueue.current.push(...Array.from(files));
+  async function enqueue(files: FileList | File[]): Promise<void> {
+    // Vor der Rückfrage kopieren: das Dateifeld wird gleich danach geleert.
+    const chosen = Array.from(files);
+    if (chosen.length === 0) return;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
+    uploadQueue.current.push(...chosen);
     setQueuedCount(uploadQueue.current.length);
     setQueueVersion((version) => version + 1);
   }
@@ -240,7 +248,7 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
   return <div className="mt-page mt-media" data-dragging={dragging ? "true" : undefined}
     onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
     onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
-    onDrop={(event) => { event.preventDefault(); setDragging(false); enqueue(event.dataTransfer.files); }}>
+    onDrop={(event) => { event.preventDefault(); setDragging(false); void enqueue(event.dataTransfer.files); }}>
     <h1 className="panel-title" data-panel-heading="media" tabIndex={-1}>Medien</h1>
     <div className="mt-bar">
       <input type="search" className="mt-search" data-media-search-library aria-label="Medien suchen" placeholder="Medien suchen"
@@ -255,7 +263,7 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
         onClick={() => document.getElementById(trashHeadingId)?.focus()}>Papierkorb ({trashedCount})</button>}
       <label className="btn-primary mt-upload">
         <input type="file" data-media-upload accept={acceptedTypes} multiple
-          onChange={(event) => { enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
+          onChange={(event) => { void enqueue(event.currentTarget.files ?? []); event.currentTarget.value = ""; }} />
         Dateien auswählen
       </label>
     </div>
@@ -346,7 +354,8 @@ function MediaCard({ item, hidden, channelId, onNameState, onClose, onDeletePend
   });
 
   async function deleteMedia(skipConfirm: boolean): Promise<void> {
-    if (!skipConfirm && !window.confirm(`„${item.name}“\nIn den Papierkorb legen? 30 Tage zurückholbar`)) return;
+    const ok = confirmLive("delete", skipConfirm ? undefined : `„${item.name}“\nIn den Papierkorb legen? 30 Tage zurückholbar`);
+    if (ok !== true && !(await ok)) return;
     onDeletePending();
     const release = markDeleting(channelId, item.id);
     let result: DeleteResult | undefined;

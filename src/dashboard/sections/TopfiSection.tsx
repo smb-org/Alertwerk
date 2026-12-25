@@ -10,6 +10,7 @@ import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
 import { useConnectionStatus } from "./connection-data";
+import { confirmLive } from "../shell/live-ask";
 
 interface TopfiResponse {
   enabled?: boolean;
@@ -165,6 +166,8 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   }
 
   async function saveSecrets(): Promise<void> {
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     setSecretsOpen(true);
     setSecretAction("save");
     try {
@@ -183,8 +186,9 @@ export function TopfiSection({ channelId, active, foreignChannelName, onPlaceInS
   }
 
   async function removeSecrets(): Promise<void> {
-    if (!window.confirm(`Topfi-${secretsLabel} entfernen? Die Delegation wird ausgeschaltet, ` +
-      "und das Widget verschwindet aus dem Overlay.")) return;
+    const ok = confirmLive("delete", `Topfi-${secretsLabel} entfernen? Die Delegation wird ausgeschaltet, ` +
+      "und das Widget verschwindet aus dem Overlay.");
+    if (ok !== true && !(await ok)) return;
     setSecretsOpen(true);
     setSecretAction("remove");
     try {
@@ -384,6 +388,8 @@ function useTopfiTest(channelId: string) {
   });
 
   async function start(runFx: boolean): Promise<void> {
+    const ok = confirmLive("test");
+    if (ok !== true && !(await ok)) return;
     setSending(true);
     setError("");
     setJob(null);

@@ -22,6 +22,7 @@ import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
 import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+import { confirmLive } from "../shell/live-ask";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -235,6 +236,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     onError: () => undefined
   });
   const alertTestWrite = useWrite<{ type: string; forceAlertId: number; forceAlertRecordId: string; forceMediaId?: number }, unknown>({
+    ask: "test",
     channelId,
     resource: "alert-test",
     fn: ({ type, forceAlertId, forceAlertRecordId, forceMediaId }) => request<unknown>(`${api}/test`, {
@@ -250,6 +252,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     })
   });
   const deleteWrite = useWrite<{ alert: EditorAlert; body: AlertDeleteBody }, true>({
+    // Der Stream-Hinweis steht im Löschdialog selbst.
+    ask: false,
     channelId, resource: "alerts",
     fn: async ({ alert, body }) => {
       await request<void>(`${api}/alerts/${String(alert.id)}`, { method: "DELETE", body });
@@ -665,6 +669,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function duplicate(alert: EditorAlert): Promise<void> {
     if (pendingIdsRef.current.has(alert.id)) return;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     setPending(alert.id, true);
     const name = uniqueAlertCopyName(alert.name, alerts.map((item) => item.name));
     try {
@@ -789,8 +795,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const doc = structuredClone(placementDoc ?? source.doc);
     doc.frame = next;
     if (JSON.stringify(next) === JSON.stringify(baseline) && JSON.stringify(doc) === JSON.stringify(source.doc)) return;
-    updateScenePlacementBusy(source.id, true);
+    // Die neue Stelle steht schon während der Rückfrage da; „Abbrechen“ springt auf den gespeicherten Stand zurück.
     setPendingSceneFrame(source.id, next);
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) { setPendingSceneFrame(source.id, null); return; }
+    updateScenePlacementBusy(source.id, true);
     try {
       const saved = await request<EditorAlert>(`${api}/alerts/${String(source.id)}`, {
         method: "PUT", body: { name: source.name, doc, expected_revision: source.revision,
@@ -818,9 +827,11 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     if (!topfiPlacementReady || topfiPlacementBusyRef.current) return;
     const next = clampTopfiPlacement(frame);
     if (next.x === start.x && next.y === start.y && next.sw === start.sw) return;
+    setPendingTopfiFrame(next);
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) { setPendingTopfiFrame(null); return; }
     topfiPlacementBusyRef.current = true;
     setTopfiPlacementBusy(true);
-    setPendingTopfiFrame(next);
     try {
       const scenePlace = Object.fromEntries((Object.keys(next) as Array<keyof typeof next>)
         .filter((field) => next[field] !== start[field]).map((field) => [field, next[field]]));
@@ -850,6 +861,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function changeBackground(value: SceneBackground): Promise<void> {
     if (backgroundInFlight.current) return;
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     backgroundInFlight.current = true;
     setBackgroundPending(true);
     try {

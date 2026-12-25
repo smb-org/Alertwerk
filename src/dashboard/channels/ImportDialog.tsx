@@ -17,8 +17,8 @@ function missingText(missing: Missing): string {
     .filter(Boolean).join(" · ");
 }
 
-export function ImportDialog({ channelId, login, name, onClose }: {
-  channelId: string; login: string; name: string; onClose: () => void;
+export function ImportDialog({ channelId, login, name, liveSince, onClose }: {
+  channelId: string; login: string; name: string; liveSince: string | null; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [file, setFile] = useState<ExportFile | null>(null);
@@ -78,6 +78,7 @@ export function ImportDialog({ channelId, login, name, onClose }: {
     <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen und Ereignisse.</p>
     <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
       Kanals lassen sich danach nicht mehr speichern.</p>
+    {liveSince && <p className="live-hint" data-live-hint>{name} ist seit {liveSince} live. Der Import wirkt sofort im Stream.</p>}
     <label>Export-Datei<input type="file" accept="application/json,.json" onChange={(event) => { void choose(event); }}
       disabled={busy} data-import-file /></label>
     <p className="ch-dialog-status" role="status" aria-live="polite" data-kind={problem || missing ? "error" : "ok"}>

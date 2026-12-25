@@ -67,7 +67,7 @@ body[data-editor-open=true] .alert-overview{display:none}
 .alert-delete h2{margin:0;overflow:hidden;font-size:18px;text-overflow:ellipsis;white-space:nowrap}
 .alert-delete header p{margin:6px 0 0;color:var(--color-muted);font-size:13px;line-height:18px}
 /* Schatten am Rand zeigen, dass die Liste weitergeht; am Ende decken die mitscrollenden Flächen sie ab. */
-.alert-delete-body{display:grid;flex:1 1 auto;align-content:start;gap:12px;min-height:88px;padding:4px 20px;overflow-y:auto;background:linear-gradient(var(--color-deck) 30%,transparent) top/100% 36px no-repeat local,linear-gradient(transparent,var(--color-deck) 70%) bottom/100% 36px no-repeat local,linear-gradient(var(--color-shadow-dialog),transparent) top/100% 14px no-repeat scroll,linear-gradient(transparent,var(--color-shadow-dialog)) bottom/100% 14px no-repeat scroll}
+.alert-delete-body{display:grid;flex:1 1 auto;align-content:start;gap:12px;min-height:88px;padding:4px 20px;overflow-y:auto;background:linear-gradient(var(--color-deck) 30%,transparent) top/100% 36px no-repeat local,linear-gradient(transparent,var(--color-deck) 70%) bottom/100% 36px no-repeat local,linear-gradient(color-mix(in srgb,var(--color-shadow-dialog) 40%,transparent),transparent) top/calc(100% - 40px) 10px no-repeat scroll,linear-gradient(transparent,color-mix(in srgb,var(--color-shadow-dialog) 40%,transparent)) bottom/calc(100% - 40px) 10px no-repeat scroll}
 .alert-delete-body p{margin:0;font-size:13px}
 .alert-delete-all{display:grid;gap:4px;color:var(--color-muted);font-size:12px}
 .alert-delete select{box-sizing:border-box;width:100%;min-width:0;height:36px;padding:0 8px}

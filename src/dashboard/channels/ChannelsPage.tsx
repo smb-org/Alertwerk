@@ -11,6 +11,7 @@ import { Toasts } from "../shell/Toasts";
 import { toast } from "../shell/toast";
 import { exportConfig } from "./export-config";
 import { ImportDialog } from "./ImportDialog";
+import "../styles/live-ask.css";
 
 export interface Channel {
   channelId: string;
@@ -96,6 +97,7 @@ export function ChannelsPage() {
       </main>
     </div>
     {importing && <ImportDialog channelId={importing.channelId} login={importing.login} name={importing.displayName || importing.login}
+      liveSince={importing.status === "active" && typeof importing.liveSince === "number" ? liveLabel(importing.liveSince) : null}
       onClose={() => setImporting(null)} />}
   </>;
 }
@@ -179,8 +181,10 @@ function AdminMenu({ channel, onImport }: { channel: Channel; onImport: () => vo
   }
 
   function suspend(): void {
+    const live = !suspended && typeof channel.liveSince === "number"
+      ? ` Der Stream läuft gerade (seit ${liveLabel(channel.liveSince)}).` : "";
     if (!window.confirm(suspended ? `Sperre von ${name} aufheben?`
-      : `${name} sperren? Alerts, Overlay und Twitch-Ereignisse stoppen sofort.`)) return;
+      : `${name} sperren? Alerts, Overlay und Twitch-Ereignisse stoppen sofort.${live}`)) return;
     void run(async () => {
       await request(`/admin/channels/${encodeURIComponent(channel.channelId)}/suspend`,
         { method: "POST", body: { suspended: !suspended } });

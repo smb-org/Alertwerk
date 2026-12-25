@@ -1996,6 +1996,23 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("#rule-form")?.getAttribute("data-dirty")).toBe("true");
   });
 
+  it("asks only once when a toggle would also discard the unsaved draft", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [roundTripRule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.change(window.document.querySelector("#name") as HTMLInputElement, { target: { value: "Ungesichert" } });
+    fireEvent.click(window.document.querySelector("#rules [role='switch']") as HTMLButtonElement);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith("Ungespeicherte Regeländerungen verwerfen?");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  });
+
   describe("switching away from a new rule", () => {
     function mountWithRule(confirm: ReturnType<typeof vi.fn>) {
       vi.stubGlobal("confirm", confirm);
