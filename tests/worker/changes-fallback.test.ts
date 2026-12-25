@@ -494,7 +494,8 @@ describe("revision high water", () => {
       await raise(table, revision);
       const imported = await stub.importConfig(exported, true, testActor);
       expect(imported.status, imported.json).toBe(200);
-      expect(await highWater(channel), table).toBe(revision);
+      // The imported records take the next one.
+      expect(await highWater(channel), table).toBe(revision + 1);
     }
   });
 

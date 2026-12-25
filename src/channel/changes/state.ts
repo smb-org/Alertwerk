@@ -104,8 +104,18 @@ export function readMembersState(ctx: SqlContext, listRecordId: string, userIds:
   const list = ctx.sql.exec<{ id: number; name: string }>(
     "SELECT id, name FROM user_list WHERE record_id = ?", listRecordId).toArray()[0];
   if (!list) return null;
-  const row = { user_ids: [...new Set(userIds)].sort(), members: readMembers(ctx, list.id, userIds) };
-  return { key: listRecordId, name: list.name, row, print: contentPrint(elementContent("list_members", row)), refs: null };
+  return membersState(listRecordId, list.name, userIds, readMembers(ctx, list.id, userIds));
+}
+
+/** The same, taken from the state of the whole list. */
+export function pickMembersState(list: ElementState, userIds: readonly string[]): ElementState {
+  const wanted = new Set(userIds);
+  return membersState(list.key, list.name, userIds, (list.row.members as StoredListMember[]).filter(([id]) => wanted.has(id)));
+}
+
+function membersState(key: string, name: string, userIds: readonly string[], members: StoredListMember[]): ElementState {
+  const row = { user_ids: [...new Set(userIds)].sort(), members };
+  return { key, name, row, print: contentPrint(elementContent("list_members", row)), refs: null };
 }
 
 /**

@@ -984,10 +984,19 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return validateComposition(doc, mediaKinds);
   }
 
-  /** Without a person nothing is recorded: the import saves the settings as a part of its own change. */
-  private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor | null): Response {
+  private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Response {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
-    const value = parsed.value;
+    const settings = this.prepareSettingsConfig(parsed.value);
+    if (settings instanceof Response) return settings;
+    this.ctx.storage.transactionSync(() =>
+      changeSettings(this.changeContext(), { groups: CONFIG_ROUTE_GROUPS, actor, now: Date.now() }, settings.save));
+    settings.announce();
+    return apiJson(settings.saved);
+  }
+
+  /** Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. */
+  private prepareSettingsConfig(value: Record<string, unknown>):
+      Response | { save: () => void; announce: () => void; saved: Record<string, unknown> } {
     const allowed: string[] = ["expected_revision", "block_terms", ...Object.values(CONFIG_GROUPS).flat()];
     const unknown = Object.keys(value).find((key) => !allowed.includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
@@ -1079,10 +1088,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
       this.writeKv("settings_revision", String(currentRevision + 1));
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
     };
-    this.ctx.storage.transactionSync(() => actor
-      ? changeSettings(this.changeContext(), { groups: CONFIG_ROUTE_GROUPS, actor, now: Date.now() }, save) : save());
-    if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged();
-    return apiJson({ config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 });
+    return { save, announce: () => { if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged(); },
+      saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
   }
 
   private async previewVoice(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
@@ -1650,7 +1657,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   async importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }> {
     if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
-    const result = applyImport(this.configTransferContext(), body, allowMissing);
+    const result = applyImport(this.configTransferContext(), body, allowMissing, actor);
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
@@ -1663,7 +1670,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       validateAlertDocument: (doc) => this.validateAlertDocument(doc),
       validateRuleReferences: (type, conditions, always, choices) =>
         this.validateRuleReferences(type, conditions, always, choices),
-      saveSettings: (value) => this.updateSettingsConfig({ ok: true, value }, null),
+      prepareSettings: (value) => {
+        const settings = this.prepareSettingsConfig(value);
+        return settings instanceof Response ? null : settings;
+      },
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
       eventSubTypes: () => this.eventSubTypes(),
       reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),

@@ -203,6 +203,8 @@ describe("channel export and import", () => {
     const oldRules = await apiJson(target, "/rules?event_type=channel.follow");
     const oldRule = oldRules.rules[0];
     const oldSettings = await apiJson(target, "/config");
+    const highest = Math.max(...[oldRules.rules, (await apiJson(target, "/alerts")).alerts, (await apiJson(target, "/lists")).lists]
+      .flat().map((record: Json) => record.revision as number));
     const sourceExport = await exportJson(source.id);
     expect(sourceExport.alerts.map((alert: Json) => alert.id)).toContain(5);
 
@@ -230,7 +232,7 @@ describe("channel export and import", () => {
     const staleSettings = await api(target, "/config", "PUT", { expected_revision: oldSettings.revision, timezone: "UTC" });
     expect(staleSettings.status).toBe(409);
     const refreshed = await apiJson(target, "/lists");
-    expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: 1 });
+    expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: highest + 1 });
   });
 
   it("changes nothing when a single rule is invalid", async () => {

@@ -51,8 +51,11 @@ export class ChangeLogError extends Error {
 /** The answer to a change that was not made because it could not be recorded; null for any other error. */
 export function changeErrorResponse(error: unknown): Response | null {
   if (!(error instanceof ChangeLogError)) return null;
-  return Response.json({ error: error.code },
-    { status: error.code === "change_history_full" ? 409 : 500, headers: { "Cache-Control": "no-store" } });
+  return Response.json({ error: error.code }, { status: changeErrorStatus(error), headers: { "Cache-Control": "no-store" } });
+}
+
+export function changeErrorStatus(error: ChangeLogError): 409 | 500 {
+  return error.code === "change_history_full" ? 409 : 500;
 }
 
 /** The same for an RPC method, which answers without a status. */
@@ -95,6 +98,18 @@ export function recordChange(ctx: ChangeContext, input: ChangeInput): number {
     if (deletedAlerts.size > 0) extendLinkedEntries(ctx, deletedAlerts, input.now, expiresAt);
   });
   return seq;
+}
+
+/**
+ * Refuses a change that will store at least `bytes` of protected states, if they cannot fit. Only spares the work: what is
+ * really stored is checked by `recordChange`. Call it inside the same transaction.
+ */
+export function requireProtectedRoom(ctx: ChangeContext, bytes: number): void {
+  recording(() => {
+    const room = new StateRoom(ctx);
+    room.require(bytes);
+    room.save();
+  });
 }
 
 /** Turns whatever goes wrong while recording into a `ChangeLogError`. Not for the change itself: its errors are its own. */
@@ -158,16 +173,24 @@ class StateRoom {
 
   /** Whether the state may be stored. Throws if a protected one does not fit; takes nothing from others in vain. */
   take(bytes: number, guarded: boolean): boolean {
-    const limit = this.ctx.stateLimitBytes ?? CHANGE_STATE_LIMIT_BYTES;
-    if (this.guarded + bytes > limit) this.recount();
-    if (this.guarded + bytes > limit) {
-      if (guarded) throw new ChangeLogError("change_history_full");
-      return false;
-    }
-    this.evictUntil(limit - bytes);
+    if (guarded) this.require(bytes);
+    else if (!this.fits(bytes)) return false;
+    this.evictUntil(this.limit - bytes);
     this.total += bytes;
     if (guarded) this.guarded += bytes;
     return true;
+  }
+
+  /** Throws if so many protected bytes do not fit, even without any ordinary state. */
+  require(bytes: number): void {
+    if (!this.fits(bytes)) throw new ChangeLogError("change_history_full");
+  }
+
+  private get limit(): number { return this.ctx.stateLimitBytes ?? CHANGE_STATE_LIMIT_BYTES; }
+
+  private fits(bytes: number): boolean {
+    if (this.guarded + bytes > this.limit) this.recount();
+    return this.guarded + bytes <= this.limit;
   }
 
   save(): void {

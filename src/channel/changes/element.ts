@@ -68,15 +68,20 @@ export function changeListMembers(ctx: ChangeContext, change: { listRecordId: st
   const before = read();
   apply();
   const after = read();
+  const element = membersChange(change.listRecordId, before, after);
+  recordChange(ctx, { actor: change.actor, now: change.now, action: element.guarded ? "delete" : "update", elements: [element] });
+}
+
+/** Both states cover the same people. Protected as soon as somebody was removed. */
+export function membersChange(listRecordId: string, before: ElementState | null, after: ElementState | null): ElementChange {
   const [old, now] = [memberLogins(before), memberLogins(after)];
   const removed = [...old].filter(([id]) => !now.has(id)).map(([, login]) => login);
   const summary = Object.fromEntries(Object.entries({
     added: [...now].filter(([id]) => !old.has(id)).map(([, login]) => login),
     updated: [...now].filter(([id]) => old.has(id)).map(([, login]) => login), removed
   }).filter(([, logins]) => logins.length > 0));
-  recordChange(ctx, { actor: change.actor, now: change.now, action: removed.length > 0 ? "delete" : "update",
-    elements: [{ kind: "list_members", key: change.listRecordId, name: (before ?? after)?.name ?? change.listRecordId,
-      before, after, summary, guarded: removed.length > 0 }] });
+  return { kind: "list_members", key: listRecordId, name: (before ?? after)?.name ?? listRecordId, before, after, summary,
+    guarded: removed.length > 0 };
 }
 
 /** Writes one entry for a change of which only the fact is kept. Call it inside the transaction that makes the change. */
@@ -91,7 +96,8 @@ function namedElement({ kind, key, name = key, summary = {} }: NamedElement): El
   return { kind, key, name, summary, before: null, after: null, guarded: false };
 }
 
-function elementChange(kind: ChangeElementKind, key: string, before: ElementState | null, after: ElementState | null): ElementChange {
+export function elementChange(kind: ChangeElementKind, key: string, before: ElementState | null,
+  after: ElementState | null): ElementChange {
   return { kind, key, name: (before ?? after)?.name ?? key, before, after, guarded: false, summary: summarize(kind, before, after) };
 }
 
