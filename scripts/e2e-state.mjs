@@ -36,13 +36,16 @@ export const stopProcessGroup = async (pid, graceMs = 5000) => {
   await groupEnds(pid, graceMs);
 };
 
+const processList = async () =>
+  (await promisify(execFile)("ps", ["-A", "-ww", "-o", "args="], { maxBuffer: 64 * 1024 * 1024 })).stdout;
+
 /**
  * Entfernt Testordner, die hart abgebrochene Läufe hinterlassen haben. Gelöscht wird nur, was dem
  * aktuellen Benutzer gehört, ein echtes Verzeichnis und alt ist und in keiner Kommandozeile eines
  * laufenden Prozesses steht (`wrangler --persist-to`, auch bei Läufen aus anderen Checkouts).
  * Ohne Prozessliste wird nichts gelöscht.
  */
-export const removeStaleStateDirectories = async (root) => {
+export const removeStaleStateDirectories = async (root, listProcesses = processList) => {
   if (process.platform === "win32") return;
   const old = [];
   for (const name of await readdir(root)) {
@@ -54,9 +57,9 @@ export const removeStaleStateDirectories = async (root) => {
     }
   }
   if (old.length === 0) return;
-  const { stdout } = await promisify(execFile)("ps", ["-A", "-ww", "-o", "args="], { maxBuffer: 64 * 1024 * 1024 });
+  const commandLines = await listProcesses();
   for (const { name, path } of old) {
-    if (stdout.includes(name)) continue;
+    if (commandLines.includes(name)) continue;
     await removeStateDirectory(path).catch((error) => console.warn(`E2E: ${path} bleibt liegen: ${error.message}`));
   }
 };

@@ -9,8 +9,11 @@ import { removeStaleStateDirectories, STATE_PREFIX, stopProcessGroup } from "./e
 if (process.platform === "win32") process.exit(0);
 
 const idle = "setInterval(() => {}, 1000)";
+/** Wartet auf ein Ereignis, höchstens zehn Sekunden, damit der Test scheitert statt zu hängen. */
+const within = (emitter, event, message) => once(emitter, event, { signal: AbortSignal.timeout(10_000) })
+  .catch((error) => { throw error.name === "AbortError" ? new Error(message) : error; });
 const root = mkdtempSync(join(tmpdir(), "alertwerk-e2e-state-test-"));
-const children = [];
+let parent;
 try {
   const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const folder = (name, { old = true } = {}) => {
@@ -26,11 +29,11 @@ try {
   const link = join(root, `${STATE_PREFIX}link`);
   symlinkSync(foreign, link);
 
-  const server = spawn(process.execPath, ["-e", idle, "--", "--persist-to", used]);
-  children.push(server);
-  await once(server, "spawn");
+  const unreadable = () => Promise.reject(new Error("no process list"));
+  await assert.rejects(removeStaleStateDirectories(root, unreadable), /no process list/u);
+  assert.ok(existsSync(unused) && existsSync(used), "nothing is removed without a process list");
 
-  await removeStaleStateDirectories(root);
+  await removeStaleStateDirectories(root, async () => `node wrangler.js dev --persist-to ${used}\n`);
   assert.ok(!existsSync(unused), "an old unused state folder is removed");
   assert.ok(existsSync(used), "a folder named on a running command line is kept");
   assert.ok(existsSync(young), "a young folder is kept");
@@ -38,16 +41,20 @@ try {
 
   // Elternprozess mit einem Kind, das SIGTERM ignoriert: Beide müssen weg sein.
   const stubborn = `process.on("SIGTERM", () => {}); process.stdout.write("ready"); ${idle}`;
-  const parent = spawn(process.execPath, ["-e",
+  parent = spawn(process.execPath, ["-e",
     `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], { stdio: "inherit" }); ${idle}`
   ], { detached: true, stdio: ["ignore", "pipe", "inherit"] });
-  children.push(parent);
-  await once(parent.stdout, "data");
-  const closed = once(parent.stdout, "close");
-  await stopProcessGroup(parent.pid, 500);
-  await closed;
+  await within(parent.stdout, "data", "the test process group did not start");
+  const closed = within(parent.stdout, "close", "the test process group is still running after stopProcessGroup");
+  await Promise.all([stopProcessGroup(parent.pid, 500), closed]);
   console.log("E2E state cleanup removes only old unused folders and ends the whole server group");
 } finally {
-  for (const child of children) child.kill("SIGKILL");
+  if (parent?.pid) {
+    try {
+      process.kill(-parent.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
   rmSync(root, { recursive: true, force: true });
 }
