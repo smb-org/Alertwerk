@@ -24,6 +24,12 @@ export function layerLocalMs(window: LayerWindow | null, sceneMs: number): numbe
   return window ? sceneMs - window.startMs : 0;
 }
 
+/** Whether a layer that leaves before the end of the scene is gone; the end of the scene itself still shows its layers. */
+export function layerEnded(window: LayerWindow | null, visibleMs: number, sceneMs: number): boolean {
+  const endMs = window?.endMs ?? null;
+  return endMs !== null && endMs < visibleMs && sceneMs >= endMs;
+}
+
 /**
  * Real end of the file in ms: the video metadata, else the known stored length of the shown medium, else `null`.
  * A recorded WebM reports `Infinity` until its end was reached once.

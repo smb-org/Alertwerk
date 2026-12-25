@@ -260,6 +260,80 @@ describe("Vorschau: Ton und Videos", () => {
     expect(clip("spaet").muted).toBe(false);
   });
 
+  describe("video that ends with the voice", () => {
+    /** Die Stimme endet bei 5 s, die Szene bei 13 s. */
+    const ending = () => editor(doc([main(), video("film", 20, { end: "with_voice", audio: true } as Partial<CompositionLayer>),
+      video("spaet", 20, { start: "after_voice" })]));
+
+    it("stops and mutes it at the end of its layer", () => {
+      const { store, toggle, frame, clip, shown } = ending();
+      toggle(); frame(0); frame(4_900);
+      expect(playing).toContain(clip("film"));
+      expect(clip("film").muted).toBe(false);
+      frame(7_000);
+      expect(shown()).toEqual(["main", "spaet"]);
+      expect(playing).not.toContain(clip("film"));
+      expect(clip("film").muted).toBe(true);
+      expect(playing).toContain(clip("spaet"));
+      // Eine Änderung am Dokument startet es nicht wieder.
+      const plays = started.filter((element) => element === clip("film")).length;
+      act(() => store.actions.mutate((next) => { next.volume = 0.3; }));
+      frame(7_100);
+      expect(started.filter((element) => element === clip("film"))).toHaveLength(plays);
+    });
+
+    it("does not play it when the preview starts or seeks behind its end", () => {
+      const { store, toggle, frame, clip } = ending();
+      act(() => store.actions.setPreviewTime(7_000));
+      expect(clip("film").muted).toBe(true);
+      toggle(); frame(0); frame(100);
+      expect(started).not.toContain(clip("film"));
+      expect(playing).toContain(clip("spaet"));
+      act(() => store.actions.mutate((next) => { next.volume = 0.3; }));
+      expect(started).not.toContain(clip("film"));
+      act(() => store.actions.setPreviewTime(1_000));
+      expect(playing).toContain(clip("film"));
+      act(() => store.actions.setPreviewTime(8_000));
+      expect(playing).not.toContain(clip("film"));
+      expect(clip("film").muted).toBe(true);
+    });
+
+    it("puts it at its place when the playhead goes back into its window", () => {
+      const { store, toggle, frame, clip } = ending();
+      toggle(); frame(0); frame(7_000);
+      expect(playing).not.toContain(clip("film"));
+      clip("film").currentTime = 5.01;
+      act(() => store.actions.setPreviewTime(2_000));
+      expect(clip("film").currentTime).toBe(2);
+      expect(playing).toContain(clip("film"));
+      expect(clip("film").muted).toBe(false);
+    });
+
+    it("follows a change of the end while playing", () => {
+      const { store, toggle, frame, clip } = ending();
+      toggle(); frame(0); frame(7_000);
+      expect(playing).not.toContain(clip("film"));
+      clip("film").currentTime = 5.01;
+      act(() => store.actions.mutate((next) => { delete next.layers[1]!.end; }));
+      expect(clip("film").currentTime).toBeCloseTo(store.getTimeSnapshot() / 1_000, 5);
+      expect(playing).toContain(clip("film"));
+      expect(clip("film").muted).toBe(false);
+      act(() => store.actions.mutate((next) => { next.layers[1]!.end = "with_voice" as never; }));
+      expect(playing).not.toContain(clip("film"));
+      expect(clip("film").muted).toBe(true);
+    });
+
+    it("leaves a video that runs to the end of the scene alone", () => {
+      const { store, toggle, frame, clip } = editor(doc([main(), video("film", 20, { audio: true } as Partial<CompositionLayer>),
+        video("spaet", 20, { start: "after_voice" })]));
+      toggle(); frame(0); frame(12_900);
+      expect(playing).toContain(clip("film"));
+      toggle();
+      act(() => store.actions.setPreviewTime(13_000));
+      expect(clip("film").muted).toBe(false);
+    });
+  });
+
   it("leaves neither sound nor timers behind when it is removed while playing", () => {
     const alert = quiet({ layers: [main(), video("sofort", 20)], duration: { mode: "fixed", min_ms: 3_000, max_ms: 3_000, exact: true } });
     const { store, view, toggle, frame, clip } = editor(alert);

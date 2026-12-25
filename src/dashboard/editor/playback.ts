@@ -3,7 +3,7 @@ import type { ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
-import { clipMark, clipRepeats, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
+import { clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
 
 /**
  * Sound and videos of the playing preview. The timeline drives the clock; this follows it: videos start with their
@@ -37,7 +37,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
   let repeatTimer: number | undefined;
   let cancelWait: (() => void) | undefined;
   /** Start, clip and state of each video as last seen; a missing entry is a new element. */
-  let placed = new Map<HTMLVideoElement, { startMs: number | null; clip: string; started: boolean }>();
+  let placed = new Map<HTMLVideoElement, { startMs: number | null; clip: string; started: boolean; ended: boolean }>();
 
   const videos = (): HTMLVideoElement[] => [...canvas.querySelectorAll<HTMLVideoElement>("video")];
   // An empty clip stays hidden and still, like on the overlay.
@@ -49,7 +49,7 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
     try { video.currentTime = target; } catch { /* Metadata may not be ready. */ }
   }
 
-  /** `round`: every video goes to its place. Otherwise only new ones, moved ones and those that start now. */
+  /** `round`: every video goes to its place. Otherwise only new ones, moved ones and those that start or end now. */
   function syncVideos(current: PlaybackInput, round: boolean, changed: boolean): void {
     const now = store.getTimeSnapshot();
     const next: typeof placed = new Map();
@@ -57,14 +57,16 @@ export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): 
       const window = layerWindowOf(video, current.windows);
       const startMs = window?.startMs ?? null;
       const started = startMs !== null && now >= startMs;
+      const ended = layerEnded(window, current.scene.visible_ms, now);
       const known = placed.get(video);
       const clip = clipMark(video);
-      next.set(video, { startMs, clip, started });
+      next.set(video, { startMs, clip, started, ended });
       if (!playable(video)) continue;
-      const moved = round || !known || known.startMs !== startMs || known.clip !== clip;
+      // Back in its window a video stood still since its layer ended, so it counts as moved.
+      const moved = round || !known || known.startMs !== startMs || known.clip !== clip || (known.ended && !ended);
       const localMs = layerLocalMs(window, now);
       if (moved) place(video, localMs, current.media);
-      if (!started) { if (!video.paused) video.pause(); }
+      if (!started || ended) { if (!video.paused) video.pause(); }
       // A clip that is already over at the playhead holds its last frame.
       else if (previewClipOver(video, localMs, current.media)) { if (moved && !video.paused) video.pause(); }
       // The file may end before its known length: `play()` would start it again at 0. After a move `ended` can be stale.

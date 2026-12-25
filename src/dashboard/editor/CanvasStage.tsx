@@ -7,7 +7,7 @@ import { resolveTimedScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import type { EditorStore } from "./store";
-import { layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
+import { layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -60,7 +60,8 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         element.style.transform = ghost ? "none" : state.transform;
         element.style.opacity = ghost ? "1" : String(state.opacity);
         const video = element.querySelector<HTMLVideoElement>("video");
-        if (video) video.muted = !preview.sound || geometry.audio !== true || window === null || milliseconds < window.startMs;
+        if (video) video.muted = !preview.sound || geometry.audio !== true || window === null || milliseconds < window.startMs ||
+          layerEnded(window, scene.visible_ms, milliseconds);
       }
       rendered.seekEffects(milliseconds, scene.after_voice ? (id) => windows.get(id) ?? null : undefined);
     };
