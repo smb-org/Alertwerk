@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
@@ -138,7 +139,7 @@ test.beforeEach(async ({ page }) => {
   const data = JSON.parse(body) as E2ESession;
   await page.goto(settingsPath(data));
   await captureCompositionState(page);
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
   await page.locator("[data-alert-open]").first().click();
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
@@ -196,7 +197,7 @@ test.afterEach(async ({ page }) => {
 
 async function reopenEditor(page: Page): Promise<void> {
   await page.reload();
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
 }
 
@@ -404,7 +405,7 @@ test("composition editor supports placement, snapping, timeline, history, save, 
 });
 
 test("first visible preview is measured after layout and authenticated default media loads", async ({ page }) => {
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-canvas-stage]")).toBeVisible();
   await expect.poll(() => page.locator("[data-canvas] .aw-layer").count()).toBeGreaterThan(0);
   const measurements = await page.evaluate(async () => {
@@ -647,7 +648,7 @@ test("editor preview and live overlay render the saved composition with matching
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
   await page.locator("[data-alert-back]").click();
-  await page.getByRole("tab", { name: "Regeln" }).click();
+  await openView(page, "rules");
   const alertId = Number(await page.locator("[data-alert-list] [data-alert-id]").first().getAttribute("data-alert-id"));
   const ruleName = uniqueName("Renderer parity rule");
   const setup = await page.evaluate(async ({ targetAlertId, ruleName }) => {
@@ -738,9 +739,9 @@ test("unsaved new alerts are protected when changing alerts or leaving the edito
   await expect(page.locator("[data-alert-overview]")).toBeVisible();
   await page.locator("[data-alert-open]").first().click();
   await page.locator("[data-alert-name]").fill("Unsaved edit");
-  await page.getByRole("tab", { name: "Regeln" }).click();
+  await openView(page, "rules");
   await expect(page.locator("[data-panel=alerts]")).toBeVisible();
-  await page.getByRole("tab", { name: "Regeln" }).click();
+  await openView(page, "rules");
   await expect(page.locator("[data-panel=rules]")).toBeVisible();
   expect(dialogs).toHaveLength(4);
   expect(dialogs.slice(0, 2).every((message) => message.toLowerCase().includes("ungespeicherte änderungen"))).toBe(true);
@@ -1081,7 +1082,7 @@ test("Shiny and Aurora presets save, reload, seek, and render in the live overla
   await expect(page.locator(`[data-canvas] [data-layer-id="${particleId}"] [data-fx-type="particles"] canvas`)).toBeVisible();
 
   await page.locator("[data-alert-back]").click();
-  await page.getByRole("tab", { name: "Regeln" }).click();
+  await openView(page, "rules");
   const alertId = saved?.id;
   expect(alertId).toBeGreaterThan(0);
   const setup = await page.evaluate(async ({ targetAlertId, ruleName }) => {
@@ -1165,7 +1166,7 @@ test("the link to Medien keeps a new unsaved alert; the uploaded file shows up w
   uploadedMediaByPage.set(page, uploaded);
   expect(uploaded).toHaveLength(1);
 
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
   await expect(page.locator("[data-alert-name]")).toHaveValue(name);
   await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(1);
@@ -1186,20 +1187,15 @@ test("the draft survives the way from Medien over other sections back to Alerts"
   page.on("dialog", (dialog) => { void dialog.dismiss(); });
   await page.locator("[data-media-open]").click();
   await expect(page.locator("[data-panel=media]")).toBeVisible();
-  await page.getByRole("tab", { name: "Regeln" }).click();
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "rules");
+  await openView(page, "alerts");
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
   await expect(page.locator("[data-alert-name]")).toHaveValue(name);
 
   await page.locator("[data-media-open]").click();
   await expect(page.locator("[data-panel=media]")).toBeVisible();
-  await page.getByRole("tab", { name: "Medien" }).focus();
-  // Every tab on the way is activated at once. The focus follows in the next frame, so wait for it before the next key.
-  for (const name of ["Zähler", "Listen", "Szene", "Alerts"]) {
-    await page.keyboard.press("ArrowLeft");
-    await expect(page.getByRole("tab", { name })).toBeFocused();
-  }
-  await expect(page.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
+  for (const view of ["counters", "lists", "scene", "alerts"] as const) await openView(page, view);
+  await expect(page.locator('[data-section="alerts"]')).toHaveAttribute("aria-current", "page");
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
   await expect(page.locator("[data-alert-name]")).toHaveValue(name);
   await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(1);
@@ -1228,8 +1224,8 @@ test("other sections still close the editor", async ({ page }) => {
   await createAlert(page);
   await addLayer(page, "image");
   page.on("dialog", (dialog) => { void dialog.accept(); });
-  await page.getByRole("tab", { name: "Regeln" }).click();
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "rules");
+  await openView(page, "alerts");
   await expect(page.locator("[data-editor-workspace]")).toBeHidden();
 });
 
@@ -1372,7 +1368,7 @@ test("Vorschau wartet auf den Sprung", async ({ page }) => {
     return rule.id;
   }, name);
   await page.reload();
-  await page.getByRole("tab", { name: "Regeln" }).click();
+  await openView(page, "rules");
   await page.locator('[data-rule-tabs] [data-event="channel.cheer"]').click();
   const details = page.locator("[data-settings-aside] details");
   if (await details.count() && await details.first().getAttribute("open") === null) await page.locator("[data-settings-aside] summary").first().click();

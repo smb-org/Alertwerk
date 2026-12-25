@@ -1,3 +1,4 @@
+import { openViewWhenReady, viewLink } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -686,7 +687,7 @@ describe("overlay popover on the settings page", () => {
     return popover()!;
   }
 
-  const openTab = async (name: string) => fireEvent.click(await screen.findByRole("tab", { name }));
+  const openTab = async (name: string) => await openViewWhenReady(name);
 
   it("closes on Escape, focuses the chip and leaves the page untouched", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
@@ -720,14 +721,14 @@ describe("overlay popover on the settings page", () => {
   it("opens the connection section from the link", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
     const link = within(await openPopover()).getByRole("link", { name: "Verbindung und Status" });
-    expect(link).toHaveAttribute("href", "#connection");
+    expect(link).toHaveAttribute("href", "#kanal/verbindung");
     act(() => link.focus());
     fireEvent.click(link);
     expect(popover()).toBeNull();
-    const tab = screen.getByRole("tab", { name: "Verbindung und Status" });
-    expect(tab).toHaveAttribute("aria-selected", "true");
+    const tab = viewLink("Verbindung und Status");
+    expect(tab).toHaveAttribute("aria-current", "page");
     await waitFor(() => expect(tab).toHaveFocus());
-    expect(window.location.hash).toBe("");
+    expect(window.location.hash).toBe("#kanal/verbindung");
   });
 
   it("stays open when leaving the editor is declined", async () => {
@@ -747,7 +748,7 @@ describe("overlay popover on the settings page", () => {
     expect(confirm).toHaveBeenCalledWith("Im Alert-Editor gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
     expect(popover()).not.toBeNull();
     expect(link).toHaveFocus();
-    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
+    expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page");
   });
 
   it("gives the page header a programmatic focus target", async () => {

@@ -1,3 +1,5 @@
+import { openView } from "./navigation";
+import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
@@ -19,7 +21,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 const openSection = async (page: Page, section: string) => {
-  await page.locator(`[role="tab"][data-section="${section}"]`).click();
+  await openView(page, section as ViewId);
   await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
 };
 

@@ -1,3 +1,4 @@
+import { openView, openViewWhenReady, viewLink, channelMenuLink } from "./navigation";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -93,33 +94,38 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     expect(await screen.findByRole("heading", { name: "Regeln" })).toBeInTheDocument();
-    const tabs = within(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).getAllByRole("tab");
-    expect(tabs).toHaveLength(10);
-    const sectionIds = tabs.map((tab) => tab.getAttribute("data-section"));
-    expect(sectionIds.indexOf("scene")).toBe(sectionIds.indexOf("alerts") + 1);
-    expect(sectionIds.indexOf("counters")).toBe(sectionIds.indexOf("lists") + 1);
-    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("data-section", "scene");
+    const rail = within(screen.getByRole("navigation", { name: "Einstellungsbereiche" }));
+    expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
+    expect(rail.getByRole("link", { name: "Regeln" })).toHaveAttribute("aria-current", "page");
+    for (const [place, names] of [["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
+      ["Kanal", ["Verbindung", "Topfi"]]] as const) {
+      fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "ArrowRight" });
+      const menu = within(within(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).getByRole("group", { name: place }));
+      expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([...names]);
+      fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "Escape" });
+      expect(rail.queryByRole("group", { name: place })).not.toBeInTheDocument();
+    }
     for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
     expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="alerts"]')).toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
-    expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
+    expect(channelMenuLink()).toHaveAttribute("href", "/channels");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Event-Log" }));
+    openView("Event-Log");
 
-    expect(screen.getByRole("tab", { name: "Event-Log" })).toHaveAttribute("aria-selected", "true");
+    expect(viewLink("Event-Log")).toHaveAttribute("aria-current", "page");
     expect(document.querySelector('[data-panel="event-log"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
     expect(screen.getByText("Event-Log", { selector: "[data-current-section]" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+    openView("Alerts");
     expect(document.querySelector('[data-panel="alerts"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     const topfiLink = await screen.findByRole("link", { name: "Einstellungen" });
     fireEvent.click(topfiLink);
-    expect(screen.getByRole("tab", { name: "Topfi" })).toHaveAttribute("aria-selected", "true");
+    expect(viewLink("Topfi")).toHaveAttribute("aria-current", "page");
     expect(document.querySelector('[data-panel="topfi"]')).not.toHaveAttribute("hidden");
   });
 
@@ -127,10 +133,10 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await openViewWhenReady("Szene");
     fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
 
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page"));
     await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
     expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
   }, 20_000);
@@ -139,7 +145,7 @@ describe("settings shell", () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Szene" }));
+    await openViewWhenReady("Szene");
     await screen.findByLabelText("Raid X %");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     const confirm = vi.fn().mockReturnValue(false);
@@ -148,8 +154,8 @@ describe("settings shell", () => {
     fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
 
     expect(confirm).toHaveBeenCalledWith("In der Szene gibt es ungespeicherte Änderungen. Trotzdem den Bereich wechseln?");
-    expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "false");
+    expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
+    expect(viewLink("Alerts")).not.toHaveAttribute("aria-current");
     expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
   });
@@ -157,14 +163,14 @@ describe("settings shell", () => {
   it("stops editor preview playback when leaving the Alerts tab", async () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Alerts" }));
+    await openViewWhenReady("Alerts");
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
     const play = await screen.findByRole("button", { name: "Abspielen" });
     fireEvent.click(screen.getByRole("checkbox", { name: "Schleife" }));
     fireEvent.click(play);
     expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Stoppen");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+    openView("Szene");
 
     await waitFor(() => expect(document.querySelector("[data-editor-play]")).toHaveTextContent("Abspielen"));
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
@@ -204,7 +210,7 @@ describe("settings shell", () => {
     expect(await screen.findByText(
       "Noch nicht autorisiert: Twitch-Funktionen (Ereignisse, Chat, Abos) starten erst, wenn der Besitzer den Kanal autorisiert."))
       .toBeInTheDocument();
-    expect(screen.getByRole("tablist", { name: "Einstellungsbereiche" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).toBeInTheDocument();
   });
 
   it("shows the settings page with the banner for a manager in an invited channel", async () => {
@@ -295,8 +301,8 @@ describe("settings column", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
     for (const [section, shown] of [["rules", true], ["lists", false], ["counters", false], ["media", false],
       ["connection", true], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
-      fireEvent.click(await screen.findByRole("tab", { name: { rules: "Regeln", lists: "Listen", counters: "Zähler",
-        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Event-Log" }[section] }));
+      await openViewWhenReady({ rules: "Regeln", lists: "Listen", counters: "Zähler",
+        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Event-Log" }[section]);
       expect(column().hidden, section).toBe(!shown);
     }
   });

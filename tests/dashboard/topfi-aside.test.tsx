@@ -1,3 +1,4 @@
+import { openView, viewLink } from "./navigation";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
@@ -20,7 +21,7 @@ const checkButton = () => find("[data-topfi-check]") as HTMLButtonElement;
 const checkResult = () => find("[data-topfi-check-result]")!;
 const chip = () => find("[data-topfi-status]")!;
 const hint = () => find("[data-topfi-hint]")!;
-const openTopfi = () => fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+const openTopfi = () => openView("Topfi");
 const statusCalls = (app: App) => app.calls.filter((call) => call.path.endsWith("/topfi/status")).length;
 const puts = (app: App) => app.calls.filter((call) => call.path.endsWith("/topfi") && call.method === "PUT");
 const refetchStatus = (app: App) => act(() => app.client.refetchQueries({ queryKey: keys.topfiStatus("1234") }));
@@ -444,7 +445,7 @@ describe("Topfi-Spalte: Verbindung", () => {
     expect(checkResult()).toHaveTextContent("Verbindung wird geprüft …");
     expect(checkButton()).toBeDisabled();
     if (how === "closed") fireEvent.click(details.querySelector("summary")!);
-    else fireEvent.click(screen.getByRole("tab", { name: "Listen" }));
+    else openView("Listen");
     app.finishTopfiCheck();
     expect(await screen.findByRole("alert")).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute.");
     openTopfi();
@@ -536,7 +537,7 @@ describe("Topfi-Spalte: Verbindung", () => {
     act(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
     expect(await passed(100)).toBe(1);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Listen" }));
+    openView("Listen");
     expect(await passed(60_000)).toBe(0);
   });
 });
@@ -586,7 +587,7 @@ describe("Topfi-Spalte: Vorschau", () => {
 
   it("opens the scene for Topfi twice in a row", async () => {
     await setup();
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+    openView("Szene");
     const sceneBox = () => find("[data-scene-topfi]");
     await waitFor(() => expect(sceneBox()).toHaveAttribute("aria-disabled", "false"));
     openTopfi();
@@ -594,7 +595,7 @@ describe("Topfi-Spalte: Vorschau", () => {
     for (let round = 0; round < 2; round++) {
       openTopfi();
       fireEvent.click(within(column()).getByRole("button", { name: "In der Szene platzieren" }));
-      expect(screen.getByRole("tab", { name: "Szene" })).toHaveAttribute("aria-selected", "true");
+      expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
       expect(sceneBox()).toHaveClass("is-selected");
       expect(sceneBox()).toHaveFocus();
       sceneBox()!.blur();
@@ -669,7 +670,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
       openTopfi();
       await waitFor(() => expect(find("[data-topfi-delegation-outcome]")).not.toBeNull());
       fireEvent.click(within(card()).getByRole("link", { name: "Im Event-Log ansehen" }));
-      expect(screen.getByRole("tab", { name: "Event-Log" })).toHaveAttribute("aria-selected", "true");
+      expect(viewLink("Event-Log")).toHaveAttribute("aria-current", "page");
       // Die Liste zeigt nur Ereignis 40, das gewählte steht trotzdem in den Details.
       expect(await screen.findByText("Raider 41")).toBeInTheDocument();
       await waitFor(() => expect(find('[data-event-seq="40"]')).toHaveAttribute("aria-pressed", "false"));

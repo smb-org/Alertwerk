@@ -2132,9 +2132,9 @@ function formatCooldown(seconds: number): string {
 }
 
 function playbackColor(action: RuleAction, index: number): string {
-  if (action.type === "topfi") return "var(--color-ok)";
+  if (action.type === "topfi") return "var(--color-ev-points)";
   if (action.type === "ignore") return "var(--color-line)";
-  return ["var(--color-amber)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)"][index % 4]!;
+  return ["var(--color-signal)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)"][index % 4]!;
 }
 
 function conditionSummary(condition: RuleCondition, fields: FieldDescriptor[], lists: RuleListItem[]): string {

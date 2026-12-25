@@ -150,7 +150,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
   }
 
   return <>
-    <section className="panel alerts-route-panel" id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts"
+    <section className="panel alerts-route-panel" id="panel-alerts" aria-label="Galerie"
       data-panel="alerts" hidden={activeSection !== "alerts"}>
       <div className="alert-overview" data-alert-overview hidden={editorOpen}>
         <div className="overview-head"><h1 className="panel-title" data-panel-heading="alerts">Alerts</h1>
@@ -177,7 +177,7 @@ export function AlertOverview({ store, activeSection, children, alerts, media, s
       </div>
       {children}
     </section>
-    <section className="panel scene-route-panel" id="panel-scene" role="tabpanel" aria-labelledby="tab-scene"
+    <section className="panel scene-route-panel" id="panel-scene" aria-label="Szene"
       data-panel="scene" hidden={activeSection !== "scene"}>
       <div className="scene-overview" data-scene-overview>
         <h1 className="panel-title" data-panel-heading="scene" ref={sceneHeadingRef} tabIndex={-1}>Szene</h1>
