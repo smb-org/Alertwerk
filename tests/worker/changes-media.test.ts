@@ -159,6 +159,28 @@ describe("Medien im Verlauf", () => {
     expect(JSON.stringify(entries)).not.toContain(key!.split("/").at(-1));
   });
 
+  it("Hochladen ohne Eintrag gibt es nicht: Der Fehler heißt wie überall, Datei, Zeile und Reservierung sind weg", async () => {
+    const channel = await addChannel();
+    await breakTable(channel, "change_element");
+    const response = await upload(channel);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "change_log_failed" });
+    await repair(channel);
+    expect(await sql(channel, "SELECT id FROM media WHERE r2_key LIKE 'c/%'")).toEqual([]);
+    expect(await sql(channel, "SELECT * FROM media_upload_reservation")).toEqual([]);
+    expect(await files(channel)).toEqual([]);
+  });
+
+  it("scheitert die Medienzeile selbst, bleibt es bei media_metadata_failed", async () => {
+    const channel = await addChannel();
+    await breakTable(channel, "media");
+    const response = await upload(channel);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "media_metadata_failed" });
+    await repair(channel);
+    expect(await files(channel)).toEqual([]);
+  });
+
   it("Ändern ohne Eintrag gibt es nicht", async () => {
     const channel = await addChannel();
     const media = await uploaded(channel);
