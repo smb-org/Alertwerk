@@ -262,7 +262,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await alertSelect.selectOption({ label: seeded.first });
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
   await page.locator("[data-advanced-toggle]").click();
-  await page.getByLabel("Eigener Text").fill("Eigener Vorschautext");
+  await page.getByLabel("Eigener Text für diese Regel").fill("Eigener Vorschautext");
   await expect(preview.locator("[data-sidebar-preview-canvas]")).toContainText("Eigener Vorschautext");
   await page.locator("[data-editor-discard]").click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
@@ -505,7 +505,7 @@ test("the advanced toggle shows its state without moving the editor head", async
     await expect(toggle).toHaveCSS("border-top-color", amber);
     expect(await geometry()).toEqual(closed);
 
-    await page.getByRole("combobox", { name: "Vorrang" }).selectOption("1");
+    await page.getByRole("combobox", { name: "Wenn mehrere Alerts warten" }).selectOption("1");
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Erweitert (Einstellungen angepasst)");
     await expect(toggle.locator("[data-advanced-changed]")).toBeVisible();
@@ -519,5 +519,22 @@ test("the advanced toggle shows its state without moving the editor head", async
     // Head stays on one line: name and toggle share a row.
     const [row, button] = [(await page.locator(".satz-rule-name").boundingBox())!, (await toggle.boundingBox())!];
     expect(Math.abs(row.y + row.height / 2 - (button.y + button.height / 2))).toBeLessThan(2);
+  }
+});
+
+test("a long own text without a break stays inside the rule editor", async ({ page }) => {
+  for (const width of [1519, 700, 390]) {
+    await page.setViewportSize({ width, height: 739 });
+    await page.reload();
+    await page.locator("#rules .rule-info").first().click();
+    await page.locator("[data-advanced-toggle]").click();
+    const field = page.getByLabel("Eigener Text für diese Regel");
+    await field.fill("x".repeat(200));
+    const section = (await page.locator("#erweitert").boundingBox())!;
+    for (const part of [field, page.locator("#erweitert [data-text-preview]")]) {
+      const box = (await part.boundingBox())!;
+      expect(box.x + box.width, `${String(width)} px`).toBeLessThanOrEqual(section.x + section.width + 0.5);
+    }
+    await page.locator("[data-editor-discard]").click();
   }
 });

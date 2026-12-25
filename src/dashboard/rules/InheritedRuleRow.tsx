@@ -10,7 +10,7 @@ export function InheritedRuleRow({ rule, sentence, personal, warnings, onOpen }:
   return <article className={"rule-row inherited-row" + (rule.enabled ? "" : " is-off")} data-rule-id={rule.id} data-inherited
     data-rule-enabled={String(rule.enabled)}>
     <span className="rule-gutter" aria-hidden="true" />
-    <div className="rule-info">
+    <div className="rule-body"><div className="rule-info">
       <span className="rule-title">
         <strong>{title}</strong>
         <span className="chip">aus Subs</span>
@@ -23,6 +23,6 @@ export function InheritedRuleRow({ rule, sentence, personal, warnings, onOpen }:
     <div className="rule-tags">
       <button type="button" className="rule-edit" data-open-sub-rule aria-label={"Sub-Regel öffnen: " + title}
         onClick={onOpen}>Öffnen →</button>
-    </div>
+    </div></div>
   </article>;
 }
