@@ -133,6 +133,8 @@ Um den Alert zu sehen, öffne vorher den Overlay-Link aus dem Bereich „Verbind
 
 ## Deploy
 
+Die Produktion wird über ein veröffentlichtes GitHub-Release deployt, nicht durch den Merge auf `main` (siehe [CONTRIBUTING.md](CONTRIBUTING.md#merge-und-deploy)). Die folgenden Schritte sind für die Einrichtung und das Deployen von Hand.
+
 Lege die benötigten Cloudflare-Secrets mit `pnpm exec wrangler secret put <NAME>` an und deploye anschließend mit `pnpm run deploy`. Der Befehl nutzt `wrangler.jsonc`, baut damit Worker und Dashboard mit Vite und deployt danach beide zusammen. Für R2 muss der Bucket `alertwerk-media` im Konto angelegt sein. Die Custom Domain `alertwerk.esembe.app` steht in `wrangler.jsonc`; Cloudflare muss sie dem Konto zuordnen. Kontoabhängige Secrets und Bindings werden mit Wrangler eingerichtet.
 
 ### Eigene Testinstanz

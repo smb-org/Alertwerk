@@ -43,7 +43,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 
 ## Harte Regeln
 
-- Nie auf `main` pushen und nie mergen. Merge auf `main` löst den Deploy auf die Produktion aus; mergen dürfen nur smb und sensitron.
+- Nie auf `main` pushen und nie mergen; mergen dürfen nur smb und sensitron. Auch keine Releases veröffentlichen und keinen Deploy starten: Ein veröffentlichtes Release deployt auf die Produktion ([CONTRIBUTING.md](CONTRIBUTING.md#merge-und-deploy)).
 - Vor der Arbeit das Issue dem Menschen zuweisen, für den du arbeitest (`gh issue edit <n> --add-assignee @me`). Ist es schon jemand anderem zugewiesen, erst nachfragen.
 - Arbeit auf einem Branch (`feat/`, `fix/`, `docs/` …), PR mit `Closes #<n>`.
 - Das Repo ist öffentlich: keine Secrets, echten Twitch-IDs oder Personendaten in Code, Fixtures, Issues, PRs oder Commit-Texten. `.dev.vars` nicht committen. Lange Ziffernfolgen in `src`, `tests`, `wrangler.jsonc` und `.dev.vars.example` sind verboten, außer Farbwerten wie `#000000` (der `grep` unten findet sie).
