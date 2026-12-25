@@ -139,6 +139,7 @@ export function validateComposition(value: unknown, mediaKinds?: ReadonlyMap<num
         }
       } else add(`${path}.fx`, "unsupported");
     }
+    validateLayerTiming(candidate, path, add);
 
     if (candidate.type === "video" || candidate.type === "image" || candidate.type === "avatar") {
       if (candidate.type === "video") {
@@ -438,6 +439,23 @@ function validateAnimation(value: unknown, path: string, add: (path: string, cod
       (value.type === "slide" && (typeof value.from !== "string" || !SLIDE_DIRECTIONS.has(value.from)))) {
     add(path, "animation");
   }
+}
+
+/** The default of both fields is their absence; the speaking layer only shows during the voice anyway. */
+function validateLayerTiming(
+  layer: Record<string, unknown>,
+  path: string,
+  add: (path: string, code: string) => void
+): void {
+  if (layer.type === "speaking") {
+    if (hasOwn(layer, "start")) add(`${path}.start`, "unsupported");
+    if (hasOwn(layer, "end")) add(`${path}.end`, "unsupported");
+    return;
+  }
+  if (hasOwn(layer, "start") && layer.start !== "after_voice") add(`${path}.start`, "layer_timing");
+  if (hasOwn(layer, "end") && layer.end !== "with_voice") add(`${path}.end`, "layer_timing");
+  // Both together would never show the layer.
+  if (layer.start === "after_voice" && layer.end === "with_voice") add(path, "layer_timing_conflict");
 }
 
 function validStroke(value: unknown): boolean {

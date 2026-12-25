@@ -201,6 +201,17 @@ describe("setDurationMode", () => {
     valid(doc);
   });
 
+  it("keeps the layer timing from image to video and back", () => {
+    for (const timing of [{ start: "after_voice" as const }, { end: "with_voice" as const }]) {
+      const doc = makeDoc({ ...image("a", 1), ...timing });
+      setLayerMedia(doc, "a", [3], library);
+      expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ type: "video", ...timing });
+      setLayerMedia(doc, "a", [1], library);
+      expect(layerOf<ImageLayer>(doc, "a")).toMatchObject({ type: "image", ...timing });
+      valid(doc);
+    }
+  });
+
   it("only changes the mode without exact", () => {
     const doc = makeDoc(image("a", 1));
     setDurationMode(doc, "fixed");
@@ -219,6 +230,11 @@ describe("prepareLayerCopy", () => {
     expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ audio: true, media_list: { ids: [3, 4] } });
     const withCopy = { ...doc, layers: [...doc.layers, { ...copy, id: "b" }] };
     valid(withCopy);
+  });
+
+  it("keeps the layer timing", () => {
+    expect(prepareLayerCopy({ ...video("a", 3), start: "after_voice" })).toMatchObject({ start: "after_voice" });
+    expect(prepareLayerCopy({ ...image("a", 1), end: "with_voice" })).toMatchObject({ end: "with_voice" });
   });
 
   it("drops the list of an image layer", () => {

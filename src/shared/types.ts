@@ -177,6 +177,10 @@ export interface LayerBase {
   enter: LayerAnimation;
   exit: LayerAnimation;
   states: RenderState[];
+  /** Absent: the layer starts with the scene. Never on the speaking layer. */
+  start?: "after_voice";
+  /** Absent: the layer stays to the end of the scene. Never on the speaking layer, never together with `start`. */
+  end?: "with_voice";
 }
 
 export interface VideoLayer extends LayerBase {
@@ -288,6 +292,8 @@ export interface ResolvedLayer {
   opacity: number;
   enter: LayerAnimation;
   exit: LayerAnimation;
+  start?: LayerBase["start"];
+  end?: LayerBase["end"];
   fx?: LayerFx;
   fit?: LayerFit;
   /** `trim` only on a video layer, and only in the scene for an overlay page that can trim. */
@@ -326,6 +332,15 @@ export interface ResolvedScene {
    * Without it the overlay never ends early.
    */
   early_end?: SceneEarlyEnd;
+  /** Only for a scene with layers that start after the voice or end with it. */
+  after_voice?: SceneAfterVoice;
+}
+
+export interface SceneAfterVoice {
+  voice_end_ms: number;
+  wait_ms: number;
+  min_visible_ms: number;
+  rest_ms: number;
 }
 
 /**

@@ -53,6 +53,15 @@ describe("applyMediaChoice", () => {
     expect(applyMediaChoice(listDoc, null).layers).toEqual([]);
   });
 
+  it("keeps the layer timing when the chosen entry changes the layer type", () => {
+    const videoDoc = makeDoc([video("main", 1, { media_list: { ids: [1, 2] }, start: "after_voice" })]);
+    expect(applyMediaChoice(videoDoc, choose(2, "image")).layers[0]).toMatchObject({ type: "image", start: "after_voice" });
+    expect(applyMediaChoice(videoDoc, choose(1, "video")).layers[0]).toMatchObject({ type: "video", start: "after_voice" });
+    const imageDoc = makeDoc([{ ...video("main", 2, { media_list: { ids: [2, 1] }, end: "with_voice" }), type: "image" } as never]);
+    expect(applyMediaChoice(imageDoc, choose(1, "video")).layers[0]).toMatchObject({ type: "video", end: "with_voice" });
+    expect(applyMediaChoice(imageDoc, choose(2, "image")).layers[0]).toMatchObject({ type: "image", end: "with_voice" });
+  });
+
   it("works on a layer without a list and ignores unknown layers", () => {
     const plain = makeDoc([video("main", 1)]);
     expect(applyMediaChoice(plain, choose(4, "video")).layers[0]).toMatchObject({ media_id: 4, audio: true });
