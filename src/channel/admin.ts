@@ -21,6 +21,7 @@ import {
 import { fixtureFor } from "../fixtures";
 import { concreteSubType } from "../shared/subscription";
 import { isCounterName } from "../actions/counter";
+import { changeCounterValue, type CounterChange, type CounterValueResult } from "./counter-value";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
@@ -1491,6 +1492,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const counter = this.readCounter(name);
     if (counter) this.broadcastCounter(counter);
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
+  }
+
+  setCounterValue(name: string, change: CounterChange): CounterValueResult {
+    return changeCounterValue({ sql: this.ctx.storage.sql, readCounter: (counter) => this.readCounter(counter),
+      broadcast: (counter) => this.broadcastCounter(counter) }, name, change);
   }
 
   deleteCounter(name: string, actor: ChangeActor): { ok: boolean; error?: string; rules?: string[] } {

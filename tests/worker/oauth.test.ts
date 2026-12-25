@@ -127,7 +127,8 @@ describe("Twitch OAuth routes", () => {
     }), authEnv({ EVENTSUB_SECRET: "short" }));
 
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "eventsub_unavailable" });
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(await response.text()).toContain("Anmeldung gerade nicht möglich");
   });
 
   it("redirects login to the only active channel when there are no invitations", async () => {
@@ -330,7 +331,9 @@ describe("Twitch OAuth routes", () => {
     }), env);
 
     expect(callback.status).toBe(403);
-    expect(await callback.json()).toMatchObject({ error: "missing_oauth_scopes" });
+    expect(callback.headers.get("content-type")).toContain("text/html");
+    expect(callback.headers.get("set-cookie")).toContain("__Host-aw_oauth=");
+    expect(await callback.text()).toContain("Berechtigungen fehlen");
     expect(storeToken).not.toHaveBeenCalled();
   });
 });

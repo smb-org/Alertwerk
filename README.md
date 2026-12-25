@@ -14,6 +14,8 @@ Der Weg eines Twitch-Events bis ins Overlay:
 
 Das Dashboard (`src/dashboard/`) spricht mit `/api/c/<channel_id>/…`. Der Worker prüft Sitzung und Rolle über das `DirectoryObject` und reicht den Aufruf an das `ChannelObject` weiter.
 
+`GET /api/channels` liefert je Kanal `liveSince` (Beginn des laufenden Streams in Millisekunden, sonst `null`). Das `ChannelObject` meldet Wechsel und Bestätigungen aus dem Alarm-Tick ans Verzeichnis; eine Meldung, die länger als 25 Minuten nicht bestätigt wurde, zählt nicht mehr.
+
 | Ort | Zustand |
 |---|---|
 | `ChannelObject`, SQLite, eines je Kanal | Regeln, Alerts, Listen, Zähler, Medien-Metadaten, Einstellungen, verschlüsselte Zugangsdaten, Warteschlange und Event-Log |
@@ -94,6 +96,8 @@ Chat-Antworten senden mit dem gespeicherten Broadcaster-Benutzer-Token als Broad
 Discord-Ziele legst du mit `POST /api/c/<channel_id>/webhook-targets` an, zum Beispiel mit `{ "name": "Discord", "url": "https://discord.com/api/webhooks/<webhook_id>/<webhook_token>" }`. Die Antwort liefert eine Ziel-ID. Vollständige URLs werden verschlüsselt gespeichert; `GET /api/c/<channel_id>/webhook-targets` gibt nur Name und Host zurück. Regeln verwenden diese Ziel-ID in einer `webhook`-Aktion mit `template` und Platzhaltern.
 
 Für eine Zielleiste konfigurierst du den Zähler und sein Ziel mit `PUT /api/c/<channel_id>/counters/subs` und JSON `{ "label": "Subs", "goal": 50 }`. `GET /api/c/<channel_id>/links` liefert den Goal-Link; hänge `?counter=subs` an und füge ihn als OBS-Browserquelle hinzu. Eine `counter`-Aktion mit `{ "counter": "subs", "delta": 1 }` erhöht den Stand live. `POST /api/c/<channel_id>/counters/subs/reset` setzt ihn zurück.
+
+Den Stand änderst du mit `POST /api/c/<channel_id>/counters/<name>/value` und entweder `{ "value": 12 }` (setzen) oder `{ "delta": -1 }` (relativ, höchstens ±1.000.000). Die Antwort ist der Zähler mit `name`, `label`, `value` und `goal`.
 
 Für den TTS-Cache richte in R2 eine einzelne Lifecycle-Regel für das Präfix `tts/` ein, die Objekte nach sieben Tagen löscht. Die Cache-Schlüssel liegen unter `tts/<channel>/…`, daher deckt diese Regel alle Kanäle ab.
 

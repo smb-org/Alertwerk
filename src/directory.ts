@@ -3,6 +3,7 @@ import { decryptAesGcm, encryptAesGcm, type AesGcmEnvelope } from "./crypto";
 import { isConfiguredSuperAdmin } from "./shared/auth";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { ChatSlotState } from "./shared/changes";
+import { LIVE_STATE_REFRESH_MS } from "./channel/constants";
 
 export type DirectoryChannelStatus = "invited" | "active" | "suspended";
 export type DirectoryMemberRole = "owner" | "manager";
@@ -26,6 +27,8 @@ export interface DirectoryChannelRow {
   role: DirectoryRole;
   /** Twitch CDN address of the profile picture, null while unknown or missing. */
   profileImageUrl?: string | null;
+  /** Start of the running stream in ms; null while offline, unknown or not confirmed lately. */
+  liveSince?: number | null;
 }
 
 interface ChannelSqlRow extends Record<string, string | number | null> {
@@ -57,6 +60,8 @@ interface IdentityTokenForValidation {
 
 export const MAX_ACTIVE_CHANNELS = 3;
 export const MAX_CHAT_RULE_CHANNELS = 2;
+/** A live report older than two missed refreshes no longer counts. */
+export const LIVE_STATE_STALE_MS = 2 * LIVE_STATE_REFRESH_MS + 5 * 60_000;
 /** Version the migrations of this state lead to. */
 const DIRECTORY_SCHEMA_VERSION = 7;
 /**
@@ -123,7 +128,8 @@ export class DirectoryObject extends DurableObject<Env> {
         displayName: row.display_name,
         status: row.status,
         role: "admin",
-        profileImageUrl: storedImage(row.profile_image_url)
+        profileImageUrl: storedImage(row.profile_image_url),
+        liveSince: this.liveSince(row.broadcaster_id, row.status)
       }));
     }
     return this.ctx.storage.sql.exec<ChannelSqlRow>(
@@ -137,8 +143,36 @@ export class DirectoryObject extends DurableObject<Env> {
       displayName: row.display_name,
       status: row.status,
       role: row.role as DirectoryMemberRole,
-      profileImageUrl: storedImage(row.profile_image_url)
+      profileImageUrl: storedImage(row.profile_image_url),
+      liveSince: this.liveSince(row.broadcaster_id, row.status)
     }));
+  }
+
+  /**
+   * Reported by the ChannelObject. Kept in `directory_meta`, so no migration is needed and older code ignores it.
+   */
+  setLiveState(channelId: string, liveSince: number | null, checkedAt: number): void {
+    if (!isChannelId(channelId) || !Number.isSafeInteger(checkedAt) || checkedAt < 0 ||
+        liveSince !== null && (!Number.isSafeInteger(liveSince) || liveSince < 0)) return;
+    if (liveSince === null) {
+      this.ctx.storage.sql.exec("DELETE FROM directory_meta WHERE key = ?", `live:${channelId}`);
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO directory_meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      `live:${channelId}`, JSON.stringify({ liveSince, checkedAt })
+    );
+  }
+
+  private liveSince(channelId: string, status: DirectoryChannelStatus): number | null {
+    if (status !== "active") return null;
+    const value = this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM directory_meta WHERE key = ?", `live:${channelId}`
+    ).toArray()[0]?.value;
+    if (!value) return null;
+    const report = JSON.parse(value) as { liveSince: number; checkedAt: number };
+    return report.checkedAt > Date.now() - LIVE_STATE_STALE_MS ? report.liveSince : null;
   }
 
   sessionIsCurrent(userId: string, epoch: number): boolean {

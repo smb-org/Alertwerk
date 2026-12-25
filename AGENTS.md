@@ -36,6 +36,8 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
+  - `counter-value.ts`: freie Funktionen zum Setzen und relativen Ändern eines Zählerwerts.
+  - `live-report.ts`: freie Funktionen, die den Live-Stand aus dem Alarm-Tick ans Verzeichnis melden.
   - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
   - `last-delegation.ts`: freie Funktion für die letzte Delegation an Topfi in `GET /topfi/status`, liest zeilenweise bis zum ersten Treffer.
 - Regeln für `src/channel*`:
@@ -47,6 +49,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
 - `src/changes-api.ts`: Routen des Kanals für Verlauf, Zurückholen (Prüfen, Anwenden mit Chat-Platz), Papierkorb und Vorschau gelöschter Medien.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
+- `src/auth-error-page.ts`: Fehlerseite der Anmelde-Routen, die der Browser direkt öffnet.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
 - `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `voice-order.ts` (Ablauf nach der Stimme: Längen, Übergang, Fenster je Ebene; teils ins Overlay-Skript kopiert, deshalb in sich geschlossen), `speech.ts` (Wahl und Prüfung des Sprechtexts für Server und Beispielstimme), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
