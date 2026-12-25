@@ -734,8 +734,9 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .timeline-label-column,.timeline-track-column{display:grid;grid-auto-rows:22px;align-content:start;gap:0;min-width:0}
 /* Das Rechteck der Spalte ist die Achse; die Ränder daneben gehören nicht dazu (timeline-geometry.ts). */
 .timeline-track-column{position:relative;margin:0 16px}
-.timeline-markers{position:absolute;inset:0;height:auto;pointer-events:none;z-index:4}
-.timeline-playhead{top:0;bottom:0;transform:translateX(-50%);pointer-events:auto}
+/* Ohne eigene Ebene: Linie (3) unter den Marken (4), Abspielkopf (5) darüber. */
+.timeline-markers{position:absolute;inset:0;height:auto;pointer-events:none}
+.timeline-playhead{z-index:5;top:0;bottom:0;transform:translateX(-50%);pointer-events:auto}
 .timeline-row-label,.timeline-track{height:18px;align-self:center}
 .timeline-row-label{min-width:0;padding-right:8px;overflow:hidden;text-overflow:ellipsis}
 .timeline-track{width:100%;min-width:0}
@@ -749,12 +750,21 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .timeline-voice-label{display:flex}
 .timeline-voice-label>:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .timeline-voice-label>:last-child{flex:none;white-space:pre}
-.timeline-voice-end{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed var(--color-ok);transform:translateX(-50%);pointer-events:none}
+.timeline-voice-end{position:absolute;z-index:3;top:0;bottom:0;width:0;border-left:1px dashed var(--color-ok);transform:translateX(-50%);pointer-events:none}
 .timeline-voice-end>span{position:absolute;top:2px;left:4px;color:var(--color-ink);font:normal 11px/18px "Schibsted Grotesk",sans-serif;white-space:nowrap}
 .timeline-voice-end.is-label-left>span{right:4px;left:auto}
-.timeline-anchor{position:absolute;z-index:3;top:50%;width:6px;height:6px;background:var(--color-ink);pointer-events:none}
-.timeline-anchor[data-timeline-anchor=start]{transform:translate(3px,-50%) rotate(45deg)}
-.timeline-anchor[data-timeline-anchor=end]{transform:translate(calc(-100% - 3px),-50%) rotate(45deg)}
+.timeline-symbol{position:absolute;z-index:3;top:50%;width:6px;height:6px;background:var(--color-ink);pointer-events:none}
+.timeline-symbol[data-timeline-symbol=start]{transform:translate(3px,-50%) rotate(45deg)}
+.timeline-symbol[data-timeline-symbol=end]{transform:translate(calc(-100% - 3px),-50%) rotate(45deg)}
+/* Marken liegen außerhalb ihres Balkens, „[“ davor und „]“ dahinter; am Rand der Achse ragen sie in deren 16 px. */
+.timeline-anchor{position:absolute;z-index:4;top:0;width:16px;height:100%;min-height:0;padding:0;border:0;background:transparent;color:var(--color-muted)}
+.timeline-anchor::before{content:"";position:absolute;top:3px;bottom:3px;width:4px;border:solid;border-width:2px 0 2px 2px}
+.timeline-anchor[data-timeline-anchor=start]{transform:translateX(-100%)}
+.timeline-anchor[data-timeline-anchor=start]::before{right:3px}
+.timeline-anchor[data-timeline-anchor=end]::before{left:3px;border-width:2px 2px 2px 0}
+.timeline-anchor:hover:not([aria-disabled=true]){background:var(--color-surface-raised);color:var(--color-amber)}
+.timeline-anchor[aria-disabled=true]{opacity:.4;cursor:default}
+.timeline-anchor:focus-visible{outline:2px solid var(--color-amber);outline-offset:-2px}
 .timeline-tts{position:absolute;top:0;height:100%;min-width:0;border:0;border-radius:4px;background:var(--color-ok-line);pointer-events:none}
 .timeline-track.is-selected{outline:1px solid var(--color-amber)}
 .timeline-row.is-selected>span{color:var(--color-ink)}

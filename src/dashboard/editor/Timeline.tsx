@@ -6,8 +6,10 @@ import { sceneSpans } from "../../shared/voice-order";
 import { visibleSpan } from "./layer-state";
 import { resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
+import type { LayerEdge } from "./layer-order";
 import type { EditorStore } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
+import { TimelineAnchor } from "./TimelineAnchor";
 import { previewStartWaitMs } from "./video-clip";
 
 interface TimelineProps {
@@ -174,7 +176,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     event.preventDefault();
   }
 
-  /** Visibility bar, animation bars and symbols of a layer; nothing for one the scene does not show. */
+  /** Visibility bar, anchor marks, animation bars and symbols of a layer; nothing for one the scene does not show. */
   function trackContent(layerId: string, name: string): ReactNode {
     const layer = scene?.layers.find((item) => item.id === layerId);
     const window = windows?.get(layerId);
@@ -182,8 +184,13 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     if (!layer || !window || !visible) return null;
     const within = layer.type === "speaking" ? { startMs: 0, endMs: visibleMs } : visible;
     const bars = layerBars({ visible, within, window, enter: layer.enter, exit: layer.exit, visibleMs, axisPx });
+    // Without a voice there is nothing to anchor to; the speaking layer follows the voice anyway.
+    const stored = voice && layer.type !== "speaking" ? doc?.layers.find((item) => item.id === layerId) : undefined;
+    const mark = (edge: LayerEdge): ReactNode => stored && <TimelineAnchor store={store} layer={stored} edge={edge}
+      style={{ left: `${String(edge === "start" ? bars.visible.left : bars.visible.left + bars.visible.width)}%` }} />;
     return <>
       <i className="timeline-visible" data-timeline-visible aria-hidden="true" style={spanStyle(bars.visible)} />
+      {mark("start")}
       {(["enter", "exit"] as const).map((field) => {
         const bar = bars[field];
         return bar && <button type="button" key={field} className={`timeline-bar timeline-${field}`}
@@ -193,7 +200,8 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
         </button>;
       })}
       {(["start", "end"] as const).map((edge) => layer[edge] !== undefined &&
-        <i key={edge} className="timeline-anchor" data-timeline-anchor={edge} aria-hidden="true" style={{ left: `${String(voiceEnd)}%` }} />)}
+        <i key={edge} className="timeline-symbol" data-timeline-symbol={edge} aria-hidden="true" style={{ left: `${String(voiceEnd)}%` }} />)}
+      {mark("end")}
     </>;
   }
 

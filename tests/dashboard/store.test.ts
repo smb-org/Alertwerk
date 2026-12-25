@@ -102,4 +102,17 @@ describe("editor panel tab", () => {
     store.actions.mutate((next) => { next.layers[0]!.start = "after_voice"; });
     expect(store.getSnapshot().dirty).toBe(false);
   });
+
+  it("reports an open history transaction and an open canvas drag as dragging", () => {
+    const store = createEditorStore({ doc });
+    expect(store.isDragging()).toBe(false);
+    store.actions.beginHistoryTransaction();
+    expect(store.isDragging()).toBe(true);
+    store.actions.commitHistoryTransaction();
+    expect(store.isDragging()).toBe(false);
+    store.actions.setGeometry("layer_1", { x: 12, y: 22, w: 30, h: 15 }, { transient: true });
+    expect(store.isDragging()).toBe(true);
+    store.actions.commitGeometryDrag();
+    expect(store.isDragging()).toBe(false);
+  });
 });

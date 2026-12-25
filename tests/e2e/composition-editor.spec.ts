@@ -1743,3 +1743,119 @@ test("uses one axis for bars, line, playhead and pointer", async ({ page }) => {
   const delay = await dragOnAxis(page, page.locator('button[data-timeline-layer="clip"][data-timeline-field="exit"]'), 40, 6_000);
   await expect(page.locator('[data-properties] [data-property="exit.delay_ms"]')).toHaveValue(String(delay));
 });
+
+const anchorOf = (page: Page, layer: string, edge: "start" | "end") =>
+  page.locator(`button[data-timeline-anchor="${edge}"][data-timeline-anchor-layer="${layer}"]`);
+const centerOf = async (target: Locator): Promise<{ x: number; y: number }> => {
+  await target.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+test("dragging an anchor never toggles it", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 500, exit: 500 });
+  const start = anchorOf(page, "clip", "start");
+  const before = await start.getAttribute("aria-label");
+  const undo = page.locator("[data-editor-undo]");
+  const unchanged = async () => {
+    await expect(start).toHaveAttribute("aria-label", before!);
+    await expect(undo).toBeDisabled();
+  };
+  const from = await centerOf(start);
+  // Nach außen.
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x - 60, from.y - 30, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  // Hinaus und auf dieselbe Marke zurück.
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 40, from.y, { steps: 4 });
+  await page.mouse.move(from.x, from.y, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  // Auf einer anderen Marke loslassen, und ein Zug vom Balken auf die Marke.
+  const other = await centerOf(anchorOf(page, "text", "end"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(other.x, other.y, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  await expect(anchorOf(page, "text", "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\./u);
+
+  const anchored = /Start: Nach der Sprachausgabe\./u;
+  const free = /Start: Sofort\./u;
+  await start.click();
+  await expect(start).toHaveAttribute("aria-label", free);
+  await expect(start).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(start).toHaveAttribute("aria-label", anchored);
+  await page.keyboard.press("Space");
+  await expect(start).toHaveAttribute("aria-label", free);
+  // Gehaltene Tasten schalten genau einmal.
+  for (const [key, expected] of [["Enter", anchored], ["Space", free]] as const) {
+    for (let repeat = 0; repeat < 4; repeat += 1) await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await expect(start).toHaveAttribute("aria-label", expected);
+  }
+  await expect(start).toBeFocused();
+  // Vier Umschaltungen nach der ersten: fünf Schritte zurück führen zum Anfang.
+  for (let step = 0; step < 5; step += 1) await undo.click();
+  await unchanged();
+});
+
+test("anchors do not disturb dragging", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 4_000, exit: 4_000 });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.locator('[data-layer-list] [data-layer-id="clip"] .layer-select').click();
+  const value = async (name: string) => Number(await page.locator(`[data-properties] [data-property="${name}"]`).inputValue());
+  const bar = (field: string) => page.locator(`button[data-timeline-layer="clip"][data-timeline-field="${field}"]`);
+  const rowHeights = () => page.locator(".timeline-track-column .timeline-track")
+    .evaluateAll((tracks) => tracks.map((track) => track.getBoundingClientRect().height));
+
+  // Eingang und Ausgang füllen den Balken und grenzen damit an beide Marken.
+  for (const field of ["enter", "exit"]) {
+    const shorter = await dragOnAxis(page, bar(field).locator(".timeline-end-handle"), -40, 6_000);
+    expect(await value(`${field}.duration_ms`)).toBe(4_000 + shorter);
+    const later = await dragOnAxis(page, bar(field), 15, 6_000);
+    expect(later).toBeGreaterThan(0);
+    expect(await value(`${field}.delay_ms`)).toBe(later);
+  }
+  const animation = async () => [await value("enter.delay_ms"), await value("enter.duration_ms"),
+    await value("exit.delay_ms"), await value("exit.duration_ms")];
+  const before = await animation();
+  const label = await anchorOf(page, "clip", "start").getAttribute("aria-label");
+  await dragOnAxis(page, anchorOf(page, "clip", "start"), -50, 6_000);
+  await dragOnAxis(page, anchorOf(page, "clip", "end"), -50, 6_000);
+  expect(await animation()).toEqual(before);
+  await expect(anchorOf(page, "clip", "start")).toHaveAttribute("aria-label", label!);
+
+  const heights = await rowHeights();
+  await anchorOf(page, "clip", "start").click();
+  await expect(anchorOf(page, "clip", "start")).toHaveAttribute("aria-label", /Start: Sofort\./u);
+  expect(await rowHeights()).toEqual(heights);
+  await anchorOf(page, "clip", "start").click();
+  expect(await rowHeights()).toEqual(heights);
+
+  // Beide Marken jeder Zeile liegen bündig am Balken, sind ganz zu sehen und oben auf.
+  for (const layer of ["clip", "text"]) {
+    for (const edge of ["start", "end"] as const) {
+      await anchorOf(page, layer, edge).evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+      const measured = await anchorOf(page, layer, edge).evaluate((element, side) => {
+        const mark = element.getBoundingClientRect();
+        const bar = element.parentElement!.querySelector("[data-timeline-visible]")!.getBoundingClientRect();
+        const list = element.closest("[data-timeline]")!.getBoundingClientRect();
+        return {
+          gap: Math.abs(side === "start" ? mark.right - bar.left : mark.left - bar.right),
+          size: [mark.width, mark.height],
+          inside: mark.left >= list.left && mark.right <= list.right && mark.top >= list.top && mark.bottom <= list.bottom,
+          hit: [0.2, 0.5, 0.8].every((part) =>
+            document.elementFromPoint(mark.left + mark.width * part, mark.top + mark.height / 2) === element)
+        };
+      }, edge);
+      expect(measured.gap, `${layer}:${edge}`).toBeLessThanOrEqual(0.5);
+      expect(measured, `${layer}:${edge}`).toMatchObject({ size: [16, 18], inside: true, hit: true });
+    }
+  }
+});

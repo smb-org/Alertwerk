@@ -69,6 +69,8 @@ export interface EditorStore {
   subscribe: (listener: () => void) => () => void;
   subscribeTime: (listener: () => void) => () => void;
   getTimeSnapshot: () => number;
+  /** A history transaction or a drag on the canvas is open: the document holds an unfinished step. */
+  isDragging: () => boolean;
   actions: {
     mutate: (change: (doc: AlertDocument) => void, history?: "push" | "debounced" | "none") => void;
     setGeometry: (layerId: string, geometry: Geometry, options?: { transient?: boolean }) => void;
@@ -388,6 +390,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeTime(listener) { timeListeners.add(listener); return () => timeListeners.delete(listener); },
     getTimeSnapshot: () => timeSnapshot,
+    isDragging: () => transactionStart !== null || geometryDragStart !== null,
     actions
   };
 }

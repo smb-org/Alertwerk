@@ -267,7 +267,7 @@ body {
   body[data-editor-open=true] [data-editor-panel=layer]>.property-secondary-grid>label:nth-child(3)>select{padding-inline:8px;text-overflow:ellipsis}
 }
 .timeline-track-column{position:relative}
-.timeline-markers{position:absolute;inset:0;z-index:4;height:auto;pointer-events:none}
+.timeline-markers{position:absolute;inset:0;height:auto;pointer-events:none}
 .timeline-playhead{top:0;bottom:0;will-change:left}
 
 @media(min-width:1600px){body[data-editor-open=true] .editor-layout{grid-template-columns:240px minmax(0,1fr) 400px}}

@@ -117,8 +117,8 @@ describe("Zeitleiste mit Beispielstimme", () => {
   const bar = (id: string, field: "enter" | "exit"): HTMLElement | null =>
     track(id).querySelector<HTMLElement>(`button[data-timeline-field="${field}"]`);
   const line = (): HTMLElement | null => document.querySelector<HTMLElement>("[data-timeline-voice-end]");
-  const anchors = (): Array<string | undefined> => [...document.querySelectorAll<HTMLElement>("[data-timeline-anchor]")]
-    .map((element) => `${element.closest<HTMLElement>("[data-timeline-track]")!.dataset.timelineTrack!}:${element.dataset.timelineAnchor!}`);
+  const anchors = (): Array<string | undefined> => [...document.querySelectorAll<HTMLElement>("[data-timeline-symbol]")]
+    .map((element) => `${element.closest<HTMLElement>("[data-timeline-track]")!.dataset.timelineTrack!}:${element.dataset.timelineSymbol!}`);
   const near = (actual: [number, number] | null, from: number, to: number, total: number): void => {
     expect(actual).not.toBeNull();
     expect(actual![0]).toBeCloseTo(from / total * 100, 5);
@@ -187,7 +187,7 @@ describe("Zeitleiste mit Beispielstimme", () => {
     act(() => store.actions.mutate((doc) => { doc.layers.push(clip({ start: "after_voice" })); doc.layers[0]!.end = "with_voice" as never; }));
     expect(line()!.classList.contains("is-label-left")).toBe(false);
     expect(anchors()).toEqual(["main:end", "clip:start"]);
-    for (const anchor of document.querySelectorAll<HTMLElement>("[data-timeline-anchor]")) {
+    for (const anchor of document.querySelectorAll<HTMLElement>("[data-timeline-symbol]")) {
       expect(Number.parseFloat(anchor.style.left)).toBeCloseTo(6_500 / 18_500 * 100, 5);
     }
   });
