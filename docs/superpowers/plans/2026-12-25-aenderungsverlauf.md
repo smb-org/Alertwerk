@@ -430,7 +430,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 
 **Interfaces:**
 - `GET /media/trash` → `{ media: { id, name, kind, bytes, duration_ms, trashed_at, expires_at, actor }[] }`; `GET /changes/media/<id>`: Datei aus dem Papierkorb, `Cache-Control: no-store`, Range wie `serveMedia`.
-- `POST /media/<id>/restore` → 200 mit dem Medium; Besitzer, Manager, Super-Admin. `POST /media/<id>/purge` → 204; nur Besitzer und Super-Admin. Fehler: `forbidden` 403, `media_not_in_trash` 409, `authorization_unavailable` 503.
+- `POST /media/<id>/restore` → 200 mit dem Medium; Besitzer, Manager, Super-Admin. `POST /media/<id>/purge` mit `{ trashed_at }` aus der Liste → 204; nur Besitzer und Super-Admin. Fehler: `forbidden` 403, `media_not_in_trash` 409, `authorization_unavailable` 503.
 - `authorizeSession(env, channelId, session: { uid, epoch }, roles): Promise<ChangeActorRole>`: fragt `authorize` beim `DirectoryObject`, immer das letzte `await` vor der Transaktion. Beim Admin-Token entfällt der Aufruf.
 - `restoreMedia(ctx, id, now)`: hebt den Papierkorb auf; Schritt 2 nutzt dieselbe Funktion.
 
@@ -747,7 +747,7 @@ Alle stehen auch in der Spec. 1 bis 6 waren bei der Freigabe des Plans bekannt, 
 2. Im Rückfall gelöschte Medien werden mit unbekannter Person nacherfasst.
 3. Papierkorbliste, Zurückholen einzelner Medien und vorzeitiges Leeren kommen schon mit Schritt 1, in der Mediathek statt unter „Änderungen“.
 4. Die Rücknahme einer Chat-Regel hebt keinen Stand auf.
-5. Höchstens 8 statt rund 4 Schreibzeilen je Änderung.
+5. 10 statt rund 4 Schreibzeilen je Änderung, 11 beim Löschen, 14 bei der allerersten Löschung im Kanal (gemessen).
 6. „Nur der Verweis entfällt“ beim Topfi-Ersatz verlangt in Schritt 3, dass Topfi-Aktionen ohne Ersatz-Alert zulässig werden. Bis dahin entfällt beim Zurückholen die ganze Aktion.
 7. Der Import ist im Rückfall gesperrt, wird ab Schritt 1 gesichert und bei zu wenig Verlaufsplatz abgelehnt.
 8. Beim Zurückholen eines Imports lässt sich unverändert Importiertes mit entfernen.

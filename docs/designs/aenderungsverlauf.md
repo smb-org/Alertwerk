@@ -81,7 +81,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 | `seq` | zugehöriger Eintrag |
 | `element_kind`, `element_key`, `element_name` | z. B. `alert` + `record_id`; `rule_order` + Ereignistyp; `settings` + Gruppe; Medien und Zähler mit ID bzw. Name. Name zum Zeitpunkt der Änderung |
 | `summary` | geänderte Felder als Codes, dazu ungefährliche Kurzangaben; nie Werte geschützter Felder |
-| `refs` | bei Regeln verwiesene Alerts und Listen als Paar aus ID und `record_id`; bei Alerts die Medien-IDs |
+| `refs` | bei Regeln verwiesene Alerts und Listen mit ID, `record_id` und damaligem Namen, Zähler, Webhook-Ziele mit ID und Name (nie Host oder Adresse); bei Alerts die Medien-IDs. Die Namen stehen dabei, weil der Löscheintrag des Ziels früher ablaufen kann als ein verlängerter Regelstand (8.3). Einträge ohne diese Angaben bleiben lesbar |
 | `removed` | nur bei Regeln: jede Variante mit Alert, die durch die Änderung wegfiel oder andere Zusatzaktionen bekam, mit Platz, Gewicht und allen Aktionen; ebenso entfernte Topfi-Ersatz-Alerts |
 | `state_version`, `state_bytes`, `before` | Schemaversion, Größe und vollständiger Stand **vor** der Änderung; `before` ist `null` beim Anlegen |
 | `after_print` | Fingerabdruck des Inhalts danach, ohne Position, `revision` und Zeitstempel |
@@ -99,7 +99,7 @@ Ein Vorgang ist **ein** Eintrag, auch wenn er viele Elemente betrifft. Die Stän
 - Löschen setzt `pending_deletion = 1` und `trashed_at = now`. R2 wird dabei nicht berührt. Alle vorhandenen Filter greifen unverändert, das Medium zählt weiter zum Kontingent.
 - `pending_deletion = 1` **ohne** `trashed_at` heißt „wird endgültig gelöscht“. Das ist zugleich der Zustand heute abgebrochener Löschungen; das Aufräumen schließt sie mit ab.
 - Nach 30 Tagen **(N)** löscht das Aufräumen endgültig: zuerst `trashed_at` leeren (ab hier nicht mehr zurückholbar), dann das R2-Objekt, dann die Zeile. R2-Löschen ist wiederholbar, ein Abbruch wird beim nächsten Lauf fortgesetzt.
-- Vorzeitig endgültig löschen dürfen nur Besitzer und Super-Admin **(N)**, je Medium, mit Bestätigung und Eintrag. Der Platz ist frei, sobald der nächste Alarm-Tick die Datei gelöscht hat, also nach Sekunden.
+- Vorzeitig endgültig löschen dürfen nur Besitzer und Super-Admin **(N)**, je Medium, mit Bestätigung und Eintrag. Der Aufruf nennt die Löschzeit (`trashed_at`), die der Person angezeigt wurde. Wurde das Medium seitdem zurückgeholt und erneut gelöscht, passt sie nicht mehr: `409 media_not_in_trash`, nichts ist geändert. Der Platz ist frei, sobald der nächste Alarm-Tick die Datei gelöscht hat, also nach Sekunden.
 - Die Mediathek zeigt den Papierkorb als eigene Liste. Besitzer und Manager holen dort einzelne Medien zurück. Dieser Weg kommt zusammen mit dem Papierkorb (Abschnitt 12, Schritt 1), sonst blockierte ein volles Kontingent Uploads ohne Ausweg.
 
 **Abruf (F)**
@@ -292,7 +292,7 @@ Das ist kein Zurücksetzen auf einen Zeitpunkt: Was nach dem Import entstand ode
 |---|---|
 | Löschen | keiner möglich, R2 ist nicht beteiligt. `503 media_delete_failed` entfällt |
 | Hochladen | wie heute: erst R2, dann Zeile **und Eintrag** in einer Transaktion; scheitert sie, wird das Objekt gelöscht. Siehe unten |
-| Endgültig löschen | siehe 3.2; hängt nur im Alarm-Tick am Netz, höchstens 5 Dateien je Tick |
+| Endgültig löschen | siehe 3.2; hängt nur in einer eigenen Aufgabe neben dem Alarm-Tick am Netz (8.4), höchstens 5 Dateien je Lauf |
 
 **Verwaiste Uploads, außerhalb des Umfangs:** Bricht ein Upload nach dem R2-Put ab oder scheitert danach auch das Löschen, bleibt schon heute eine Datei ohne Zeile zurück (`persistMediaMetadata`, `src/media.ts`). Das gehört in ein eigenes Issue (#183): R2-Schlüssel vor dem Put in der Reservierung festhalten und danach abgleichen. Der Verlauf fügt dem Weg keinen neuen erwartbaren Fehler hinzu: Person und Vorbedingungen werden **vor** dem Put geprüft, der Eintrag enthält keinen Stand, und die Obergrenze aus 8.3 lehnt nie einen Upload ab. Übrig bleiben Speicherfehler, an denen auch die Medienzeile scheitern würde.
 
@@ -333,7 +333,7 @@ Nachgeschlagen in der Cloudflare-Doku über Context7 am 2026-12-25; vor dem Umse
 - **Anlassfall:** 30 Alerts mit Regeln etwa 0,15 MB, im Extrem 30 × 64 KB = 1,9 MB plus Regeln.
 - **Üblicher Kanal:** 30 Speichervorgänge am Tag zu 5 KB ergeben in 90 Tagen 13,5 MB.
 - **Sehr aktiver Kanal:** 200 am Tag zu 10 KB ergeben 180 MB. Deshalb braucht es eine Obergrenze.
-- **Schreibzeilen:** höchstens 10 je Änderung an einem Element (Eintrag, Element, Indizes, Summen in `kv`), noch einmal so viele beim Aufräumen. Gegen 100.000 am Tag unerheblich.
+- **Schreibzeilen** (gemessen an Alerts und Regeln, nur für den Verlauf): höchstens 10 je Änderung an einem Element (Eintrag, Element, Indizes, Summen in `kv`), 11 beim Löschen, weil der Höchststand der Revision dazukommt. Die allererste Löschung im Kanal kostet einmalig 14: Drei `kv`-Zeilen entstehen dabei neu. Dazu kommt das Verdrängen alter Stände und das Verlängern von Fristen, beides selten. Noch einmal so viele beim Aufräumen. Gegen 100.000 am Tag unerheblich.
 - **R2:** kein Zuwachs über die heutigen 500 MB und 100 Dateien je Kanal, weil der Papierkorb mitzählt.
 
 ### 8.3 Fristen und Obergrenze
@@ -347,9 +347,9 @@ Nachgeschlagen in der Cloudflare-Doku über Context7 am 2026-12-25; vor dem Umse
 
 ### 8.4 Aufräumen
 
-- Teil des bestehenden Ticks: Abgelaufene Einträge fallen neben `trimRows`, höchstens 500 je Tick. R2-Löschungen laufen im Wartungsteil.
+- Teil des bestehenden Ticks: Abgelaufene Einträge fallen neben `trimRows`, höchstens 500 je Tick. R2-Löschungen (höchstens 5 Dateien und 8 Sekunden je Lauf) startet der Tick als eigene Aufgabe und wartet nicht auf sie: Der nächste Alarm, der vielleicht einen Alert ausspielt, beginnt erst nach dem Ende des laufenden, und ein R2-Aufruf lässt sich nicht abbrechen. Es läuft immer nur eine solche Aufgabe, ihr Ende plant den nächsten Alarm. Gescheiterte kommen beim nächsten Lauf nach allen anderen dran, das zuletzt versuchte Medium zuletzt; dauerhafte Fehler halten so kein anderes auf.
 - `nextWake()` bekommt die früheste Fälligkeit aus Einträgen, Papierkorb und angefangenen endgültigen Löschungen als weiteren Kandidaten. Nach einem R2-Fehler gilt frühestens die nächste stündliche Aufräumzeit. Kein eigener Alarm.
-- Für gesperrte Kanäle löscht `nextWake()` heute den Alarm. Damit die Fristen auch dort gelten, plant dieser Zweig künftig die nächste Verlaufsfälligkeit und führt nur das Aufräumen aus. **(F)**
+- Für gesperrte Kanäle löscht `nextWake()` heute den Alarm. Damit die Fristen auch dort gelten, plant dieser Zweig künftig die nächste Verlaufsfälligkeit und führt nur das Aufräumen aus. **(F)** Auch in einem gesperrten Kanal kann noch jemand schreiben, etwa ein Super-Admin; jeder neue Eintrag plant dort deshalb den Alarm. In einem aktiven Kanal läuft immer einer, dort plant ein Eintrag nichts zusätzlich.
 - Abgelaufenes wird schon beim Lesen ausgeblendet, unabhängig vom Aufräumen.
 
 ### 8.5 Datenschutz
@@ -374,7 +374,7 @@ Alle Routen unter `/api/c/<id>`, Rechte wie bei Regeln (Besitzer, Manager, Super
 | `POST /alerts/delete` | gemeinsam löschen mit `plan_id` |
 | `POST /changes/restore/plan` | Prüfen; Eingabe sind höchstens 200 Einträge, abgewählte Elemente und die Auswahl je Regel aus 6.3 |
 | `POST /changes/restore` | Anwenden mit `plan_id`; Antwort nennt den Zustand jeder Chat-Regel |
-| `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin |
+| `POST /media/<id>/purge` | endgültig löschen, nur Besitzer und Super-Admin; Eingabe `{ trashed_at }` aus `GET /media/trash`, Pflicht (3.2) |
 
 `deleted=1` liefert Löscheinträge, solange mindestens eines ihrer Elemente fehlt und zurückholbar ist; je Element zählt nur der jüngste. `DELETE /media/<id>` behält Aufruf und Antwort. `usage.deleting` in `GET /media` bekommt daneben `trashed`.
 
