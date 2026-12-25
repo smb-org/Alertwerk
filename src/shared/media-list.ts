@@ -146,9 +146,9 @@ export function exactVisual(
   return { ms: Math.min(EXACT_MAX_MS, Math.max(stillMs, soundMs)), uncertain: false };
 }
 
-/** Longest exit animation of the layers with its delay. */
-export function longestExitMs(layers: ReadonlyArray<{ exit: Pick<LayerAnimation, "delay_ms" | "duration_ms"> }>): number {
-  return Math.max(0, ...layers.map((layer) => layer.exit.delay_ms + layer.exit.duration_ms));
+/** Longest exit animation of the layers with its delay; stored times of an exit without an animation do not count. */
+export function longestExitMs(layers: ReadonlyArray<{ exit: Pick<LayerAnimation, "type" | "delay_ms" | "duration_ms"> }>): number {
+  return Math.max(0, ...layers.map(({ exit }) => exit.type === "none" ? 0 : exit.delay_ms + exit.duration_ms));
 }
 
 export function exactDeadlineMs(visibleMs: number): number {

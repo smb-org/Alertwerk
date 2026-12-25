@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -149,14 +150,18 @@ async function row(name, sent, events, expected, options = {}) {
 
 // --- Embedded functions ---------------------------------------------------------------------------------------------
 {
+  const libraries = new Map();
   /** Names a script uses without defining them; a function copied with `toString()` must have none of its module. */
   const unresolvedNames = (source) => {
     const options = { allowJs: true, checkJs: true, noEmit: true, target: ts.ScriptTarget.ES2022,
       lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [] };
     const host = ts.createCompilerHost(options);
-    const readFile = host.getSourceFile.bind(host);
-    host.getSourceFile = (name, ...rest) => name === "embedded.js"
-      ? ts.createSourceFile(name, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS) : readFile(name, ...rest);
+    const readLibrary = host.getSourceFile.bind(host);
+    host.getSourceFile = (name, ...rest) => {
+      if (name === "embedded.js") return ts.createSourceFile(name, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+      if (!libraries.has(name)) libraries.set(name, readLibrary(name, ...rest));
+      return libraries.get(name);
+    };
     const program = ts.createProgram(["embedded.js"], options, host);
     const file = program.getSourceFile("embedded.js");
     return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)
@@ -170,11 +175,19 @@ async function row(name, sent, events, expected, options = {}) {
   const page = ts.createSourceFile("page.js", script, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
   // The last statement is one immediately called arrow function; its statements define the embedded functions.
   const definitions = page.statements.at(-1).expression.expression.expression.body.statements;
-  for (const name of ["overlayTiming", "lateWaitUntil", "voiceTransition", "videoStartReady", "readVideoTrim"]) {
+  const stageSource = await readFile(new URL("../src/stage.ts", import.meta.url), "utf8");
+  const embedded = [...stageSource.matchAll(/const (\w+)=\$\{\1\.toString\(\)\};/gu)].map(([, name]) => name);
+  assert.equal(embedded.length, stageSource.match(/\.toString\(\)\}/gu).length, "every embedded function is found");
+  // Embedded functions that call others: the page defines those under the same name.
+  const uses = { overlayPlacement: ["overlaySceneFit"], overlayApplyTopfiVisibility: ["overlayTopfiSource"],
+    overlayCreateTopfiFrame: ["overlayTopfiSource"], overlayFlushTopfiConfig: ["overlayTopfiSource"],
+    overlayApplyTopfiConfig: ["overlayCreateTopfiFrame", "overlayTopfiSource"] };
+  for (const name of embedded) {
+    const known = ["__name", ...(uses[name] ?? [])].join();
     const definition = definitions.find((statement) => ts.isVariableStatement(statement)
       && statement.declarationList.declarations[0].name.getText() === name);
     assert.ok(definition, `${name} is embedded`);
-    assert.deepEqual(unresolvedNames(`const __name=(fn)=>fn;${definition.getText()}`), [], `${name} is self-contained`);
+    assert.deepEqual(unresolvedNames(`let ${known};${definition.getText()}`), [], `${name} uses only what the page gives it`);
   }
 }
 
@@ -266,6 +279,7 @@ await row("error before the planned start", example(), fails(700), { transition:
 {
   // A browser rejects a pending play() when the voice is stopped: that must not complete the voice a second time.
   const page = await receive(example());
+  const clip = page.video("clip");
   const { element } = page.voice();
   const pause = element.pause;
   let reject;
@@ -273,7 +287,7 @@ await row("error before the planned start", example(), fails(700), { transition:
   element.pause = () => { pause(); reject?.(new Error("AbortError")); };
   await page.run(26_000);
   assert.equal(shownAt(page, "clip"), 3_500, "a voice that never begins fails 2 s after its planned start");
-  assert.deepEqual(plays(page.video("clip") ?? { entries: [] }), [], "the stage is empty after the alert");
+  assert.deepEqual(plays(clip), [3_500], "the late video starts once");
   assert.deepEqual(dones(page), [{ id: "a", at: 15_500, reason: "ok" }], "the own stop does not count as an error");
   await page.close();
 }
@@ -382,17 +396,39 @@ for (const [name, events, exitAt, endAt] of [["S3", speaks(1_500, 11_000), 22_50
   assert.deepEqual(layerLog(page, "early"), [[0, "visible opacity=1"], [6_000, "visible opacity=0"], [6_400, "hidden opacity=0"]]);
   await page.close();
 }
-for (const [name, exit, leftAt] of [["without an exit animation", still, 4_000], ["with an exit animation", fade(500), 4_500]]) {
-  // The entrance would begin at 4.5 s, the voice ends at 4 s: the layer leaves at once and never fades in.
+for (const [name, enter, exit, expected] of [
+  // The entrance would begin at 4.5 s, the voice ends at 4 s: a layer nobody has seen stays hidden, without its exit.
+  ["fade in, no exit", fade(300, 4_500), still, [[0, "visible opacity=0"], [4_000, "hidden opacity=0"]]],
+  ["fade in, fade out", fade(300, 4_500), fade(500), [[0, "visible opacity=0"], [4_000, "hidden opacity=0"]]],
+  ["slide in, fade out", { ...fade(300, 4_500), type: "slide", from: "left" }, fade(500),
+    [[0, "visible opacity=1"], [4_000, "hidden opacity=1"]]],
+  // Before a scale entrance the layer is on stage at 80 %, so it leaves with its exit.
+  ["scale in, fade out", { ...fade(300, 4_500), type: "scale" }, fade(500),
+    [[0, "visible opacity=1"], [4_000, "visible opacity=0"], [4_500, "hidden opacity=0"]]],
+  // Delay and length stored with "Keine" count for nothing.
+  ["stored times without an exit", still, { type: "none", delay_ms: 700, duration_ms: 800 },
+    [[0, "visible opacity=1"], [4_000, "hidden opacity=1"]]]
+]) {
   const page = await receive(compose({ voiceMs: 4_000,
-    layers: [text("title", { ...withVoice, enter: fade(300, 4_500), exit }), video("clip", 12, late)] }));
+    layers: [text("title", { ...withVoice, enter, exit }), video("clip", 12, late)] }));
   const title = page.canvas.querySelector('[data-layer-id="title"]');
   await page.run(17_000, speaks(0, 4_000));
-  const seen = layerLog(page, "title");
-  assert.deepEqual(seen.slice(-2), [[leftAt, "hidden opacity=0"], [16_000, "gone"]], `the layer is gone ${name}`);
-  assert.equal(seen[0].join(" "), "0 visible opacity=0", `the entrance still waits ${name}`);
-  assert.doesNotMatch(title.style.transition, /300ms/u, `the entrance never runs ${name}`);
+  assert.deepEqual(layerLog(page, "title"), [...expected, [16_000, "gone"]], name);
+  assert.doesNotMatch(title.style.transition, /300ms/u, `${name}: the entrance never runs`);
   await page.close();
+}
+{
+  // The same where such a layer stays to the end: its stored times do not move the exit of the others.
+  const unused = { type: "none", delay_ms: 1_000, duration_ms: 3_000 };
+  const page = await receive(compose({ voiceMs: 4_000,
+    layers: [text("title", { exit: unused }), video("clip", 12, { ...late, exit: fade(500) })] }));
+  await page.run(17_000, speaks(0, 4_000));
+  assert.deepEqual(layerLog(page, "clip").slice(-2), [[15_500, "visible opacity=0"], [16_000, "gone"]]);
+  await page.close();
+  await row("S11 with stored times", compose({ voiceMs: 5_000, layers: [text("title", { ...withVoice, exit: unused })] }),
+    speaks(0, 5_000), { transition: 5_000, end: 5_000 });
+  await row("S13 with stored times", compose({ voiceMs: 5_000, layers: [text("title", { ...withVoice, exit: unused })] }),
+    {}, { transition: 2_000, end: 6_000 });
 }
 {
   // A video that ends with the voice stops there; after a failed voice it runs to the end of the scene.

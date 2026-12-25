@@ -1710,7 +1710,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       // Clock, sound and speech start when every video stands at the start of its clip, at the latest after the wait;
       // a video that is still seeking then appears as soon as it reaches its start.
       playing.onReady=()=>{if(playing.media.every(video=>videoStartReady(video)))start();};
-      // Videos that start after the voice load during it and hold nothing up here.
+      // Videos that start after the voice load during it and hold nothing up here. Assigned a second time, so that the
+      // rule above stays word for word the one of scenes without an order.
       if(playing.lateVideos.length>0)playing.onReady=()=>{if(playing.media.every(video=>playing.lateVideos.includes(video)||videoStartReady(video)))start();};
       for(const video of playing.media)for(const type of readyEvents)video.addEventListener(type,playing.onReady);
       playing.waitTimer=setTimeout(start,startWait);playing.onReady();
@@ -1735,10 +1736,13 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const showSpeaking=(visibility)=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility=visibility;};
       const videoOf=(layer)=>playing.media.find(video=>video.parentElement===layer.element);
       const leaveWithVoice=(layer,atMs)=>{
-        const exit=layer.exit||noExit,endMs=atMs+exit.delay_ms+exit.duration_ms,state=playing.animationStates.get(layer.element);
+        const exit=layer.exit||noExit,state=playing.animationStates.get(layer.element);
+        // Waiting for a fade or slide in, the layer has not been seen yet: it stays hidden, its exit would flash it up.
+        const unseen=(state.pendingEntranceTimer!==null||state.pendingEntranceFrame!==null)&&layer.geometry.enter.type!=='scale';
+        const endMs=unseen?atMs:atMs+exit.delay_ms+exit.duration_ms;
         state.exitStarted=true;dropEntrance(playing,state);
         playing.windows.set(layer.geometry.id,{startMs:0,exitStartMs:atMs,endMs});
-        animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,atMs);
+        if(!unseen)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,atMs);
         later(playing,()=>{layer.element.style.visibility='hidden';const video=videoOf(layer);if(video)video.pause();},endMs);
       };
       const transit=(result,transitionMs)=>{

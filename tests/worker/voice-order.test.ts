@@ -243,6 +243,24 @@ describe("order after the voice: budget", () => {
     expect(sceneSpans(scene, overlayTiming).get("clip")).toBeNull();
   });
 
+  it("counts stored times of an exit without an animation as 0 in every value of the scene", () => {
+    const unused: LayerAnimation = { type: "none", delay_ms: 1_000, duration_ms: 3_000 };
+    for (const make of [
+      (exit: LayerAnimation): Setup => ({ layers: [text("title", { ...withVoice, exit }), image("still", { ...withVoice, exit })] }),
+      (exit: LayerAnimation): Setup => ({ layers: [text("title", { exit }), image("still", withVoice)], duration: fixed(1_000), voiceMs: 500 }),
+      (exit: LayerAnimation): Setup => ({ layers: [text("title", { ...withVoice, exit }), video("clip", TRIMMED, { ...late, exit })] })
+    ]) {
+      const built = compose(make(unused));
+      expect(built).toEqual(compose(make(none)));
+      expect([...sceneSpans(built.scene, overlayTiming)]).toEqual([...sceneSpans(compose(make(none)).scene, overlayTiming)]);
+    }
+    // Without an order the scene keeps the stored values.
+    const plain = compose({ layers: [text("title", { exit: unused })] });
+    expect(plain.scene.layers[0]?.exit).toEqual(unused);
+    const failed = compose({ layers: [text("title", { ...withVoice, exit: unused })], voiceMs: 0 });
+    expect(failed.scene.layers[0]?.exit).toEqual(unused);
+  });
+
   it("leaves room in the deadline for a hanging voice, a slow video and a failed voice", () => {
     const s11 = compose({ layers: [text("title", withVoice), image("still", withVoice)] });
     expect(s11.scene).toMatchObject({ visual_ms: 6_000, visible_ms: 5_000 });

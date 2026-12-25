@@ -313,7 +313,10 @@ export function resolveScene(
   }) : null;
   const resolvedLayers = layers.map(({ layer, arrayIndex }): ResolvedLayer => {
     const { start, end } = doc.layers[arrayIndex]!;
-    return order ? { ...layer, ...(start ? { start } : {}), ...(end ? { end } : {}) } : layer;
+    if (!order) return layer;
+    // An exit without an animation takes no time, whatever is stored with it; scenes without an order stay as they are.
+    const exit = layer.exit.type === "none" ? { ...layer.exit, delay_ms: 0, duration_ms: 0 } : layer.exit;
+    return { ...layer, exit, ...(start ? { start } : {}), ...(end ? { end } : {}) };
   });
   const immediate = resolvedLayers.filter((layer) => layer.start === undefined);
   const timing = sceneTiming({
