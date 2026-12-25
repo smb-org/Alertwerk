@@ -13,6 +13,7 @@ Nicht-Ziele:
 - mehrere Texte je Ereignis im Alert (dafür gibt es den eigenen Text der Regel)
 - frei verschiebbare Startzeiten
 - Umbau der Regel-Oberfläche
+- die Grenze von 200 Zeichen anheben, die sich Ansagetext und Sub-Nachricht teilen (`src/voice.ts`). Längere Texte werden wie heute am Ende abgeschnitten
 
 ## Entscheidungen
 
@@ -21,6 +22,8 @@ Nicht-Ziele:
 | „Start“ und „Ende“ je Ebene | Ein Schalter je Alert nur für Videos | Auch der Text soll mit der Stimme enden können |
 | Zwei feste Bezugspunkte | Freie Zeitleiste mit Zeiten | Passt nicht zu einer Stimme mit wechselnder Länge |
 | Start beim tatsächlichen Ende der Stimme, mit Obergrenze **(Vorschlag)** | Start nach berechneter Zeit | Lädt die Stimme verzögert, spräche sie sonst ins Video |
+| Ein Zeitbudget ab Empfang **(Vorschlag)** | Eigene Reserven je Abschnitt | Plan, Übergang und Fehlerfälle enden an derselben Grenze |
+| Kein vorzeitiges Ende (`early_end`) mit der neuen Reihenfolge **(Vorschlag)** | Umrechnung auf den Übergang | Ein zweiter Weg zum Ende; alte Seiten würden ihn falsch auswerten |
 | Eine Szene für alle Overlay-Seiten **(Vorschlag)** | Eigene Fassung für alte Seiten | Alte Seiten spielen sie ohne Hänger, nur ohne Reihenfolge |
 
 ## Verhalten
@@ -74,7 +77,7 @@ Die neue Rechnung gilt nur, wenn die Szene eine Stimme und mindestens eine sicht
 | `A` | Mindestlänge ab Beginn, siehe unten |
 | `R` | Rest nach der Stimme, siehe unten |
 
-**Sichtbare Länge = das Größere aus `A` und `V + R`, höchstens 54 s.**
+**Sichtbare Länge = das Größere aus `A` und `V + R`, begrenzt durch das [Zeitbudget](#zeitbudget-von-60-s).**
 
 `R` ist der erste zutreffende Fall:
 
@@ -89,51 +92,57 @@ Die neue Rechnung gilt nur, wenn die Szene eine Stimme und mindestens eine sicht
 
 | Dauer-Einstellung | Länge der späten Gruppe |
 |---|---|
-| „Wie Medium“, genau | Video: Länge des Ausschnitts, höchstens 30 s. Bild, GIF oder nur Text und Formen: „Bilder und GIFs zeigen“ |
-| „Wie Medium“, ungenau | wie heute zwischen Mindest- und Höchstdauer, gezählt ab dem späten Start |
+| „Wie Medium“, genau | nach den heutigen Regeln (`exactVisual`), nur auf diese Gruppe angewandt: Video mit der Länge seines Ausschnitts, höchstens 30 s. Bild, GIF, Text, Formen und Videos ohne bekannte Länge zählen mit „Bilder und GIFs zeigen“, ein kürzeres wiederholtes Video ebenso |
+| „Wie Medium“, ungenau | nach den heutigen Regeln (`resolveDuration`) zwischen Mindest- und Höchstdauer, gezählt ab dem späten Start |
 | „Feste Dauer“ | die feste Dauer, gezählt ab dem späten Start **(Vorschlag)**. Ab Alert-Beginn gezählt bliebe bei langer Stimme nichts vom Video übrig |
 
 Weitere Regeln, alle **(Vorschlag)**:
 
 - **Medienliste:** Der gewählte Eintrag bestimmt allein die Länge seiner Gruppe. Die andere Gruppe rechnet wie ein Alert ohne Liste.
 - **Fester Sound:** Er startet bei 0 und endet spätestens mit dem Bild. Ist er länger als 4 s, läuft er wie heute unter der Stimme weiter, bei kurzer Stimme auch ins Video.
-- **Unsicheres Ende:** `early_end` gilt nur für späte Videos und zählt ab ihrem Start. Ein sofort startendes Video mit unsicherem Ende hält die geschätzte Länge.
+- **Unsicheres Ende:** Szenen mit der neuen Reihenfolge haben kein `end_uncertain` und kein `early_end`. Endet ein Video mit unbekanntem Dateiende früher als geschätzt, bleibt sein letztes Bild bis zum geplanten Ende stehen. Das betrifft nur Zuschnitte, deren Dateiende nicht feststeht.
 - **Startreserve:** Vor Beginn wartet das Overlay nur auf Videos, die sofort starten. Ein spätes Video lädt während der Stimme.
 
-### Grenze von 60 s
+### Zeitbudget von 60 s
 
-Die Grenze zählt wie heute ab Empfang und enthält Reserven: 2 s Startreserve, 2 s Reserve am Übergang und 2 s bis zur Frist. Für das Bild bleiben 54 s **(Vorschlag)**, bei der genauen Dauer sind es heute 56 s.
+**(Vorschlag)** Es gibt eine Grenze: Der Alert endet regulär spätestens 2 s vor seiner Frist, beides ab Empfang gerechnet. Die Frist beträgt höchstens 60 s, das reguläre Ende liegt also spätestens bei 58 s.
 
-- Bei Überlänge wird das Ende gekürzt, nie der Anfang.
-- Bliebe weniger als 1 s, entfallen die späten Ebenen, und der Alert endet mit der Stimme **(Vorschlag)**. Der gesprochene Text ist auf 200 Zeichen begrenzt, der Fall ist also nur eine Absicherung.
-- Die Frist ist die sichtbare Länge plus 4 s, mit Startreserve plus 6 s, höchstens 60 s.
+- **Frist** = Startreserve (2 s, falls vorhanden) + das Größte aus `A`, `N` und (`V` + 2 s + `R`) + 2 s bis zur Frist, zusammen höchstens 60 s. Sie deckt damit einen späten Übergang und den Ausfall der Stimme ab.
+- **Plan:** Server und Editor begrenzen die sichtbare Länge auf 58 s, mit Startreserve auf 56 s.
+- **Overlay:** Jedes Ende wird am Übergang an der verbleibenden Zeit gekappt, auch in den Fehlerfällen. Gekürzt wird immer hinten.
+- **Kein Platz mehr:** Bleibt für die späten Ebenen weniger als 1 s, entfallen sie, und der Alert endet mit der Stimme, aber nicht vor `A`. Die Regel gilt im Plan und noch einmal am tatsächlichen Übergang.
 - Die Warteschlange bleibt unverändert: Der nächste Alert folgt auf `done` oder nach der Frist des Servers.
 
 ## Wiedergabe im Overlay
 
 **(Vorschlag)** Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechnete Zeit ist nur die Sicherung.
 
-1. Das Overlay lädt die Stimme schon beim Empfang, damit sie pünktlich beginnt.
-2. Endet die Stimme, beginnt der Ausgang der Ebenen mit „Mit der Sprachausgabe“.
-3. Die späten Ebenen starten, sobald die Stimme beendet ist und ihre Videos am Startpunkt bereitstehen. Ein Ladefehler zählt als bereit.
-4. Auf ein ladendes Video wartet das Overlay höchstens 2 s. Der Übergang kommt spätestens 2 s nach `V`, auch wenn kein Ereignis der Wiedergabe eintrifft.
-5. Erst am Übergang steht das Ende fest: Übergang plus `R`, aber nicht vor `A`. Das Video behält so seine volle Länge, wenn die Stimme kürzer oder länger läuft als berechnet.
+**Abschluss der Stimme:** Jede Szene mit dem Block `after_voice` schließt die Stimme genau einmal ab, auch wenn nur Ebenen mit „Mit der Sprachausgabe“ vorkommen. Es zählt, was zuerst eintritt. Danach ist die Stimme gestoppt, spätere Rückmeldungen werden ignoriert.
 
-| Fall | Verhalten |
+| Auslöser | Gilt als |
 |---|---|
-| Stimme lädt nicht oder Autoplay ist blockiert | wie ohne Stimme: späte Ebenen starten sofort, die übrigen bleiben. Ende ist das Größere aus `N` und Start plus `R` der späten Gruppe |
-| Stimme bricht mittendrin mit einem Fehler ab | zählt als Ende der Stimme |
-| Stimme hängt oder läuft mehr als 2 s zu lang | mit späten Ebenen wird sie am spätesten Übergang gestoppt, sonst spricht sie wie heute aus |
-| Spätes Video lädt nicht | Übergang wie beschrieben, der Rest des Alerts läuft für die geplante Länge |
-| Stopp oder Frist | beendet alles wie heute, auch vor dem Übergang |
+| Stimme ist zu Ende | gesprochen |
+| Fehler, nachdem sie zu hören war | gesprochen |
+| 2 s nach `V` noch nicht zu Ende, oder das Zeitbudget ist erreicht | gesprochen |
+| Ladefehler oder Abspielen abgelehnt | ausgefallen |
+| 2 s nach ihrem geplanten Beginn noch nicht zu hören | ausgefallen |
 
-Als „nicht geladen“ gilt eine Stimme, die nie zu hören war. Das Overlay muss dafür Fehler, abgelehntes Abspielen und Ende unterscheiden. Heute behandelt es alle drei gleich.
+**Übergang:**
+
+1. Das Overlay lädt die Stimme schon beim Empfang, damit sie pünktlich beginnt.
+2. Wurde gesprochen, beginnt mit dem Abschluss der Ausgang der Ebenen mit „Mit der Sprachausgabe“. Ist die Stimme ausgefallen, bleiben sie bis zum Schluss.
+3. Die späten Ebenen starten, sobald die Stimme abgeschlossen ist und ihre Videos am Startpunkt bereitstehen. Darauf wartet das Overlay höchstens 2 s und nie länger als bis 2 s nach `V`. Ein Ladefehler zählt als bereit. Ohne späte Ebenen ist der Übergang der Abschluss selbst.
+4. Erst am Übergang steht das Ende fest, immer innerhalb des Zeitbudgets:
+   - gesprochen: Übergang plus `R`, aber nicht vor `A`
+   - ausgefallen: Übergang plus Länge der späten Gruppe, ohne späte Ebenen plus längste Ausgangsanimation, aber nicht vor `A` und `N`
+
+Das Video behält so seine volle Länge, wenn die Stimme kürzer oder länger läuft als berechnet, außer an der 60-s-Grenze. Ein Ladefehler oder leerer Ausschnitt eines späten Videos verkürzt nichts: Die übrigen Ebenen laufen für die geplante Länge. Stopp und Frist beenden alles wie heute. Ein regulär beendeter Alert meldet `done` mit `ok`, auch nach einem Ausfall oder Hänger der Stimme.
 
 ### Animationen und Effekte
 
 - **Eingang:** Die Verzögerung zählt ab dem Start der Ebene, bei späten Ebenen also ab dem Übergang. Ein Video läuft wie heute schon während der Verzögerung.
 - **Ausgang mit der Stimme:** Verzögerung und Dauer beginnen, wenn die Stimme endet. Danach ist die Ebene weg, ein Video angehalten. Ausgang und Eingang der nächsten Ebenen überlappen sich also, das wirkt wie ein Überblenden.
-- **Ausgang am Schluss:** Das gemeinsame Ausblendfenster bleibt. Ebenen, die mit der Stimme enden, zählen darin nicht mit.
+- **Ausgang am Schluss:** Das gemeinsame Ausblendfenster bleibt, beginnt aber frühestens am Übergang. Ist die Zeit bis zum Ende kürzer als die Ausgangsanimation, startet sie dort sofort und wird am Ende abgeschnitten, wie heute bei sehr kurzen Alerts. Ein noch wartender Eingang entfällt dann. Overlay, Zeitleiste und Vorschau nutzen dieselbe Regel. Ebenen, die mit der Stimme enden, zählen im Fenster nicht mit.
 - **Ebeneneffekte** spät startender Ebenen zählen ab deren Start.
 
 ### Szene, Replay und offene Overlay-Seiten
@@ -152,7 +161,7 @@ after_voice?: {
 - `visible_ms` ist die berechnete Länge, `visual_ms` ist hier `N`. Ohne Stimme fehlen Block und Ebenenfelder, die Szene gleicht dann der heutigen.
 - `render.trim` überschreibt Zeitwerte der gespeicherten Szene. Es bekommt deshalb denselben Block mit den Werten für die zugeschnittene Fassung. Fehlt er in einem alten Datensatz, gilt der Alert als ohne Reihenfolge.
 - Ein Replay spielt Reihenfolge und Zeiten der gespeicherten Szene. Fehlt die Sprachdatei inzwischen, gilt der Fall „Stimme lädt nicht“.
-- Eine alte offene Overlay-Seite ignoriert die Felder. Das Video startet dann mit der Stimme, und die Bühne bleibt bis zum berechneten Ende stehen. Es hängt nichts.
+- Eine alte offene Overlay-Seite ignoriert die Felder. Das Video startet dann mit dem Alert, und die Bühne bleibt bis zum berechneten Ende stehen. Weil `early_end` fehlt, beendet auch eine Seite, die nur `trim` kennt, den Alert nicht zu früh. Hängt dort die Stimme, greift wie heute die Frist.
 - Neue Seiten melden dafür die Fähigkeit `after_voice` in `hello.caps`. Fehlt sie und nutzt ein Alert die Felder, zeigt das Dashboard den Hinweis zum Neuladen der OBS-Quelle, wie heute beim Zuschnitt.
 
 ### Topfi
@@ -210,7 +219,7 @@ Tastatur, Screenreader und Platz:
 - Die Spur heißt „Sprachausgabe (Beispiel)“ und endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen. Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
 - Damit zeigt die Zeitleiste auch bei bestehenden Alerts mit Stimme eine andere, richtigere Länge. Im Stream ändert sich dort nichts.
 - **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Die Stimme selbst ist wie heute nicht zu hören. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
-- **Vorspulen:** Der Abspielkopf zeigt den Zustand an dieser Stelle. Ein spätes Video steht auf der Zeit seit seinem Start.
+- **Vorspulen:** Der Abspielkopf zeigt den Zustand an dieser Stelle. Die Stelle im Video folgt aus der Zeit seit dem Start der Ebene, der Länge des Ausschnitts und „Video wiederholen“, auch ohne Zuschnitt. Heute rechnet `clipTimeSeconds` die Wiederholung nur bei zugeschnittenen Videos ein. Abspielen, Vorspulen und Schleife zeigen so dasselbe Bild.
 - **Schleife:** Jeder Durchlauf beginnt mit dem Anfangszustand, späte Videos wieder am Startpunkt.
 - **Bearbeiten (Vorschlag):** Steht der Kopf bei 0 und läuft nichts, zeigt die Leinwand alle Ebenen. An anderen Stellen behält eine gewählte, gerade unsichtbare Ebene ihren Umriss.
 - Kacheln, Szenen- und Regel-Vorschau bleiben Standbilder ohne Beispielstimme und zeigen alle Ebenen.
@@ -225,28 +234,50 @@ Die Rechnung wird als freie Funktion geprüft, die Wiedergabe mit steuerbarer Uh
 - [ ] Ein Dokument ohne neue Felder ergibt dieselbe Szene und Frist wie zuvor, mit und ohne Stimme.
 - [ ] Mit neuen Feldern, aber ohne Stimme, gleicht die Szene der eines Dokuments ohne sie.
 - [ ] Das Beispiel oben ergibt 21,5 s. Mit 2 s und 15 s Stimme verschiebt sich nur der Start des Videos.
-- [ ] Alle Dauer-Einstellungen, Bild und Video aus der Medienliste, Zuschnitt, Wiederholung, unsicheres Ende sowie Sound unter und über 4 s.
+- [ ] Alle Dauer-Einstellungen, Bild und Video aus der Medienliste, Zuschnitt sowie Sound unter und über 4 s.
+- [ ] 5 s Stimme, genaue Dauer, „Bilder und GIFs zeigen“ 6 s: Ein wiederholter 2-s-Ausschnitt und ein Video ohne bekannte Länge ergeben je 11 s.
+- [ ] Eine Szene mit `after_voice` enthält nie `early_end`, auch nicht in `render.trim`. Bestandsszenen mit unsicherem Ende behalten es.
 - [ ] Alle Ebenen enden mit der Stimme; ein sofortiges Video ist länger als Stimme und Rest.
-- [ ] Die Grenze von 54 s, weniger als 1 s Rest und eine Frist von höchstens 60 s mit und ohne Startreserve.
+- [ ] Zeitbudget: `V` = 9,5 s und 50 s feste Dauer ergeben 58 s sichtbar und 60 s Frist, mit Startreserve 56 s sichtbar. Das Beispiel oben hat 25,5 s Frist.
 - [ ] Ungültige Werte, beide Felder zusammen und Felder an der Sprechanzeige werden abgelehnt.
 - [ ] Server und Editor liefern für dasselbe Dokument und dieselbe Stimmlänge dieselben Zeiten.
 
 **Wiedergabe**
 
 - [ ] Vor dem Übergang ist das Video unsichtbar, stumm und angehalten, danach läuft es von vorn oder ab seinem Zuschnittsbeginn in voller Länge.
-- [ ] Stimme kürzer, bis 2 s länger und mehr als 2 s länger als berechnet.
-- [ ] Ladefehler, blockiertes Abspielen, Abbruch mittendrin und ausbleibende Ereignisse der Stimme: Der Alert endet immer mit `done`.
-- [ ] Spätes Video lädt verzögert oder gar nicht.
+- [ ] Die Fälle der folgenden Tabelle, jeweils mit Endzeit und `done.reason`.
 - [ ] Verzögerung und Effekte zählen ab dem Start der Ebene; der Ausgang mit der Stimme verdrängt einen noch wartenden Eingang.
 - [ ] Stopp vor dem Übergang; Replay mit und ohne vorhandene Sprachdatei, auch mit Zuschnitt.
 - [ ] Der Topfi-Ersatz-Alert hält die Reihenfolge ein.
-- [ ] Eine Overlay-Seite ohne `after_voice` spielt den Alert zu Ende, das Dashboard zeigt den Hinweis.
+- [ ] Das Dashboard zeigt bei einer Overlay-Seite ohne `after_voice` den Hinweis.
+
+Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und keine Startreserve, und das Video steht am Übergang bereit.
+
+| Fall | Übergang | Ende | `done.reason` |
+|---|---|---|---|
+| Beispiel oben, Stimme wie berechnet | 9,5 s | 21,5 s | `ok` |
+| Beispiel, Stimme endet 1 s früher | 8,5 s | 20,5 s | `ok` |
+| Beispiel, Stimme endet 1,5 s später | 11 s | 23 s | `ok` |
+| Beispiel, Stimme hängt nach dem Beginn | 11,5 s | 23,5 s | `ok` |
+| Beispiel, Stimme lädt nicht (Fehler bei 1,5 s) | 1,5 s | 13,5 s | `ok` |
+| Beispiel, Stimme beginnt nie, kein Ereignis | 3,5 s | 15,5 s | `ok` |
+| Beispiel, spätes Video lädt nie, kein Ereignis | 11,5 s | 23,5 s | `ok` |
+| `V` = 9,5 s, 50 s feste Dauer | 9,5 s | 58 s | `ok` |
+| Dasselbe, Stimme hängt nach dem Beginn | 11,5 s | 58 s | `ok` |
+| Künstlich `V` = 57,5 s, spätes Video | entfällt | 57,5 s | `ok` |
+| 5 s Stimme, alle Ebenen enden mit ihr, `N` = 6 s | 5 s | 5 s | `ok` |
+| Dasselbe, Stimme hängt nach dem Beginn | 7 s | 7 s | `ok` |
+| Dasselbe, Stimme beginnt nie | 2 s | 6 s | `ok` |
+| 5 s Stimme, defektes spätes 10-s-Video neben spätem Text | 5 s | 15 s, Text bis zuletzt | `ok` |
+| 5 s Stimme, spätes 1-s-Video mit 4 s Ausblendung | 5 s | 6 s, Ausblendung ab 5 s | `ok` |
+| Seite nur mit `trim`, auch als Replay: 5 s Stimme, sofortiges 12-s-Video, später Ausschnitt geschätzt 10 s, wirklich 3 s | keiner | 15 s | `ok` |
 
 **Editor**
 
 - [ ] Reiter: Tastatur, Rollen, Wechsel bei Ebenenwahl, neuer Alert, keine Ebene, Fehler beim Speichern.
 - [ ] Alert-Einstellungen stehen nur unter „Alert“. Der Standard wird nicht gespeichert und erzeugt keine Änderung.
-- [ ] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge.
+- [ ] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s.
+- [ ] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
 - [ ] 1519 × 739 px und 360 px Breite: ein Scrollbereich im Panel, kein waagerechtes Scrollen.
 
 ## Risiken
@@ -256,7 +287,3 @@ Die Rechnung wird als freie Funktion geprüft, die Wiedergabe mit steuerbarer Uh
 | Der Übergang greift in die Wiedergabe aller Alerts ein | nur mit dem Block `after_voice` wirksam, Vergleichstest für Szenen ohne ihn |
 | Nach dem Deploy wirkt die Einstellung in OBS nicht | Hinweis über `hello.caps` zum Neuladen der Quelle |
 | Eine kurze Lücke zwischen Stimme und Video, wenn das Video noch lädt | Laden während der Stimme, höchstens 2 s Wartezeit |
-
-## Offene Fragen
-
-- **Reichen 200 Zeichen für die Stimme?** Ansagetext und Sub-Nachricht teilen sich heute diese Grenze (`src/voice.ts`). Eine lange Nachricht wird am Ende abgeschnitten. Vorschlag: vorerst so lassen und bei Bedarf getrennt anheben. Die Reihenfolge funktioniert mit jeder Länge.
