@@ -1737,19 +1737,25 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const elapsed=()=>performance.now()-playing.playbackStartedAt;
       const showSpeaking=(visibility)=>{for(const layer of playing.layers)if(layer.type==='speaking')layer.element.style.visibility=visibility;};
       const videoOf=(layer)=>playing.media.find(video=>video.parentElement===layer.element);
+      // Longest exit the layers that end with the voice really played, set when it is completed.
+      let playedExitMs=0;
       const leaveWithVoice=(layer,atMs)=>{
         const exit=layer.exit||noExit,state=playing.animationStates.get(layer.element);
         // Waiting for a fade in, the layer has not been seen yet; waiting for a slide in, it stands at the edge of the
         // stage. Both go at once: an exit would first flash the layer up at its place.
         const unseen=(state.pendingEntranceTimer!==null||state.pendingEntranceFrame!==null)&&layer.geometry.enter.type!=='scale';
-        const endMs=unseen?atMs:atMs+exit.delay_ms+exit.duration_ms;
+        const exitMs=unseen?0:exit.delay_ms+exit.duration_ms,endMs=atMs+exitMs;
+        playedExitMs=Math.max(playedExitMs,exitMs);
         state.exitStarted=true;dropEntrance(playing,state);
         playing.windows.set(layer.geometry.id,{startMs:0,exitStartMs:atMs,endMs});
         if(!unseen)animate(playing,layer.element,layer.exit,false,layer.opacity,layer.geometry,atMs);
         later(playing,()=>{layer.element.style.visibility='hidden';const video=videoOf(layer);if(video)video.pause();},endMs);
       };
       const transit=(result,transitionMs)=>{
-        const {endMs,playLate}=voiceTransition({order,visualMs:scene.visual_ms,result,transitionMs,limitMs,
+        // When every layer but the speaking one left with the voice, rest_ms is their longest exit as planned. A skipped
+        // exit must not hold the empty stage, so the ones really played count.
+        const allLeft=result==='spoken'&&scene.layers.every(layer=>layer.end==='with_voice'||layer.type==='speaking');
+        const {endMs,playLate}=voiceTransition({order:allLeft?{...order,rest_ms:Math.min(order.rest_ms,playedExitMs)}:order,visualMs:scene.visual_ms,result,transitionMs,limitMs,
           hasLate:scene.layers.some(layer=>layer.start==='after_voice'),exitMs:overlayTiming(0,playing.layers.map(layer=>layer.exit||noExit)).exitWindowMs});
         // Layers that left with the voice and late ones that drop out have no part in the common exit window.
         const staying=playing.layers.filter(layer=>startsLate(layer)?playLate:result!=='spoken'||layer.geometry.end!=='with_voice');

@@ -1,6 +1,6 @@
 /**
  * Playback of scenes with an order after the voice (docs/designs/alert-ablauf.md, "Wiedergabe im Overlay"): the target
- * times S1 to S23 and the rules around them, on the bundled overlay page with a clock and media the test controls.
+ * times S1 to S30 and the rules around them, on the bundled overlay page with a clock and media the test controls.
  * The scenes come from `composeAlertScene`, as the channel builds them. Times count from the receipt of the alert.
  */
 import assert from "node:assert/strict";
@@ -263,6 +263,38 @@ const oldPageSound = () => compose({ soundId: 32, voiceMs: 5_000,
 await row("S21", asOldPage(oldPageSound()), speaks(4_000), { end: 21_000 });
 await row("S22", asOldPage(example()), speaks(1_500), { end: 25_500, reason: "timeout" });
 await row("S23", asOldPage(oldPageSound(), { knowsTrim: false }), speaks(4_000), { end: 25_000, reason: "timeout" });
+{
+  // The entrance would begin at 4.7 s, the voice ends at 4.5 s: such a layer goes without its exit, and the scene does
+  // not wait for that exit. The sound of 30 s shows that it ends with the scene.
+  const unseen = (type, exitMs) => ({ ...withVoice, exit: fade(exitMs),
+    enter: { ...fade(300, 4_700), type, ...(type === "slide" ? { from: "left" } : {}) } });
+  const leaving = (...layers) => compose({ voiceMs: 500, soundId: 32, duration: fixed(1_000), layers: [...layers, speaking("mouth")] });
+  const heard = speaks(4_000, 4_500);
+  for (const type of ["fade", "slide"]) {
+    const sent = leaving(aurora("unseen", unseen(type, 5_000)), text("seen", { ...withVoice, exit: fade(800, 200) }));
+    assert.equal(sent.scene.after_voice.rest_ms, 5_000, "S24: the plan keeps the longest exit");
+    const { page } = await row(`S24 ${type}`, sent, heard, { transition: 4_500, end: 5_500 });
+    assert.equal(calls(page.audio(SOUND_URL(32)), "pause")[0].at, 5_500, "S24: the sound ends with the scene");
+    assert.deepEqual(layerLog(page, "seen"), [[0, "visible opacity=1"], [4_700, "visible opacity=0"],
+      [5_500, "hidden opacity=0"], [5_500, "gone"]], "S24: the shorter exit plays in full");
+  }
+  const allUnseen = () => leaving(aurora("one", unseen("fade", 5_000)), text("two", unseen("slide", 2_000)));
+  await row("S25", allUnseen(), heard, { transition: 4_500, end: 4_500 });
+  const longer = allUnseen();
+  longer.scene.after_voice.min_visible_ms = 5_100;
+  await row("S25 with a minimum length", longer, heard, { transition: 4_500, end: 5_100 });
+  await row("S26", leaving(aurora("scaled", unseen("scale", 3_000)), text("seen", { ...withVoice, exit: fade(500) })), heard,
+    { transition: 4_500, end: 7_500 });
+  await row("S27", leaving(aurora("one", { ...withVoice, exit: fade(3_000) }), text("two", { ...withVoice, exit: fade(500) })),
+    heard, { transition: 4_500, end: 7_500 });
+  await row("S28", allUnseen(), fails(4_000), { transition: 4_000, end: 9_000 });
+  // The voice hangs until 57 s: the exit of 5 s is cut off at the limit of 58 s.
+  await row("S29", compose({ voiceMs: 55_000, layers: [text("title", { ...withVoice, exit: fade(5_000) })] }), speaks(0),
+    { transition: 57_000, end: 58_000 });
+  // Another layer stays: the 2 s after the voice remain.
+  await row("S30", compose({ voiceMs: 4_000, duration: fixed(1_000), layers: [aurora("unseen", unseen("fade", 5_000)), text("title")] }),
+    speaks(0, 4_000), { transition: 4_000, end: 6_000 });
+}
 
 // --- Completion of the voice ----------------------------------------------------------------------------------------
 await row("error after the voice was heard", example(), { ...speaks(1_500), ...fails(5_000) }, { transition: 5_000, end: 17_000 });

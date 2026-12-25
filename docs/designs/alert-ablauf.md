@@ -81,7 +81,7 @@ Die neue Rechnung gilt nur, wenn die Szene eine Stimme und mindestens eine sicht
 `R` ist der erste zutreffende Fall:
 
 1. Es gibt späte Ebenen: die Länge dieser Gruppe nach der gewählten Dauer-Einstellung.
-2. Alle sichtbaren Ebenen enden mit der Stimme: ihre längste Ausgangsanimation. So bleibt danach keine leere Bühne. Eine Sprechanzeige zählt dabei nicht mit.
+2. Alle sichtbaren Ebenen enden mit der Stimme: ihre längste Ausgangsanimation. So bleibt danach keine leere Bühne. Eine Sprechanzeige zählt dabei nicht mit. `R` ist die geplante Länge. Entfällt ein Ausgang, endet der Alert im Overlay [früher](#wiedergabe-im-overlay), Vorschau und Zeitleiste zeigen weiter den Plan.
 3. Sonst: 2 s Nachlauf wie heute.
 
 `A` hängt davon ab, ob es späte Ebenen gibt:
@@ -140,7 +140,7 @@ Der Übergang richtet sich nach dem tatsächlichen Ende der Stimme. Die berechne
 2. Wurde gesprochen, beginnt mit dem Abschluss der Ausgang der Ebenen mit „Mit der Sprachausgabe“. Ist die Stimme ausgefallen, bleiben sie bis zum Schluss.
 3. Die späten Ebenen starten, sobald die Stimme abgeschlossen ist und ihre Videos am Startpunkt bereitstehen. Darauf wartet das Overlay höchstens 2 s, nie länger als bis 2 s nach `V` und nie länger als bis 1 s vor der Grenze. Danach geht es ohne das Video weiter. Wird es später doch noch abspielbar, erscheint es und läuft von seinem Startpunkt bis zum Ende, das sich dadurch nicht verschiebt. Ein Ladefehler zählt als bereit. Ohne späte Ebenen ist der Übergang der Abschluss selbst.
 4. Erst am Übergang steht das Ende fest, immer innerhalb des Zeitbudgets:
-   - gesprochen: Übergang plus `R`, aber nicht vor `A`
+   - gesprochen: Übergang plus `R`, aber nicht vor `A`. Enden alle Ebenen mit der Stimme (Fall 2), zählt statt `R` der längste tatsächlich gespielte Ausgang. Entfallen alle Ausgänge, endet der Alert am Übergang
    - ausgefallen: Übergang plus Länge der späten Gruppe, ohne späte Ebenen plus längste Ausgangsanimation, aber nicht vor `A` und `N`
 
 Das Video behält so seine volle Länge, wenn die Stimme kürzer oder länger läuft als berechnet, außer an der 60-s-Grenze und wenn es erst nach der Wartezeit abspielbar wird. Ein Ladefehler oder leerer Ausschnitt eines späten Videos verkürzt nichts: Die übrigen Ebenen laufen für die geplante Länge. Stopp und Frist beenden alles wie heute. Ein regulär beendeter Alert meldet `done` mit `ok`, auch nach einem Ausfall oder Hänger der Stimme.
@@ -148,7 +148,7 @@ Das Video behält so seine volle Länge, wenn die Stimme kürzer oder länger l�
 ### Animationen und Effekte
 
 - **Eingang:** Die Verzögerung zählt ab dem Start der Ebene, bei späten Ebenen also ab dem Übergang. Ein Video läuft wie heute schon während der Verzögerung.
-- **Ausgang mit der Stimme:** Verzögerung und Dauer beginnen, wenn die Stimme endet. Danach ist die Ebene weg, ein Video angehalten. Ausgang und Eingang der nächsten Ebenen überlappen sich also, das wirkt wie ein Überblenden.
+- **Ausgang mit der Stimme:** Verzögerung und Dauer beginnen, wenn die Stimme endet. Danach ist die Ebene weg, ein Video angehalten. Ausgang und Eingang der nächsten Ebenen überlappen sich also, das wirkt wie ein Überblenden. Wartet beim Ende der Stimme noch der Eingang einer Ebene (Einblenden oder Hineingleiten), verschwindet sie sofort und ohne Ausgang.
 - **Ausgang am Schluss:** Das gemeinsame Ausblendfenster bleibt, beginnt aber frühestens am Übergang. Ist die Zeit bis zum Ende kürzer als die Ausgangsanimation, startet sie dort sofort und wird am Ende abgeschnitten, wie heute bei sehr kurzen Alerts. Ein noch wartender Eingang entfällt dann. Overlay, Zeitleiste und Vorschau nutzen dieselbe Regel. Ebenen, die mit der Stimme enden, zählen im Fenster nicht mit.
 - **Ebeneneffekte** zählen ab dem Start ihrer Ebene und laufen bis zu deren tatsächlichem Ausgang, auch wenn er früher oder später liegt als berechnet.
 
