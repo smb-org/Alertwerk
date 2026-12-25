@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactNode, SelectHTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RULE_EVENT_TYPES, type AlertDocument, type ConditionOperator, type EventType, type RuleEventType, type Rule, type RuleAction,
@@ -1302,19 +1302,25 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
           <section className="satz-section" id="erweitert" tabIndex={-1} aria-labelledby="erweitert-heading" hidden={!advancedOpen}>
             <h2 id="erweitert-heading">Erweitert</h2>
             <div className="satz-advanced-fields" data-advanced-fields>
-              <label>Vorrang in der Warteschlange<ControlSelect aria-label="Vorrang" value={String(draft.priority)}
-                onChange={(value) => updateField("priority", Number(value) as Rule["priority"])}>
-                <option value="0">Normal</option><option value="1">Hoch</option>
-              </ControlSelect></label>
-              <label>Zuschauertext<ControlSelect id="tts-user-text" aria-label="Zuschauertext"
-                value={draft.tts_user_text === null ? "default" : String(draft.tts_user_text)}
-                onChange={(value) => updateField("tts_user_text", value === "default" ? null : value === "true")}>
-                <option value="default">Wie im Alert eingestellt</option><option value="true">Mit vorlesen</option>
-                <option value="false">Nicht ergänzen</option>
-              </ControlSelect></label>
-              <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions} ariaLabel="Eigener Text" value={draft.text_override ?? ""
-                }
-                onChange={(value) => updateField("text_override", value || null)} /></div>
+              <div className="satz-advanced-field">
+                <label htmlFor="queue-priority">Wenn mehrere Alerts warten</label>
+                <ControlSelect id="queue-priority" value={String(draft.priority)}
+                  onChange={(value) => updateField("priority", Number(value) as Rule["priority"])}>
+                  <option value="0">Der Reihe nach</option><option value="1">Vor den normalen Alerts</option>
+                </ControlSelect>
+              </div>
+              <div className="satz-advanced-field">
+                <label htmlFor="tts-user-text">Nachricht des Zuschauers</label>
+                <ControlSelect id="tts-user-text"
+                  value={draft.tts_user_text === null ? "default" : String(draft.tts_user_text)}
+                  onChange={(value) => updateField("tts_user_text", value === "default" ? null : value === "true")}>
+                  <option value="default">Vorlesen, wenn im Alert an</option><option value="true">Immer vorlesen</option>
+                  <option value="false">Nie vorlesen</option>
+                </ControlSelect>
+              </div>
+              <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions}
+                label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme."
+                value={draft.text_override ?? ""} onChange={(value) => updateField("text_override", value || null)} /></div>
               <p className="satz-tts-note">Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.</p>
             </div>
           </section>
@@ -1457,7 +1463,7 @@ function RuleRow({ rule, selected, rules, busy, alerts, personal, includesGifts,
     <div className="rule-tags">
       {rule.is_fallback ? <span className="chip fallback-lock">fest</span> : <>
         {isLegacyFallback && <span className="chip">Umstellung</span>}
-        {rule.priority === 1 && <span className="chip">Priorität hoch</span>}
+        {rule.priority === 1 && <span className="chip">Vor den normalen Alerts</span>}
         {rule.cooldown_s > 0 && <span className="chip">Cooldown {rule.cooldown_s} s</span>}
         {topfi && <span className="chip">Topfi</span>}
         <button type="button" className="rule-edit" onClick={onEdit}>Bearbeiten</button>
@@ -1767,12 +1773,16 @@ function ConditionEditor({ condition, fields, lists, listsLoading, listsEmpty, o
   </div>;
 }
 
-function TextTemplateEditor({ eventType, conditions, ariaLabel, value, onChange, dataActionText = false, disabled = false,
+function TextTemplateEditor({ eventType, conditions, ariaLabel, label, hint, value, onChange, dataActionText = false, disabled = false,
   dataAttribute }: {
-  eventType: RuleEventType; conditions: Rule["conditions"]; ariaLabel: string; value: string; onChange: (value: string) => void;
+  eventType: RuleEventType; conditions: Rule["conditions"]; value: string; onChange: (value: string) => void;
+  /** Ohne sichtbare Beschriftung dient `ariaLabel` als Name und Platzhalter des Felds. */
+  ariaLabel?: string; label?: string; hint?: string;
   dataActionText?: boolean; disabled?: boolean; dataAttribute?: "data-variant-chat-reply" | "data-variant-webhook-template";
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const hintId = id + "-hint";
   function insertPlaceholder(placeholder: string): void {
     const input = inputRef.current;
     const start = input?.selectionStart ?? value.length;
@@ -1795,14 +1805,17 @@ function TextTemplateEditor({ eventType, conditions, ariaLabel, value, onChange,
   const previewValues = samplePlaceholders(previewEventType);
   const preview = renderActionTemplate(value, previewValues);
   return <div className="satz-template-field">
-    <input ref={inputRef} className="satz-control" aria-label={ariaLabel} data-action-text={dataActionText ? "" : undefined}
+    {label && <label htmlFor={id}>{label}</label>}
+    <input ref={inputRef} id={id} className="satz-control" aria-label={ariaLabel}
+      aria-describedby={hint ? hintId : undefined} data-action-text={dataActionText ? "" : undefined}
       {...(dataAttribute ? { [dataAttribute]: "" } : {})} disabled={disabled}
       value={value} placeholder={ariaLabel} onChange={(event) => onChange(event.currentTarget.value)} />
+    {hint && <p className="satz-template-hint" id={hintId}>{hint}</p>}
     <div className="satz-placeholder-chips" aria-label="Platzhalter">
       {placeholders.map((name) => <button type="button" key={name}
         data-placeholder={name} disabled={disabled} onClick={() => insertPlaceholder("{" + name + "}")}>{"{" + name + "}"}</button>)}
     </div>
-    <div className="satz-text-preview" aria-live="polite"><span className="satz-preview-label">Vorschau</span>
+    <div className="satz-text-preview" aria-live="polite"><span className="satz-preview-label">Vorschau:</span>{" "}
       <span data-text-preview>{preview || "—"}</span>
     </div>
   </div>;

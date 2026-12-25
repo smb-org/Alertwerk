@@ -547,10 +547,12 @@ body {
 .satz-custom-pause{display:flex;align-items:center;gap:6px;min-width:0}
 .satz-custom-pause input{width:92px}
 .satz-custom-pause .satz-select{width:80px}
-.satz-advanced-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
-.satz-advanced-fields>label{display:grid;gap:6px;color:var(--color-muted);font-size:13px}
+.satz-advanced-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.satz-advanced-field,.satz-own-text .satz-template-field{display:grid;align-content:start;gap:6px;min-width:0}
+.satz-advanced-fields label{color:var(--color-muted);font-size:13px}
 .satz-advanced-fields>.satz-own-text{grid-column:1/-1}
-.satz-own-text .satz-text-editor{max-width:520px}
+.satz-own-text .satz-template-field{max-width:520px}
+.satz-template-hint{margin:0;color:var(--color-muted);font-size:12px}
 .satz-gifts{display:grid;gap:6px;margin-top:10px;min-width:0}
 .satz-check{display:flex;align-items:flex-start;gap:8px;min-height:30px;color:var(--color-ink);font-size:14px;cursor:pointer}
 .satz-check input,.satz-editor .satz-check input:not([type=hidden]){flex:none;width:16px;height:16px;min-height:0;margin:3px 0 0;padding:0}

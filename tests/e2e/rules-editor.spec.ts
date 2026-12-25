@@ -262,7 +262,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await alertSelect.selectOption({ label: seeded.first });
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
   await page.locator("[data-advanced-toggle]").click();
-  await page.getByLabel("Eigener Text").fill("Eigener Vorschautext");
+  await page.getByLabel("Eigener Text für diese Regel").fill("Eigener Vorschautext");
   await expect(preview.locator("[data-sidebar-preview-canvas]")).toContainText("Eigener Vorschautext");
   await page.locator("[data-editor-discard]").click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
@@ -505,7 +505,7 @@ test("the advanced toggle shows its state without moving the editor head", async
     await expect(toggle).toHaveCSS("border-top-color", amber);
     expect(await geometry()).toEqual(closed);
 
-    await page.getByRole("combobox", { name: "Vorrang" }).selectOption("1");
+    await page.getByRole("combobox", { name: "Wenn mehrere Alerts warten" }).selectOption("1");
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Erweitert (Einstellungen angepasst)");
     await expect(toggle.locator("[data-advanced-changed]")).toBeVisible();
