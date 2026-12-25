@@ -713,7 +713,7 @@ body {
 }
 
 /* Papierkorb der Mediathek: eine zweite Karte im Seitenfluss, ihre Einträge wie die Medienkarten. */
-.media-trash h2:focus-visible{outline:2px solid var(--color-amber);outline-offset:2px}
+.media-trash h2:focus-visible,.media-trash h3:focus-visible,[data-panel-heading=media]:focus-visible{outline:2px solid var(--color-amber);outline-offset:2px}
 .media-trash-intro{max-width:57ch;margin:0 0 12px;color:var(--color-muted);font-size:13px}
 .media-trash-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0;padding:0;list-style:none}
 .media-trash-item{display:flex;flex-direction:column;min-width:0;padding:12px;border:1px solid var(--color-line);border-radius:8px}

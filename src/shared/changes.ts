@@ -32,7 +32,10 @@ export interface TrashedMedia {
   name: string;
   kind: string;
   bytes: number;
+  /** Of the whole file; a trimmed video plays only its clip. */
   duration_ms: number | null;
+  trim_start_ms: number | null;
+  trim_end_ms: number | null;
   trashed_at: number;
   /** When it is deleted for good. */
   expires_at: number;

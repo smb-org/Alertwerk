@@ -22,8 +22,9 @@ export function restoreMedia(ctx: Pick<ChangeContext, "sql">, id: number, now: n
 
 /** What is in the trash, the last deleted first, each with the person of its entry. */
 export function listTrash(ctx: Pick<ChangeContext, "sql">, now: number): TrashedMedia[] {
-  return ctx.sql.exec<{ id: number; name: string; kind: string; bytes: number; duration_ms: number | null; trashed_at: number }>(
-    `SELECT id, name, kind, bytes, duration_ms, trashed_at FROM media WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC`,
+  return ctx.sql.exec<{ id: number; name: string; kind: string; bytes: number; duration_ms: number | null;
+    trim_start_ms: number | null; trim_end_ms: number | null; trashed_at: number }>(
+    `SELECT id, name, kind, bytes, duration_ms, trim_start_ms, trim_end_ms, trashed_at FROM media WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC`,
     now - MEDIA_TRASH_RETENTION_MS).toArray().map((medium) => ({
     ...medium,
     expires_at: medium.trashed_at + MEDIA_TRASH_RETENTION_MS,

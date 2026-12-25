@@ -638,7 +638,7 @@ describe("Papierkorb", () => {
     ({ kind: "user", id: "person-1", login: "beispiel_mod", role: "manager", ...values });
   const nobody = (kind: string) => ({ kind, id: null, login: null, role: null });
   const inTrash = (id: number, values: Record<string, unknown> = {}) => ({ id, name: `weg-${String(id)}.mp4`, kind: "video",
-    bytes: 3 * MB, duration_ms: 4_000, trashed_at: Date.now() - DAY, expires_at: Date.now() + 29 * DAY, actor: person(), ...values });
+    bytes: 3 * MB, duration_ms: 4_000, trim_start_ms: null, trim_end_ms: null, trashed_at: Date.now() - DAY, expires_at: Date.now() + 29 * DAY, actor: person(), ...values });
 
   /** The trash as the server keeps it; `media` follows what is restored. */
   function stubTrash(items: Array<ReturnType<typeof inTrash>>, answer?: (action: string) => Response | undefined) {
@@ -707,6 +707,49 @@ describe("Papierkorb", () => {
     await waitFor(() => expect(card()).toBeNull());
     expect(server.writes).toEqual(["/media/1/restore"]);
     expect(await screen.findByText("Medium zurückgeholt.")).toBeVisible();
+  });
+
+  it.each([
+    ["restore", "Zurückholen"],
+    ["purge", "Endgültig löschen"]
+  ])("keeps the keyboard focus in reach after a %s: next entry, then the trash, then the library", async (_action, label) => {
+    vi.stubGlobal("confirm", () => true);
+    stubTrash([inTrash(1), inTrash(2), inTrash(3)]);
+    open(true);
+    for (const [name, target] of [["weg-2.mp4", "weg-3.mp4"], ["weg-3.mp4", "Papierkorb"], ["weg-1.mp4", "Medien"]] as const) {
+      const button = await screen.findByRole("button", { name: `${label}: ${name}` });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByRole("heading", { name })).toBeNull());
+      await waitFor(() => expect(screen.getByRole("heading", { name: target })).toHaveFocus());
+    }
+    expect(card()).toBeNull();
+  });
+
+  it("does not take the focus away from somebody who has moved on", async () => {
+    stubTrash([inTrash(1), inTrash(2)]);
+    open(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Zurückholen: weg-1.mp4" }));
+    const other = document.querySelector<HTMLElement>("[data-media-upload]")!;
+    other.focus();
+    expect(await screen.findByText("Medium zurückgeholt.")).toBeVisible();
+    expect(other).toHaveFocus();
+  });
+
+  it("offers no jump to a card without entries", async () => {
+    // What has expired still counts in the usage of an older answer, but the trash no longer lists it.
+    stubApi((_method, path) => Response.json(path === "/media/trash" ? { media: [] }
+      : { media: [], usage: usage({ trashed: { count: 1, bytes: MB } }) }));
+    open(true);
+    await screen.findByRole("meter");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Zum Papierkorb" })).toBeNull());
+    expect(card()).toBeNull();
+  });
+
+  it("shows the length of the clip of a trimmed video, like the library", async () => {
+    stubTrash([inTrash(1, { trim_start_ms: 500, trim_end_ms: 2_000 })]);
+    open(true);
+    expect(await row("weg-1.mp4")).toHaveTextContent("Video3,0 MB · 1,5 s");
   });
 
   it("offers „Endgültig löschen“ only to who may, and asks first", async () => {

@@ -678,9 +678,9 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   await page.setViewportSize({ width: 1519, height: 739 });
   await openMedia(page);
   const names = ["korb-eins.png", "korb-zwei.png"];
-  await page.locator("[data-media-upload]").setInputFiles(names.map((name) => ({
-    name, mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-  })));
+  // Ein gültiges Bild mit 1 × 1 px, sonst ließe sich nicht prüfen, ob die Vorschau es zeigt.
+  const buffer = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await page.locator("[data-media-upload]").setInputFiles(names.map((name) => ({ name, mimeType: "image/png", buffer })));
   const card = page.getByRole("region", { name: "Papierkorb" });
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
@@ -694,7 +694,8 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   await expect(item).toContainText("Noch 30 Tage");
   await item.scrollIntoViewIfNeeded();
   // Die Vorschau kommt über die eigene Route und lädt wirklich.
-  await expect.poll(() => item.locator("img").evaluate((image: HTMLImageElement) => image.complete)).toBe(true);
+  // `complete` wäre auch nach einem Fehler wahr.
+  await expect.poll(() => item.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
 
   const layout = () => page.evaluate(() => {
     const panel = document.querySelector("[data-panel=media]")!;
@@ -719,6 +720,7 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   await card.getByRole("button", { name: "Zurückholen: korb-eins.png" }).click();
   await expect(page.getByRole("button", { name: "Medium korb-eins.png löschen" })).toBeVisible();
   await expect(card.getByRole("heading", { name: "korb-eins.png" })).toHaveCount(0);
+  await expect(page.locator(":focus"), "Der Tastaturfokus bleibt im Papierkorb").toHaveText(/^(korb-zwei\.png|Papierkorb)$/u);
 
   await card.getByRole("button", { name: "Endgültig löschen: korb-zwei.png" }).click();
   await expect(page.locator("[data-toast]")).toContainText("Der Platz wird gleich frei");

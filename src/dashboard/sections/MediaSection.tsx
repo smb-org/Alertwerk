@@ -9,7 +9,7 @@ import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
-import { MediaTrash, trashHeadingId } from "./MediaTrash";
+import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
 import { MediaUsage, type ReportedUsage } from "./MediaUsage";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 
@@ -192,10 +192,12 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
   const isUploading = uploading || queuedCount > 0;
   // Missing with the worker of the fallback version, which has no routes for the trash.
   const trashedCount = mediaQuery.data?.usage?.trashed?.count ?? 0;
+  // The card hides itself while its list is empty, although the usage may still count a medium.
+  const trashShown = useLoadedTrash(channelId)?.length !== 0;
 
   return <>
     <div>
-      <h1 className="panel-title" data-panel-heading="media">Medien</h1>
+      <h1 className="panel-title" data-panel-heading="media" tabIndex={-1}>Medien</h1>
       <p className="panel-intro">Bilder, Videos und Audio für deine Alerts.</p>
     </div>
     <div className="card media-content">
@@ -210,7 +212,7 @@ export function MediaSection({ channelId, active = false, canPurge = false }:
         <small>Bis zu 50 MB je Datei</small>
       </label>
       <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge}
-        {...(trashedCount > 0 ? { onShowTrash: () => document.getElementById(trashHeadingId)?.focus() } : {})} />
+        {...(trashedCount > 0 && trashShown ? { onShowTrash: () => document.getElementById(trashHeadingId)?.focus() } : {})} />
       <div className="upload-progress-slot">
         <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       </div>

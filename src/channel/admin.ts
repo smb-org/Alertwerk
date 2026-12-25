@@ -1227,7 +1227,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
       trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
       url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
-    })), usage: readMediaUsage(this.ctx.storage.sql) });
+    })), usage: readMediaUsage(this.ctx.storage.sql, Date.now()) });
   }
 
   private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
@@ -1273,7 +1273,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now();
       this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = readMediaUsage(this.ctx.storage.sql);
+      const usage = readMediaUsage(this.ctx.storage.sql, now);
       const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
         "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
       if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;

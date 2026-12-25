@@ -379,16 +379,28 @@ describe("Papierkorb", () => {
     const fallback = await trashedDuringFallback(channel, "rueckfall.png", Date.now() - 2 * DAY);
     // Past its 30 days: it waits only for the cleanup.
     await trashedDuringFallback(channel, "abgelaufen.png", Date.now() - 31 * DAY);
+    await sql(channel, "UPDATE media SET kind = 'video', duration_ms = 4000, trim_start_ms = 500, trim_end_ms = 2000 WHERE id = ?",
+      fallback);
 
     const list = await trashList(channel);
     const [row] = await mediaRow(channel, media.id as number);
     expect(list).toEqual([
-      { id: media.id, name: "bild.png", kind: "image", bytes: PNG.byteLength, duration_ms: null, trashed_at: row!.trashed_at,
+      { id: media.id, name: "bild.png", kind: "image", bytes: PNG.byteLength, duration_ms: null,
+        trim_start_ms: null, trim_end_ms: null, trashed_at: row!.trashed_at,
         expires_at: (row!.trashed_at as number) + 30 * DAY,
         actor: { kind: "user", id: expect.any(String), login: manager.login, role: "manager" } },
-      expect.objectContaining({ id: fallback, name: "rueckfall.png",
+      expect.objectContaining({ id: fallback, name: "rueckfall.png", duration_ms: 4000, trim_start_ms: 500, trim_end_ms: 2000,
         actor: { kind: "unknown", id: null, login: null, role: null } })]);
     expect(JSON.stringify(list)).not.toContain(`c/${channel.id}`);
+  });
+
+  it("die Belegung zählt Abgelaufenes als „wird gelöscht“, wie der Papierkorb, der es nicht mehr nennt", async () => {
+    const channel = await addChannel();
+    await trashedDuringFallback(channel, "da.png", Date.now() - 29 * DAY);
+    await trashedDuringFallback(channel, "abgelaufen.png", Date.now() - 31 * DAY);
+    expect(await trashList(channel)).toHaveLength(1);
+    expect((await call(channel, "GET", "/media")).usage).toMatchObject({ count: 2, bytes: 8, deleting: 1,
+      trashed: { count: 1, bytes: 4 } });
   });
 
   it("Zurückholen: Name und Zuschnitt gleich, /media wieder 200, ein Eintrag restore", async () => {
@@ -607,6 +619,15 @@ describe("Papierkorb", () => {
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(PNG);
     const part = await preview(channel, media.id as number, { range: "bytes=1-3" });
+    const outside = await preview(channel, media.id as number, { range: "bytes=99-" });
+    expect(outside.status).toBe(416);
+    expect(outside.headers.get("content-range")).toBe(`bytes */${String(PNG.byteLength)}`);
+    expect(outside.headers.get("cache-control")).toBe("no-store");
+    // A file of a user, opened on its own, may neither be read as a page nor load or run anything.
+    for (const answer of [response, part, outside]) {
+      expect(answer.headers.get("x-content-type-options"), String(answer.status)).toBe("nosniff");
+      expect(answer.headers.get("content-security-policy"), String(answer.status)).toBe("default-src 'none'; sandbox");
+    }
     expect(part.status).toBe(206);
     expect(part.headers.get("content-range")).toBe(`bytes 1-3/${String(PNG.byteLength)}`);
     expect(part.headers.get("cache-control")).toBe("no-store");
