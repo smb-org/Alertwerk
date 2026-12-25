@@ -573,7 +573,7 @@ describe("Sperren und Freigeben im Verlauf", () => {
     vi.restoreAllMocks();
     const { operation_id } = JSON.parse((await kv(channel, "suspension_actor"))!) as Json;
     await sql(channel, `INSERT INTO change_entry (at, expires_at, actor_kind, action, operation_id)
-      VALUES (1, 2, 'system', 'suspend', ?)`, operation_id);
+      VALUES (1, ?, 'system', 'suspend', ?)`, Date.now() + 60_000, operation_id);
     await runAlarm(channel);
     expect(await kv(channel, "admin")).toContain('"suspended":true');
     expect(await takeHistory(channel)).toHaveLength(1);

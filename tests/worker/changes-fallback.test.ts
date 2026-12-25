@@ -313,12 +313,12 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(await sql(channel, "SELECT pending_deletion, trashed_at FROM media WHERE id = ?", media.id)).toEqual([row]);
   });
 
-  it("deletes nothing for good on schema 17", async () => {
+  it("deletes nothing for good on a later schema", async () => {
     const channel = await addChannel();
     // A deletion that was interrupted before the upgrade has no trash time.
     const interrupted = await addMedia(channel, "unterbrochen.png", 1);
     const stub = channelStub(channel.id);
-    await stub.prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     const media = await addMedia(channel, "alt.png");
     expect((await api(channel, `/media/${media.id}`, "DELETE", {})).status).toBe(204);
     const rows = await sql(channel, "SELECT * FROM media WHERE pending_deletion = 1 ORDER BY id");

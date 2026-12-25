@@ -213,7 +213,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (mediaMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteMedia(Number(mediaMatch[1]), parsed.value, actor!);
+      return await this.deleteMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
     if (path === "/lists" && request.method === "GET") {
       return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
@@ -1284,7 +1284,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(result.media);
   }
 
-  private deleteMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
+  private async deleteMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Promise<Response> {
     if (Object.keys(value).length > 0) return apiValidation([{ field: Object.keys(value)[0]!, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<{ r2_key: string; pending_deletion: number }>(
       "SELECT r2_key, pending_deletion FROM media WHERE id = ?", id).toArray()[0];
@@ -1294,6 +1294,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const usedBy = this.mediaReferences().get(id) ?? [];
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     trashRecordedMedia(this.changeContext(), id, actor, Date.now());
+    await this.nextWake();
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 

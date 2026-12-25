@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { encryptAesGcm, signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 import { decryptTopfiSecret, parseAllowedHttpsOrigin } from "../../src/channel";
-import type { ChangeActor } from "../../src/shared/changes";
+import { CHANGE_RETENTION_MS, type ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -68,7 +68,8 @@ describe("ChannelObject multichannel RPCs", () => {
     await object.setSuspended(true, null, testActor);
     await expect(object.activate(channelId)).resolves.toBe(false);
     expect(await object.checkLink(channelId, "o", 0)).toBe(false);
-    expect(await object.getAlarmForTest()).toBeNull();
+    // Only the entry of the suspension will expire.
+    expect(await object.getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
     await object.setSuspended(false, null, testActor);
     expect(await object.getAlarmForTest()).not.toBeNull();
   });
@@ -183,7 +184,7 @@ describe("ChannelObject multichannel RPCs", () => {
     expect(nonStringReason.body.reason).toBe("unavailable");
   });
 
-  it("closes playback sockets, clears the alarm, and rejects ingest while suspended", async () => {
+  it("closes playback sockets, keeps only the alarm for the history, and rejects ingest while suspended", async () => {
     const channelId = "5004";
     const object = channel(channelId);
     await object.activate(channelId);
@@ -199,7 +200,7 @@ describe("ChannelObject multichannel RPCs", () => {
     await object.setSuspended(true, null, testActor);
 
     await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED));
-    expect(await object.getAlarmForTest()).toBeNull();
+    expect(await object.getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
     expect(await object.ingest("channel.follow", "2", "message-id", Date.now(), { broadcaster_user_id: channelId }))
       .toBe("suspended");
   });

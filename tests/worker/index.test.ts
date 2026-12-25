@@ -13,7 +13,7 @@ import type { AlertDocument } from "../../src/shared/types";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
-import type { ChangeActor } from "../../src/shared/changes";
+import { CHANGE_RETENTION_MS, type ChangeActor } from "../../src/shared/changes";
 import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
@@ -3268,7 +3268,8 @@ describe("lifting a channel suspension", () => {
     await provideTwitch(channelId, { body: { data: [] } });
     await suspend(channelId);
     expect(await follow(channelId, "while-suspended")).toBe("suspended");
-    expect(await channel.getAlarmForTest()).toBeNull();
+    // Only the entries of the history will expire.
+    expect(await channel.getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
     expect((await handleRequest(request(`/o/${token}`), env)).status).toBe(404);
     expect((await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status).toBe(404);
 
@@ -3429,7 +3430,7 @@ describe("lifting a channel suspension", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await expectState(channelId, "suspended");
     expect(await apiStatus()).toBe(404);
-    expect(await channelOf(channelId).getAlarmForTest()).toBeNull();
+    expect(await channelOf(channelId).getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
 
     expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
     await expectState(channelId, "active");

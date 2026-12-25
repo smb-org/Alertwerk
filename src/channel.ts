@@ -27,6 +27,7 @@ import {
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
+import { isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, trimDueChanges } from "./channel/changes/cleanup";
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
@@ -88,6 +89,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
 export class ChannelObject extends ChannelTestHooks {
   protected readonly appTokenOnly: boolean;
   private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
+  private mediaPurgeTask: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -161,7 +163,7 @@ export class ChannelObject extends ChannelTestHooks {
       return;
     }
     const now = Date.now();
-    const invalidationComplete = await this.retryPendingEpochInvalidation();
+    await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
     const recoveryRecord = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
     const expiredLease = this.eventSubReconcileOwner && this.eventSubReconcileOwner.expiresAt <= Date.now()
@@ -174,9 +176,7 @@ export class ChannelObject extends ChannelTestHooks {
       catch { await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!); }
     }
     if (this.isSuspended()) {
-      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!);
-      else if (invalidationComplete) await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
+      try { this.cleanUpChanges(now); } finally { await this.nextWake(); }
       return;
     }
     const actionDeadlineAt = budget.deadlineAt;
@@ -210,8 +210,25 @@ export class ChannelObject extends ChannelTestHooks {
       ]);
       this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
     } finally {
-      await this.nextWake(Date.now());
+      // After the alerts of this tick, and also if something above failed: what stays due would wake the channel at once.
+      try { this.cleanUpChanges(Date.now()); } finally { await this.nextWake(Date.now()); }
     }
+  }
+
+  /**
+   * Removes what has expired from the history and the trash. Files are deleted in a task of their own, because the next
+   * alarm, which may have an alert to send, waits for the end of this one, and R2 cannot be cancelled.
+   */
+  private cleanUpChanges(now: number): void {
+    const changes = this.changeContext();
+    trimDueChanges(changes, now);
+    if (this.mediaPurgeTask || !isMediaPurgeDue(changes, now)) return;
+    const task = purgeDueMedia(changes, this.env.MEDIA, now).catch(() => undefined).finally(async () => {
+      this.mediaPurgeTask = null;
+      await this.nextWake();
+    });
+    this.mediaPurgeTask = task;
+    this.trackBackgroundWork(task);
   }
 
   override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
@@ -688,9 +705,12 @@ export class ChannelObject extends ChannelTestHooks {
       await this.ctx.storage.deleteAlarm();
       return;
     }
+    const changeDueAt = nextChangeDueAt(this.changeContext(), now, this.mediaPurgeTask !== null) ?? Number.POSITIVE_INFINITY;
     if (this.isSuspended()) {
-      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(now + EVENTSUB_RECONCILE_DELAYS[0]!);
-      else if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
+      // Nothing but unfinished work of the suspension and what expires in the history and the trash.
+      const next = Math.min(changeDueAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
+        : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
+      if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));
       else await this.ctx.storage.deleteAlarm();
       return;
     }
@@ -719,7 +739,7 @@ export class ChannelObject extends ChannelTestHooks {
     const cleanupAt = Math.min(Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS,
       typeof pendingExpiry === "number" ? pendingExpiry : Number.POSITIVE_INFINITY,
       typeof pendingDue === "number" && pendingDue > now ? pendingDue : Number.POSITIVE_INFINITY,
-      snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt);
+      snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt, changeDueAt);
     const topfiRetryAt = this.ctx.storage.sql.exec<{ at: number | null }>(
       "SELECT MIN(next_try_at) AS at FROM event WHERE status = 'delegating' AND next_try_at IS NOT NULL"
     ).toArray()[0]?.at ?? null;

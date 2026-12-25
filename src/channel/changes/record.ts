@@ -112,6 +112,14 @@ export function requireProtectedRoom(ctx: ChangeContext, bytes: number): void {
   });
 }
 
+/** Takes the states of deleted elements out of the sums. Call it inside the transaction that deleted them. */
+export function releaseStates(ctx: ChangeContext, bytes: number, guardedBytes: number): void {
+  if (bytes === 0) return;
+  const room = new StateRoom(ctx);
+  room.release(bytes, guardedBytes);
+  room.save();
+}
+
 /** Turns whatever goes wrong while recording into a `ChangeLogError`. Not for the change itself: its errors are its own. */
 export function recording<T>(run: () => T): T {
   try { return run(); } catch (error) {
@@ -184,6 +192,12 @@ class StateRoom {
   /** Throws if so many protected bytes do not fit, even without any ordinary state. */
   require(bytes: number): void {
     if (!this.fits(bytes)) throw new ChangeLogError("change_history_full");
+  }
+
+  release(bytes: number, guardedBytes: number): void {
+    this.total -= bytes;
+    this.guarded -= guardedBytes;
+    if (this.guarded < 0 || this.total < this.guarded) this.recount(); // The sums were wrong before.
   }
 
   private get limit(): number { return this.ctx.stateLimitBytes ?? CHANGE_STATE_LIMIT_BYTES; }

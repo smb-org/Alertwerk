@@ -5,7 +5,7 @@ import {
   type EventSubCreateIntent, type SubscriptionState
 } from "../twitch";
 import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./helpers";
-import { EVENTSUB_RECONCILE_DELAYS, CLEANUP_INTERVAL_MS } from "./constants";
+import { EVENTSUB_RECONCILE_DELAYS } from "./constants";
 import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
 import { changeRefusal, tryChange } from "./changes/record";
 import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
@@ -299,10 +299,9 @@ export abstract class ChannelEventSub extends ChannelStage {
           recordSuspension(this.changeContext(), Date.now());
         });
         for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
-        if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
-        else await this.ctx.storage.deleteAlarm();
+        await this.nextWake();
       }, async () => {
-        // Already suspended here: only the Directory may differ. Releasing the lease sets or clears the alarm.
+        // Already suspended here: only the Directory may differ. Releasing the lease plans the alarm.
         const ownsLease = this.eventSubLeaseGuard();
         this.writeKv("suspension_cleanup_pending", "true");
         await this.suspendInDirectory(ownsLease);
