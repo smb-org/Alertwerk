@@ -8,6 +8,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
 
 - `src/index.ts`: Worker, Routing, OAuth, EventSub-Eingang.
 - `src/channel.ts`: `ChannelObject`, nur Einstiegspunkte und Scheduler: Konstruktor, `fetch`, `alarm`, `alarmTick`, `nextWake`, WebSocket-Handler, Lebenszyklus (`prepare`, `activate`), Migration und Seed.
+- `src/channel-request.ts`: einziger Weg, einen Request an das `ChannelObject` zu bauen; Header mit `x-alertwerk-` sind intern, die vom Client werden verworfen.
 - `src/channel/`: Teile von `channel.ts`. Die Klassen bilden eine Vererbungskette: `ChannelBase` → `ChannelTopfi` → `ChannelStage` → `ChannelEventSub` → `ChannelEvaluation` → `ChannelSubscriptions` → `ChannelIngest` → `ChannelAdmin` → `ChannelTestHooks` → `ChannelObject` (in `channel.ts`). `channel.ts` exportiert weiter, was andere Dateien importieren.
   - `base.ts`: `ChannelBase`, abstrakte Basisklasse: `kv`, Zustand aktiv/gesperrt, Regeln lesen, Tokens, Netzwerk mit Tick-Budget.
   - `topfi.ts`: `ChannelTopfi`: Topfi-Zugang, Versand, Relay, Ersatz-Alert, Overlay-Besitzer.
@@ -21,6 +22,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
+  - `changes/`: freie Funktionen zum Schutz vor endgültigem Löschen: schmaler Kontext (`context.ts`), Papierkorb und Auslieferbarkeit von Medien (`trash.ts`), Höchststand der Revision (`revision.ts`), Verweise von Regeln und Alerts (`references.ts`).
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
