@@ -9,7 +9,8 @@ import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
-type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean } | undefined;
+type Socket = { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean } | undefined;
+const ORDER_HINT = "Die Overlay-Seite in OBS kennt den Ablauf nach der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu, bis dahin starten alle Ebenen mit dem Alert.";
 
 interface Call { path: string; signal: AbortSignal | null | undefined }
 
@@ -137,6 +138,27 @@ describe("header overlay status", () => {
     const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
     expect(popover).toHaveTextContent("bis dahin laufen zugeschnittene Videos in voller Länge");
     expect(within(popover).getByRole("link", { name: "Verbindung und Status" })).toBeInTheDocument();
+  });
+
+  it("explains the missing order after the voice", async () => {
+    statusSocket = { connected: true, count: 1, ready: true, trim_outdated: false, order_outdated: true };
+    mount();
+    await advance(0);
+    expect(chip()).toHaveTextContent("Overlay veraltet");
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(within(popover).getByText(ORDER_HINT)).toBeInTheDocument();
+    expect(popover).not.toHaveTextContent("älter als der Zuschnitt");
+  });
+
+  it("shows both texts when both reasons apply", async () => {
+    statusSocket = { connected: true, count: 1, ready: true, trim_outdated: true, order_outdated: true };
+    mount();
+    await advance(0);
+    fireEvent.click(chip());
+    const popover = document.querySelector("[data-overlay-popover]") as HTMLElement;
+    expect(within(popover).getByText(ORDER_HINT)).toBeInTheDocument();
+    expect(popover).toHaveTextContent("älter als der Zuschnitt");
   });
 
   it("stays undecided while an older worker omits ready", async () => {

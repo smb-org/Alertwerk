@@ -570,6 +570,21 @@ describe("Stimme, Topfi und Verbindung", () => {
     expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveTextContent(hint);
   });
 
+  it.each([
+    ["only the order", false],
+    ["both reasons", true]
+  ])("explains a page without the order after the voice: %s", async (_name, trim) => {
+    const order = "Die Overlay-Seite in OBS kennt den Ablauf nach der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu, bis dahin starten alle Ebenen mit dem Alert.";
+    await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
+      overlay_socket: { connected: true, count: 1, ready: true, trim_outdated: trim, order_outdated: true } },
+    links: { links: { overlay: "https://alertwerk.test/o?signed=o" } } });
+    fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
+    const overlayInput = await screen.findByLabelText("Overlay-Browserquellen-URL");
+    expect(await screen.findByText(order)).toBeInTheDocument();
+    expect(screen.queryAllByText(/älter als der Zuschnitt/)).toHaveLength(trim ? 1 : 0);
+    expect(overlayInput.closest(".connection-source-line")?.nextElementSibling).toHaveAttribute("data-overlay-outdated");
+  });
+
   it("shows no outdated hint for an older worker or an up-to-date overlay", async () => {
     await setup({ status: { configured: {}, unconfigured: [], queue_size: 0,
       overlay_socket: { connected: true, count: 1, ready: true } },
@@ -577,6 +592,7 @@ describe("Stimme, Topfi und Verbindung", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Verbindung und Status" }));
     await screen.findByLabelText("Overlay-Browserquellen-URL");
     expect(screen.queryByText(/älter als der Zuschnitt/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ablauf nach der Sprachausgabe/)).not.toBeInTheDocument();
   });
 
   it("shows Goal and Overlay browser-source URLs without a separate Topfi source", async () => {

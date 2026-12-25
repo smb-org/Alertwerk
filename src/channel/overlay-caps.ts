@@ -1,7 +1,7 @@
 import { readAttachment } from "./helpers";
 
 /** Capabilities of the overlay page this worker knows about; everything else in `hello.caps` is ignored. */
-export const KNOWN_OVERLAY_CAPS = ["trim"] as const;
+export const KNOWN_OVERLAY_CAPS = ["trim", "after_voice"] as const;
 
 const CAP_NAME = /^[a-z_]{1,16}$/;
 const MAX_CAPS = 8;
@@ -19,8 +19,12 @@ export function knownCaps(value: unknown): string[] {
   return [...new Set(value.filter((entry): entry is string => typeof entry === "string" && known.includes(entry)))];
 }
 
+function supports(socket: WebSocket | null, cap: (typeof KNOWN_OVERLAY_CAPS)[number]): boolean {
+  return socket !== null && (readAttachment(socket).caps ?? []).includes(cap);
+}
+
 export function supportsTrim(socket: WebSocket | null): boolean {
-  return socket !== null && (readAttachment(socket).caps ?? []).includes("trim");
+  return supports(socket, "trim");
 }
 
 /** A connected owner without `trim` while at least one video of the channel is trimmed. */
@@ -28,5 +32,19 @@ export function overlayTrimOutdated(sql: SqlStorage, owner: WebSocket | null): b
   if (owner === null || supportsTrim(owner)) return false;
   return sql.exec(
     "SELECT 1 FROM media WHERE pending_deletion = 0 AND kind = 'video' AND (trim_start_ms IS NOT NULL OR trim_end_ms IS NOT NULL) LIMIT 1"
+  ).toArray().length > 0;
+}
+
+/**
+ * A connected owner without `after_voice` while at least one alert has a layer that starts after the voice or ends with
+ * it. Reads the layer fields, so the same words inside an alert text do not count; an unreadable document has none.
+ */
+export function overlayOrderOutdated(sql: SqlStorage, owner: WebSocket | null): boolean {
+  if (owner === null || supports(owner, "after_voice")) return false;
+  return sql.exec(
+    `SELECT 1 FROM alert, json_each(CASE WHEN json_valid(alert.doc) THEN alert.doc ELSE '{}' END, '$.layers') AS layer
+     WHERE CASE WHEN layer.type = 'object' THEN json_extract(layer.value, '$.start') = 'after_voice'
+       OR json_extract(layer.value, '$.end') = 'with_voice' END
+     LIMIT 1`
   ).toArray().length > 0;
 }

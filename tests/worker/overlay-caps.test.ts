@@ -1,5 +1,6 @@
 import { env, evictDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createStandardAlertDocument } from "../../src/composition-presets";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 import { uniqueTwitchId } from "./test-ids";
@@ -11,7 +12,7 @@ interface CapsChannel {
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   ownerHelloAtForTest(role: "overlay" | "goal"): Promise<number | null>;
   insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
-  actionStatus(): Promise<{ overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean } }>;
+  actionStatus(): Promise<{ overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean } }>;
 }
 
 const workerEnv = env as unknown as WorkerEnvironment;
@@ -56,7 +57,19 @@ async function setup() {
     return id;
   };
   const outdated = async () => (await instance.actionStatus()).overlay_socket.trim_outdated;
-  return { stub, instance, open, hello, trimVideo, outdated };
+  const orderOutdated = async () => (await instance.actionStatus()).overlay_socket.order_outdated;
+  /** Saves an alert whose first text layer carries `fields`, through the same route as the editor. */
+  const addAlert = async (fields: Record<string, unknown>) => {
+    const doc = createStandardAlertDocument();
+    const layer = doc.layers.find((entry) => entry.type === "text")!;
+    Object.assign(layer, fields);
+    const response = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: `Alert ${crypto.randomUUID()}`, doc, expected_revision: 0 })
+    }));
+    expect(response.status, await response.clone().text()).toBe(201);
+  };
+  return { stub, instance, open, hello, trimVideo, outdated, addAlert, orderOutdated };
 }
 
 describe("overlay capabilities", () => {
@@ -142,5 +155,52 @@ describe("overlay capabilities", () => {
     await trimVideo();
     await hello("goal");
     expect(await outdated()).toBe(false);
+  });
+});
+
+describe("overlay capability after_voice", () => {
+  it.each([
+    ["start", { start: "after_voice" }],
+    ["end", { end: "with_voice" }]
+  ])("reports a connected owner without it once a layer uses %s", async (_name, fields) => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await hello("overlay");
+    expect(await orderOutdated()).toBe(false);
+    await addAlert(fields);
+    expect(await orderOutdated()).toBe(true);
+    await hello("overlay", { caps: ["trim", "after_voice"] });
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("is false without an owner", async () => {
+    const { addAlert, hello, orderOutdated } = await setup();
+    await addAlert({ start: "after_voice" });
+    expect(await orderOutdated()).toBe(false);
+    await hello("goal");
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("reads the layer fields, not the alert text", async () => {
+    const { hello, addAlert, orderOutdated } = await setup();
+    await hello("overlay");
+    await addAlert({ text: '"start":"after_voice" "end":"with_voice"' });
+    expect(await orderOutdated()).toBe(false);
+  });
+
+  it("is the only notice for a page that can trim", async () => {
+    const { hello, trimVideo, addAlert, outdated, orderOutdated } = await setup();
+    await trimVideo();
+    await addAlert({ start: "after_voice" });
+    await hello("overlay", { caps: ["trim"] });
+    expect(await orderOutdated()).toBe(true);
+    expect(await outdated()).toBe(false);
+  });
+
+  it("keeps the capability across hibernation", async () => {
+    const { stub, hello, addAlert, orderOutdated } = await setup();
+    await addAlert({ start: "after_voice" });
+    await hello("overlay", { caps: ["after_voice"] });
+    await evictDurableObject(stub);
+    expect(await orderOutdated()).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { copyText } from "../shell/clipboard";
-import { OVERLAY_OUTDATED_HINT, overlayOutdated, useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
+import { overlayOutdatedHints, useConnectionLinks, useConnectionMembers, useConnectionStatus, useSessionChannels, useSubscriptions } from "./connection-data";
 
 interface LimitsDraft { queueMax: string; chatCap: string; revision: number }
 interface ConfigResponse { config?: Record<string, unknown>; revision?: number }
@@ -133,11 +133,11 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
     await copyText(url, { success: `${label}-Browserquellen-URL kopiert.`, failure: "Die URL konnte nicht kopiert werden." });
   }
 
-  const outdatedHint = overlayOutdated(state?.overlay_socket, status.isError)
-    ? <p className="connection-hint" data-overlay-outdated key="overlay-outdated">{OVERLAY_OUTDATED_HINT}</p> : null;
+  const outdatedHints = overlayOutdatedHints(state?.overlay_socket, status.isError)
+    .map((hint) => <p className="connection-hint" data-overlay-outdated key={hint}>{hint}</p>);
   const urlRows = (["overlay", "goal"] as const).flatMap((key) => {
     const url = linksByKind[key];
-    if (typeof url !== "string") return key === "overlay" && outdatedHint ? [outdatedHint] : [];
+    if (typeof url !== "string") return key === "overlay" ? outdatedHints : [];
     const label = key === "overlay" ? "Overlay" : "Goal";
     const inputAttributes = key === "overlay" ? { "data-connection-overlay-url": "" } : { [`data-${key}-url`]: "" };
     const copyAttributes = key === "overlay" ? { "data-copy-connection-overlay-url": "" } : { [`data-copy-${key}-url`]: "" };
@@ -148,7 +148,7 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
         <button type="button" className="btn-small" {...copyAttributes}
           onClick={() => { void copyUrl(url, label); }}>URL kopieren</button>
       </div>
-    </div>, ...(key === "overlay" && outdatedHint ? [outdatedHint] : [])];
+    </div>, ...(key === "overlay" ? outdatedHints : [])];
   });
 
   return <>

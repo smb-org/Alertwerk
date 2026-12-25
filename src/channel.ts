@@ -25,7 +25,7 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
-import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
+import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
@@ -341,7 +341,7 @@ export class ChannelObject extends ChannelTestHooks {
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean };
+    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
     queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
@@ -378,7 +378,8 @@ export class ChannelObject extends ChannelTestHooks {
       live_since: liveSince,
       overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
         ready: this.findOwner("overlay") !== null,
-        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, this.findOwner("overlay")) },
+        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, this.findOwner("overlay")),
+        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, this.findOwner("overlay")) },
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };
