@@ -437,7 +437,12 @@ body {
 .satz-editor .satz-rule-name input:not([type=hidden]):hover,.satz-editor .satz-rule-name input:not([type=hidden]):focus{border-color:var(--color-line)}
 .satz-editor .satz-rule-name input:not([type=hidden]):disabled{color:var(--color-ink);opacity:1}
 .satz-event-label{flex:0 0 auto;color:var(--color-muted);font-size:14px;white-space:nowrap}
-.satz-advanced-toggle{height:36px;min-height:36px;flex:0 0 auto;background:transparent}
+.satz-advanced-toggle{position:relative;display:inline-flex;align-items:center;gap:6px;height:36px;min-height:36px;flex:0 0 auto;background:transparent}
+.satz-advanced-toggle svg{width:14px;height:14px;transition:transform 150ms}
+.satz-advanced-toggle[aria-expanded=true]{color:var(--color-amber);border-color:var(--color-amber)}
+.satz-advanced-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+.satz-advanced-dot{position:absolute;top:-4px;right:-4px;width:8px;height:8px;border-radius:50%;background:var(--color-amber)}
+@media(forced-colors:active){.satz-advanced-dot{background:CanvasText}}
 .satz-summary{max-width:78ch;margin:0 0 4px;color:var(--color-muted);font-size:14px;line-height:1.75}
 .satz-summary-token{display:inline;border:0;border-radius:0;padding:0;background:transparent;color:var(--color-ink);font:inherit;font-weight:600;cursor:pointer;text-align:left}
 .satz-summary-token:hover{text-decoration:underline;text-decoration-color:var(--satz-color,var(--color-muted));text-underline-offset:4px;text-decoration-thickness:2px}

@@ -16,6 +16,7 @@ import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } f
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
 import { useTabStrip } from "../shell/tab-strip";
+import { Icon } from "../editor/AlertOverview";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
 import { RulePreview, type PreviewSource } from "./RulePreview";
@@ -829,6 +830,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const eventLabel = eventLabels[eventType] ?? "Ereignis";
   const supportsTopfi = eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]);
   const fallback = Boolean(selectedSaved?.is_fallback);
+  const advancedChanged = draft.priority !== 0 || draft.tts_user_text !== null || draft.text_override !== null;
   const choicePlayback = (choice: Rule["choices"][number]): RuleAction => choice.actions.find(isPlaybackAction) ??
     choice.actions.find(isNoopIgnore) ?? { type: "ignore", count_as: null };
   const extraSummary = (action: RuleAction): string => {
@@ -998,7 +1000,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
             </label>
             <span className="satz-event-label" data-rule-editor-event>{eventLabel}</span>
             <button type="button" className="satz-advanced-toggle" data-advanced-toggle aria-expanded={advancedOpen}
-              aria-controls="erweitert" onClick={() => setAdvancedOpen((open) => !open)}>Erweitert</button>
+              aria-controls="erweitert" onClick={() => setAdvancedOpen((open) => !open)}>
+              Erweitert<Icon name="chevron" />
+              {!advancedOpen && advancedChanged && <>
+                <span className="satz-advanced-dot" data-advanced-changed aria-hidden="true" />
+                <span className="sr-only"> (Einstellungen angepasst)</span>
+              </>}
+            </button>
             <h2 className="sr-only" data-rule-editor-title>{editorTitle}</h2>
             <span className="sr-only" data-rule-revision>{selectedSaved ? "Revision " + String(draft.revision) : ""}</span>
           </div>
