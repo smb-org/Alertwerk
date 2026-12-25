@@ -27,6 +27,7 @@ describe("Alert-Text und Sprechtext", () => {
     if (layer?.type === "text") layer.role = null;
     renderSceneSection(alert);
     fireEvent.click(await screen.findByRole("button", { name: "Raid öffnen" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Alert" }));
     fireEvent.click(screen.getByRole("button", { name: "Haupttext anlegen" }));
     expect(document.querySelector('[data-layer-list] [data-layer-id="main"]')).toBeInTheDocument();
     expect(document.querySelector('[data-alert-text]')).toBeInTheDocument();

@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { EXACT_MAX_MS, EXACT_MIN_MS, MEDIA_LIST_MAX } from "../../shared/media-list";
+import { EXACT_MAX_MS, MEDIA_LIST_MAX } from "../../shared/media-list";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import type { ImageLayer, VideoLayer } from "../../shared/types";
 import { Icon } from "./AlertOverview";
 import { useEditor } from "./hooks";
 import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selection";
-import { PropertyInput } from "./PropertyInput";
 import type { EditorMedia } from "./preview";
 import type { EditorStore } from "./store";
 import { trimRangeLabel, VideoTrimDialog } from "../sections/VideoTrimDialog";
@@ -37,14 +36,6 @@ function kindLabel(item: EditorMedia): string {
 function listedMedia(media: readonly EditorMedia[]): EditorMedia[] {
   const usable = media.filter((item) => item.kind === "video" || item.kind === "image");
   return [...usable.filter((item) => item.kind === "video"), ...usable.filter((item) => item.kind === "image")];
-}
-
-/** The "Bilder und GIFs zeigen" field; shown while the alert uses exact durations in "Wie Medium" mode. */
-export function StillSecondsField({ store }: { store: EditorStore }) {
-  const minMs = useEditor(store, (snapshot) => snapshot.doc?.duration.min_ms ?? EXACT_MIN_MS);
-  return <PropertyInput label="Bilder und GIFs zeigen" name="duration.still_s" value={minMs / 1000} type="number"
-    step="0.5" min={EXACT_MIN_MS / 1000} max={EXACT_MAX_MS / 1000} unit="Sekunden"
-    onCommit={(value) => store.actions.mutate((doc) => { doc.duration.min_ms = Math.round(Number(value) * 1000); })} />;
 }
 
 export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, status = "ready" }: MediaChecklistProps) {
@@ -186,7 +177,6 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
       {other ? <p className="media-checklist-help" data-media-single-only>
         Die Ebene „{other.name}“ hat schon eine Liste. Diese Ebene zeigt nur ein Medium.
       </p> : <p className="media-checklist-help">Bei jedem Alert läuft zufällig eines der gewählten Medien.</p>}
-      {exactMedia && <StillSecondsField store={store} />}
     </>}
     <a className="media-checklist-link" data-media-open href={`/settings/${encodeURIComponent(channelId)}`}
       onClick={(event) => { if (!onOpenMedia) return; event.preventDefault(); onOpenMedia(); }}>

@@ -34,7 +34,7 @@ const EXCEPTIONS: readonly Exception[] = [
   ["editor/Inspector.tsx", "", "color", "#17181b", 2],
   ["editor/Inspector.tsx", "", "color", "#17181bcc", 2],
   ["editor/Inspector.tsx", "", "color", "#17181bdc", 2],
-  ["editor/Inspector.tsx", "", "color", "#ffffff", 1],
+  ["editor/AlertSettings.tsx", "", "color", "#ffffff", 1],
   ["editor/LayerList.tsx", "", "color", "#ffffff", 1],
   ["editor/LayerList.tsx", "", "color", "#e9a23b", 2],
   ["editor/LayerList.tsx", "", "color", "#17181bf0", 1],

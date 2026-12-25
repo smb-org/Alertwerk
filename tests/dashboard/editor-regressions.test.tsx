@@ -1784,6 +1784,120 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  const activeTab = (window: Window): string | null | undefined =>
+    window.document.querySelector('[data-editor-tab][aria-selected="true"]')?.textContent;
+  const openTab = (window: Window, name: "layer" | "alert"): void => {
+    query<HTMLButtonElement>(window.document, `[data-editor-tab="${name}"]`)!.click();
+  };
+  const rejectSave = (field: string) => (path: string, method: string) => method === "PUT" && path.endsWith("/alerts/1")
+    ? Response.json({ error: "validation_failed", fields: [{ field, code: "range" }] }, { status: 400 }) : Response.json({});
+
+  it("opens the layer tab with the layer a server validation error names", async () => {
+    const { window } = await initializeEditor(rejectSave("layers.1.size_pct"), undefined, [followWaveAlert()]);
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    openTab(window, "alert");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("markierte Ebene"));
+    expect(activeTab(window)).toBe("Ebene");
+    expect(query<HTMLElement>(window.document, "[data-layer-list] .layer-row.is-selected")?.dataset.layerId).toBe("count");
+    await window.happyDOM.abort();
+  });
+
+  it("opens the alert tab for a server validation error without a layer", async () => {
+    const { window } = await initializeEditor(rejectSave("duration.min_ms"));
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    expect(activeTab(window)).toBe("Ebene");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("duration.min_ms"));
+    expect(activeTab(window)).toBe("Alert");
+    await window.happyDOM.abort();
+  });
+
+  const saveWithName = async (alert: AlertRow, name: string, toast: string) => {
+    const { window } = await initializeEditor(undefined, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", name).blur();
+    openTab(window, name.trim() ? "alert" : "layer");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain(toast));
+    return window;
+  };
+  const selectedRow = (window: Window): string | undefined =>
+    query<HTMLElement>(window.document, "[data-layer-list] .layer-row.is-selected")?.dataset.layerId;
+
+  it("opens the alert tab for a local error without a layer", async () => {
+    const missingName = await saveWithName(fixtureAlert(), " ", "Namen eingeben");
+    expect(activeTab(missingName)).toBe("Alert");
+    await missingName.happyDOM.abort();
+    const alert = fixtureAlert();
+    alert.doc.sound_media_id = 99;
+    const { window } = await initializeEditor(undefined, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("verfügbaren Sound"));
+    expect(activeTab(window)).toBe("Alert");
+    await window.happyDOM.abort();
+  });
+
+  it("chooses the layer of a local error and opens the layer tab", async () => {
+    const missingMedium = followWaveAlert();
+    (missingMedium.doc.layers[0] as { media_id: number }).media_id = 99;
+    missingMedium.doc.layers.reverse();
+    const first = await saveWithName(missingMedium, "Anders", "Medium fehlt");
+    expect(activeTab(first)).toBe("Ebene");
+    expect(selectedRow(first)).toBe("clip");
+    await first.happyDOM.abort();
+
+    const twoMain = followWaveAlert();
+    twoMain.doc.layers.push({ ...structuredClone(twoMain.doc.layers[1]!), id: "second", name: "Zweiter Text", z: 3 });
+    const second = await saveWithName(twoMain, "Anders", "Nur eine Textebene");
+    expect(activeTab(second)).toBe("Ebene");
+    expect(selectedRow(second)).toBe("second");
+    await second.happyDOM.abort();
+  });
+
+  it("returns to the layer tab on a click on the canvas, also on the chosen layer", async () => {
+    const { window } = await initializeEditor();
+    openTab(window, "alert");
+    const layer = query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!;
+    act(() => { fireEvent.pointerDown(layer, { pointerId: 1, button: 0 }); });
+    expect(activeTab(window)).toBe("Ebene");
+    await window.happyDOM.abort();
+  });
+
+  it("keeps the tab on the first save of a new alert, on network errors and on conflicts", async () => {
+    let answer = 0;
+    const { window } = await initializeEditor((path, method, body) => {
+      if (method === "POST" && path.endsWith("/alerts")) {
+        const sent = JSON.parse(body ?? "{}") as { name: string; doc: AlertDocument };
+        return Response.json({ id: 9, record_id: "new", revision: 1, ...sent });
+      }
+      if (method === "PUT") {
+        answer += 1;
+        return answer === 1 ? Response.json({ error: "server_error" }, { status: 500 })
+          : Response.json({ error: "revision_conflict" }, { status: 409 });
+      }
+      return Response.json({});
+    });
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+    query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+    await vi.waitFor(() => expect(activeTab(window)).toBe("Alert"));
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Frisch");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gespeichert"));
+    expect(activeTab(window)).toBe("Alert");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Frisch 2");
+    save(window);
+    await vi.waitFor(() => expect(answer).toBe(1));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.disabled).toBe(false));
+    expect(activeTab(window)).toBe("Alert");
+    openTab(window, "layer");
+    save(window);
+    await vi.waitFor(() => expect(answer).toBe(2));
+    expect(activeTab(window)).toBe("Ebene");
+    await window.happyDOM.abort();
+  });
+
   it("carries block terms with a reloaded settings revision", async () => {
     let reload = false;
     const { window, client } = await initializeEditor(() => Response.json({}), (method) => {

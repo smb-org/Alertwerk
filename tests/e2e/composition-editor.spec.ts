@@ -119,11 +119,10 @@ async function createAlert(page: Page): Promise<void> {
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
 }
 
-async function ensureAlertSettingsOpen(page: Page): Promise<void> {
-  const details = page.locator("[data-alert-settings]");
-  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
-    await details.locator("summary").click();
-  }
+async function openPanelTab(page: Page, name: "Ebene" | "Alert"): Promise<void> {
+  const tab = page.getByRole("tab", { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
 test.beforeEach(async ({ page }) => {
@@ -476,6 +475,7 @@ test("multi-step history, property focus, local validation, arrow movement, and 
   await expect(property("x")).toHaveAttribute("aria-invalid", "true");
   await expect(page.locator("[data-toast]")).toContainText("X muss zwischen");
 
+  await openPanelTab(page, "Alert");
   const properties = page.locator("[data-properties]");
   await properties.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const scrollBefore = await properties.evaluate((element) => element.scrollTop);
@@ -530,10 +530,11 @@ test("duplicate main text is rejected before save and editor-only visibility or 
 test("canvas zoom, exit window, and TTS start marker follow the resolved timing", async ({ page }) => {
   await createAlert(page);
   await addLayer(page, "text");
-  await ensureAlertSettingsOpen(page);
+  await openPanelTab(page, "Alert");
   const sound = page.locator('[data-properties] [data-property="sound_media_id"]');
   await sound.selectOption("2");
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
+  await openPanelTab(page, "Ebene");
   await page.locator('[data-properties] [data-property="exit.type"]').selectOption("fade");
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').fill("250");
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').press("Tab");

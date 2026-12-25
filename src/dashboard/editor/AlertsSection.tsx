@@ -398,14 +398,20 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     const submittedName = submitted.name.trim();
     const alertDirty = JSON.stringify({ doc: submittedDoc, name: submitted.name }) !== submitted.savedSnapshot;
     if (!alertDirty) return;
-    if (submittedName.length === 0) { toast("Bitte einen Namen eingeben.", "error"); return; }
-    if (submittedName.length > 80) { toast("Der Alert-Name darf höchstens 80 Zeichen lang sein.", "error"); return; }
+    // A validation error shows where it can be fixed: on its layer, otherwise on the alert tab.
+    const showIssue = (layerId?: string): void => {
+      if (layerId === undefined) store.actions.setPanelTab("alert");
+      else if (store.getSnapshot().doc?.layers.some((layer) => layer.id === layerId)) store.actions.setSelectedLayer(layerId);
+    };
+    if (submittedName.length === 0) { showIssue(); toast("Bitte einen Namen eingeben.", "error"); return; }
+    if (submittedName.length > 80) { showIssue(); toast("Der Alert-Name darf höchstens 80 Zeichen lang sein.", "error"); return; }
     const invalidGeometry = submittedDoc.layers.flatMap((layer) => (["x", "y", "w", "h"] as const)
       .filter((field) => !Number.isFinite(layer[field]) || layer[field] < (field === "x" || field === "y" ? -50 : 0.1) || layer[field] > 150)
       .map((field) => ({ layer, field })));
     if (invalidGeometry.length) {
       const { layer, field } = invalidGeometry[0]!;
       store.actions.setInvalidLayer(layer.id, true);
+      showIssue(layer.id);
       toast(`Ebene „${layer.name}“: ${field.toUpperCase()} muss zwischen ${field === "x" || field === "y" ? "−50" : "0,1"} und 150 Prozent liegen.`, "error");
       return;
     }
@@ -420,15 +426,19 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const mediaProblem = layerMediaProblem(layer, media);
       if (mediaProblem || ids.has(layer.id)) {
         store.actions.setInvalidLayer(layer.id, true);
+        showIssue(layer.id);
         toast(mediaProblem ? `Ebene „${layer.name}“: ${mediaProblem}` : "Ebenenkennungen müssen eindeutig sein.", "error");
         return;
       }
       ids.add(layer.id);
     }
     if (submittedDoc.sound_media_id !== null && !media.some((item) => item.id === submittedDoc.sound_media_id && item.kind === "audio")) {
+      showIssue();
       toast("Bitte einen verfügbaren Sound auswählen oder „Kein Sound“ wählen.", "error"); return;
     }
-    if (submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main").length > 1) {
+    const mainTexts = submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main");
+    if (mainTexts.length > 1) {
+      showIssue((mainTexts.find((layer) => layer.id === submitted.selectedLayerId) ?? mainTexts[1]!).id);
       toast("Nur eine Textebene darf als Haupttext markiert sein.", "error"); return;
     }
     const compositionValidation = validateComposition(submittedDoc,
@@ -438,6 +448,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const index = compositionLayerIndexFromErrorPath(issue.path);
       const layer = index === null ? undefined : submittedDoc.layers[index];
       if (layer) store.actions.setInvalidLayer(layer.id, true);
+      showIssue(layer?.id);
       toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${issue.path} (${issue.code}).` :
         `Komposition bitte prüfen: ${issue.path} (${issue.code}).`, "error");
       return;
@@ -489,9 +500,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
           const index = compositionLayerIndexFromErrorPath(field.field);
           const layer = index === null ? undefined : submittedDoc.layers[index];
           if (layer) store.actions.setInvalidLayer(layer.id, true);
+          showIssue(layer?.id);
           toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${field.field}${field.code ? ` (${field.code})` : ""}.` :
             `Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
-        } else toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
+        } else {
+          showIssue();
+          toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
+        }
       } else toast(current?.message ?? displayError(error), "error");
       throw error;
     } finally { saveInFlight.current = false; setManualSavePending(false); }

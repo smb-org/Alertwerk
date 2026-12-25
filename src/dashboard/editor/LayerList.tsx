@@ -117,7 +117,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
     layer.z = Math.max(...doc.layers.map((item) => item.z), -1) + 1;
     if (layer.type === "text" && layer.role === "main" && doc.layers.some((item) => item.type === "text" && item.role === "main")) layer.role = null;
     store.actions.mutate((next) => { next.layers.push(layer); });
-    store.actions.setSelectedLayer(layer.id);
+    store.actions.setSelectedLayer(layer.id, { keepTab: true });
     toast(`${preset.label} eingefügt.`);
   }
 
@@ -126,7 +126,7 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
     if (!starter || !doc) return;
     if (starter.doc.layers.length > 24) { toast("Dieses Beispiel überschreitet die Grenze von 24 Ebenen.", "error"); return; }
     store.actions.mutate((next) => { next.layers = structuredClone(starter.doc.layers); });
-    store.actions.setSelectedLayer(starter.doc.layers[0]?.id ?? null);
+    store.actions.setSelectedLayer(starter.doc.layers[0]?.id ?? null, { keepTab: true });
     onPreviewTypeChange();
     store.actions.setPreview({ type: starter.previewType });
     toast(`${starter.label} importiert. Änderungen speichern.`);

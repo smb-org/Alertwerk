@@ -422,7 +422,9 @@ body[data-editor-open=true] .section-aside{display:none}
 .danger{color:var(--color-danger)!important}
 .alert-name-field input{width:100%}
 .editor-toolbar button svg{width:14px;height:14px;display:block}
-.editor-properties .editor-column-scroll{flex:1;max-height:none;display:flex;flex-direction:column;align-items:stretch}
+.editor-properties .editor-column-scroll{flex:1;max-height:none}
+.editor-properties-panel{display:flex;flex-direction:column;align-items:stretch;min-width:0}
+.editor-properties .editor-properties-panel[hidden]{display:none}
 .property-check-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .property-check-grid .property-check{margin:0}
 .alert-property-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -542,7 +544,8 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   body[data-editor-open=true] .workspace-main{overflow:auto}
   .editor-workspace{min-height:1000px}
   .editor-layout{grid-template-columns:200px minmax(0,1fr);grid-template-rows:minmax(512px,1fr) 240px;min-height:752px}
-  .editor-properties .editor-column-scroll{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .editor-properties-panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .editor-alert-settings{display:contents}
   .editor-properties .property-group-title{margin-top:0}
 }
 @media(max-width:899px){
@@ -690,14 +693,13 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
 .layer-action-toolbar button:not([data-layer-action=remove]){border-color:transparent;background:transparent;color:var(--color-muted)}
 .layer-action-toolbar [data-layer-action=remove]{border-color:transparent;background:transparent;color:var(--color-danger)}
 .editor-properties{grid-template-rows:auto minmax(0,1fr) auto;padding:0 12px;overflow:hidden}
-.editor-properties-head{min-width:0;min-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.editor-properties-tabs{display:flex;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:thin;border-bottom:1px solid var(--color-line)}
+.editor-properties-tabs button{flex:0 0 auto;height:32px;min-height:32px;padding:6px 10px;border:0;border-radius:0;background:transparent;color:var(--color-muted);font-size:13px;white-space:nowrap}
+.editor-properties-tabs button[aria-selected=true]{color:var(--color-ink);font-weight:500;box-shadow:inset 0 -2px var(--color-amber)}
+.editor-properties-tabs button:focus-visible{outline-offset:-2px}
 .editor-properties .editor-column-scroll{grid-row:2;min-height:0;padding-right:4px}
 .editor-properties .property-field{gap:3px;margin:0 0 3px}
 .composition-warning{grid-row:3;position:relative;z-index:1;align-self:end;min-height:20px;padding-top:3px;border-top:1px solid var(--color-line);line-height:14px;background:var(--color-surface)}
-.alert-settings-details{margin-top:4px;border-top:1px solid var(--color-line)}
-.alert-settings-details>summary{min-height:32px;display:flex;align-items:center;cursor:pointer;list-style:none;color:var(--color-muted);font-size:12px}
-.alert-settings-details>summary::-webkit-details-marker{display:none}
-.alert-settings-details[open]>summary{margin-bottom:6px;color:var(--color-ink)}
 .property-group-title{margin:8px 0 4px;padding:0;border:0;font-size:12px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--color-muted)}
 .property-value-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .property-secondary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -1002,8 +1004,8 @@ body[data-editor-open=true] .layer-row{grid-template-columns:22px 16px minmax(0,
 body[data-editor-open=true] .layer-row .layer-select{min-width:0;white-space:normal;overflow:hidden}
 body[data-editor-open=true] .layer-row .layer-select::after{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-height:899px){body[data-editor-open=true] .layer-row .layer-select::after{display:none}}
-body[data-editor-open=true] .editor-properties{padding-top:12px}
-body[data-editor-open=true] .editor-properties-head{grid-row:1;align-self:start}
+body[data-editor-open=true] .editor-properties{padding-top:4px}
+body[data-editor-open=true] .editor-properties-tabs{grid-row:1;align-self:start}
 body[data-editor-open=true] .editor-properties .editor-column-scroll{mask-image:linear-gradient(to bottom,var(--color-mask) calc(100% - 16px),transparent)}
 body[data-editor-open=true] .editor-properties input[type=number]{appearance:textfield;padding-inline:6px}
 body[data-editor-open=true] .editor-properties input[type=number]::-webkit-inner-spin-button,

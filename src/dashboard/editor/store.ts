@@ -18,10 +18,14 @@ export interface EditorBoxState {
   blockTerms: string[];
 }
 
+/** Which tab of the right panel is shown. Pure editor state: not part of document, history or `dirty`. */
+export type PanelTab = "layer" | "alert";
+
 export interface EditorSnapshot {
   doc: AlertDocument | null;
   name: string;
   selectedLayerId: string | null;
+  panelTab: PanelTab;
   alert: EditorAlertIdentity;
   savedSnapshot: string;
   dirty: boolean;
@@ -71,7 +75,9 @@ export interface EditorStore {
     commitHistoryTransaction: () => void;
     setDocument: (doc: AlertDocument | null, name: string, alert?: Partial<EditorAlertIdentity>, saved?: boolean) => void;
     setName: (name: string, history?: "push" | "debounced" | "none") => void;
-    setSelectedLayer: (id: string | null) => void;
+    /** Shows the layer tab, also for the layer that is already chosen; `keepTab` is for choices nobody made by hand. */
+    setSelectedLayer: (id: string | null, options?: { keepTab?: boolean }) => void;
+    setPanelTab: (tab: PanelTab) => void;
     setBox: (box: Partial<EditorBoxState>) => void;
     setBoxSaved: (box: Partial<EditorBoxState>, options?: { preserveConflict?: boolean }) => void;
     acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
@@ -249,6 +255,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       const clonedDoc = doc ? clone(doc) : null;
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
+        panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
         hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
         savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
@@ -281,7 +288,8 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       }
       publish();
     },
-    setSelectedLayer(id) { update({ selectedLayerId: id }); },
+    setSelectedLayer(id, options) { update({ selectedLayerId: id, ...(options?.keepTab ? {} : { panelTab: "layer" }) }); },
+    setPanelTab(panelTab) { update({ panelTab }); },
     setBox(box) { update({ box: { ...state.box, ...box } }); },
     setBoxSaved(box, options = {}) {
       const next = { ...state.box, ...box };
@@ -387,6 +395,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   const name = options.name ?? "Neuer Alert";
   const state: EditorSnapshot = {
     doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
+    panelTab: "layer",
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
     box, boxDirty: false, zoom: "100",

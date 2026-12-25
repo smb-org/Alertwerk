@@ -252,7 +252,7 @@ body {
 .alert-text-preview span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .alert-text-preview span[hidden]{visibility:hidden;display:block}
 .alert-text-help,.spoken-text-help{min-height:16px;margin:4px 0;color:var(--color-muted);font-size:11px;line-height:14px}
-.alert-settings-details .placeholder-chips{margin:4px 0}
+.editor-alert-settings .placeholder-chips{margin:4px 0}
 .timeline-track-column{position:relative}
 .timeline-markers{position:absolute;inset:0;z-index:4;height:auto;pointer-events:none}
 .timeline-playhead{top:0;bottom:0;will-change:left}

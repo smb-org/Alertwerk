@@ -69,3 +69,28 @@ describe("editor store history", () => {
     expect(store.getSnapshot().preview.media).toEqual({ layerId: "layer_1", mediaId: 3 });
   });
 });
+
+describe("editor panel tab", () => {
+  it("changes to the layer tab on every selection unless the tab is kept", () => {
+    const store = createEditorStore({ doc });
+    store.actions.setPanelTab("alert");
+    store.actions.setSelectedLayer("layer_1", { keepTab: true });
+    expect(store.getSnapshot().panelTab).toBe("alert");
+    store.actions.setSelectedLayer("layer_1");
+    expect(store.getSnapshot().panelTab).toBe("layer");
+  });
+
+  it("starts a new alert on the alert tab and keeps the tab out of history and dirty state", () => {
+    const store = createEditorStore();
+    store.actions.setDocument(doc, "Neu");
+    expect(store.getSnapshot().panelTab).toBe("alert");
+    store.actions.setPanelTab("layer");
+    expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false });
+    store.actions.markSaved(doc, "Neu", { id: 3, recordId: "x", revision: 1 });
+    expect(store.getSnapshot().panelTab).toBe("layer");
+    store.actions.setDocument(doc, "Alt", { id: 3, recordId: "x", revision: 1 });
+    expect(store.getSnapshot().panelTab).toBe("layer");
+    store.actions.setDocument(null, "Neuer Alert");
+    expect(store.getSnapshot().panelTab).toBe("layer");
+  });
+});
