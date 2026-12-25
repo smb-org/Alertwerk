@@ -27,6 +27,7 @@ test("SPA shell keeps its frame and head in place while views change", async ({ 
     { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
+    { id: "team", name: "Team" },
     { id: "event-log", name: "Ereignisse" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
@@ -842,23 +843,24 @@ for (const width of [320, 360, 430]) {
       const element = document.querySelector(selector)!;
       return element.scrollWidth - element.clientWidth;
     }));
-    const secrets = panel.getByRole("heading", { name: "Zugangsdaten" });
-    const summary = page.locator("[data-settings-aside] summary");
+    const secrets = panel.locator("[data-topfi-secrets]");
 
     expect(await overflow(), "top").toEqual([0, 0]);
     await secrets.scrollIntoViewIfNeeded();
+    if (await secrets.getAttribute("open") === null) await secrets.locator("summary").click();
+    await expect(panel.getByLabel("API-URL", { exact: true })).toBeVisible();
     expect(await overflow(), "secrets").toEqual([0, 0]);
 
-    await summary.click();
-    await expect(page.locator("[data-topfi-scene-box]")).toBeVisible();
-    expect(await overflow(), "open column").toEqual([0, 0]);
-    const cards = await page.locator("[data-aside-slot=topfi] .aside-card").evaluateAll((elements) =>
+    // Topfi hat keine Seitenspalte mehr, die Vorschau steht auf der Seite unter den Einstellungen.
+    await expect(page.locator("[data-settings-aside]")).toBeHidden();
+    await expect(panel.locator("[data-topfi-scene-box]")).toBeVisible();
+    const columns = await panel.locator(".ch-column").evaluateAll((elements) =>
       elements.map((element) => element.getBoundingClientRect()).map(({ left, right, top }) => ({ left, right, top })));
-    expect(cards).toHaveLength(3);
-    for (const [index, card] of cards.entries()) {
-      expect(card.left).toBeGreaterThanOrEqual(0);
-      expect(card.right).toBeLessThanOrEqual(width);
-      if (index) expect(card.top).toBeGreaterThan(cards[index - 1]!.top);
+    expect(columns).toHaveLength(2);
+    for (const [index, column] of columns.entries()) {
+      expect(column.left).toBeGreaterThanOrEqual(0);
+      expect(column.right).toBeLessThanOrEqual(width);
+      if (index) expect(column.top).toBeGreaterThan(columns[index - 1]!.top);
     }
   });
 }
@@ -900,7 +902,7 @@ test.describe("side column and full-width sections", () => {
   }
 
   for (const [id, hasColumn] of [
-    ["topfi", true], ["voice", true], ["connection", true], ["lists", false], ["counters", false], ["media", false]
+    ["topfi", false], ["voice", true], ["connection", false], ["team", false], ["lists", false], ["counters", false], ["media", false]
   ] as const) {
     test(`changed sections fit a 360 px wide window: ${id}`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
@@ -932,16 +934,6 @@ test.describe("side column and full-width sections", () => {
 
   test("typing the test sentence keeps the column open on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
-    // Topfi startet zugeklappt. Der Nutzer klappt auf, dann ändert sich die Höhe wie bei einer Bildschirmtastatur.
-    await openSection(page, "topfi");
-    const topfiDetails = page.locator("[data-settings-aside] details");
-    await expect(topfiDetails).not.toHaveAttribute("open", "");
-    await page.locator("[data-settings-aside] summary").click();
-    await expect(topfiDetails).toHaveAttribute("open", "");
-    await page.setViewportSize({ width: 360, height: 360 });
-    await page.setViewportSize({ width: 360, height: 740 });
-    await expect(topfiDetails).toHaveAttribute("open", "");
-
     await openSection(page, "voice");
     const sentence = page.locator("[data-voice-text]");
     await expect(sentence).toBeVisible();
@@ -971,7 +963,7 @@ test.describe("side column and full-width sections", () => {
     });
 
     try {
-      await page.locator("[data-settings-aside] [data-topfi-place]").click();
+      await page.locator("[data-panel=topfi] [data-topfi-place]").click();
       await expect(page.locator("[data-panel=scene]")).toBeVisible();
       const field = page.locator('[data-scene-field="x"][data-scene-id="topfi"]');
       await field.fill(String(target));
@@ -1014,7 +1006,7 @@ test.describe("side column and full-width sections", () => {
     }
   });
 
-  const columnSections = ["rules", "topfi", "voice", "connection"];
+  const columnSections = ["rules", "voice"];
 
   /** Lage der ersten Karten in Inhalt und Spalte, des letzten Bedienelements der Spalte und der Speichern-Leiste. */
   const columnLayout = (page: Page) => page.evaluate(() => {
@@ -1082,8 +1074,7 @@ test.describe("side column and full-width sections", () => {
     // Nach dem Besuch bleibt die leere Hülle des Alert-Editors neben den Bereichen stehen.
     await openSection(page, "alerts");
     await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
-    for (const [id, control] of [["rules", "[data-new-rule]"], ["topfi", "[data-topfi-preview-image]"],
-      ["voice", "[data-default-voice]"], ["connection", "[data-refresh-connection]"]] as const) {
+    for (const [id, control] of [["rules", "[data-new-rule]"], ["voice", "[data-default-voice]"]] as const) {
       await openSection(page, id);
       await page.locator(control).click({ trial: true, timeout: 5_000 });
       const { content, column } = await columnLayout(page);
@@ -1169,7 +1160,7 @@ test.describe("long lists", () => {
         { section: "rules", list: "#rules", last: "[data-rule-id]" },
         { section: "lists", list: "[data-list-items]", last: ".list-row" },
         { section: "lists", list: ".member-table-scroll", last: ".member-row" },
-        { section: "connection", list: "[data-manager-list]", last: ".member-row" }
+        { section: "team", list: "[data-manager-list]", last: ".member-row" }
       ]) {
         await openView(page, section as ViewId);
         await expect.poll(() => page.locator(`${list} ${last}`).count(), list).toBeGreaterThanOrEqual(30);
@@ -1197,7 +1188,7 @@ test.describe("long lists", () => {
       await page.reload();
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
         { section: "scene", root: ".scene-list" }, { section: "lists", root: ".member-table-scroll" },
-        { section: "connection", root: "[data-manager-list]" }]) {
+        { section: "team", root: "[data-manager-list]" }]) {
         await openView(page, section as ViewId);
         const controls = page.locator(root).locator(
           "button:visible:enabled, a[href]:visible, input:visible:enabled, select:visible:enabled, summary:visible");
@@ -1401,7 +1392,7 @@ test("without subgrid the column stands beside the content and covers nothing", 
   });
   await page.setViewportSize({ width: 1519, height: 739 });
   await page.reload();
-  for (const id of ["rules", "topfi", "voice", "connection"]) {
+  for (const id of ["rules", "voice"]) {
     await openView(page, id as ViewId);
     await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
     const { panel, aside } = await page.evaluate((section) => {

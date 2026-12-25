@@ -27,6 +27,9 @@ test("an open overlay shows the widget only while the delegation is on", async (
   await open(page);
   const saveSecrets = async (widgetOrigin: string) => {
     await page.getByLabel("Overlay-URL", { exact: true }).fill(`${widgetOrigin}/widget#key=fixture-widget-key`);
+    // Die Zugangsdaten sind zugeklappt, sobald welche gespeichert sind.
+    const secrets = page.locator("[data-topfi-secrets]");
+    if (await secrets.getAttribute("open") === null) await secrets.locator("summary").click();
     await page.getByLabel("API-URL", { exact: true }).fill(widgetOrigin);
     await page.getByLabel("API-Key", { exact: true }).fill("fixture-api-key");
     await page.getByRole("button", { name: "Zugangsdaten speichern" }).click();
@@ -79,6 +82,8 @@ test("an open overlay shows the widget only while the delegation is on", async (
   expect(recreated).toEqual(await placement(overlay));
 
   page.once("dialog", (dialog) => { void dialog.dismiss(); });
+  const stored = page.locator("[data-topfi-secrets]");
+  if (await stored.getAttribute("open") === null) await stored.locator("summary").click();
   await page.getByRole("button", { name: "Zugangsdaten entfernen" }).click();
   await expect(widget).toHaveCount(1);
   page.once("dialog", (dialog) => { void dialog.accept(); });

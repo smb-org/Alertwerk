@@ -225,8 +225,7 @@ test("keeps the event details heading clear of header, tabs and save bar after t
       last_delegation: { seq, at: Date.now(), type: "channel.follow", outcome: "delegated" } } });
   });
   await openView(page, "topfi");
-  await page.locator("[data-settings-aside] summary").click();
-  const link = page.getByRole("link", { name: "Im Event-Log ansehen" });
+  const link = page.getByRole("link", { name: "Bei den Ereignissen ansehen" });
   await expect(link).toBeVisible();
   await link.evaluate((element) => { element.scrollIntoView({ block: "end" }); });
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
@@ -244,7 +243,7 @@ test("settings sections and composition editor do not cause horizontal page over
     { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 800 },
     { width: 1024, height: 768 }, { width: 800, height: 900 }, { width: 320, height: 568 }
   ];
-  const sections = ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"] as const;
+  const sections = ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log"] as const;
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     for (const section of sections) {

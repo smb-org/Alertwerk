@@ -1,0 +1,96 @@
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { ApiError, request } from "../data/api";
+import { channelError } from "../sections/channel-errors";
+import { toast } from "../shell/toast";
+import { exportConfig } from "./export-config";
+
+interface Missing { missing_media?: Array<{ name?: string | null; id: number }>; missing_webhook_targets?: Array<{ name?: string | null; id: string }> }
+interface Imported extends Missing { imported: { rules: number; alerts: number; lists: number; counters: number } }
+interface ExportFile { content: Record<string, unknown>; counts: string }
+
+const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
+
+function missingText(missing: Missing): string {
+  const media = (missing.missing_media ?? []).map((item) => item.name ?? `Medium ${String(item.id)}`);
+  const targets = (missing.missing_webhook_targets ?? []).map((item) => item.name ?? item.id);
+  return [media.length ? `Medien: ${media.join(", ")}` : "", targets.length ? `Webhook-Ziele: ${targets.join(", ")}` : ""]
+    .filter(Boolean).join(" · ");
+}
+
+export function ImportDialog({ channelId, login, name, onClose }: {
+  channelId: string; login: string; name: string; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [file, setFile] = useState<ExportFile | null>(null);
+  const [problem, setProblem] = useState("");
+  const [missing, setMissing] = useState<Missing | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current!;
+    if (typeof element.showModal === "function") element.showModal();
+    else element.setAttribute("open", "");
+  }, []);
+
+  /** Über `close()` gibt der Browser den Fokus an den Auslöser zurück. */
+  function close(): void {
+    if (typeof dialog.current?.close === "function") dialog.current.close();
+    else onClose();
+  }
+
+  async function choose(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    setFile(null); setMissing(null); setProblem("");
+    const chosen = event.currentTarget.files?.[0];
+    if (!chosen) return;
+    try {
+      const content = JSON.parse(await chosen.text()) as Record<string, unknown>;
+      setFile({ content, counts: `${String(count(content.rules))} Regeln, ${String(count(content.alerts))} Alerts, ` +
+        `${String(count(content.lists))} Listen, ${String(count(content.counters))} Zähler` });
+    } catch { setProblem("Die Datei ist kein Alertwerk-Export."); }
+  }
+
+  async function run(allowMissing: boolean): Promise<void> {
+    if (!file) return;
+    setBusy(true); setProblem("");
+    try {
+      const result = await request<Imported>(
+        `/admin/c/${encodeURIComponent(channelId)}/import${allowMissing ? "?allow_missing=1" : ""}`,
+        { method: "POST", body: file.content });
+      const left = missingText(result);
+      toast(`Konfiguration in ${name} importiert. Der ersetzte Stand steht im Änderungsverlauf.` +
+        (left ? ` Weggelassen: ${left}.` : ""));
+      close();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "missing_references") {
+        setMissing(error.data as Missing);
+      } else if (error instanceof ApiError && error.code === "validation_failed") {
+        const fields = (error.data?.fields ?? []).slice(0, 3).map((field) => field.field).join(", ");
+        setProblem(`Die Datei enthält ungültige Einträge (${fields}). Nichts wurde geändert.`);
+      } else setProblem(channelError(error));
+    } finally { setBusy(false); }
+  }
+
+  return <dialog ref={dialog} className="ch-dialog" aria-labelledby="ch-import-title" onClose={onClose}
+    onCancel={(event) => { if (busy) event.preventDefault(); }}>
+    <h2 id="ch-import-title">Konfiguration in {name} importieren</h2>
+    <p><strong>Ersetzt:</strong> alle Regeln, Alerts, Listen, Zähler und die Einstellungen (Grenzen, Zeitzone,
+      Follow-Welle, Szene, Sperrbegriffe, Stimme).</p>
+    <p><strong>Bleibt:</strong> Medien, Zugangsdaten, Team, Adressen und Ereignisse.</p>
+    <p>Der ersetzte Stand wird im Änderungsverlauf gesichert. Ungespeicherte Änderungen in offenen Fenstern dieses
+      Kanals lassen sich danach nicht mehr speichern.</p>
+    <label>Export-Datei<input type="file" accept="application/json,.json" onChange={(event) => { void choose(event); }}
+      disabled={busy} data-import-file /></label>
+    <p className="ch-dialog-status" role="status" aria-live="polite" data-kind={problem || missing ? "error" : "ok"}>
+      {problem || (missing ? `In diesem Kanal fehlt: ${missingText(missing)}. Beim Import trotzdem werden Ton und ` +
+        "Ebenen mit diesen Medien sowie diese Webhook-Aktionen weggelassen." : file ? `In der Datei: ${file.counts}.` : "")}</p>
+    <div className="ch-dialog-actions">
+      <button type="button" className="ch-link" disabled={busy}
+        onClick={() => { void exportConfig(channelId, login).catch((error: unknown) => setProblem(channelError(error))); }}>
+        Jetzigen Stand exportieren</button>
+      <button type="button" className="ch-button" disabled={busy} onClick={close}>Abbrechen</button>
+      <button type="button" className="ch-primary" disabled={!file || busy} data-import-run
+        onClick={() => { void run(missing !== null); }}>
+        {busy ? "Wird importiert …" : missing ? "Trotzdem importieren" : "Importieren"}</button>
+    </div>
+  </dialog>;
+}

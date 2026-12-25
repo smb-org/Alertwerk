@@ -6,6 +6,7 @@ import { Aside } from "../sections/Aside";
 import { HeaderOverlayStatus } from "./OverlayStatus";
 import { ConnectionSection } from "../sections/ConnectionSection";
 import { TopfiSection } from "../sections/TopfiSection";
+import { TeamSection } from "../sections/TeamSection";
 import { VoiceSection } from "../sections/VoiceSection";
 import { ChannelHeader, canOpenChannel, channelIdentity, isInvitedGuest, useChannelTitle, type ChannelListResponse } from "./ChannelHeader";
 import { LoginScreen } from "./LoginScreen";
@@ -40,7 +41,6 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const [rulePreviewMount, setRulePreviewMount] = useState<HTMLDivElement | null>(null);
   const [ruleTestMount, setRuleTestMount] = useState<HTMLDivElement | null>(null);
-  const [topfiMount, setTopfiMount] = useState<HTMLDivElement | null>(null);
   const [voiceMount, setVoiceMount] = useState<HTMLDivElement | null>(null);
   const [activeSection, select, show] = useViewHistory(canLeaveView);
   const channelsQuery = useQuery({
@@ -97,10 +97,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   const panelContent = {
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} asideMount={voiceMount} />,
-    topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"} asideMount={topfiMount}
+    topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
-    connection: <ConnectionSection channelId={channelId} />,
+    connection: <ConnectionSection channelId={channelId} role={channel.role} />,
+    team: <TeamSection channelId={channelId} role={channel.role} />,
     lists: <ListsSection channelId={channelId} />,
     counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
     media: <MediaSection channelId={channelId} active={activeSection === "media"} canPurge={channel.role !== "manager"} />,
@@ -147,7 +148,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
               >{panelContent[item.id as keyof typeof panelContent]}</section>)}
             </div>
             <Aside channelId={channelId} activeSection={activeSection} onRulePreviewMount={setRulePreviewMount}
-              onRuleTestMount={setRuleTestMount} onTopfiMount={setTopfiMount} onVoiceMount={setVoiceMount} />
+              onRuleTestMount={setRuleTestMount} onVoiceMount={setVoiceMount} />
           </div>
         </main>
       </div>

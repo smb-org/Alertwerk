@@ -57,7 +57,7 @@ for (const { width, height } of viewports) {
         ...[2, 3, 4].map((id) => ({ user_id: String(id), login: `manager_${String(id)}`, role: "manager" }))] } });
     });
     await page.reload();
-    await openSection(page, "connection");
+    await openSection(page, "team");
     const buttons = page.locator("[data-manager-list] .member-row button");
     await expect(buttons).toHaveCount(3);
     const gaps = await page.evaluate(() => [...document.querySelectorAll("[data-manager-list] .member-row")].flatMap((row) => {
