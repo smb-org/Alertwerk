@@ -80,7 +80,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
 
 /** `src/changes-api.ts`. */
 const CHANGES_ROUTES: Record<string, Coverage> = {
-  "GET /media/trash": READS, "GET /changes/media/*": READS,
+  "GET /media/trash": READS, "GET /changes/media/*": READS, "GET /changes": READS, "GET /changes/*": READS,
   "POST /media/*/(restore|purge)": logged("Medium zurückholen", "Medium endgültig löschen")
 };
 
@@ -88,7 +88,7 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
 const CHANNEL_ROUTES: Record<string, Coverage> = {
   "GET /alerts": READS, "GET /alerts/*": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
   "GET /events/*": READS, "GET /lists": READS, "GET /lists/*": READS, "GET /lists/*/members": READS, "GET /media": READS,
-  "GET /media/trash": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
+  "GET /media/trash": READS, "GET /changes": READS, "GET /changes/*": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
   "POST /alerts": logged("Alert anlegen"), "PUT /alerts/*": logged("Alert ändern"), "DELETE /alerts/*": logged("Alert löschen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
   "POST /rules/reorder": logged("Regeln sortieren"),

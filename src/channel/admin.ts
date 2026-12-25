@@ -42,6 +42,7 @@ import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
 import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { AuthorizationError, confirmActor } from "./changes/authorize";
 import { listTrash, trashedMediaKey } from "./changes/trash";
+import { listChanges, readChange } from "./changes/list";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
@@ -206,6 +207,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
     if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
+    if (path === "/changes" && request.method === "GET") return listChanges(this.changeContext(), url.searchParams, Date.now());
+    const changeMatch = path.match(/^\/changes\/([1-9][0-9]*)$/u);
+    if (changeMatch && request.method === "GET") {
+      return readChange(this.changeContext(), Number(changeMatch[1]), url.searchParams, Date.now());
+    }
     const trashMatch = path.match(/^\/media\/([1-9][0-9]*)\/(restore|purge)$/u);
     if (trashMatch && request.method === "POST") {
       return this.changeTrash(request, Number(trashMatch[1]), trashMatch[2] as "restore" | "purge", actor!);

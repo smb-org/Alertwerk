@@ -23,6 +23,11 @@ export async function handleChangesApi(request: Request, env: Env, channel: Chan
   caller: ChangesCaller): Promise<Response | null> {
   if (path === "/media/trash" && request.method === "GET") return channel.fetch(channelRequest(path, request));
 
+  const entry = path.match(/^\/changes\/[1-9][0-9]*$/u);
+  if ((path === "/changes" || entry) && request.method === "GET") {
+    return channel.fetch(channelRequest(`${path}${new URL(request.url).search}`, request));
+  }
+
   const preview = path.match(/^\/changes\/media\/([1-9][0-9]*)$/u);
   if (preview && request.method === "GET") return previewTrashed(request, env, channel, Number(preview[1]));
 

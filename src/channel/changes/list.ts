@@ -1,0 +1,347 @@
+import {
+  CHANGE_DETAIL_BYTES, CHANGE_LIST_ELEMENTS, CHANGE_PAGE_LIMIT, CHANGE_PAGE_SIZE, CHANGE_SUMMARY_ITEMS,
+  MEDIA_TRASH_RETENTION_MS, type ChangeActor, type ChangeDetailElement, type ChangeDetailResponse, type ChangeElementKind,
+  type ChangeListElement, type ChangeListEntry, type ChangeListResponse, type ChangeListMember, type ChangeState
+} from "../../shared/changes";
+import { isRecord, parseJson } from "../helpers";
+import type { ChangeContext } from "./context";
+import { readSettings } from "./settings";
+import { readElementState, readMembersState } from "./state";
+
+// Reading the history. Nothing here writes, and whatever has expired is left out although it may still be stored.
+
+type ReadContext = Pick<ChangeContext, "sql" | "readKv">;
+
+/** Where a record of a kind lives, for the kinds whose records can be missing and have a key that is never read twice. */
+const RECORDS = [["alert", "SELECT record_id FROM alert"], ["rule", "SELECT record_id FROM rule"],
+  ["list", "SELECT record_id FROM user_list"], ["counter", "SELECT name FROM counter"]] as const;
+
+/** Kinds of which a stored state can be applied again. Media have their own rule. */
+const RESTORABLE: readonly ChangeElementKind[] = ["alert", "rule", "rule_order", "list", "list_members", "counter", "settings"];
+
+const KINDS: readonly string[] = [...RESTORABLE, "media", "topfi_secret", "webhook_target", "link", "channel", "oauth",
+  "migration"];
+
+/** Kinds of which `readElementState` can tell what there is today. */
+const READABLE: readonly string[] = ["alert", "rule", "rule_order", "list", "counter", "settings", "media"];
+
+const JSON_COLUMNS: Record<string, readonly string[]> = { alert: ["doc"], rule: ["conditions", "always_actions", "choices"] };
+
+const MEDIA_OPERATION = /^media-trash:([0-9]+):([0-9]+)$/u;
+
+interface EntryRow {
+  [column: string]: SqlStorageValue;
+  seq: number;
+  at: number;
+  expires_at: number;
+  actor_kind: string;
+  actor_id: string | null;
+  actor_login: string | null;
+  actor_role: string | null;
+  action: string;
+  origin: string | null;
+  reason: string | null;
+  operation_id: string | null;
+}
+
+interface ElementRow {
+  [column: string]: SqlStorageValue;
+  id: number;
+  element_kind: string;
+  element_key: string;
+  element_name: string;
+  summary: string;
+}
+
+const ENTRY_COLUMNS = "seq, at, expires_at, actor_kind, actor_id, actor_login, actor_role, action, origin, reason, operation_id";
+
+/** `GET /changes`. */
+export function listChanges(ctx: ReadContext, params: URLSearchParams, now: number): Response {
+  const query = readQuery(params, ["kind", "deleted", "cursor", "limit"]);
+  const kind = params.get("kind");
+  const deleted = params.get("deleted");
+  const cursor = params.get("cursor");
+  const position = cursor === null ? null : /^([0-9]{1,15}):([0-9]{1,15})$/u.exec(cursor);
+  if (!query || (kind !== null && !KINDS.includes(kind)) || (deleted !== null && deleted !== "0" && deleted !== "1") ||
+      (cursor !== null && !position)) return invalidQuery();
+
+  const missing = deletedEntries(ctx, now);
+  const conditions = ["expires_at > ?"];
+  const bindings: SqlStorageValue[] = [now];
+  if (position) {
+    conditions.push("(at, seq) < (?, ?)");
+    bindings.push(Number(position[1]), Number(position[2]));
+  }
+  if (deleted === "1") {
+    const seqs = [...missing].filter(([, kinds]) => kind === null || kinds.has(kind)).map(([seq]) => seq);
+    // One parameter for all of them: a query takes at most 100.
+    conditions.push("seq IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(seqs));
+  } else if (kind !== null) {
+    conditions.push("EXISTS (SELECT 1 FROM change_element WHERE change_element.seq = change_entry.seq AND element_kind = ?)");
+    bindings.push(kind);
+  }
+  const rows = ctx.sql.exec<EntryRow>(
+    `SELECT ${ENTRY_COLUMNS} FROM change_entry WHERE ${conditions.join(" AND ")} ORDER BY at DESC, seq DESC LIMIT ?`,
+    ...bindings, query.limit + 1).toArray();
+  const page = rows.slice(0, query.limit);
+  const last = page.at(-1);
+  return answer({
+    entries: page.map((entry) => listEntry(ctx, entry, now)),
+    next_cursor: rows.length > page.length && last ? `${String(last.at)}:${String(last.seq)}` : null,
+    deleted_count: missing.size
+  } satisfies ChangeListResponse);
+}
+
+/** `GET /changes/<seq>`. */
+export function readChange(ctx: ReadContext, seq: number, params: URLSearchParams, now: number): Response {
+  const query = readQuery(params, ["cursor", "limit"]);
+  const cursor = params.get("cursor");
+  if (!query || (cursor !== null && !/^[0-9]{1,15}$/u.test(cursor))) return invalidQuery();
+  const entry = ctx.sql.exec<EntryRow>(`SELECT ${ENTRY_COLUMNS} FROM change_entry WHERE seq = ? AND expires_at > ?`,
+    seq, now).toArray()[0];
+  if (!entry) return failure("change_not_found", 404);
+
+  const after = Number(cursor ?? 0);
+  const rows = ctx.sql.exec<ElementRow>(
+    `SELECT id, element_kind, element_key, element_name, summary FROM change_element
+     WHERE seq = ? AND id > ? ORDER BY id LIMIT ?`, seq, after, query.limit).toArray();
+  const elements: ChangeDetailElement[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const element = detailElement(ctx, entry, row);
+    elements.push(element);
+    size += JSON.stringify(element).length;
+    if (size >= CHANGE_DETAIL_BYTES) break;
+  }
+  const lastId = elements.at(-1)?.id ?? after;
+  const remaining = ctx.sql.exec<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM change_element WHERE seq = ? AND id > ?", seq, lastId).one().count;
+  return answer({ ...listEntry(ctx, entry, now), elements, remaining_elements: remaining,
+    next_cursor: remaining > 0 ? String(lastId) : null } satisfies ChangeDetailResponse);
+}
+
+/** Null if there is an unknown parameter or `limit` is not from 1 to the most a page takes. */
+function readQuery(params: URLSearchParams, allowed: readonly string[]): { limit: number } | null {
+  if ([...params.keys()].some((key) => !allowed.includes(key))) return null;
+  const limit = params.get("limit");
+  if (limit === null) return { limit: CHANGE_PAGE_SIZE };
+  return /^[1-9][0-9]{0,2}$/u.test(limit) && Number(limit) <= CHANGE_PAGE_LIMIT ? { limit: Number(limit) } : null;
+}
+
+function listEntry(ctx: ReadContext, entry: EntryRow, now: number): ChangeListEntry {
+  // No column that is stored behind `before` is read, so no state is loaded.
+  const elements = ctx.sql.exec<ElementRow>(
+    `SELECT id, element_kind, element_key, element_name, summary FROM change_element WHERE seq = ? ORDER BY id LIMIT ?`,
+    entry.seq, CHANGE_LIST_ELEMENTS).toArray();
+  const counted = ctx.sql.exec<{ count: number; lost: number | null }>(
+    `SELECT COUNT(*) AS count, MAX(state_version IS NOT NULL AND before IS NULL) AS lost
+     FROM change_element WHERE seq = ?`, entry.seq).one();
+  const trash = MEDIA_OPERATION.exec(entry.operation_id ?? "");
+  return {
+    seq: entry.seq, at: entry.at,
+    expires_at: trash ? Number(trash[2]) + MEDIA_TRASH_RETENTION_MS : entry.expires_at,
+    actor: { kind: entry.actor_kind, id: entry.actor_id, login: entry.actor_login, role: entry.actor_role } as ChangeActor,
+    action: entry.action as ChangeListEntry["action"], origin: entry.origin as ChangeListEntry["origin"], reason: entry.reason,
+    elements: elements.map(listElement), element_count: counted.count,
+    restorable: isRestorable(ctx, entry, now), state_lost: counted.lost === 1
+  };
+}
+
+function listElement(row: ElementRow): ChangeListElement {
+  const omitted: Record<string, number> = {};
+  const summary = Object.fromEntries(Object.entries(readSummary(row.summary)).map(([key, value]) => {
+    if (!Array.isArray(value) || value.length <= CHANGE_SUMMARY_ITEMS) return [key, value];
+    omitted[key] = value.length - CHANGE_SUMMARY_ITEMS;
+    return [key, (value as unknown[]).slice(0, CHANGE_SUMMARY_ITEMS)];
+  }));
+  return { kind: row.element_kind as ChangeElementKind, key: row.element_key, name: row.element_name, summary,
+    ...(Object.keys(omitted).length > 0 ? { summary_omitted: omitted } : {}) };
+}
+
+function readSummary(text: string): Record<string, unknown> {
+  const summary = parseJson(text);
+  return isRecord(summary) ? summary : {};
+}
+
+/** See `ChangeListEntry.restorable`. */
+function isRestorable(ctx: ReadContext, entry: EntryRow, now: number): boolean {
+  if (entry.origin === "rollback") return false;
+  const trashedSince = now - MEDIA_TRASH_RETENTION_MS;
+  // Also without a state: media deleted during a rollback.
+  const trash = MEDIA_OPERATION.exec(entry.operation_id ?? "");
+  if (trash) {
+    return ctx.sql.exec("SELECT 1 FROM media WHERE id = ? AND trashed_at > ?", Number(trash[1]), trashedSince)
+      .toArray().length > 0;
+  }
+  const hasState = ctx.sql.exec(
+    `SELECT 1 FROM change_element WHERE seq = ? AND element_kind IN (SELECT value FROM json_each(?)) AND before IS NOT NULL
+     LIMIT 1`, entry.seq, JSON.stringify(RESTORABLE)).toArray().length > 0;
+  // An older version of a medium can be applied while its file is there.
+  return hasState || ctx.sql.exec(
+    `SELECT 1 FROM change_element AS element JOIN media ON media.id = CAST(element.element_key AS INTEGER)
+     WHERE element.seq = ? AND element.element_kind = 'media' AND element.before IS NOT NULL
+       AND (media.pending_deletion = 0 OR media.trashed_at > ?) LIMIT 1`, entry.seq, trashedSince).toArray().length > 0;
+}
+
+/**
+ * The entries that deleted something which is still missing and has a stored state or is in the trash, each with the kinds
+ * of what is missing. For every element only its newest deletion counts. It looks up what is missing instead of looking
+ * through the states: apart from the members of lists only the keys in the index are read, and one row per missing record.
+ */
+function deletedEntries(ctx: ReadContext, now: number): Map<number, Set<string>> {
+  const found = new Map<number, Set<string>>();
+  const add = (seq: number, kind: string): void => {
+    found.set(seq, (found.get(seq) ?? new Set()).add(kind));
+  };
+  for (const [kind, records] of RECORDS) {
+    // The newest row of a record that is gone is its deletion. A rejected creation that was taken back has no state.
+    for (const { seq } of ctx.sql.exec<{ seq: number }>(
+      `SELECT DISTINCT latest.seq AS seq FROM (
+         SELECT element_key, MAX(seq) AS seq FROM change_element WHERE element_kind = ? AND element_key NOT IN (${records})
+         GROUP BY element_key) AS latest
+       JOIN change_element AS element
+         ON element.element_kind = ? AND element.element_key = latest.element_key AND element.seq = latest.seq
+       JOIN change_entry AS entry ON entry.seq = latest.seq
+       WHERE element.state_version IS NOT NULL AND element.before IS NOT NULL AND entry.expires_at > ?`,
+      kind, kind, now)) add(seq, kind);
+  }
+  for (const { seq } of ctx.sql.exec<{ seq: number }>(
+    `SELECT entry.seq AS seq FROM media
+     JOIN change_entry AS entry ON entry.operation_id = 'media-trash:' || media.id || ':' || media.trashed_at
+     WHERE media.trashed_at > ? AND entry.expires_at > ?`, now - MEDIA_TRASH_RETENTION_MS, now)) add(seq, "media");
+  for (const seq of removedMembers(ctx, now)) add(seq, "list_members");
+  return found;
+}
+
+/** Entries that removed somebody who is still not on the list; for every person only the newest removal. */
+function removedMembers(ctx: ReadContext, now: number): Set<number> {
+  const found = new Set<number>();
+  const seen = new Set<string>();
+  const present = new Map<string, Set<string>>();
+  for (const row of ctx.sql.exec<{ seq: number; list: string; list_id: number; login: string }>(
+    `SELECT element.seq AS seq, element.element_key AS list, user_list.id AS list_id, removed.value AS login
+     FROM change_element AS element
+     JOIN change_entry AS entry ON entry.seq = element.seq
+     JOIN user_list ON user_list.record_id = element.element_key
+     JOIN json_each(element.summary, '$.removed') AS removed
+     WHERE element.element_kind = 'list_members' AND element.before IS NOT NULL AND entry.expires_at > ?
+     ORDER BY element.seq DESC`, now)) {
+    const person = `${row.list}\n${row.login}`;
+    if (seen.has(person)) continue;
+    seen.add(person);
+    let logins = present.get(row.list);
+    if (!logins) {
+      logins = new Set(ctx.sql.exec<{ login: string }>("SELECT login FROM list_member WHERE list_id = ?", row.list_id)
+        .toArray().map((member) => member.login));
+      present.set(row.list, logins);
+    }
+    if (!logins.has(row.login)) found.add(row.seq);
+  }
+  return found;
+}
+
+/** A state and whether it is known; a known state can be that there is nothing. */
+interface Known { state: ChangeState | null; known: boolean }
+
+const UNKNOWN: Known = { state: null, known: false };
+const NOTHING: Known = { state: null, known: true };
+
+function detailElement(ctx: ReadContext, entry: EntryRow, row: ElementRow): ChangeDetailElement {
+  const stored = ctx.sql.exec<{ refs: string | null; state_version: number | null; before: string | null;
+    after_print: string | null }>(
+    "SELECT refs, state_version, before, after_print FROM change_element WHERE id = ?", row.id).one();
+  const kind = row.element_kind;
+  const isLost = stored.state_version !== null && stored.before === null;
+  const before = stored.before === null ? null : publicState(kind, stored.before);
+  // Without a print there is nothing afterwards: a deletion, or an entry that only names the element.
+  const after = stored.after_print === null ? NOTHING : stateAfter(ctx, entry.seq, row, before);
+  return {
+    id: row.id, kind: kind as ChangeElementKind, key: row.element_key, name: row.element_name,
+    summary: readSummary(row.summary), refs: parseJson(stored.refs), before, after: after.state,
+    // A rollback keeps no state although there was one.
+    available: !isLost && after.known && !(entry.origin === "rollback" && stored.state_version === null)
+  };
+}
+
+/** A stored state as it is answered: what cannot be parsed stays text. */
+function publicState(kind: string, text: string): ChangeState {
+  const row = parseJson(text);
+  return isRecord(row) ? parsedColumns(kind, row) : text;
+}
+
+function parsedColumns(kind: string, row: Record<string, unknown>): Record<string, unknown> {
+  const columns = JSON_COLUMNS[kind] ?? [];
+  return Object.fromEntries(Object.entries(row).map(([column, value]) => {
+    if (!columns.includes(column) || typeof value !== "string") return [column, value];
+    try { return [column, JSON.parse(value) as unknown]; } catch { return [column, value]; }
+  }));
+}
+
+/** The state before the next change of the element, or else what there is today. */
+function stateAfter(ctx: ReadContext, seq: number, element: ElementRow, before: ChangeState | null): Known {
+  const { element_kind: kind, element_key: key } = element;
+  if (kind === "list_members") return membersAfter(ctx, seq, key, before);
+  // Entries that only name the element, with neither a state nor a print, changed nothing of it.
+  const next = ctx.sql.exec<{ state_version: number | null; before: string | null }>(
+    `SELECT element.state_version, element.before FROM change_element AS element
+     JOIN change_entry AS entry ON entry.seq = element.seq
+     WHERE element.element_kind = ? AND element.element_key = ? AND element.seq > ?
+       AND (element.state_version IS NOT NULL OR element.after_print IS NOT NULL OR entry.origin = 'rollback')
+     ORDER BY element.seq LIMIT 1`, kind, key, seq).toArray()[0];
+  if (next) return next.before === null ? UNKNOWN : { state: publicState(kind, next.before), known: true };
+  if (!READABLE.includes(kind) || (kind === "settings" && readSettings(ctx, key) === null)) return UNKNOWN;
+  const current = readElementState(ctx, kind as ChangeElementKind, key);
+  return current ? { state: parsedColumns(kind, current.row), known: true } : NOTHING;
+}
+
+/**
+ * The same for some members of a list: every person from the next change that names them, or from the next state of the
+ * whole list, or else from the list today.
+ */
+function membersAfter(ctx: ReadContext, seq: number, listRecordId: string, before: ChangeState | null): Known {
+  if (!isRecord(before) || !Array.isArray(before.user_ids)) return UNKNOWN;
+  const userIds = before.user_ids as string[];
+  const open = new Set(userIds);
+  const members: ChangeListMember[] = [];
+  const take = (state: Record<string, unknown>, covered: Iterable<string>): void => {
+    const listed = new Map((Array.isArray(state.members) ? state.members as ChangeListMember[] : [])
+      .map((member) => [member[0], member]));
+    for (const id of [...covered]) {
+      if (!open.delete(id)) continue;
+      const member = listed.get(id);
+      if (member) members.push(member);
+    }
+  };
+  for (const next of ctx.sql.exec<{ element_kind: string; state_version: number | null; before: string | null }>(
+    `SELECT element_kind, state_version, before FROM change_element
+     WHERE element_kind IN ('list', 'list_members') AND element_key = ? AND seq > ? ORDER BY seq`, listRecordId, seq)) {
+    if (next.state_version === null) continue;
+    const state = parseJson(next.before);
+    if (!isRecord(state)) {
+      // Whom a lost change of members was about is not known; a lost state of the list only says less.
+      if (next.element_kind === "list_members") return UNKNOWN;
+      continue;
+    }
+    take(state, next.element_kind === "list" ? open : Array.isArray(state.user_ids) ? state.user_ids as string[] : []);
+    if (open.size === 0) break;
+  }
+  if (open.size > 0) {
+    const current = readMembersState(ctx, listRecordId, [...open]);
+    take(current?.row ?? {}, open);
+  }
+  members.sort((left, right) => left[0] < right[0] ? -1 : 1);
+  return { state: { user_ids: userIds, members }, known: true };
+}
+
+function answer(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function failure(error: string, status: number): Response {
+  return answer({ error }, status);
+}
+
+function invalidQuery(): Response {
+  return failure("invalid_changes_query", 400);
+}
