@@ -16,6 +16,7 @@ import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./st
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
+import { handleChangesApi } from "./changes-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
@@ -34,6 +35,7 @@ import {
   type SubscriptionState,
   type UserToken
 } from "./twitch";
+import type { ChangeActor, ChangeActorRole } from "./shared/changes";
 import { EVENT_TYPES, type EventType } from "./shared/types";
 import { EVENT_VERSIONS, type SuspensionResult } from "./channel";
 import type { LastDelegation } from "./channel/last-delegation";
@@ -91,6 +93,7 @@ interface DirectoryRpc {
 }
 
 interface ChannelRpc {
+  trashedMediaKey(mediaId: number): Promise<string | null>;
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   prepare(channelId: string): Promise<boolean>;
@@ -99,11 +102,11 @@ interface ChannelRpc {
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
-  rotateLink(role: "overlay" | "goal"): Promise<number | null>;
-  setSuspended(suspended: boolean, channelId: string): Promise<SuspensionResult>;
-  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
+  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | string | null>;
+  setSuspended(suspended: boolean, channelId: string, actor: ChangeActor): Promise<SuspensionResult>;
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
-  removeTopfiSecret(): Promise<void>;
+  removeTopfiSecret(actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   overlayConfig(generation: number): Promise<TopfiOverlayConfig | null>;
   topfiStatus(): Promise<{ status: number; body: {
     ready?: boolean; reason?: string | null; busy?: boolean; budget?: { available: boolean };
@@ -113,7 +116,7 @@ interface ChannelRpc {
     latency_ms?: number
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: unknown, allowMissing: boolean): Promise<{ status: number; json: string }>;
+  importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
@@ -122,22 +125,23 @@ interface ChannelRpc {
     live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean };
     queue_size: number; last_alert: { at: number; type: string } | null }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
-  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
-  deleteWebhookTarget(id: string): Promise<{ ok: boolean; error?: string }>;
+  addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;
+  deleteWebhookTarget(id: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
-  createCounter(label: string): Promise<{
+  createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  patchCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  deleteCounter(name: string): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
-  resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
-    error?: string }>;
-  storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }>;
+  deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
+  resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
+    counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
+  storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
+    Promise<{ ok: boolean; error?: string }>;
   getAppAccessToken(): Promise<string>;
   invalidateAppAccessToken(accessToken: string): Promise<boolean>;
   getUserByLogin(login: string): Promise<unknown | null>;
@@ -376,12 +380,13 @@ export async function handleRequest(
     if (!channels.some((channel) => channel.channelId === channelId)) return errorResponse("channel_not_found", 404);
     let result: SuspensionResult;
     try {
-      result = await env.CHANNEL.getByName(channelId).setSuspended(parsed.value.suspended !== false, channelId);
+      result = await env.CHANNEL.getByName(channelId).setSuspended(parsed.value.suspended !== false, channelId,
+        adminActor(admin.session));
     } catch {
       return errorResponse("channel_unavailable", 503);
     }
     return result.ok ? Response.json({ channel_id: channelId, status: result.status }, { headers: noStoreHeaders() }) :
-      errorResponse(result.error, result.error === "active_channel_limit" ? 409 : 503);
+      rpcErrorResponse(result.error, result.error === "active_channel_limit" ? 409 : 503);
   }
 
   const adminTopfiMatch = url.pathname.match(/^\/admin\/c\/([0-9]{1,25})\/topfi\/status$/u);
@@ -416,7 +421,7 @@ export async function handleRequest(
     }
     const stub = env.CHANNEL.getByName(channelId);
     const result = importing
-      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1")
+      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1", adminActor(admin.session))
       : await stub.exportConfig();
     return new Response(result.json, { status: result.status, headers: {
       ...noStoreHeaders(), "content-type": "application/json", ...(!importing && result.status === 200
@@ -566,8 +571,9 @@ async function finishOAuth(request: Request, env: WorkerEnvironment): Promise<Re
       refreshToken: token.refreshToken,
       expiresAt: Math.min(token.expiresAt, Date.now() + identity.expiresIn * 1000),
       scopes: identity.scopes
-    });
-    if (!stored.ok) return oauthFailure(stored.error ?? "token_storage_failed", 503, clearCookie);
+    }, userActor(current, "owner"));
+    if (!stored.ok) return oauthFailure(stored.error ?? "token_storage_failed",
+      rpcErrorStatus(stored.error, 503), clearCookie);
     const activated = await activateChannel(env, channelId);
     if (!activated.ok) return oauthFailure(activated.error, 409, clearCookie);
     const liveWebhook = eventSubWebhookSupported(base);
@@ -882,13 +888,14 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (!role) return new Response(null, { status: 404, headers: noStoreHeaders() });
   // Invited channels can be prepared (rules, media, lists ...) before the owner authorizes them.
   const channelStatus = await directory(env).channelStatus(channelId);
+  const actor = userActor(session, role);
   if (channelStatus === "invited") await env.CHANNEL.getByName(channelId).prepare(channelId);
 
   if (channelPath === "/media" && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    return channel.fetch(channelRequest(channelPath, request));
+    return channel.fetch(channelRequest(channelPath, request, { actor }));
   }
 
   if (channelPath === "/status" && request.method === "GET") {
@@ -910,18 +917,18 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!isRecord(parsed.value) || typeof parsed.value.name !== "string" || typeof parsed.value.url !== "string") {
       return errorResponse("invalid_webhook_target", 400);
     }
-    const result = await env.CHANNEL.getByName(channelId).addWebhookTarget(parsed.value.name, parsed.value.url);
+    const result = await env.CHANNEL.getByName(channelId).addWebhookTarget(parsed.value.name, parsed.value.url, actor);
     return result.ok ? Response.json({ target_id: result.targetId }, { status: 201, headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_webhook_target", 400);
+      rpcErrorResponse(result.error ?? "invalid_webhook_target", 400);
   }
 
   const webhookTargetMatch = channelPath.match(/^\/webhook-targets\/([A-Za-z0-9_-]{1,64})$/u);
   if (webhookTargetMatch && request.method === "DELETE") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).deleteWebhookTarget(webhookTargetMatch[1]!);
+    const result = await env.CHANNEL.getByName(channelId).deleteWebhookTarget(webhookTargetMatch[1]!, actor);
     return result.ok ? new Response(null, { status: 204, headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "webhook_target_not_found", result.error === "webhook_target_in_use" ? 409 : 404);
+      rpcErrorResponse(result.error ?? "webhook_target_not_found", result.error === "webhook_target_in_use" ? 409 : 404);
   }
 
   const counterMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})$/u);
@@ -937,9 +944,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
     if (!isRecord(parsed.value) || Object.keys(parsed.value).some((key) => key !== "label") ||
         typeof parsed.value.label !== "string") return errorResponse("invalid_counter", 400);
-    const result = await env.CHANNEL.getByName(channelId).createCounter(parsed.value.label);
+    const result = await env.CHANNEL.getByName(channelId).createCounter(parsed.value.label, actor);
     return result.ok ? Response.json(result.counter, { status: 201, headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter",
+      rpcErrorResponse(result.error ?? "invalid_counter",
         result.error === "counter_limit" || result.error === "counter_label_taken" ? 409 : 400);
   }
   if (counterMatch && (request.method === "PATCH" || request.method === "PUT")) {
@@ -958,31 +965,31 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (request.method === "PATCH" && Object.keys(parsed.value).length === 0) return errorResponse("invalid_counter", 400);
     const channel = env.CHANNEL.getByName(channelId);
     const result = request.method === "PATCH"
-      ? await channel.patchCounter(counterMatch[1]!, input)
-      : await channel.updateCounter(counterMatch[1]!, input);
+      ? await channel.patchCounter(counterMatch[1]!, input, actor)
+      : await channel.updateCounter(counterMatch[1]!, input, actor);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
         result.error === "counter_label_taken" ? 409 : 400);
   }
 
   if (counterMatch && request.method === "DELETE") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!);
+    const result = await env.CHANNEL.getByName(channelId).deleteCounter(counterMatch[1]!, actor);
     if (result.ok) return new Response(null, { status: 204, headers: noStoreHeaders() });
     if (result.error === "counter_in_use") return Response.json({ error: "counter_in_use", rules: result.rules ?? [] }, {
       status: 409, headers: noStoreHeaders()
     });
-    return errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+    return rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
       result.error === "delete_locked" ? 503 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
-    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!);
+    const result = await env.CHANNEL.getByName(channelId).resetCounter(counterResetMatch[1]!, actor);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
   }
 
   if (channelPath === "/links" && request.method === "GET") {
@@ -1014,7 +1021,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     const code: LinkRole = linkRole === "overlay" ? "o" : "g";
     if (channelStatus !== "active") return errorResponse("channel_not_active", 409);
     const stub = env.CHANNEL.getByName(channelId);
-    const generation = await stub.rotateLink(linkRole);
+    const generation = await stub.rotateLink(linkRole, actor);
+    if (typeof generation === "string") return rpcErrorResponse(generation, 500);
     if (generation === null) return errorResponse("channel_not_active", 409);
     const token = await signLink(linkConfig.key, channelId, code, generation);
     return Response.json({ role: linkRole, generation, url: `${linkConfig.base}/${linkRole === "overlay" ? "o" : linkRole}/${token}` }, {
@@ -1073,8 +1081,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
     if (request.method === "DELETE") {
-      await env.CHANNEL.getByName(channelId).removeTopfiSecret();
-      return new Response(null, { status: 204, headers: noStoreHeaders() });
+      const removed = await env.CHANNEL.getByName(channelId).removeTopfiSecret(actor);
+      return removed.ok ? new Response(null, { status: 204, headers: noStoreHeaders() }) :
+        rpcErrorResponse(removed.error ?? "topfi_secret_unavailable", 503);
     }
     const parsed = await readJson(request, 4_096);
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
@@ -1084,9 +1093,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     const result = await env.CHANNEL.getByName(channelId).setTopfiSecret({
       overlay_url: parsed.value.overlay_url, api_url: parsed.value.api_url, api_key: parsed.value.api_key
-    });
+    }, actor);
     return result.ok ? Response.json({ ok: true }, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_topfi_secret", 400);
+      rpcErrorResponse(result.error ?? "invalid_topfi_secret", 400);
   }
 
   if (channelPath === "/topfi/check" && request.method === "POST") {
@@ -1239,6 +1248,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (request.method !== "GET" && (!validOrigin(request, env) || !isJsonContent(request))) {
     return errorResponse("invalid_request", 403);
   }
+  const changes = await handleChangesApi(request, env, env.CHANNEL.getByName(channelId), channelPath,
+    { role, actor, epoch: session.epoch });
+  if (changes) return changes;
   const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
     request.method === "PUT" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath) ||
     request.method === "DELETE" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath);
@@ -1259,7 +1271,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body), code: "chat_capacity" }] },
         { status: 409, headers: noStoreHeaders() });
     }
-    const response = await channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { json: parsed.value }));
+    const response = await channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { json: parsed.value, actor }));
     const chatState = await channel.chatRuleState();
     if (reservationId) {
       if (!response.ok || !chatState.enabled) {
@@ -1271,7 +1283,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
           await store.cancelChatSlotReservation(channelId, reservationId);
         }
       } else if (!await store.commitChatSlotReservation(channelId, reservationId, chatState.revision)) {
-        const rolledBack = await rollbackChatRuleWrite(channel, channelPath, request.method, previousChatRule, response);
+        const rolledBack = await rollbackChatRuleWrite(channel, channelPath, request.method, previousChatRule, response,
+          actor);
         if (rolledBack) {
           const afterRollback = await channel.chatRuleState();
           const synced = afterRollback.enabled
@@ -1287,9 +1300,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     return response;
   }
-  const isReplay = request.method === "POST" && /^\/events\/[1-9][0-9]*\/replay$/u.test(channelPath);
-  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request,
-    isReplay ? { actorId: session.uid } : {}));
+  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { actor }));
 }
 
 function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {
@@ -1333,7 +1344,7 @@ async function readChatRule(channel: ChannelRpc, path: string): Promise<Record<s
 }
 
 async function rollbackChatRuleWrite(channel: ChannelRpc, path: string, method: string,
-  previousRule: Record<string, unknown> | null, response: Response): Promise<boolean> {
+  previousRule: Record<string, unknown> | null, response: Response, actor: ChangeActor): Promise<boolean> {
   try {
     const written: unknown = await response.clone().json();
     if (!isRecord(written) || !Number.isSafeInteger(written.id) || !Number.isSafeInteger(written.revision) ||
@@ -1355,7 +1366,7 @@ async function rollbackChatRuleWrite(channel: ChannelRpc, path: string, method: 
       rollbackBody.expected_record_id = written.record_id;
     } else return false;
     const result = await channel.fetch(channelRequest(rollbackPath, null,
-      { method: rollbackMethod, json: rollbackBody, origin: "rollback" }));
+      { method: rollbackMethod, json: rollbackBody, actor, origin: "rollback" }));
     return result.ok;
   } catch {
     return false;
@@ -1446,6 +1457,16 @@ async function adminRequest(request: Request, env: WorkerEnvironment): Promise<A
   if (!isStrongSecret(env.ADMIN_TOKEN)) return { unconfigured: true };
   if (await bearerMatches(request.headers.get("authorization"), env.ADMIN_TOKEN)) return { session: null };
   return null;
+}
+
+/** Whoever a checked session belongs to; `role` comes from the directory, never from the client. */
+function userActor(session: SessionClaims, role: ChangeActorRole): ChangeActor {
+  return { kind: "user", id: session.uid, login: session.login, role };
+}
+
+/** The person behind `adminRequest`: a super admin with a session, or the admin token, which has no account. */
+function adminActor(session: SessionClaims | null): ChangeActor {
+  return session ? userActor(session, "admin") : { kind: "admin_token", id: null, login: null, role: null };
 }
 
 function directory(env: WorkerEnvironment): DirectoryRpc {
@@ -1678,6 +1699,17 @@ function settingsShellContentSecurityPolicy(): string {
 
 function errorResponse(error: string, status: number): Response {
   return Response.json({ error }, { status, headers: noStoreHeaders() });
+}
+
+/** For a failed RPC method; `status` is for the errors that only this method has. */
+function rpcErrorResponse(error: string, status: number): Response {
+  return errorResponse(error, rpcErrorStatus(error, status));
+}
+
+/** A missing person is a fault of the Worker, and a change without an entry is not made, whatever the method. */
+function rpcErrorStatus(error: string | undefined, status: number): number {
+  if (error === "actor_missing" || error === "change_log_failed") return 500;
+  return error === "change_history_full" ? 409 : status;
 }
 
 function noStoreHeaders(): Record<string, string> {

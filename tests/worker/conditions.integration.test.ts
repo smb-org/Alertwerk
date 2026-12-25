@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import type { EventType, RuleCondition } from "../../src/shared/types";
+import { actorHeaders } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface ConditionsChannel {
@@ -32,7 +33,7 @@ async function addRule(instance: ConditionsChannel, type: EventType, conditions:
   const ruleName = isSub && name === "Snapshot fixture"
     ? `${name} ${type === "channel.subscribe" ? "new" : "renewal"}` : name;
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: ruleType, name: ruleName, enabled: true, priority: 0,
       conditions: { v: 1, all: isSub ? [{ field: "ctx.sub_kind", op: "eq",
         value: type === "channel.subscribe" ? "new" : "renewal" }, ...conditions] : conditions },

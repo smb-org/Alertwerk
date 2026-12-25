@@ -17,6 +17,8 @@ export const keys = {
   listMembers: (channelId: string, listId: number | string, filters: { q?: string; cursor?: string }) =>
     ["c", channelId, "lists", listId, "members", filters] as const,
   media: (channelId: string) => ["c", channelId, "media"] as const,
+  // Below `media`, so whatever reloads the library after a write reloads the trash with it.
+  mediaTrash: (channelId: string) => ["c", channelId, "media", "trash"] as const,
   voices: (channelId: string) => ["c", channelId, "voices"] as const,
   topfi: (channelId: string) => ["c", channelId, "topfi"] as const,
   topfiStatus: (channelId: string) => ["c", channelId, "topfi", "status"] as const,

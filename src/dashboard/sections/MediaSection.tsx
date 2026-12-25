@@ -7,9 +7,10 @@ import { markDeleting, useIsDeleting } from "../data/media-deleting";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
-import type { MediaUsage as Usage } from "../../shared/media-limits";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
-import { MediaUsage } from "./MediaUsage";
+import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
+import { MediaTrash, trashHeadingId, useLoadedTrash } from "./MediaTrash";
+import { MediaUsage, type ReportedUsage } from "./MediaUsage";
 import { trimRangeTimes, VideoTrimDialog } from "./VideoTrimDialog";
 
 interface MediaItem {
@@ -27,7 +28,7 @@ interface MediaItem {
 
 interface MediaResponse {
   media: MediaItem[];
-  usage?: Usage;
+  usage?: ReportedUsage;
 }
 
 interface DeleteVariables {
@@ -53,7 +54,8 @@ interface MediaFeedback {
 
 const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
-export function MediaSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+export function MediaSection({ channelId, active = false, canPurge = false }:
+  { channelId: string; active?: boolean; canPurge?: boolean }) {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -96,6 +98,16 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
     setFeedback({ text, kind: error ? "error" : "ok", hidden: true });
     toast(text, error ? "error" : "status");
   }, []);
+
+  // The next alarm deletes the file within seconds; the usage follows without anybody reloading.
+  const purgeReloads = useRef<number[]>([]);
+  useEffect(() => () => purgeReloads.current.forEach((timer) => window.clearTimeout(timer)), []);
+  function followPurge(): void {
+    reservedFeedback("Medium endgültig gelöscht. Der Platz wird gleich frei.", false);
+    for (const delay of [1_500, 5_000, 15_000]) {
+      purgeReloads.current.push(window.setTimeout(() => { void refetchMedia(); }, delay));
+    }
+  }
 
   const uploadWrite = useWrite<UploadVariables, UploadResult>({
     channelId,
@@ -163,12 +175,13 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       toast(names ? `Medium wird noch verwendet: ${names}` : displayError(error), "error");
       return;
     }
-    const text = apiError?.code === "media_delete_failed"
-      ? "Medium konnte nicht gelöscht werden."
+    const text = apiError?.code === "change_log_failed"
+      ? `Medium konnte nicht gelöscht werden. ${displayError(error)}`
       : displayError(error);
-    setFeedback({ text, kind: "error", hidden: false, retry: () => {
+    // With a full history, trying again cannot succeed.
+    setFeedback({ text, kind: "error", hidden: false, ...(apiError?.code === "change_history_full" ? {} : { retry: () => {
       void retry();
-    } });
+    } }) });
   }
 
   function beginDelete(): void {
@@ -177,10 +190,14 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
 
   const media = mediaQuery.data?.media ?? [];
   const isUploading = uploading || queuedCount > 0;
+  // Missing with the worker of the fallback version, which has no routes for the trash.
+  const trashedCount = mediaQuery.data?.usage?.trashed?.count ?? 0;
+  // The card hides itself while its list is empty, although the usage may still count a medium.
+  const trashShown = useLoadedTrash(channelId)?.length !== 0;
 
   return <>
     <div>
-      <h1 className="panel-title" data-panel-heading="media">Medien</h1>
+      <h1 className="panel-title" data-panel-heading="media" tabIndex={-1}>Medien</h1>
       <p className="panel-intro">Bilder, Videos und Audio für deine Alerts.</p>
     </div>
     <div className="card media-content">
@@ -194,7 +211,8 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
         <span className="btn-small upload-select-button">Dateien auswählen</span>
         <small>Bis zu 50 MB je Datei</small>
       </label>
-      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} />
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge}
+        {...(trashedCount > 0 && trashShown ? { onShowTrash: () => document.getElementById(trashHeadingId)?.focus() } : {})} />
       <div className="upload-progress-slot">
         <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       </div>
@@ -212,6 +230,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
           <button type="button" className="btn-small" onClick={() => { void refetchMedia(); }}>Erneut laden</button></p>}
       </div>
     </div>
+    {trashedCount > 0 && <MediaTrash channelId={channelId} canPurge={canPurge} active={active} onPurged={followPurge} />}
   </>;
 }
 
@@ -238,7 +257,7 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
   });
 
   async function deleteMedia(skipConfirm: boolean): Promise<void> {
-    if (!skipConfirm && !window.confirm(`Medium „${item.name}“ löschen?`)) return;
+    if (!skipConfirm && !window.confirm(`„${item.name}“\nIn den Papierkorb legen? 30 Tage zurückholbar`)) return;
     onDeletePending();
     const release = markDeleting(channelId, item.id);
     let result: DeleteResult | undefined;
@@ -252,14 +271,9 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
     onDeleteFailure(item, result.error, () => deleteMedia(true));
   }
 
-  const kindLabels: Record<string, string> = { audio: "Audio", image: "Bild", video: "Video" };
-  const bytesPerMb = 1024 * 1024;
-  const size = item.bytes < bytesPerMb
-    ? `${String(Math.max(1, Math.round(item.bytes / 1024)))} kB`
-    : `${number(item.bytes / bytesPerMb)} MB`;
   // A trimmed video counts its clip.
   const length = effectiveDurationMs(item);
-  const duration = length ? ` · ${number(length / 1000)} s` : "";
+  const duration = length ? ` · ${mediaSeconds(length)}` : "";
   const trim = mediaTrim(item);
 
   return <article className="media-card" data-kind={item.kind}>
@@ -270,8 +284,8 @@ function MediaCard({ item, channelId, onNameState, onDeletePending, onDeleteFail
       : <AudioPreview url={item.url} />}
     <MediaNameForm item={item} channelId={channelId} onNameState={onNameState}>
       <p className="media-meta muted">
-        <span className="media-kind">{kindLabels[item.kind] ?? "Medium"}</span>
-        <span>{size}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
+        <span className="media-kind">{mediaKindLabels[item.kind] ?? "Medium"}</span>
+        <span>{mediaSize(item.bytes)}{duration}{item.mime === "video/mp4" ? " · Kein Alpha" : ""}</span>
       </p>
     </MediaNameForm>
     <p className="muted">{item.used_by?.length
@@ -365,51 +379,6 @@ function MediaNameForm({ item, channelId, onNameState, children }: {
   </form>;
 }
 
-/** Gets its source only when the card comes near the view: up to 100 videos would otherwise load at once. */
-function VideoPreview({ url }: { url: string }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (near || !video) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
-    }, { rootMargin: "300px" });
-    observer.observe(video);
-    return () => observer.disconnect();
-  }, [near]);
-
-  return <video ref={videoRef} src={near ? url : undefined} className="media-preview" muted playsInline controls preload="metadata" />;
-}
-
-function AudioPreview({ url }: { url: string }) {
-  const [playing, setPlaying] = useState(false);
-  const audioRef = useRef<HTMLAudioElement>(null);
-  return <div className="media-preview media-audio-preview" aria-label="Audio-Vorschau">
-    <span className="media-audio-wave" aria-hidden="true">
-      <svg viewBox="0 0 48 48"><path d="M8 19h8l10-8v26l-10-8H8zM32 18a9 9 0 0 1 0 12m4-17a16 16 0 0 1 0 22" /></svg>
-    </span>
-    <button type="button" className="media-audio-play" aria-label={playing ? "Anhalten" : "Abspielen"}
-      title={playing ? "Anhalten" : "Abspielen"} aria-pressed={playing} onClick={async () => {
-        const audio = audioRef.current;
-        if (!audio) return;
-        if (audio.paused) {
-          try { await audio.play(); setPlaying(true); }
-          catch { toast("Audio konnte nicht abgespielt werden.", "error"); }
-        } else {
-          audio.pause();
-          setPlaying(false);
-        }
-      }}>
-      <svg viewBox="0 0 24 24">{playing
-        ? <path d="M8 6h3v12H8zM14 6h3v12h-3z" />
-        : <path d="m8 5 12 7-12 7z" />}</svg>
-    </button>
-    <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} />
-  </div>;
-}
-
 async function sendUpload(channelId: string, file: File, duration: number, onProgress: (value: number) => void): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -451,12 +420,12 @@ function readDuration(file: File): Promise<number> {
   });
 }
 
-function loadedUsage(queryClient: QueryClient, channelId: string): Usage | undefined {
+function loadedUsage(queryClient: QueryClient, channelId: string): ReportedUsage | undefined {
   const key = keys.media(channelId);
   return queryClient.getQueryState(key)?.status === "success" ? queryClient.getQueryData<MediaResponse>(key)?.usage : undefined;
 }
 
-function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined): string {
+function uploadErrorMessage(error: unknown, file: File, usage: ReportedUsage | undefined): string {
   let code = typeof error === "string" ? error : error instanceof Error ? error.message : "upload_failed";
   // The server refuses before it has read a large file; the browser then only sees a broken connection.
   if (code === "upload_failed" && usage && (usage.count >= usage.max_count || usage.bytes + file.size > usage.max_bytes)) {
@@ -468,7 +437,7 @@ function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
-    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
+    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Gelöschte Medien zählen mit, solange sie im Papierkorb liegen.`,
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };
@@ -482,10 +451,6 @@ function withoutControlCharacters(value: string): string {
 
 function channelApi(channelId: string, path: string): string {
   return `/api/c/${encodeURIComponent(channelId)}${path}`;
-}
-
-function number(value: number): string {
-  return new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

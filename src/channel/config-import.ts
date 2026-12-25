@@ -8,7 +8,10 @@ import {
 } from "./helpers";
 import { ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
-import { raiseRevisionHighWater } from "./changes/revision";
+import { importElements, minimumImportBytes } from "./changes/import";
+import { ChangeLogError, changeErrorStatus, recordChange, requireProtectedRoom } from "./changes/record";
+import { nextRestoredRevision, raiseRevisionHighWater } from "./changes/revision";
+import type { ChangeActor } from "../shared/changes";
 import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult
 } from "./config-transfer";
@@ -23,7 +26,8 @@ export interface ConfigTransferContext extends ChangeContext {
   validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition>;
   validateRuleReferences(type: RuleEventType, conditions: RuleConditions, always: unknown, choices: unknown):
     { field: string; code: string } | null;
-  saveSettings(value: Record<string, unknown>): { status: number };
+  /** Checks settings like the settings route; null if it would refuse them. `save` writes, `announce` tells the overlays. */
+  prepareSettings(value: Record<string, unknown>): { save(): void; announce(): void } | null;
   applySubscriptionCoverageChange(now: number, update: () => void): void;
   eventSubTypes(): string[];
   reconcileEventSub(): void;
@@ -86,13 +90,14 @@ export function buildExport(ctx: ConfigTransferContext): TransferResult {
 
 /**
  * Replaces the configuration with an export. Everything is validated with the validators of the normal API and
- * written in one transaction; any error leaves the channel untouched. Media and webhook targets are matched in
+ * written in one transaction, together with one entry in the history that keeps all it replaces; any error leaves the
+ * channel untouched, also a history without room for that. Media and webhook targets are matched in
  * this channel (media by name, kind and size; targets by name). References without a match reject the import
  * with a list, unless `allowMissing` is set: then the sound of an alert is cleared, layers with such a media and
  * webhook actions are dropped.
  */
 export function applyImport(ctx: ConfigTransferContext, body: unknown,
-  allowMissing: boolean): TransferResult {
+  allowMissing: boolean, actor: ChangeActor): TransferResult {
   const fail = (error: string, status: number, extra: Record<string, unknown> = {}): TransferResult =>
     ({ status, body: { error, ...extra } });
   if (runsOnNewerSchema(ctx)) return fail("delete_locked", 503);
@@ -282,96 +287,114 @@ export function applyImport(ctx: ConfigTransferContext, body: unknown,
   const beforeTypes = ctx.eventSubTypes();
   const removedCounters = ctx.sql.exec<{ name: string }>("SELECT name FROM counter").toArray()
     .map((row) => row.name).filter((name) => !counterNames.has(name));
-  try {
-    ctx.transaction(() => {
-      const abort = (fields: Array<{ field: string; code: string }>): never => { throw new ImportAbort(fields); };
-      const alertMap = new Map<number, number>();
-      raiseRevisionHighWater(ctx, sql.exec<{ revision: number }>(`SELECT MAX(revision) AS revision FROM (
-        SELECT revision FROM alert UNION ALL SELECT revision FROM rule UNION ALL SELECT revision FROM user_list)`)
-        .one().revision);
-      sql.exec("DELETE FROM alert");
-      for (const alert of alerts) {
-        sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-          alert.name, JSON.stringify(alert.doc), now, crypto.randomUUID());
-        alertMap.set(alert.id, sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id);
+  let announceSettings = (): void => undefined;
+  const replace = (): void => {
+    const abort = (fields: Array<{ field: string; code: string }>): never => { throw new ImportAbort(fields); };
+    const alertMap = new Map<number, number>();
+    raiseRevisionHighWater(ctx, sql.exec<{ revision: number }>(`SELECT MAX(revision) AS revision FROM (
+      SELECT revision FROM alert UNION ALL SELECT revision FROM rule UNION ALL SELECT revision FROM user_list)`)
+      .one().revision);
+    // A new record can get the id of an old one. No editor may take it for that one, whatever revision it knows.
+    const revision = nextRestoredRevision(ctx);
+    sql.exec("DELETE FROM alert");
+    for (const alert of alerts) {
+      sql.exec("INSERT INTO alert (name, doc, updated_at, record_id, revision) VALUES (?, ?, ?, ?, ?)",
+        alert.name, JSON.stringify(alert.doc), now, crypto.randomUUID(), revision);
+      alertMap.set(alert.id, sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id);
+    }
+    const listMap = new Map<number, number>();
+    // Who stays on a system list keeps the time of joining: the history names only those who changed.
+    const joined = new Map(sql.exec<{ user_id: string; list_id: number; login: string; display_name: string; added_at: number }>(
+      `SELECT user_id, list_id, login, display_name, added_at FROM list_member
+       WHERE list_id IN (SELECT id FROM user_list WHERE system = 1)`).toArray().map((member) =>
+      [JSON.stringify([member.list_id, member.user_id, member.login, member.display_name]), member.added_at]));
+    sql.exec("DELETE FROM list_member");
+    sql.exec("DELETE FROM user_list WHERE system = 0");
+    // Also a system list the export does not contain has just lost its members.
+    sql.exec("UPDATE user_list SET revision = revision + 1 WHERE system = 1");
+    for (const list of lists) {
+      if (list.system) {
+        const row = sql.exec<{ id: number }>("SELECT id FROM user_list WHERE system = 1 AND name = ?", list.name)
+          .toArray()[0];
+        if (!row) abort([{ field: "lists", code: "system_list_unknown" }]);
+        listMap.set(list.id, row!.id);
+      } else {
+        sql.exec("INSERT INTO user_list (name, system, record_id, revision) VALUES (?, 0, ?, ?)",
+          list.name, crypto.randomUUID(), revision);
+        listMap.set(list.id, sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id);
       }
-      const listMap = new Map<number, number>();
-      sql.exec("DELETE FROM list_member");
-      sql.exec("DELETE FROM user_list WHERE system = 0");
-      for (const list of lists) {
-        if (list.system) {
-          const row = sql.exec<{ id: number }>("SELECT id FROM user_list WHERE system = 1 AND name = ?", list.name)
-            .toArray()[0];
-          if (!row) abort([{ field: "lists", code: "system_list_unknown" }]);
-          sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ?", row!.id);
-          listMap.set(list.id, row!.id);
-        } else {
-          sql.exec("INSERT INTO user_list (name, system, record_id) VALUES (?, 0, ?)", list.name, crypto.randomUUID());
-          listMap.set(list.id, sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id);
-        }
-        for (const member of list.members) sql.exec(
-          "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)",
-          member.user_id, listMap.get(list.id)!, member.login, member.display_name, now);
-      }
-      sql.exec("DELETE FROM counter");
-      for (const counter of counters) sql.exec(
-        "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, ?, ?)",
-        counter.name, counter.label, counter.value, counter.goal, now);
-      const tombstones = parseJson(ctx.readKv("counter_name_tombstones"));
-      if (Array.isArray(tombstones)) ctx.writeKv("counter_name_tombstones",
-        JSON.stringify(tombstones.filter((name) => !counterNames.has(name as string))));
-      const settingsResponse = ctx.saveSettings({ ...configInput,
-        expected_revision: Number(ctx.readKv("settings_revision") ?? 1) });
-      if (settingsResponse.status !== 200) abort([{ field: "settings", code: "invalid" }]);
-      if (voice !== undefined) ctx.writeKv("voice_default", JSON.stringify({ provider: "google", voice }));
+      for (const member of list.members) sql.exec(
+        "INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)",
+        member.user_id, listMap.get(list.id)!, member.login, member.display_name,
+        joined.get(JSON.stringify([listMap.get(list.id), member.user_id, member.login, member.display_name])) ?? now);
+    }
+    sql.exec("DELETE FROM counter");
+    for (const counter of counters) sql.exec(
+      "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, ?, ?)",
+      counter.name, counter.label, counter.value, counter.goal, now);
+    const tombstones = parseJson(ctx.readKv("counter_name_tombstones"));
+    if (Array.isArray(tombstones)) ctx.writeKv("counter_name_tombstones",
+      JSON.stringify(tombstones.filter((name) => !counterNames.has(name as string))));
+    const settings = ctx.prepareSettings({ ...configInput,
+      expected_revision: Number(ctx.readKv("settings_revision") ?? 1) });
+    if (!settings) return abort([{ field: "settings", code: "invalid" }]);
+    settings.save();
+    announceSettings = () => { settings.announce(); };
+    if (voice !== undefined) ctx.writeKv("voice_default", JSON.stringify({ provider: "google", voice }));
 
-      ctx.applySubscriptionCoverageChange(now, () => {
-        sql.exec("DELETE FROM cooldown");
-        sql.exec("DELETE FROM rule");
-        const ordered = [...rules].sort((a, b) => a.position - b.position || a.index - b.index);
-        const next = new Map<string, number>();
-        for (const rule of ordered) {
-          const draft = rule.draft;
-          const issues: Array<{ field: string; code: string }> = [];
-          const conditions = draft.conditions as RuleConditions;
-          for (const [conditionIndex, condition] of conditions.all.entries()) {
-            if ((condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value)) {
-              const target = listMap.get(condition.value.list_id as number);
-              if (target === undefined) issues.push({ field: `${rule.path}.conditions.all[${String(conditionIndex)}]`, code: "reference" });
-              else condition.value = { ...condition.value, list_id: target };
-            }
-          }
-          mapRuleActions(draft as { always_actions: unknown; choices: unknown }, (action, actionPath) => {
-            const key = action.type === "alert" ? "alert_id" : action.type === "topfi" ? "fallback_alert_id" : null;
-            if (key === null) return action;
-            const target = alertMap.get(action[key] as number);
-            if (target === undefined) issues.push({ field: `${rule.path}.${actionPath}`, code: "alert_reference" });
-            return { ...action, [key]: target ?? action[key] };
-          });
-          const referenceError = ctx.validateRuleReferences(rule.type, conditions, draft.always_actions, draft.choices);
-          if (referenceError) issues.push({ field: `${rule.path}.${referenceError.field}`, code: referenceError.code });
-          if (issues.length > 0) abort(issues);
-          const position = next.get(rule.type) ?? 0;
-          next.set(rule.type, position + 1);
-          sql.exec(
-            `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
-               cooldown_scope, priority, is_fallback, is_legacy_fallback, always_actions, choices, needs_remote,
-               tts_user_text, updated_at, record_id, include_gifts)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            rule.type, position, draft.enabled === false ? 0 : 1, String(draft.name).trim(), JSON.stringify(conditions),
-            typeof draft.text_override === "string" ? draft.text_override : null, draft.cooldown_s, draft.cooldown_scope,
-            draft.priority, draft.is_fallback === true ? 1 : 0, draft.is_legacy_fallback === true ? 1 : 0,
-            JSON.stringify(draft.always_actions), JSON.stringify(draft.choices),
-            ruleNeedsRemote(rule.type, conditions) ? 1 : 0,
-            draft.tts_user_text === true ? 1 : draft.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
-            draft.include_gifts === true ? 1 : 0);
+    sql.exec("DELETE FROM cooldown");
+    sql.exec("DELETE FROM rule");
+    const ordered = [...rules].sort((a, b) => a.position - b.position || a.index - b.index);
+    const next = new Map<string, number>();
+    for (const rule of ordered) {
+      const draft = rule.draft;
+      const issues: Array<{ field: string; code: string }> = [];
+      const conditions = draft.conditions as RuleConditions;
+      for (const [conditionIndex, condition] of conditions.all.entries()) {
+        if ((condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value)) {
+          const target = listMap.get(condition.value.list_id as number);
+          if (target === undefined) issues.push({ field: `${rule.path}.conditions.all[${String(conditionIndex)}]`, code: "reference" });
+          else condition.value = { ...condition.value, list_id: target };
         }
+      }
+      mapRuleActions(draft as { always_actions: unknown; choices: unknown }, (action, actionPath) => {
+        const key = action.type === "alert" ? "alert_id" : action.type === "topfi" ? "fallback_alert_id" : null;
+        if (key === null) return action;
+        const target = alertMap.get(action[key] as number);
+        if (target === undefined) issues.push({ field: `${rule.path}.${actionPath}`, code: "alert_reference" });
+        return { ...action, [key]: target ?? action[key] };
       });
+      const referenceError = ctx.validateRuleReferences(rule.type, conditions, draft.always_actions, draft.choices);
+      if (referenceError) issues.push({ field: `${rule.path}.${referenceError.field}`, code: referenceError.code });
+      if (issues.length > 0) abort(issues);
+      const position = next.get(rule.type) ?? 0;
+      next.set(rule.type, position + 1);
+      sql.exec(
+        `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
+           cooldown_scope, priority, is_fallback, is_legacy_fallback, always_actions, choices, needs_remote,
+           tts_user_text, updated_at, record_id, include_gifts, revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        rule.type, position, draft.enabled === false ? 0 : 1, String(draft.name).trim(), JSON.stringify(conditions),
+        typeof draft.text_override === "string" ? draft.text_override : null, draft.cooldown_s, draft.cooldown_scope,
+        draft.priority, draft.is_fallback === true ? 1 : 0, draft.is_legacy_fallback === true ? 1 : 0,
+        JSON.stringify(draft.always_actions), JSON.stringify(draft.choices),
+        ruleNeedsRemote(rule.type, conditions) ? 1 : 0,
+        draft.tts_user_text === true ? 1 : draft.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
+        draft.include_gifts === true ? 1 : 0, revision);
+    }
+  };
+  try {
+    // The outermost transaction, so that what follows from another coverage happens only if the import is kept.
+    ctx.applySubscriptionCoverageChange(now, () => {
+      requireProtectedRoom(ctx, minimumImportBytes(ctx));
+      recordChange(ctx, { actor, action: "import", now, elements: importElements(ctx, replace) });
     });
   } catch (error) {
     if (error instanceof ImportAbort) return fail("validation_failed", 400, { fields: error.fields, ...missing });
+    if (error instanceof ChangeLogError) return fail(error.code, changeErrorStatus(error));
     throw error;
   }
+  announceSettings();
   ctx.invalidateRuleCache();
   const afterTypes = ctx.eventSubTypes();
   if (eventSubTypesChanged(beforeTypes, afterTypes)) ctx.reconcileEventSub();

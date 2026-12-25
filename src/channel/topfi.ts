@@ -13,6 +13,10 @@ import {
   parseTokenEncryptionKeys, send, topfiApiEndpoint
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
+import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import { changeSettings, recordNamed } from "./changes/element";
+import { tryChange } from "./changes/record";
+import type { ChangeActor } from "../shared/changes";
 import { selectSocketOwner } from "./overlay-owner";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
 import {
@@ -88,7 +92,8 @@ export abstract class ChannelTopfi extends ChannelBase {
   protected abstract enforceQueueLimit(incomingSeq: number, priority: number, now: number): void;
   protected abstract expireQueueEvent(seq: number, now: number, reason?: string): void;
 
-  async setTopfiSecret(secret: TopfiSecretInput): Promise<{ ok: boolean; error?: string }> {
+  async setTopfiSecret(secret: TopfiSecretInput, actor: ChangeActor): Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const actionEnv = this.actionEnvironment();
     const normalized = normalizeTopfiSecretInput(secret, actionEnv.TOPFI_ALLOWED_ORIGINS);
     if (!normalized.ok) return { ok: false, error: normalized.error };
@@ -109,20 +114,33 @@ export abstract class ChannelTopfi extends ChannelBase {
         latest.secret.apiKey !== value.apiKey) {
       return { ok: false, error: "topfi_configuration_changed" };
     }
-    this.ctx.storage.transactionSync(() => {
+    const changes = this.changeContext();
+    const refused = tryChange(changes, () => {
       this.writeKv("topfi_secret", JSON.stringify({ kid: activeKey.kid, ...encrypted } satisfies EncryptedTopfiSecret));
       this.writeKv("topfi_secret_version", String(readGeneration(this.readKv("topfi_secret_version")) + 1));
       this.bumpTopfiOverlayConfigVersion();
       this.writeKv("topfi_last", "null");
+      recordNamed(changes, { kind: "topfi_secret", key: "topfi", action: "update", actor, now: Date.now() });
     });
+    if (refused) return refused;
     this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
     return { ok: true };
   }
 
-  async removeTopfiSecret(): Promise<void> {
-    if (removeTopfiCredentials(this.topfiCredentialContext())) this.notifyTopfiOverlayConfigChanged();
+  async removeTopfiSecret(actor: ChangeActor): Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
+    const stored = hasStoredTopfiSecret(this.readKv("topfi_secret"));
+    if (stored || this.topfiDelegationEnabled()) {
+      const changes = this.changeContext();
+      const refused = tryChange(changes, () => changeSettings(changes, { groups: ["topfi"], action: "delete", actor,
+        now: Date.now(), also: stored ? [{ kind: "topfi_secret", key: "topfi" }] : [] },
+      () => { removeTopfiCredentials(this.topfiCredentialContext()); }));
+      if (refused) return refused;
+      this.notifyTopfiOverlayConfigChanged();
+    }
     await this.nextWake();
+    return { ok: true };
   }
 
   protected topfiCredentialContext(): TopfiCredentialContext {

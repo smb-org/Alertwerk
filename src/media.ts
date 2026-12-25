@@ -1,3 +1,4 @@
+import { ChangeLogError } from "./channel/changes/record";
 import { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT } from "./shared/media-limits";
 
 export { MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT };
@@ -27,11 +28,13 @@ export function mediaKindsForValidation(rows: readonly { id: number; kind: strin
   return new Map(rows.filter((row) => row.pending_deletion !== 1).map((row) => [row.id, row.kind]));
 }
 
+/** False if the row could not be written. A `ChangeLogError` passes through. In both cases the file is deleted again. */
 export async function persistMediaMetadata(upload: StoredUpload,
   bucket: { delete(key: string): Promise<unknown> }, persist: () => void): Promise<boolean> {
   try { persist(); return true; }
-  catch {
+  catch (error) {
     try { await bucket.delete(upload.key); } catch { /* Metadata failure remains the primary error. */ }
+    if (error instanceof ChangeLogError) throw error;
     return false;
   }
 }

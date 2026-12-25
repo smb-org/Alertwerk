@@ -3,6 +3,8 @@ import { env } from "cloudflare:test";
 import { fixtureFor } from "../../src/fixtures";
 import { parseEvent } from "../../src/events";
 import { mergeGiftRules } from "../../src/shared/gift-rules";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 import { uniqueTwitchId } from "./test-ids";
 
@@ -26,7 +28,7 @@ interface GiftChannel extends ChannelAlarmStub {
   runAlarmForTest(deadlineMs?: number): Promise<void>;
   setSubStateForTest(rows: Array<{ user_id: string; tier: "1000" | "2000" | "3000"; source: "paid" | "gift" | "prime";
     ended_at: number | null; updated_at: number }>): Promise<void>;
-  createCounter(label: string): Promise<{ counter?: { name: string } }>;
+  createCounter(label: string, actor: ChangeActor): Promise<{ counter?: { name: string } }>;
   nextWakeForTest(now: number): Promise<void>;
   deleteAlarmForTest(): Promise<void>;
   eventStatuses(seqs: number[]): Promise<string[]>;
@@ -57,7 +59,7 @@ async function setup(name: string, suppressAlarms = true): Promise<{ instance: G
 
 async function call(instance: GiftChannel, method: string, path: string, body?: unknown): Promise<Response> {
   return instance.fetch(new Request(`https://channel.internal${path}`, { method,
-    headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    headers: { ...actorHeaders(), "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
 }
 
 async function rules(instance: GiftChannel, type: string): Promise<Array<RuleJson>> {
@@ -447,7 +449,7 @@ describe("rule changes during a pending gift evaluation", () => {
     const { instance, channelId } = await setup(name);
     await silenceFallbacks(instance);
     await instance.suppressAlarmsForTest(false);
-    const counter = counterOn ? (await instance.createCounter("Subs")).counter!.name : null;
+    const counter = counterOn ? (await instance.createCounter("Subs", testActor)).counter!.name : null;
     const counting = counter ? [{ type: "counter", counter, delta: 1 }] : [];
     await addRule(instance, GIFT, "Kontoalter", { conditions: { v: 1, all: [
       { field: "ctx.account_age_days", op: "gte", value: 0 }] },

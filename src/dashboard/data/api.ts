@@ -48,10 +48,23 @@ export async function request<T = unknown>(path: string, init: ApiRequestInit = 
   return data as T;
 }
 
+const historyMessages: Record<string, string> = {
+  change_history_full: "Der Änderungsverlauf ist voll, deshalb wurde nichts geändert. Löschen und Entfernen geht wieder, " +
+    "sobald ältere Einträge nach 90 Tagen ablaufen.",
+  change_log_failed: "Die Änderung ließ sich nicht im Änderungsverlauf festhalten und wurde deshalb nicht ausgeführt. " +
+    "Bitte erneut versuchen."
+};
+
+/** Why the change history refused a change; undefined for any other error. For places that have a text of their own. */
+export function historyError(error: unknown): string | undefined {
+  return error instanceof ApiError ? historyMessages[error.code] : undefined;
+}
+
 export function displayError(error: unknown): string {
   const apiError = error instanceof ApiError ? error : null;
   const code = apiError?.code ?? "request_failed";
   const messages: Record<string, string> = {
+    ...historyMessages,
     unauthorized: "Melde dich an, um fortzufahren.",
     forbidden: "Du darfst diese Änderung nicht vornehmen.",
     not_authorized: "Für diese Aktion fehlt die Twitch-Autorisierung.",
@@ -64,7 +77,9 @@ export function displayError(error: unknown): string {
     list_member_limit: "Die maximale Anzahl an Listeneinträgen ist erreicht.",
     list_name_exists: "Eine Liste mit diesem Namen existiert bereits.",
     delete_locked: "Löschen und Entfernen ist vorübergehend gesperrt. Bitte später erneut versuchen.",
-    media_delete_pending: "Das Medium wird gerade gelöscht.",
+    media_delete_pending: "Das Medium ist bereits gelöscht.",
+    media_not_in_trash: "Das Medium liegt nicht mehr im Papierkorb.",
+    authorization_unavailable: "Die Berechtigung ließ sich gerade nicht prüfen. Bitte erneut versuchen.",
     channel_suspended: "Der Kanal ist gesperrt. Es wird nichts gesendet.",
     invalid_test_event: "Der Test konnte nicht zusammengestellt werden.",
     replay_blocked: "Dieses Event kann nicht erneut abgespielt werden.",

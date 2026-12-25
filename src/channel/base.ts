@@ -16,6 +16,11 @@ import {
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
+import type { ChangeContext, MediaDueCache, UnplannedEntries } from "./changes/context";
+import { recordNamed } from "./changes/element";
+import { tryChange, type ChangeRefusal } from "./changes/record";
+import type { ChangeActor } from "../shared/changes";
 import { rulesForEvaluation } from "../shared/gift-rules";
 import { isServableMedia } from "./changes/trash";
 
@@ -63,6 +68,8 @@ export abstract class ChannelBase extends DurableObject<Env> {
   private userRefreshPromiseFetcher: typeof fetch | null = null;
   protected overlayMediaTokenWrites = 0;
   private chatRulesCache: Rule[] | null = null;
+  private readonly mediaDue: MediaDueCache = {};
+  protected readonly unplannedEntries: UnplannedEntries = {};
   protected fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
     text?: string; error?: string; delayMs?: number }> = [];
   protected readonly testFetchRequestGates: TestFetchRequestGate[] = [];
@@ -173,7 +180,9 @@ export abstract class ChannelBase extends DurableObject<Env> {
     };
   }
 
-  async storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }> {
+  async storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
+      Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isTwitchId(channelId) || typeof token.accessToken !== "string" || !token.accessToken ||
         typeof token.refreshToken !== "string" || !token.refreshToken || !Number.isSafeInteger(token.expiresAt) ||
         !Array.isArray(token.scopes) || !token.scopes.every((scope) => typeof scope === "string")) {
@@ -192,11 +201,20 @@ export abstract class ChannelBase extends DurableObject<Env> {
     if (readGeneration(this.readKv("user_token_generation")) !== observedGeneration) {
       return { ok: false, error: "token_generation_changed" };
     }
-    this.writeKv("user_token", JSON.stringify({ kid: key.kid, ...envelope } satisfies EncryptedToken));
-    this.writeKv("user_token_generation", String(stored.generation));
-    this.writeKv("user_token_validated_at", "0");
-    this.writeKv("oauth_status", "authorized");
-    return { ok: true };
+    const changes = this.changeContext();
+    return this.tryRecordedChange(changes, () => {
+      this.writeKv("user_token", JSON.stringify({ kid: key.kid, ...envelope } satisfies EncryptedToken));
+      this.writeKv("user_token_generation", String(stored.generation));
+      this.writeKv("user_token_validated_at", "0");
+      this.writeKv("oauth_status", "authorized");
+      recordNamed(changes, { kind: "oauth", key: "twitch", action: "authorize", actor, now: Date.now() });
+    }) ?? { ok: true };
+  }
+
+  /** Notes inside the transaction that drops the token why Twitch does not accept it any more. */
+  protected recordLostAuthorization(reason: string): void {
+    recordNamed(this.changeContext(), { kind: "oauth", key: "twitch", action: "delete", actor: systemActor, reason,
+      now: Date.now() });
   }
 
   async getUserAccessToken(fetcher: typeof fetch = this.fetcher, budget?: TickFetchBudget): Promise<string> {
@@ -326,6 +344,32 @@ export abstract class ChannelBase extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
 
+  protected changeContext(): ChangeContext {
+    return {
+      sql: this.ctx.storage.sql,
+      transaction: (run) => this.ctx.storage.transactionSync(run),
+      readKv: (key) => this.readKv(key),
+      writeKv: (key, value) => this.writeKv(key, value),
+      mediaDue: this.mediaDue,
+      unplanned: this.unplannedEntries
+    };
+  }
+
+  /**
+   * Plans the alarm for new entries of a suspended channel. Call it after every recorded change that does not end with
+   * `nextWake()` anyway, outside its transaction.
+   */
+  protected planNewEntries(): Promise<void> {
+    const mustPlan = this.unplannedEntries.exist === true && this.isSuspended();
+    this.unplannedEntries.exist = false;
+    return mustPlan ? this.nextWake() : Promise.resolve();
+  }
+
+  /** `tryChange` for the methods the Worker calls, with the alarm for the entry. */
+  protected tryRecordedChange(changes: Pick<ChangeContext, "transaction">, change: () => void): ChangeRefusal | null {
+    try { return tryChange(changes, change); } finally { this.trackBackgroundWork(this.planNewEntries()); }
+  }
+
   protected nextArrivalSequence(): number {
     const currentValue = Number(this.readKv("sub_arrival_seq"));
     const current = Number.isSafeInteger(currentValue) && currentValue >= 0 ? currentValue : 0;
@@ -424,7 +468,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
       });
     } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
-        const cleared = await this.invalidateStoredUserToken(channelId, before.generation);
+        const cleared = await this.invalidateStoredUserToken(channelId, before.generation, "token_rejected");
         if (!cleared) {
           const latest = await this.readUserToken(channelId);
           if (latest && readGeneration(this.readKv("user_token_generation")) === latest.generation) {
@@ -489,20 +533,21 @@ export abstract class ChannelBase extends DurableObject<Env> {
     let validation: Awaited<ReturnType<typeof validateUserToken>>;
     try { validation = await validateUserToken(accessToken, fetcher); } catch (error) {
       if (error instanceof Error && error.message === "twitch_token_revoked") {
-        if (!await this.invalidateStoredUserToken(channelId, generation)) return;
+        if (!await this.invalidateStoredUserToken(channelId, generation, "token_rejected")) return;
       }
       throw error;
     }
     if (validation.clientId !== this.env.TWITCH_CLIENT_ID || validation.userId !== channelId ||
         OAUTH_REQUIRED_SCOPES.some((scope) => !validation.scopes.includes(scope))) {
-      if (!await this.invalidateStoredUserToken(channelId, generation)) return;
+      if (!await this.invalidateStoredUserToken(channelId, generation, "token_mismatch")) return;
       throw new Error("user_token_reauthorize");
     }
     if (readGeneration(this.readKv("user_token_generation")) !== generation) return;
     this.writeKv("user_token_validated_at", String(Date.now()));
   }
 
-  private async invalidateStoredUserToken(channelId: string, generation: number): Promise<boolean> {
+  private async invalidateStoredUserToken(channelId: string, generation: number,
+    reason: "token_rejected" | "token_mismatch"): Promise<boolean> {
     const cleared = this.ctx.storage.transactionSync(() => {
       if (readGeneration(this.readKv("user_token_generation")) !== generation) return false;
       this.writeKv("pending_epoch_invalidation", JSON.stringify({ operationId: `user-token-${channelId}-${generation}` }));
@@ -515,6 +560,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
       this.writeKv("eventsub_reconcile_generation",
         String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
       this.setEventSubSyncStatus({ status: "reauthorize", updatedAt: Date.now() });
+      this.recordLostAuthorization(reason);
       return true;
     });
     if (!cleared) return false;

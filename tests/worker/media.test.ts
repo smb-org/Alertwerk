@@ -4,6 +4,7 @@ import { signLink } from "../../src/crypto";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
 import { deleteMediaObject, exceedsChannelMediaQuota, MAX_CHANNEL_MEDIA_BYTES, MAX_CHANNEL_MEDIA_COUNT,
   mediaKindsForValidation, persistMediaMetadata, serveMedia, type StoredUpload } from "../../src/media";
+import { ChangeLogError } from "../../src/channel/changes/record";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 const mediaChannels = new Set<ChannelAlarmStub>();
@@ -101,6 +102,16 @@ describe("protected media delivery", () => {
     const persisted = await persistMediaMetadata(upload, { delete: remove }, () => { throw new Error("sqlite_failed"); });
     expect(persisted).toBe(false);
     expect(remove).toHaveBeenCalledWith(upload.key);
+  });
+
+  it("passes on that the entry of the history failed, after the file is gone", async () => {
+    const upload: StoredUpload = { key: "c/7000/media/failure.png", kind: "image", mime: "image/png",
+      bytes: 9, durationMs: null, name: "failure.png" };
+    const failure = new ChangeLogError("change_log_failed");
+    for (const remove of [vi.fn(async () => undefined), vi.fn(async () => { throw new Error("r2_unavailable"); })]) {
+      await expect(persistMediaMetadata(upload, { delete: remove }, () => { throw failure; })).rejects.toBe(failure);
+      expect(remove).toHaveBeenCalledWith(upload.key);
+    }
   });
 
   it("keeps metadata available for retry when R2 deletion fails", async () => {

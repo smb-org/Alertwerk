@@ -20,6 +20,8 @@ import { alertIdFromPlan, chooseMedia, type MediaChoiceContext } from "./media-c
 import { nextPrefetchKey, planNextPrefetch } from "./prefetch";
 import { supportsTrim } from "./overlay-caps";
 import { composeAlertScene, readSceneMedia, type AlertScene, type AlertSceneInput } from "./scene-media";
+import { systemActor } from "./changes/actor";
+import { changeElement } from "./changes/element";
 import { ChannelTopfi } from "./topfi";
 
 /** Result of `prepareAlertScene`: the scene input and what the event log keeps about text and speech. */
@@ -453,11 +455,16 @@ export abstract class ChannelStage extends ChannelTopfi {
         return;
       }
       const label = existing?.label ?? this.automaticCounterLabel(name);
-      this.ctx.storage.sql.exec(
+      const now = Date.now();
+      const count = (): void => { this.ctx.storage.sql.exec(
         `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, ?, NULL, ?)
          ON CONFLICT(name) DO UPDATE SET value = counter.value + excluded.value, updated_at = excluded.updated_at`,
-        name, label, delta, Date.now()
-      );
+        name, label, delta, now
+      ); };
+      // Counting is no change of the configuration, a new counter is.
+      if (existing) count();
+      else changeElement(this.changeContext(),
+        { kind: "counter", key: name, actor: systemActor, reason: "counter_action", now }, count);
       if (this.throwCounterActionAfterValueForTest) {
         this.throwCounterActionAfterValueForTest = false;
         throw new Error("fixture_counter_transaction_failure");

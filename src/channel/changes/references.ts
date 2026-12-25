@@ -43,6 +43,17 @@ export function ruleReferences(rule: { conditions?: unknown; always_actions?: un
 }
 
 /**
+ * The webhook targets the readable actions name, each once. Not among the counts: a target is never restored, so losing
+ * the reference to one is no loss for a later version.
+ */
+export function webhookTargets(always: unknown, choices: unknown): string[] {
+  const lists = [always, ...(Array.isArray(choices) ? choices : []).map((choice: unknown) => isRecord(choice) ? choice.actions : null)];
+  return [...new Set(lists.flatMap((actions): unknown[] => Array.isArray(actions) ? actions : [])
+    .flatMap((action) => isRecord(action) && action.type === "webhook" && typeof action.target_id === "string"
+      ? [action.target_id] : []))];
+}
+
+/**
  * The media of an alert document from sound, layers and media list. Null if the document or its list of layers is
  * unreadable. A single unreadable layer is skipped.
  */

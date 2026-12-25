@@ -4,6 +4,7 @@ import { createStandardAlertDocument } from "../../src/composition-presets";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -33,8 +34,8 @@ async function setup() {
   const sql = <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): Promise<T[]> =>
     runInDurableObject(stub, (_object, state) => state.storage.sql.exec<T>(query, ...bindings as SqlStorageValue[]).toArray());
   const request = (path: string, method = "GET", body?: unknown): Promise<Response> => instance.fetch(new Request(
-    `https://channel.internal${path}`, { method, ...(body === undefined ? {}
-      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) }));
+    `https://channel.internal${path}`, { method, headers: { ...actorHeaders(), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
   const patch = (id: number, body: unknown): Promise<Response> => request(`/media/${String(id)}`, "PATCH", body);
   const video = (name: string, durationMs?: number | null): Promise<number> => instance.insertMediaForTest("video", name, durationMs);
   const stored = async (id: number) => (await sql<{ trim_start_ms: number | null; trim_end_ms: number | null; name: string }>(

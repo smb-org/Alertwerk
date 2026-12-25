@@ -1,4 +1,5 @@
 import { RULE_EVENT_TYPES, type AlertDocument, type RuleEventType } from "./shared/types";
+import type { ChangeActor } from "./shared/changes";
 import { isCounterName } from "./actions/counter";
 import { DEFAULT_GOOGLE_TTS_VOICE } from "./shared/voice";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument } from "./composition-presets";
@@ -25,6 +26,11 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
+import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
+import { isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, trimDueChanges } from "./channel/changes/cleanup";
+import { recordNamed } from "./channel/changes/element";
+import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
+import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
@@ -83,6 +89,7 @@ export function computeNextAlarm(now: number, work: AlarmWork): number | null {
 export class ChannelObject extends ChannelTestHooks {
   protected readonly appTokenOnly: boolean;
   private readonly handledWebSocketCloses = new WeakSet<WebSocket>();
+  private mediaPurgeTask: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -90,6 +97,8 @@ export class ChannelObject extends ChannelTestHooks {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.runMigrations();
+      // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
+      recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
       await this.ensureSeeded();
       this.invalidateRuleCache();
@@ -104,7 +113,11 @@ export class ChannelObject extends ChannelTestHooks {
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      return this.handleRulesCrud(request);
+      try { return await this.handleRulesCrud(request); } catch (error) {
+        const refused = changeErrorResponse(error);
+        if (refused) return refused;
+        throw error;
+      } finally { await this.planNewEntries(); }
     }
     const url = new URL(request.url);
     const role = url.searchParams.get("r");
@@ -150,7 +163,7 @@ export class ChannelObject extends ChannelTestHooks {
       return;
     }
     const now = Date.now();
-    const invalidationComplete = await this.retryPendingEpochInvalidation();
+    await this.retryPendingEpochInvalidation();
     const leaseRecord = this.readEventSubLeaseRecord("eventsub_reconcile_lease");
     const recoveryRecord = this.readEventSubLeaseRecord("eventsub_reconcile_recovery");
     const expiredLease = this.eventSubReconcileOwner && this.eventSubReconcileOwner.expiresAt <= Date.now()
@@ -163,9 +176,7 @@ export class ChannelObject extends ChannelTestHooks {
       catch { await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!); }
     }
     if (this.isSuspended()) {
-      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_DELAYS[0]!);
-      else if (invalidationComplete) await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
+      try { this.cleanUpChanges(now); } finally { await this.nextWake(); }
       return;
     }
     const actionDeadlineAt = budget.deadlineAt;
@@ -199,8 +210,25 @@ export class ChannelObject extends ChannelTestHooks {
       ]);
       this.scheduleSubSnapshotRefresh(Date.now(), fetcher, budget);
     } finally {
-      await this.nextWake(Date.now());
+      // After the alerts of this tick, and also if something above failed: what stays due would wake the channel at once.
+      try { this.cleanUpChanges(Date.now()); } finally { await this.nextWake(Date.now()); }
     }
+  }
+
+  /**
+   * Removes what has expired from the history and the trash. Files are deleted in a task of their own, because the next
+   * alarm, which may have an alert to send, waits for the end of this one, and R2 cannot be cancelled.
+   */
+  private cleanUpChanges(now: number): void {
+    const changes = this.changeContext();
+    trimDueChanges(changes, now);
+    if (this.mediaPurgeTask || !isMediaPurgeDue(changes, now)) return;
+    const task = purgeDueMedia(changes, this.env.MEDIA, now).catch(() => undefined).finally(async () => {
+      this.mediaPurgeTask = null;
+      await this.nextWake();
+    });
+    this.mediaPurgeTask = task;
+    this.trackBackgroundWork(task);
   }
 
   override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
@@ -328,12 +356,20 @@ export class ChannelObject extends ChannelTestHooks {
     return true;
   }
 
-  async rotateLink(role: SocketAttachment["role"]): Promise<number | null> {
+  /** The new generation, null for a channel without links, or the code of an error. */
+  async rotateLink(role: SocketAttachment["role"], actor: ChangeActor):
+      Promise<number | "actor_missing" | ChangeRefusal["error"] | null> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING.error;
     const channelId = this.readKv("channel_id");
     if (!channelId || !isSocketRole(role) || this.isSuspended()) return null;
     const generations = this.readLinkGenerations();
     generations[role] += 1;
-    this.writeKv("link_gen", JSON.stringify(generations));
+    const changes = this.changeContext();
+    const refused = tryChange(changes, () => {
+      this.writeKv("link_gen", JSON.stringify(generations));
+      recordNamed(changes, { kind: "link", key: role, action: "rotate", actor, now: Date.now() });
+    });
+    if (refused) return refused.error;
     for (const socket of this.ctx.getWebSockets(role)) closeSocket(socket, "link_rotated");
     if (role === "overlay") await this.refreshOverlayMediaToken(channelId);
     return generations[role];
@@ -665,13 +701,17 @@ export class ChannelObject extends ChannelTestHooks {
 
   /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the overlay owner. */
   protected async nextWake(now = Date.now(), syncOwner = true): Promise<void> {
+    this.unplannedEntries.exist = false;
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
       await this.ctx.storage.deleteAlarm();
       return;
     }
+    const changeDueAt = nextChangeDueAt(this.changeContext(), now, this.mediaPurgeTask !== null) ?? Number.POSITIVE_INFINITY;
     if (this.isSuspended()) {
-      if (this.isSuspensionCleanupPending()) await this.ctx.storage.setAlarm(now + EVENTSUB_RECONCILE_DELAYS[0]!);
-      else if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(now + CLEANUP_INTERVAL_MS);
+      // Nothing but unfinished work of the suspension and what expires in the history and the trash.
+      const next = Math.min(changeDueAt, this.isSuspensionCleanupPending() ? now + EVENTSUB_RECONCILE_DELAYS[0]!
+        : this.hasPendingEpochInvalidation() ? now + CLEANUP_INTERVAL_MS : Number.POSITIVE_INFINITY);
+      if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(now, next));
       else await this.ctx.storage.deleteAlarm();
       return;
     }
@@ -700,7 +740,7 @@ export class ChannelObject extends ChannelTestHooks {
     const cleanupAt = Math.min(Number(this.readKv("cleanup_next_at")) || now + CLEANUP_INTERVAL_MS,
       typeof pendingExpiry === "number" ? pendingExpiry : Number.POSITIVE_INFINITY,
       typeof pendingDue === "number" && pendingDue > now ? pendingDue : Number.POSITIVE_INFINITY,
-      snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt);
+      snapshotAt ?? Number.POSITIVE_INFINITY, stateRefreshAt, changeDueAt);
     const topfiRetryAt = this.ctx.storage.sql.exec<{ at: number | null }>(
       "SELECT MIN(next_try_at) AS at FROM event WHERE status = 'delegating' AND next_try_at IS NOT NULL"
     ).toArray()[0]?.at ?? null;

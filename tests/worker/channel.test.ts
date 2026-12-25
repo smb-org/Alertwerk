@@ -6,6 +6,8 @@ import { RULE_EVENT_TYPES, type AlertDocument, type Rule, type RuleEventType, ty
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { parseEvent } from "../../src/events";
 import { fixtureFor } from "../../src/fixtures";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, fireAlarmsNatively, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 import { TOPFI_STAGE_DEADLINE_OFFSET_MS } from "../../src/topfi";
 import {
@@ -52,7 +54,7 @@ interface ChannelTestStub {
   overlayMediaTokenWritesForTest(): number;
   overlayMediaTokenForTest(): Promise<string | null>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
-  rotateLink(role: "overlay" | "goal"): Promise<number | null>;
+  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | null>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
   setStoredTraceForTest(messageId: string, trace: unknown): Promise<void>;
   rewritePendingEvaluationPlanForTest(messageId: string, patch: Record<string, unknown>): Promise<void>;
@@ -84,7 +86,7 @@ interface ChannelTestStub {
   deleteAlertForTest(alertId: number): Promise<void>;
   storeUserToken(channelId: string, token: {
     accessToken: string; refreshToken: string; expiresAt: number; scopes: string[]
-  }): Promise<{ ok: boolean; error?: string }>;
+  }, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   getUserAccessToken(): Promise<string>;
   setUserAccessTokenForTest(token: string): Promise<void>;
   validateStoredUserTokenForTest(accessToken: string, generation: number): Promise<void>;
@@ -109,7 +111,7 @@ interface ChannelTestStub {
   endEventSubReconcile(leaseId: string, completed?: boolean): Promise<void>;
   isEventSubReconcileCurrent(generation: number): Promise<boolean>;
   persistEventSubState(generation: number, state: { ids: string[]; observedIds?: string[]; secretVersions?: Record<string, string> }): Promise<boolean>;
-  setSuspended(suspended: boolean): Promise<void>;
+  setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<void>;
   hasEventSub(subscriptionId: string, type: string, version: string, condition: Record<string, unknown>): Promise<boolean>;
   onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
     subscriptionId: string): Promise<"ignored" | "handled" | "retry">;
@@ -175,14 +177,14 @@ interface ChannelTestStub {
     source_event_at?: number; baseline_generation?: number }>): Promise<void>;
   totalSqlRowsWrittenForTest(): Promise<number>;
   listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>>;
-  createCounter(label: string): Promise<{
+  createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
-  updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }
   }>;
-  resetCounter(name: string): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null } }>;
-  deleteCounter(name: string): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
+  resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null } }>;
+  deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
   setLastChatReplyAtForTest(at: number): Promise<void>;
   followWaveForTest(): Promise<{ active: boolean; ignored: number; started_at: number; below_since: number | null }>;
   streamSnapshotForTest(): Promise<{
@@ -211,7 +213,7 @@ interface ChannelTestStub {
   tokenRequestsForTest(): Promise<number>;
   setActionEnvironmentForTest(patch: Record<string, string | null>): Promise<void>;
   setTopfiSecret(value: { overlay_url: string; api_url: string; api_key: string } |
-    { origin: string; apiKey: string; widgetKey: string }): Promise<{ ok: boolean; error?: string }>;
+    { origin: string; apiKey: string; widgetKey: string }, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   actionStatus(): Promise<{ last_greet: { at: number; kind: string; reason: string | null } | null;
     greet_failure_reason: string | null; live_since: number | null;
     overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean }; queue_size: number; last_alert: { at: number; type: string } | null }>;
@@ -220,9 +222,9 @@ interface ChannelTestStub {
   setCounterValueForTest(name: string, value: number): Promise<void>;
   setEventStatusForTest(messageId: string, status: "done" | "failed" | "expired" | "queued" | "ignored"): Promise<void>;
   setWebhookTargetFixtureForTest(id: string, url: string): Promise<void>;
-  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string; error?: string }>;
+  addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
-  deleteWebhookTarget(id: string): { ok: boolean; error?: string };
+  deleteWebhookTarget(id: string, actor: ChangeActor): { ok: boolean; error?: string };
   setLegacyRuleActionsForTest(ruleId: number, alwaysActions: unknown[], choices?: unknown[]): Promise<void>;
   setLegacyRuleConditionsForTest(ruleId: number, conditions: { v: 1; all: Array<{ field: string; op: string; value: unknown }> }): Promise<void>;
   failNextIngestAfterEventForTest(): Promise<void>;
@@ -344,7 +346,7 @@ async function setFallbackAlertTextOverride(instance: ChannelTestStub, type: str
   if (!rule || !Number.isSafeInteger(rule.id) || typeof rule.record_id !== "string" ||
       !Number.isSafeInteger(rule.revision)) throw new Error(`fallback_rule_missing:${type}`);
   const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
-    method: "PUT", headers: { "content-type": "application/json" },
+    method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: ruleType, name: rule.name, enabled: rule.enabled, priority: rule.priority,
       conditions: rule.conditions, text_override: textOverride, cooldown_s: rule.cooldown_s,
       cooldown_scope: rule.cooldown_scope, always_actions: [],
@@ -367,7 +369,7 @@ async function createRule(instance: ChannelTestStub, input: {
   const playback = actions.filter((action) => action.type === "alert" || action.type === "topfi");
   const alwaysActions = actions.filter((action) => action.type !== "alert" && action.type !== "topfi");
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: eventType, name: input.name, enabled: true, priority: input.priority ?? 0,
       conditions: { v: 1, all: [...(isSubscription ? [{ field: "ctx.sub_kind", op: "eq",
         value: input.eventType === "channel.subscribe" ? "new" : "renewal" }] : []), ...input.conditions] },
@@ -683,7 +685,7 @@ describe("ChannelObject schema and seed", () => {
       const current = await instance.fetch(new Request("https://channel.internal/config"));
       const { revision } = await current.json() as { revision: number };
       const saved = await instance.fetch(new Request("https://channel.internal/config", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ expected_revision: revision, ...config })
       }));
       expect(saved.status, await saved.clone().text()).toBe(200);
@@ -712,7 +714,7 @@ describe("ChannelObject schema and seed", () => {
       const { channelId, instance } = await giftChannel({ platform_gift_user_id: "6032" });
       const current = await (await instance.fetch(new Request("https://channel.internal/config"))).json() as { revision: number };
       const cleared = await instance.fetch(new Request("https://channel.internal/config", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ expected_revision: current.revision, platform_gift_user_id: null })
       }));
       expect(await cleared.json()).toMatchObject({ config: { platform_gift_user_id: null } });
@@ -756,7 +758,7 @@ describe("ChannelObject schema and seed", () => {
       const first = await read();
       expect(first.config).toMatchObject({ platform_gift_user_id: null, suppress_anonymous_gifts: false });
       const put = (body: Record<string, unknown>) => instance.fetch(new Request("https://channel.internal/config", {
-        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body)
       }));
       for (const bad of [{ platform_gift_user_id: 6032 }, { platform_gift_user_id: "" }, { platform_gift_user_id: "abc" },
         { platform_gift_user_id: "12 3" }, { platform_gift_user_id: "1".repeat(26) }, { platform_gift_user_id: false }]) {
@@ -981,7 +983,7 @@ describe("ChannelObject schema and seed", () => {
     const alertsBody = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const update = (revision: number, name: string, actions: unknown[]) => instance.fetch(new Request(
       `https://channel.internal/rules/${fallback.id}`, { method: "PUT",
-        headers: { "content-type": "application/json" },
+        headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.hype_train.progress", name, enabled: true, priority: 0,
           conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
           always_actions: [{ type: "ignore", count_as: null }],
@@ -1025,7 +1027,7 @@ describe("ChannelObject schema and seed", () => {
     }> };
     const fallback = rules.rules.find((rule) => rule.is_fallback)!;
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: fallback.name, enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: fallback.revision,
@@ -1076,7 +1078,7 @@ describe("ChannelObject schema and seed", () => {
       expected_revision: 0 };
     const beforeCreate = await instance.eventSubRetryForTest();
     const createdResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(newRule)
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(newRule)
     }));
     expect(createdResponse.status).toBe(201);
     const created = await createdResponse.json() as { id: number; revision: number; record_id: string };
@@ -1087,7 +1089,7 @@ describe("ChannelObject schema and seed", () => {
 
     const updateRule = (enabled: boolean, revision: number) => instance.fetch(new Request(
       `https://channel.internal/rules/${created.id}`, { method: "PUT",
-        headers: { "content-type": "application/json" },
+        headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ ...newRule, enabled, expected_revision: revision,
           expected_record_id: created.record_id })
     }));
@@ -1151,7 +1153,7 @@ describe("ChannelObject schema and seed", () => {
     const rules = await response.json() as { rules: Array<{ id: number; revision: number; record_id: string; is_fallback: boolean }> };
     const fallback = rules.rules.find((rule) => rule.is_fallback)!;
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Later action", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "counter", counter: "later", delta: 1 }], choices: [],
@@ -1207,7 +1209,7 @@ describe("ChannelObject schema and seed", () => {
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const createdResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [],
@@ -1240,7 +1242,7 @@ describe("ChannelObject schema and seed", () => {
       throw new Error(`unexpected_local_reconcile_request:${method}:${url.pathname}`);
     }));
     const disabledResponse = await instance.fetch(new Request(`https://channel.internal/rules/${created.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Local chat", enabled: false,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [],
@@ -1321,7 +1323,7 @@ describe("ChannelObject schema and seed", () => {
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Lost create response", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [],
@@ -1341,7 +1343,7 @@ describe("ChannelObject schema and seed", () => {
     });
 
     rejectNextSubscriptionList = true;
-    const suspension = instance.setSuspended(true);
+    const suspension = instance.setSuspended(true, null, testActor);
     await vi.advanceTimersByTimeAsync(EVENTSUB_RECONCILE_LEASE_TTL_MS + 1);
     await suspension;
     expect(remote.has("accepted-chat-response-lost")).toBe(true);
@@ -1410,7 +1412,7 @@ describe("ChannelObject schema and seed", () => {
     const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Conflicting chat create", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [],
@@ -1430,7 +1432,7 @@ describe("ChannelObject schema and seed", () => {
       observedIds: expect.arrayContaining(["created-by-another-actor"])
     });
 
-    await instance.setSuspended(true);
+    await instance.setSuspended(true, null, testActor);
     expect(remote.has("created-by-another-actor")).toBe(true);
     await expect(instance.getEventSubState()).resolves.toMatchObject({
       ids: expect.not.arrayContaining(["created-by-another-actor"]),
@@ -1474,7 +1476,7 @@ describe("ChannelObject schema and seed", () => {
     const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry ladder", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -1518,7 +1520,7 @@ describe("ChannelObject schema and seed", () => {
     const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: "Uncertain retry ladder", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -1563,7 +1565,7 @@ describe("ChannelObject schema and seed", () => {
     const alertsBody = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const save = (revision: number, actions: unknown[]) => instance.fetch(new Request(
       `https://channel.internal/rules/${fallback.id}`, { method: "PUT",
-        headers: { "content-type": "application/json" },
+        headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.hype_train.progress", name: "Retry race", enabled: true,
           priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
           always_actions: [{ type: "ignore", count_as: null }],
@@ -1614,7 +1616,7 @@ describe("ChannelObject schema and seed", () => {
     };
     await instance.activate(channelId);
     const createdList = await instance.fetch(new Request("https://channel.internal/lists", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Limit target", expected_revision: 0 })
     }));
     expect(createdList.status).toBe(201);
@@ -1624,21 +1626,21 @@ describe("ChannelObject schema and seed", () => {
     const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertRows = await alerts.json() as { alerts: Array<{ doc: unknown }> };
     const alert = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Over limit", doc: alertRows.alerts[0]!.doc, expected_revision: 0 })
     }));
     expect(alert.status).toBe(409);
     await expect(alert.json()).resolves.toMatchObject({ error: "alert_limit" });
 
     const anotherList = await instance.fetch(new Request("https://channel.internal/lists", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Over limit", expected_revision: 0 })
     }));
     expect(anotherList.status).toBe(409);
     await expect(anotherList.json()).resolves.toMatchObject({ error: "list_limit" });
 
     const member = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ user_id: "99999", login: "new_viewer", display_name: "New Viewer",
         expected_revision: list.revision, expected_record_id: list.record_id })
     }));
@@ -1667,14 +1669,14 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const createdList = await instance.fetch(new Request("https://channel.internal/lists", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Full Batch", expected_revision: 0 })
     }));
     const list = await createdList.json() as { id: number; record_id: string; revision: number };
     const userIds = Array.from({ length: 100 }, (_, index) => String(index + 1));
 
     const response = await instance.fetch(new Request(`https://channel.internal/lists/${list.id}/members`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ user_ids: userIds, expected_revision: list.revision,
         expected_record_id: list.record_id })
     }));
@@ -1729,7 +1731,7 @@ describe("ChannelObject schema and seed", () => {
     const alerts = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertRows = await alerts.json() as { alerts: Array<{ id: number }> };
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Generation guard", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [],
@@ -1934,13 +1936,13 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "encrypted-user-token", refreshToken: "encrypted-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: ["channel:read:redemptions"]
-    });
+    }, testActor);
     await expect(instance.getUserAccessToken()).resolves.toBe("encrypted-user-token");
 
     await instance.storeUserToken(channelId, {
       accessToken: "expired-user-token", refreshToken: "refresh-user-token",
       expiresAt: Date.now() - 1, scopes: ["channel:read:redemptions"]
-    });
+    }, testActor);
     await instance.setFetchFixturesForTest([
       { path: "/oauth2/token", body: { access_token: "refreshed-user-token",
         refresh_token: "rotated-refresh-token", expires_in: 3600, scope: ["channel:read:redemptions"] } },
@@ -1998,7 +2000,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await instance.setFetchFixturesForTest([{ path: "/oauth2/validate", status: 503 }]);
 
     await expect(instance.activate(channelId)).resolves.toBe(false);
@@ -2013,7 +2015,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "old-access-token", refreshToken: "old-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await instance.setFetchFixturesForTest([
       { path: "/oauth2/validate", status: 401 },
       { path: "/oauth2/validate", body: { client_id: workerEnv.TWITCH_CLIENT_ID, user_id: channelId, login: "channel",
@@ -2029,7 +2031,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "new-access-token", refreshToken: "new-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await held.release();
     await expect(oldValidation).resolves.toBe("new-access-token");
 
@@ -2046,11 +2048,11 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "old-access-token", refreshToken: "old-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await instance.storeUserToken(channelId, {
       accessToken: "replacement-access-token", refreshToken: "replacement-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await instance.setFetchFixturesForTest([{ path: "/oauth2/validate", status: 401 }]);
 
     await expect(instance.validateStoredUserTokenForTest("old-access-token", 1)).resolves.toBeUndefined();
@@ -2068,7 +2070,7 @@ describe("ChannelObject schema and seed", () => {
     const reconciliation = await instance.beginEventSubReconcile();
     if (!reconciliation) throw new Error("expected_active_channel_reconcile");
     await instance.endEventSubReconcile(reconciliation.leaseId, true);
-    await instance.setSuspended(true);
+    await instance.setSuspended(true, null, testActor);
     await expect(instance.beginEventSubReconcile()).resolves.toBeNull();
   });
 
@@ -2106,7 +2108,7 @@ describe("ChannelObject schema and seed", () => {
       throw new Error(`unexpected_suspend_request:${method}:${url.pathname}`);
     }));
 
-    await instance.setSuspended(true);
+    await instance.setSuspended(true, null, testActor);
     expect(calls.some((call) => call.startsWith("DELETE:/helix/eventsub/subscriptions")), calls.join("; ")).toBe(true);
     expect(await instance.beginEventSubReconcile()).toBeNull();
     expect((await directory.setStatus(channelId, "suspended")).ok).toBe(true);
@@ -2203,7 +2205,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "revoked-retry-token", refreshToken: "revoked-retry-refresh",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
 
     await expect(instance.validateCurrentUserTokenForTest()).resolves.toBe("twitch_token_revoked");
@@ -2222,7 +2224,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "hourly-check-token", refreshToken: "hourly-check-refresh",
       expiresAt: now + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     await instance.setUserValidatedAtForTest(now - 60 * 60_000 + 10_000);
     await instance.scheduleAlarmForTest(now + 60_000);
 
@@ -2242,7 +2244,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.storeUserToken(channelId, {
       accessToken: "revoked-access-token", refreshToken: "refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES]
-    });
+    }, testActor);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
 
     await expect(instance.activate(channelId)).resolves.toBe(false);
@@ -2324,7 +2326,7 @@ describe("ChannelObject schema and seed", () => {
     const alreadyLiveStub = trackedChannelStub(alreadyLiveId);
     const alreadyLive = alreadyLiveStub as unknown as ChannelTestStub;
     await alreadyLive.storeUserToken(alreadyLiveId, { accessToken: "fixture-user-token",
-      refreshToken: "fixture-refresh-token", expiresAt: start + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+      refreshToken: "fixture-refresh-token", expiresAt: start + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await alreadyLive.activate(alreadyLiveId);
     expect(await alreadyLive.getAlarmForTest()).toBe(start + 10 * 60_000);
     await expect(alreadyLive.streamSnapshotForTest()).resolves.toMatchObject({ live: true, sessions: [
@@ -2355,7 +2357,7 @@ describe("ChannelObject schema and seed", () => {
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number }> };
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Second session chat", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.session_count", op: "gte", value: 2 }] },
         text_override: null, cooldown_s: 5, cooldown_scope: "rule",
@@ -2552,13 +2554,15 @@ describe("ChannelObject schema and seed", () => {
     const snapshot = await channel("schema").inspectSchema();
 
     expect(snapshot.tables).toEqual([
-      "alert", "cooldown", "counter", "event", "kv", "list_member", "media", "media_upload_reservation", "raider", "recent", "rule",
+      "alert", "change_element", "change_entry", "cooldown", "counter", "event", "kv", "list_member", "media",
+      "media_upload_reservation", "raider", "recent", "rule",
       "seen_id", "session", "stat", "sub_end_reconcile", "sub_merge", "sub_message_reconcile", "sub_notice", "sub_seen", "sub_state",
       "sub_transition",
       "user_cache", "user_list"
     ]);
     expect(snapshot.indexes).toEqual([
-      "alert_record_identity", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
+      "alert_record_identity", "change_element_evictable", "change_element_key", "change_element_seq", "change_entry_at",
+      "change_entry_expires", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
       "list_record_identity", "recent_type_at", "rule_one_fallback", "rule_record_identity", "rule_type_pos",
       "sub_end_reconcile_due", "sub_message_reconcile_due", "sub_state_ended"
     ]);
@@ -2578,7 +2582,7 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
       "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at", "revision",
-      "record_id", "is_legacy_fallback", "include_gifts"
+      "record_id", "is_legacy_fallback", "include_gifts", "activation_state", "activation_revision", "activation_operation"
     ]);
   });
 
@@ -2586,7 +2590,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     let version = 7;
     let columnAdds = 0;
@@ -2657,7 +2661,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2680,7 +2684,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("16");
+    expect(snapshot.schemaVersion).toBe("17");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2729,10 +2733,10 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
 
-    const labelOwner = await instance.createCounter("Existing label owner");
-    expect(await instance.updateCounter(labelOwner.counter!.name, { label: "SUBS" })).toMatchObject({ ok: true });
-    const deleted = await instance.createCounter("Legacy deleted");
-    expect(await instance.deleteCounter(deleted.counter!.name)).toEqual({ ok: true });
+    const labelOwner = await instance.createCounter("Existing label owner", testActor);
+    expect(await instance.updateCounter(labelOwner.counter!.name, { label: "SUBS" }, testActor)).toMatchObject({ ok: true });
+    const deleted = await instance.createCounter("Legacy deleted", testActor);
+    expect(await instance.deleteCounter(deleted.counter!.name, testActor)).toEqual({ ok: true });
 
     await instance.installVersion11RuleFixtureForTest([{
       event_type: "channel.subscribe", position: 0, name: "Counter migration",
@@ -2892,7 +2896,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -3017,7 +3021,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -3065,7 +3069,7 @@ describe("ChannelObject schema and seed", () => {
       expect(before.alerts.length).toBeGreaterThan(0);
       if (label === "empty") {
         expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
-        expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+        expect((await instance.inspectSchema()).schemaVersion).toBe("17");
       } else {
         await prepare(instance);
         const old = await instance.alertColumnsForTest();
@@ -3073,7 +3077,7 @@ describe("ChannelObject schema and seed", () => {
         expect(old).not.toContain("media_next_id");
       }
       await instance.runMigrationsForTest(false);
-      expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+      expect((await instance.inspectSchema()).schemaVersion).toBe("17");
       expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
       const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
@@ -3105,7 +3109,7 @@ describe("ChannelObject schema and seed", () => {
       }
       await instance.runMigrationsForTest(false);
       const snapshot = await instance.inspectSchema();
-      expect(snapshot.schemaVersion).toBe("16");
+      expect(snapshot.schemaVersion).toBe("17");
       expect(snapshot.ruleColumns).toContain("include_gifts");
       const rules = await instance.rulesForTest("alertwerk.sub");
       expect(rules.length).toBeGreaterThan(0);
@@ -3134,8 +3138,8 @@ describe("ChannelObject schema and seed", () => {
       }
       await instance.runMigrationsForTest(false);
       const snapshot = await instance.inspectSchema();
-      expect(snapshot.schemaVersion).toBe("16");
-      expect(snapshot.mediaColumns.slice(-2)).toEqual(["trim_start_ms", "trim_end_ms"]);
+      expect(snapshot.schemaVersion).toBe("17");
+      expect(snapshot.mediaColumns.slice(-3)).toEqual(["trim_start_ms", "trim_end_ms", "trashed_at"]);
       expect(await (await instance.fetch(new Request("https://channel.internal/media"))).json()).toEqual(before);
       expect(snapshot.soundMetadata).not.toBeNull();
     }
@@ -3149,7 +3153,7 @@ describe("ChannelObject schema and seed", () => {
         [{ type: "ignore", count_as: null }], []);
     }
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Geschenken", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
@@ -3175,7 +3179,7 @@ describe("ChannelObject schema and seed", () => {
     });
     const send = (instance: ChannelTestStub, method: string, path: string, body: unknown): Promise<Response> =>
       instance.fetch(new Request(`https://channel.internal${path}`, { method,
-        headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+        headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) }));
     const ruleList = async (instance: ChannelTestStub): Promise<Array<Record<string, unknown>>> =>
       (await (await instance.fetch(new Request("https://channel.internal/rules?event_type=alertwerk.sub")))
         .json() as { rules: Array<Record<string, unknown>> }).rules;
@@ -3382,7 +3386,7 @@ describe("ChannelObject schema and seed", () => {
       states: ["normal"], media_list: { ids: [first, second] }
     }] };
     const post = (name: string, body: unknown): Promise<Response> => instance.fetch(new Request(
-      "https://channel.internal/alerts", { method: "POST", headers: { "content-type": "application/json" },
+      "https://channel.internal/alerts", { method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ name, doc: body, expected_revision: 0 }) }));
     const originalResponse = await post("Original", doc);
     expect(originalResponse.status).toBe(201);
@@ -3406,7 +3410,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("16");
+    expect(snapshot.schemaVersion).toBe("17");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
@@ -3550,7 +3554,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("7639");
     await instance.activate("7639");
     const updated = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Ignore new subscription", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3578,7 +3582,7 @@ describe("ChannelObject schema and seed", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const fallback = rules.rules.find((row) => row.is_fallback === true)!;
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Sonst", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -3623,7 +3627,7 @@ describe("ChannelObject schema and seed", () => {
     const alertResponse = await instance.fetch(new Request(`https://channel.internal/alerts/${alerts.alerts[0]!.id}`));
     const alert = await alertResponse.json() as { doc: unknown };
     const createdResponse = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Legacy Topfi fixture", doc: alert.doc, expected_revision: 0 })
     }));
     expect(createdResponse.status).toBe(201);
@@ -3633,7 +3637,7 @@ describe("ChannelObject schema and seed", () => {
     const fallback = rules.rules.find((row) => row.is_fallback === true)!;
     await instance.setLegacyRuleActionsForTest(Number(fallback.id), [{ type: "topfi", fallback_alert_id: created.id }]);
     const deletion = await instance.fetch(new Request(`https://channel.internal/alerts/${created.id}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: created.revision, expected_record_id: created.record_id })
     }));
     expect(deletion.status).toBe(409);
@@ -3654,7 +3658,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Not a renewal", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "neq", value: "renewal" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3677,7 +3681,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Renewal condition", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3700,7 +3704,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "New-only Sub", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3726,7 +3730,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate(channelId);
     const createRule = async (name: string, conditions: Rule["conditions"]) => {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority: 0,
           conditions, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
           always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
@@ -3762,7 +3766,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Streak renewal", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_streak_months", op: "gte", value: 3 }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3784,7 +3788,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Five-month renewal", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_months", op: "gte", value: 5 }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3806,7 +3810,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Message renewal", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.message", op: "contains", value: "Preview" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3828,7 +3832,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Any Sub", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
@@ -3849,7 +3853,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "New-only Sub", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3873,7 +3877,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate("7601");
     await instance.suppressPendingEvalAlarmForTest(true);
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: "Recent accounts", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "lte", value: 7 }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3973,7 +3977,7 @@ describe("ChannelObject schema and seed", () => {
     await expect(instance.eventByMessageIdForTest("warm-sub-rule-cache")).resolves.toMatchObject({ status: "ignored" });
 
     const created = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Account age cooldown", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.account_age_days", op: "gte", value: 0 }] },
         text_override: null, cooldown_s: 30, cooldown_scope: "rule",
@@ -4367,7 +4371,7 @@ describe("ChannelObject schema and seed", () => {
     const alarm = runDurableObjectAlarm(stub);
     await held.reached();
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${ruleId}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_record_id: rule.record_id, expected_revision: rule.revision })
     }));
     expect(deleted.status).toBe(204);
@@ -4483,7 +4487,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
-    const created = await instance.createCounter("Fallback counter");
+    const created = await instance.createCounter("Fallback counter", testActor);
     await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, "channel.follow"), [
       { type: "counter", counter: created.counter!.name, delta: 1 }
     ]);
@@ -4505,7 +4509,7 @@ describe("ChannelObject schema and seed", () => {
     const competingRule = rulesBody.rules.find((item) => item.id === competingRuleId);
     if (!competingRule) throw new Error("competing_rule_not_found");
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${String(competingRuleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: competingRule.name, enabled: true,
         priority: competingRule.priority, conditions: { v: 1, all: [] }, text_override: competingRule.text_override,
         cooldown_s: competingRule.cooldown_s, cooldown_scope: competingRule.cooldown_scope,
@@ -4532,7 +4536,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
-    const created = await instance.createCounter("Subs");
+    const created = await instance.createCounter("Subs", testActor);
     const counterName = created.counter!.name;
     const ruleId = await createFollowRule(instance, { name: "Counter action during enrichment",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
@@ -4551,17 +4555,17 @@ describe("ChannelObject schema and seed", () => {
     const held = await holdFetchRequest(instance, "/helix/users");
     const resolving = instance.processPendingEvaluationsForTest();
     await held.reached();
-    expect(await instance.deleteCounter(counterName)).toEqual({ ok: false, error: "counter_in_use",
+    expect(await instance.deleteCounter(counterName, testActor)).toEqual({ ok: false, error: "counter_in_use",
       rules: ["Counter action during enrichment"] });
     const update = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: rule.name, enabled: true, priority: rule.priority,
         conditions: rule.conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
         cooldown_scope: rule.cooldown_scope, always_actions: [{ type: "ignore", count_as: null }],
         choices: rule.choices, expected_revision: rule.revision, expected_record_id: rule.record_id })
     }));
     expect(update.status).toBe(200);
-    const deletionAfterRuleUpdate = await instance.deleteCounter(counterName);
+    const deletionAfterRuleUpdate = await instance.deleteCounter(counterName, testActor);
     await held.release();
     await resolving;
 
@@ -4584,7 +4588,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.suppressFxAlarmForTest(true);
-    const created = await instance.createCounter("Pending Sub counter");
+    const created = await instance.createCounter("Pending Sub counter", testActor);
     const ruleId = await createRule(instance, { eventType: "channel.subscription.message",
       name: "Pending Sub counter action", conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
       actions: [{ type: "counter", counter: created.counter!.name, delta: 1 }] });
@@ -4613,7 +4617,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
-    const created = await instance.createCounter("Changed plan counter");
+    const created = await instance.createCounter("Changed plan counter", testActor);
     const counterName = created.counter!.name;
     const ruleId = await createFollowRule(instance, { name: "Changed pending plan",
       conditions: [{ field: "ctx.account_age_days", op: "gte", value: 0 }],
@@ -4633,7 +4637,7 @@ describe("ChannelObject schema and seed", () => {
     await held.release();
     await resolving;
 
-    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+    expect(await instance.deleteCounter(counterName, testActor)).toEqual({ ok: true });
     await instance.setFetchFixturesForTest([{ path: "/helix/users",
       body: { data: [{ id: userId, created_at: "2020-01-01T00:00:00Z" }] } }]);
     await instance.processPendingEvaluationsForTest();
@@ -4688,7 +4692,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.activate(channelId);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     const ruleId = await createFollowRule(instance, { name: "Moderator token retry",
       conditions: [{ field: "ctx.role", op: "in", value: ["mod"] }],
@@ -4725,7 +4729,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "rejected-user-token", refreshToken: "initial-refresh-token",
-      expiresAt: Date.now() - 1, scopes: [...OAUTH_REQUIRED_SCOPES] });
+      expiresAt: Date.now() - 1, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await instance.setFetchFixturesForTest([
       { path: "/oauth2/token", delayMs: 100, body: { access_token: "rejected-user-token",
         refresh_token: "first-rotated-token", expires_in: 3600, scope: [...OAUTH_REQUIRED_SCOPES] } },
@@ -4752,7 +4756,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
       expiresAt: Date.now() + 3_600_000, scopes: OAUTH_REQUIRED_SCOPES.filter((scope) =>
-        scope !== "moderator:read:followers") });
+        scope !== "moderator:read:followers") }, testActor);
     await createFollowRule(instance, { name: "Needs follower scope",
       conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
       actions: [{ type: "ignore", count_as: null }] });
@@ -4887,7 +4891,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.suppressAlarmsForTest(true);
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await createRule(instance, { eventType: "channel.chat.message", name: "Follower-only command",
@@ -4914,7 +4918,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.suppressPendingEvalAlarmForTest(true);
     await instance.setConfigForTest({ chat_global_cap_per_min: 1 });
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] });
+      expiresAt: Date.now() + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     const ruleId = await createRule(instance, { eventType: "channel.chat.message", name: "Follower chat only",
       conditions: [{ field: "ctx.role", op: "in", value: ["follower"] }],
@@ -5446,7 +5450,7 @@ describe("ChannelObject schema and seed", () => {
     const alertResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alertBody = await alertResponse.json() as { alerts: Array<{ id: number }> };
     const create = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: "Queue cooldown", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "twitch.user_id", op: "eq", value: "5101" }] },
         text_override: null, cooldown_s: 10, cooldown_scope: "user",
@@ -5544,7 +5548,7 @@ describe("scene configuration and frame-aware alerts", () => {
     ];
     for (const scene_bg of backgrounds) {
       const response = await instance.fetch(new Request("https://channel.internal/config", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ expected_revision: revision, scene_bg })
       }));
       expect(response.status, await response.clone().text()).toBe(200);
@@ -5557,7 +5561,7 @@ describe("scene configuration and frame-aware alerts", () => {
       { kind: "gradient" }, { kind: "black", extra: true }, { kind: "image", media_id: 2 }
     ]) {
       const response = await instance.fetch(new Request("https://channel.internal/config", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ expected_revision: revision, scene_bg })
       }));
       expect(response.status).toBe(400);
@@ -5565,7 +5569,7 @@ describe("scene configuration and frame-aware alerts", () => {
         fields: [expect.objectContaining({ field: "scene_bg", code: "shape" })] });
     }
     const stale = await instance.fetch(new Request("https://channel.internal/config", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: revision - 1, scene_bg: { kind: "checker" } })
     }));
     expect(stale.status).toBe(409);
@@ -5583,7 +5587,7 @@ describe("scene configuration and frame-aware alerts", () => {
     } });
 
     const update = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ ...topfi, scene_place: { x: 50, y: 25, sw: 25 } })
     }));
     expect(update.status, await update.clone().text()).toBe(200);
@@ -5592,7 +5596,7 @@ describe("scene configuration and frame-aware alerts", () => {
       scene_place: { x: 50, y: 25, sw: 25 } });
 
     const previewUpdate = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ enabled: false, embed: updated.embed, scene_place: { x: 50, y: 25, sw: 25 }, preview_media_id: 1 })
     }));
     expect(previewUpdate.status, await previewUpdate.clone().text()).toBe(200);
@@ -5600,13 +5604,13 @@ describe("scene configuration and frame-aware alerts", () => {
     const previewRead = await instance.fetch(new Request("https://channel.internal/topfi"));
     expect(await previewRead.json()).toMatchObject({ preview_media_id: 1 });
     const invalidPreview = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ enabled: false, embed: updated.embed, preview_media_id: 2 })
     }));
     expect(invalidPreview.status).toBe(400);
 
     const removal = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ ...topfi, scene_place: null })
     }));
     expect(removal.status).toBe(400);
@@ -5620,14 +5624,14 @@ describe("scene configuration and frame-aware alerts", () => {
     const initial = await current.json() as { scene_place: { x: number; y: number; sw: number } };
     const expected = { x: initial.scene_place.x, y: initial.scene_place.y, sw: initial.scene_place.sw };
     const partial = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ scene_place: { x: 40 }, expected_scene_place: expected })
     }));
     expect(partial.status, await partial.clone().text()).toBe(200);
     expect(await partial.json()).toMatchObject({ scene_place: { x: 40, y: expected.y, sw: expected.sw } });
 
     const stale = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ scene_place: { y: 45 }, expected_scene_place: expected })
     }));
     expect(stale.status).toBe(409);
@@ -5646,7 +5650,7 @@ describe("scene configuration and frame-aware alerts", () => {
 
     for (const embed of placements) {
       const legacyWrite = await instance.fetch(new Request("https://channel.internal/topfi", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ enabled: false, embed })
       }));
       expect(legacyWrite.status, await legacyWrite.clone().text()).toBe(200);
@@ -5657,7 +5661,7 @@ describe("scene configuration and frame-aware alerts", () => {
       } };
       const { x: placeX, y: placeY, sw } = value.scene_place;
       const sceneWrite = await instance.fetch(new Request("https://channel.internal/topfi", {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ enabled: false, embed: value.embed,
           scene_place: { x: placeX, y: placeY, sw } })
       }));
@@ -5675,7 +5679,7 @@ describe("scene configuration and frame-aware alerts", () => {
     const current = await instance.fetch(new Request("https://channel.internal/config"));
     const revision = (await current.json() as { revision: number }).revision;
     const update = await instance.fetch(new Request("https://channel.internal/config", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: revision, scene_bg: { kind: ["black"] } })
     }));
 
@@ -5699,7 +5703,7 @@ describe("scene configuration and frame-aware alerts", () => {
     doc.frame = { w: 800, h: 200, x: 10, y: 80, sw: 50 };
     doc.tts = { ...(doc.tts as Record<string, unknown>), text: "Danke {name}" };
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${existing.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: existing.name, doc, expected_revision: existing.revision,
         expected_record_id: existing.record_id })
     }));
@@ -5728,7 +5732,7 @@ describe("scene configuration and frame-aware alerts", () => {
     const doc = structuredClone(selected.doc);
     doc.frame = { w: 800, h: 200, x: 10, y: 80, sw: 50 };
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -5767,7 +5771,7 @@ describe("scene configuration and frame-aware alerts", () => {
     doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false,
       text: "Hallo {name}: {message}" };
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -5805,13 +5809,13 @@ describe("scene configuration and frame-aware alerts", () => {
       doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
       doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "{event}" };
       const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
           expected_record_id: selected.record_id })
       }));
       expect(update.status, await update.clone().text()).toBe(200);
       const created = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name: "Mit Haken", enabled: true, priority: 0,
           conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
           always_actions: [], include_gifts: true, expected_revision: 0,
@@ -5852,7 +5856,7 @@ describe("scene configuration and frame-aware alerts", () => {
     doc.ai = { ...(doc.ai as Record<string, unknown>), enabled: false };
     doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, text: "Dokumenttext" };
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -5890,7 +5894,7 @@ describe("scene configuration and frame-aware alerts", () => {
     doc.ai = { enabled: true, prompt: "Schreibe eine kurze Begrüßung" };
     doc.tts = { ...(doc.tts as Record<string, unknown>), enabled: true, read_user_text: false, text: "Dokumenttext" };
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -6170,7 +6174,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     const rulesResponse = await instance.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
@@ -6208,7 +6212,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     const ruleId = await setFallbackActions(instance, "channel.chat.message", [
@@ -6290,7 +6294,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await instance.setBlockTermsForTest(["Fixture Viewer"]);
@@ -6327,7 +6331,7 @@ describe("ChannelObject action execution", () => {
     const claude = claudeStub as unknown as ChannelTestStub;
     await claude.activate(claudeId);
     await claude.storeUserToken(claudeId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await claude.setUserAccessTokenForTest("fixture-user-token");
     await claude.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await claude.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
@@ -6345,7 +6349,7 @@ describe("ChannelObject action execution", () => {
     const rejected = rejectedStub as unknown as ChannelTestStub;
     await rejected.activate(rejectedId);
     await rejected.storeUserToken(rejectedId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await rejected.setUserAccessTokenForTest("fixture-user-token");
     await rejected.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await rejected.setFetchFixturesForTest([{ body: { data: [{ is_sent: false, drop_reason: "not_allowed" }] } }]);
@@ -6363,7 +6367,7 @@ describe("ChannelObject action execution", () => {
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await instance.setActionEnvironmentForTest({ CF_ACCOUNT_ID: "fixture-account", AI_GATEWAY_ID: "fixture-gateway",
@@ -6396,7 +6400,7 @@ describe("ChannelObject action execution", () => {
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await instance.setBlockTermsForTest(["Fixture Viewer"]);
@@ -6424,7 +6428,7 @@ describe("ChannelObject action execution", () => {
       const instance = stub as unknown as ChannelTestStub;
       await instance.activate(channelId);
       await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-        expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+        expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
       await instance.setUserAccessTokenForTest("fixture-user-token");
       await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
       const ruleId = await setFallbackActions(instance, "channel.chat.message", [
@@ -6459,7 +6463,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     const ruleId = await setFallbackActions(instance, "channel.chat.message", [
@@ -6497,7 +6501,7 @@ describe("ChannelObject action execution", () => {
     const missing = missingStub as unknown as ChannelTestStub;
     await missing.activate(missingId);
     await missing.storeUserToken(missingId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await missing.setUserAccessTokenForTest("fixture-user-token");
     await missing.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await missing.setActionEnvironmentForTest({ TWITCH_CLIENT_ID: null });
@@ -6513,7 +6517,7 @@ describe("ChannelObject action execution", () => {
     await refresh.activate(refreshId);
     await refresh.suppressAlarmsForTest(true);
     await refresh.storeUserToken(refreshId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() - 1, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() - 1, scopes: ["user:write:chat", "user:bot"] }, testActor);
     const refreshRule = await setFallbackActions(refresh, "channel.chat.message", [
       { type: "chat_reply", mode: "fixed", text: "hello" }
     ]);
@@ -6541,7 +6545,7 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
-    const target = await instance.addWebhookTarget("Production path fixture", "https://discord.com/api/webhooks/1/fake-token");
+    const target = await instance.addWebhookTarget("Production path fixture", "https://discord.com/api/webhooks/1/fake-token", testActor);
     expect(target.ok).toBe(true);
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "webhook", target_id: target.targetId, template: "hello" }
@@ -6566,7 +6570,7 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
-    const target = await instance.addWebhookTarget("Configured link fixture", "https://discord.com/api/webhooks/1/fake-token");
+    const target = await instance.addWebhookTarget("Configured link fixture", "https://discord.com/api/webhooks/1/fake-token", testActor);
     expect(target.ok).toBe(true);
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "webhook", target_id: target.targetId, template: "Thanks {name}: https://twitch.tv/fixture_channel" }
@@ -6689,7 +6693,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
-    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/1/fake-token");
+    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/1/fake-token", testActor);
     expect(target.ok).toBe(true);
     const ruleId = await setFallbackActions(instance, "channel.follow", [
       { type: "webhook", target_id: target.targetId, template: "{event} auf {channel}" }
@@ -6729,7 +6733,7 @@ describe("ChannelObject action execution", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
-    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/2/fake-token");
+    const target = await instance.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/2/fake-token", testActor);
     const ruleId = await setFallbackActions(instance, "channel.cheer", [
       { type: "webhook", target_id: target.targetId, template: "Thanks {name}: {message}" }
     ]);
@@ -6750,7 +6754,7 @@ describe("ChannelObject action execution", () => {
     const blocked = blockedStub as unknown as ChannelTestStub;
     await blocked.activate(blockedId);
     await blocked.setUserAccessTokenForTest("fixture-user-token");
-    const blockedTarget = await blocked.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/3/fake-token");
+    const blockedTarget = await blocked.addWebhookTarget("Fixture", "https://discord.com/api/webhooks/3/fake-token", testActor);
     const blockedRule = await setFallbackActions(blocked, "channel.cheer", [
       { type: "webhook", target_id: blockedTarget.targetId, template: "Thanks {name}: {message}" }
     ]);
@@ -6788,11 +6792,11 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: null });
-    await expect(instance.addWebhookTarget("Missing key", "https://discord.com/api/webhooks/5/token"))
+    await expect(instance.addWebhookTarget("Missing key", "https://discord.com/api/webhooks/5/token", testActor))
       .resolves.toMatchObject({ ok: false, error: "token_encryption_not_configured" });
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
     const targets = await Promise.all(Array.from({ length: 24 }, (_, index) => instance.addWebhookTarget(
-      `Target ${index}`, `https://discord.com/api/webhooks/${index + 1}/fake-token`)));
+      `Target ${index}`, `https://discord.com/api/webhooks/${index + 1}/fake-token`, testActor)));
     expect(targets.filter((result) => result.ok)).toHaveLength(20);
     const listed = await instance.listWebhookTargets();
     expect(listed).toHaveLength(20);
@@ -6801,7 +6805,7 @@ describe("ChannelObject action execution", () => {
     await instance.setLegacyRuleActionsForTest(await fallbackRuleId(instance, "channel.follow"), [
       { type: "webhook", target_id: targetId, template: "{event}" }
     ]);
-    await expect(instance.deleteWebhookTarget(targetId)).resolves.toMatchObject({ ok: false, error: "webhook_target_in_use" });
+    await expect(instance.deleteWebhookTarget(targetId, testActor)).resolves.toMatchObject({ ok: false, error: "webhook_target_in_use" });
   });
 
   it("resolves amount counters for cheers, bits, gifts, and raids at the DO boundary", async () => {
@@ -6894,8 +6898,8 @@ describe("ChannelObject action execution", () => {
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
-    await instance.updateCounter("one", { label: "One", goal: 2 });
-    await instance.updateCounter("two", { label: "Two", goal: 3 });
+    await instance.updateCounter("one", { label: "One", goal: 2 }, testActor);
+    await instance.updateCounter("two", { label: "Two", goal: 3 }, testActor);
     const oneSocket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "one");
     const twoSocket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", "two");
     const oneMessages: Array<Record<string, unknown>> = [];
@@ -6908,7 +6912,7 @@ describe("ChannelObject action execution", () => {
       expect(oneMessages).toContainEqual(expect.objectContaining({ t: "counter", name: "one", value: 0 }));
       expect(twoMessages).toContainEqual(expect.objectContaining({ t: "counter", name: "two", value: 0 }));
     });
-    await instance.updateCounter("one", { label: "One", goal: 2 });
+    await instance.updateCounter("one", { label: "One", goal: 2 }, testActor);
     await vi.waitFor(() => expect(oneMessages).toHaveLength(2));
     expect(twoMessages).toHaveLength(1);
     oneSocket.close();
@@ -7058,7 +7062,7 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressAlarmsForTest(true);
-    const target = await instance.addWebhookTarget("Recovery fixture", "https://discord.com/api/webhooks/6/fake-token");
+    const target = await instance.addWebhookTarget("Recovery fixture", "https://discord.com/api/webhooks/6/fake-token", testActor);
     expect(target.ok).toBe(true);
     const cases = [
       { messageId: "recovered-chat", actions: [{ type: "chat_reply", mode: "fixed", text: "hello" }] },
@@ -7156,7 +7160,7 @@ describe("ChannelObject action execution", () => {
     (doc.ai as Record<string, unknown>).enabled = true;
     (doc.tts as Record<string, unknown>).enabled = true;
     const update = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -7204,7 +7208,7 @@ describe("ChannelObject action execution", () => {
     expect(mainLayer).toBeDefined();
     mainLayer!.text = "{name}: {message}";
     const updatedAlert = await instance.fetch(new Request(`https://channel.internal/alerts/${selected.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: selected.name, doc, expected_revision: selected.revision,
         expected_record_id: selected.record_id })
     }));
@@ -7214,7 +7218,7 @@ describe("ChannelObject action execution", () => {
     const rules = await rulesResponse.json() as { rules: Array<{ id: number; record_id: string; revision: number; is_fallback: boolean }> };
     const fallback = rules.rules.find((rule) => rule.is_fallback)!;
     const updatedRule = await instance.fetch(new Request(`https://channel.internal/rules/${fallback.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "TTS override", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -7279,9 +7283,9 @@ describe("ChannelObject action execution", () => {
       TWITCH_CLIENT_ID: "fixture-client", TWITCH_CLIENT_SECRET: "fixture-client-secret"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const alertsResponse = await instance.fetch(new Request("https://channel.internal/alerts"));
     const alerts = await alertsResponse.json() as { alerts: Array<{ id: number; record_id: string; revision: number;
@@ -7296,13 +7300,13 @@ describe("ChannelObject action execution", () => {
     expect(main).toBeDefined();
     main!.text = "{name}: {bits} bits";
     const alertUpdate = await instance.fetch(new Request(`https://channel.internal/alerts/${alert.id}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: alert.name, doc, expected_revision: alert.revision,
         expected_record_id: alert.record_id })
     }));
     expect(alertUpdate.status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Unsupported Cheer fallback", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -7405,12 +7409,12 @@ describe("ChannelObject action execution", () => {
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi reconnect fallback", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -7465,7 +7469,7 @@ describe("ChannelObject action execution", () => {
     const messages: Array<Record<string, unknown>> = [];
     socket.addEventListener("message", (message) => { messages.push(JSON.parse(String(message.data)) as Record<string, unknown>); });
 
-    expect(await instance.updateCounter("subs", { label: "Subs", goal: 5 })).toMatchObject({ ok: true,
+    expect(await instance.updateCounter("subs", { label: "Subs", goal: 5 }, testActor)).toMatchObject({ ok: true,
       counter: { name: "subs", label: "Subs", value: 0, goal: 5 } });
     socket.send(JSON.stringify({ t: "hello", v: 1 }));
     await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
@@ -7473,7 +7477,7 @@ describe("ChannelObject action execution", () => {
     })));
 
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.raid", name: "Counter action", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "counter", counter: "subs", delta: 1 }], choices: [], expected_revision: 0 })
@@ -7496,7 +7500,7 @@ describe("ChannelObject action execution", () => {
     await expect(instance.eventByMessageIdForTest("counter-action-event")).resolves.toMatchObject({
       render: expect.stringContaining('"state":"done"')
     });
-    expect(await instance.resetCounter("subs")).toMatchObject({ ok: true,
+    expect(await instance.resetCounter("subs", testActor)).toMatchObject({ ok: true,
       counter: { name: "subs", label: "Subs", value: 0, goal: 5 } });
     await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({
       t: "counter", name: "subs", value: 0, goal: 5
@@ -7509,9 +7513,9 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     for (const [label, displayLabel] of [["First", "Subs"], ["Second", "Raids"], ["Third", "raids (automatisch)"]] as const) {
-      const created = await instance.createCounter(label);
+      const created = await instance.createCounter(label, testActor);
       expect(created.ok).toBe(true);
-      expect(await instance.updateCounter(created.counter!.name, { label: displayLabel })).toMatchObject({ ok: true });
+      expect(await instance.updateCounter(created.counter!.name, { label: displayLabel }, testActor)).toMatchObject({ ok: true });
     }
     const ruleId = await createFollowRule(instance, { name: "Automatic counter labels", conditions: [], actions: [
       { type: "counter", counter: "subs", delta: 1 }, { type: "counter", counter: "raids", delta: 2 }
@@ -7534,11 +7538,11 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
-    const created = await instance.createCounter("Deleted counter");
+    const created = await instance.createCounter("Deleted counter", testActor);
     const counterName = created.counter!.name;
     const ruleId = await createFollowRule(instance, { name: "Deleted counter action", conditions: [],
       actions: [{ type: "ignore", count_as: null }] });
-    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+    expect(await instance.deleteCounter(counterName, testActor)).toEqual({ ok: true });
     await instance.setLegacyRuleActionsForTest(ruleId, [{ type: "counter", counter: counterName, delta: 1 }]);
 
     expect(await instance.ingest("channel.follow", "2", "deleted-counter-action", Date.now(),
@@ -7558,7 +7562,7 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
-    const created = await instance.createCounter("Pending deleted counter");
+    const created = await instance.createCounter("Pending deleted counter", testActor);
     const counterName = created.counter!.name;
     const ruleId = await createFollowRule(instance, { name: "Pending deleted counter action", conditions: [],
       actions: [{ type: "counter", counter: counterName, delta: 1 }] });
@@ -7582,10 +7586,10 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     await instance.suppressFxAlarmForTest(true);
-    const created = await instance.createCounter("Stable counter");
+    const created = await instance.createCounter("Stable counter", testActor);
     const action = { type: "counter", counter: created.counter!.name, delta: 1 };
     const otherRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", name: "Other counter rule", enabled: false,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
@@ -7609,7 +7613,7 @@ describe("ChannelObject action execution", () => {
     const movableRules = reorderList.rules.filter((item) => item.is_fallback === false);
     const reorderedIds = movableRules.map((item) => item.id).reverse();
     const reordered = await instance.fetch(new Request("https://channel.internal/rules/reorder", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.follow", ids: reorderedIds,
         expected_revisions: Object.fromEntries(reorderList.rules.map((item) => [String(item.id), item.revision])),
         expected_record_ids: Object.fromEntries(reorderList.rules.map((item) => [String(item.id), item.record_id])) })
@@ -7620,7 +7624,7 @@ describe("ChannelObject action execution", () => {
     if (!reorderedRule) throw new Error("reordered_counter_rule_not_found");
 
     const removed = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: reorderedRule.revision, expected_record_id: reorderedRule.record_id })
     }));
     expect(removed.status).toBe(204);
@@ -7640,15 +7644,15 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const instance = channel(channelId);
     await instance.activate(channelId);
-    const created = await instance.createCounter("Reserved counter");
+    const created = await instance.createCounter("Reserved counter", testActor);
     const counterName = created.counter!.name;
-    expect(await instance.deleteCounter(counterName)).toEqual({ ok: true });
+    expect(await instance.deleteCounter(counterName, testActor)).toEqual({ ok: true });
 
     const ruleBody = (actions: unknown[], choices: unknown[] = []) => ({ event_type: "channel.follow",
       name: "Deleted counter reference", enabled: true, priority: 0, conditions: { v: 1, all: [] },
       text_override: null, cooldown_s: 0, cooldown_scope: "rule", always_actions: actions, choices });
     const createRule = (actions: unknown[], choices: unknown[] = []) => instance.fetch(new Request(
-      "https://channel.internal/rules", { method: "POST", headers: { "content-type": "application/json" },
+      "https://channel.internal/rules", { method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ ...ruleBody(actions, choices), expected_revision: 0 }) }));
     const createdCounterReference = await createRule([{ type: "counter", counter: counterName, delta: 1 }]);
     expect(createdCounterReference.status).toBe(400);
@@ -7669,7 +7673,7 @@ describe("ChannelObject action execution", () => {
     const baseRule = await baseRuleResponse.json() as Record<string, unknown>;
     const updateRule = (actions: unknown[]) => instance.fetch(new Request(
       `https://channel.internal/rules/${String(baseRule.id)}`, {
-        method: "PUT", headers: { "content-type": "application/json" },
+        method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ ...ruleBody(actions), expected_revision: baseRule.revision,
           expected_record_id: baseRule.record_id })
       }));
@@ -7689,10 +7693,10 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
-    const created = await instance.createCounter("Raid counter");
+    const created = await instance.createCounter("Raid counter", testActor);
     expect(created.ok).toBe(true);
     const counter = created.counter!;
-    expect(await instance.updateCounter(counter.name, { goal: 8 })).toMatchObject({ ok: true });
+    expect(await instance.updateCounter(counter.name, { goal: 8 }, testActor)).toMatchObject({ ok: true });
 
     const owner = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
     const messages: Array<Record<string, unknown>> = [];
@@ -7701,7 +7705,7 @@ describe("ChannelObject action execution", () => {
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
 
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.raid", name: "Pending counter action", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "obs_scene", scene: "Starting" },
@@ -7722,11 +7726,11 @@ describe("ChannelObject action execution", () => {
     expect(plan.actions[1]).toMatchObject({ type: "counter", counter: counter.name, state: "pending" });
 
     const removedRule = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: rule.revision, expected_record_id: rule.record_id })
     }));
     expect(removedRule.status).toBe(204);
-    expect(await instance.deleteCounter(counter.name)).toEqual({ ok: false, error: "counter_in_use", rules: [] });
+    expect(await instance.deleteCounter(counter.name, testActor)).toEqual({ ok: false, error: "counter_in_use", rules: [] });
     expect(await instance.listCounters()).toContainEqual({
       name: counter.name, label: "Raid counter", value: 0, goal: 8
     });
@@ -7749,7 +7753,7 @@ describe("ChannelObject action execution", () => {
     const channelId = syntheticChannelId();
     const stub = trackedChannelStub(channelId);
     const instance = stub as unknown as ChannelTestStub;
-    const created = await instance.createCounter("Stream goal");
+    const created = await instance.createCounter("Stream goal", testActor);
     expect(created.ok).toBe(true);
     const counter = created.counter!;
     const socket = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "goal", counter.name);
@@ -7760,7 +7764,7 @@ describe("ChannelObject action execution", () => {
       t: "counter", name: counter.name, label: "Stream goal"
     })));
 
-    expect(await instance.deleteCounter(counter.name)).toEqual({ ok: true });
+    expect(await instance.deleteCounter(counter.name, testActor)).toEqual({ ok: true });
     await vi.waitFor(() => expect(messages.slice(-2)).toEqual([
       { t: "counter", name: counter.name, label: "", value: 0, goal: null },
       { t: "counter_removed", name: counter.name }
@@ -7792,7 +7796,7 @@ describe("ChannelObject action execution", () => {
     await vi.waitFor(async () => expect(await instance.ownerHelloAtForTest("overlay")).toBeGreaterThan(0));
 
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.raid", name: "OBS action", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [{ type: "obs_scene", scene: "Starting" }], choices: [], expected_revision: 0 })
@@ -7822,7 +7826,7 @@ describe("ChannelObject action execution", () => {
     const instance = channel(channelId);
     await instance.activate(channelId);
     const createRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Chat reply", enabled: true,
         priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hallo {name}", reply_to_trigger: true }],
@@ -8028,7 +8032,7 @@ describe("ChannelObject WebSocket roles", () => {
     const instance = stub as unknown as ChannelTestStub;
     await instance.activate(channelId);
     await instance.setUserAccessTokenForTest("fixture-user-token");
-    const webhookTarget = await instance.addWebhookTarget("Replay fixture", "https://discord.com/api/webhooks/1/fake-token");
+    const webhookTarget = await instance.addWebhookTarget("Replay fixture", "https://discord.com/api/webhooks/1/fake-token", testActor);
     expect(webhookTarget.ok).toBe(true);
     await instance.setFetchFixturesForTest([
       { path: "/helix/chat/messages", body: { data: [{ is_sent: true, drop_reason: null }] } },
@@ -8384,7 +8388,7 @@ describe("ChannelObject WebSocket roles", () => {
       tts: { url: `/media/voice?t=${oldToken}`, start_ms: 0, ms: 250 },
       caption: "watch?t=12", visible_ms: 5_000
     });
-    await instance.rotateLink("overlay");
+    await instance.rotateLink("overlay", testActor);
     const currentToken = await instance.overlayMediaTokenForTest();
     expect(currentToken).not.toBe(oldToken);
     await fireAlarmsNatively(stub);
@@ -8693,7 +8697,7 @@ describe("ChannelObject WebSocket roles", () => {
 describe("Topfi scheduler integration", () => {
   const enableTopfi = async (instance: ChannelTestStub) => {
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
   };
 
@@ -8714,13 +8718,13 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
 
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
-      api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_url: "https://topfi.example", api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     await enableTopfi(instance);
     await vi.waitFor(() => expect(messages.some((message) => message.t === "topfi_config" &&
       message.src === "https://topfi.example/widget#key=fixture-widget-key&topfiX=1245&topfiFuss=818&topfiGroesse=510&untertitel=1&sichtbar=1"))
       .toBe(true));
     const settings = await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ embed: { x: 1200, foot: 800, size: 500, subtitles: false } })
     }));
     expect(settings.status).toBe(200);
@@ -8739,7 +8743,7 @@ describe("Topfi scheduler integration", () => {
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
-      api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_url: "https://topfi.example", api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     await enableTopfi(instance);
 
     const previous = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -8788,7 +8792,7 @@ describe("Topfi scheduler integration", () => {
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
-      api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_url: "https://topfi.example", api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     await enableTopfi(instance);
 
     const first = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -8830,7 +8834,7 @@ describe("Topfi scheduler integration", () => {
     await instance.setActionEnvironmentForTest({ TOKEN_ENC_KEYS: "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example" });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key",
-      api_url: "https://topfi.example", api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_url: "https://topfi.example", api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     await enableTopfi(instance);
 
     const overlay = await openSocket(stub as unknown as Parameters<typeof openSocket>[0], channelId, "overlay");
@@ -8844,7 +8848,7 @@ describe("Topfi scheduler integration", () => {
     const current = await instance.fetch(new Request("https://channel.internal/config"));
     const revision = (await current.json() as { revision: number }).revision;
     const update = await instance.fetch(new Request("https://channel.internal/config", {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: revision, alert_box: { preset: "custom", w: 1600, h: 400 } })
     }));
     expect(update.status).toBe(200);
@@ -8868,12 +8872,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "alertwerk.sub", name: "Topfi stage owner handoff", enabled: true, priority: 1,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -8948,12 +8952,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "alertwerk.sub", name: "Topfi cascading stage owner handoff", enabled: true, priority: 1,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -9033,12 +9037,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "alertwerk.sub", name: "Topfi reconnect hold", enabled: true, priority: 1,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -9101,12 +9105,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "alertwerk.sub", name: "Topfi relay alarm", enabled: true, priority: 1,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -9202,12 +9206,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi early completion relay", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -9263,12 +9267,12 @@ describe("Topfi scheduler integration", () => {
       TOPFI_ALLOWED_ORIGINS: "https://topfi.example,https://topfi-next.example"
     });
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=fixture-widget-key", api_url: "https://topfi.example",
-      api_key: "fixture-api-key" })).toMatchObject({ ok: true });
+      api_key: "fixture-api-key" }, testActor)).toMatchObject({ ok: true });
     expect((await instance.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }))).status).toBe(200);
     const rule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({
         event_type: "channel.cheer", name: "Topfi completion after uncertainty", enabled: true, priority: 1,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [],
@@ -9301,7 +9305,7 @@ describe("Topfi scheduler integration", () => {
     expect(JSON.parse((await instance.eventByMessageIdForTest(eventId))?.plan as string).topfi)
       .toHaveProperty("may_play_until");
     expect(await instance.setTopfiSecret({ overlay_url: "https://topfi-next.example/widget#key=replacement-widget-key", api_url: "https://topfi-next.example",
-      api_key: "replacement-api-key" })).toMatchObject({ ok: true });
+      api_key: "replacement-api-key" }, testActor)).toMatchObject({ ok: true });
     await held.release();
     await pendingPost;
 
@@ -9356,7 +9360,7 @@ async function overlayStatusFixture() {
   return { channelId, stub, instance, connect, settle };
 }
 
-describe("ChannelObject fallback for schema 16", () => {
+describe("ChannelObject upgrade from schema 16", () => {
   type TrackedStub = ReturnType<typeof trackedChannelStub>;
   type AlertMessage = { id: string; delivery_id: string; deadline_ms: number; scene: Record<string, unknown> };
   // Shape of `render.trim` as a later version stores it (see "replays by the capability of the current owner").
@@ -9424,7 +9428,7 @@ describe("ChannelObject fallback for schema 16", () => {
     return Number(row.seq);
   }
 
-  it("starts on schema 16 and behaves as before", async () => {
+  it("migrates schema 16 at the start and behaves as before", async () => {
     const { channelId, stub, instance, connect, deliver } = await overlayFixture();
     const videoId = await instance.insertMediaForTest("video", "clip");
     await sql(stub, "UPDATE media SET duration_ms = 8000 WHERE id = ?", videoId);
@@ -9436,7 +9440,7 @@ describe("ChannelObject fallback for schema 16", () => {
     const doc: AlertDocument = { ...standard, layers: [...standard.layers, clip],
       duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true } };
     const created = await instance.fetch(new Request("https://channel.internal/alerts", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ name: "Schema-16-Video", doc, expected_revision: 0 })
     }));
     expect(created.status, await created.clone().text()).toBe(201);
@@ -9451,7 +9455,7 @@ describe("ChannelObject fallback for schema 16", () => {
     await instance.prepareSchema16ForTest();
     await evictDurableObject(stub);
     await instance.suppressAlarmsForTest(true);
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     const media = await instance.fetch(new Request("https://channel.internal/media"));
     expect(media.status).toBe(200);
@@ -9459,17 +9463,17 @@ describe("ChannelObject fallback for schema 16", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
     const uploaded = await instance.fetch(new Request("https://channel.internal/media", {
       method: "POST", body: png as BodyInit,
-      headers: { "content-type": "image/png", "content-length": String(png.byteLength), "x-aw-name": "bild.png" }
+      headers: { ...actorHeaders(), "content-type": "image/png", "content-length": String(png.byteLength), "x-aw-name": "bild.png" }
     }));
     expect(uploaded.status, await uploaded.clone().text()).toBe(201);
     const imageId = (await uploaded.json() as { id: number }).id;
     const renamed = await instance.fetch(new Request(`https://channel.internal/media/${String(imageId)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Umbenannt" })
+      method: "PATCH", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ name: "Umbenannt" })
     }));
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ id: imageId, name: "Umbenannt", kind: "image" });
     const trimPatch = await instance.fetch(new Request(`https://channel.internal/media/${String(videoId)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" },
+      method: "PATCH", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ trim_start_ms: 2_000, trim_end_ms: 5_000 })
     }));
     expect(trimPatch.status, await trimPatch.clone().text()).toBe(200);
@@ -9481,7 +9485,7 @@ describe("ChannelObject fallback for schema 16", () => {
     expect(onSixteen.scene).toEqual(onFifteen.scene);
     expect(onSixteen.deadline_ms).toBe(onFifteen.deadline_ms);
     expect(JSON.stringify(onSixteen)).not.toContain("trim");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(await sql(stub, "SELECT trim_start_ms, trim_end_ms FROM media WHERE id = ?", videoId))
       .toEqual([{ trim_start_ms: 2_000, trim_end_ms: 5_000 }]);
   });
@@ -9493,7 +9497,7 @@ describe("ChannelObject fallback for schema 16", () => {
     await instance.activate(channelId);
     await instance.prepareSchema16ForTest();
     await instance.runMigrationsForTest(false);
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     await sql(stub, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
@@ -9506,7 +9510,7 @@ describe("ChannelObject fallback for schema 16", () => {
       }
     }) as string;
     expect(outcome).toBe("invalid_schema_version");
-    await sql(stub, "UPDATE kv SET value = '16' WHERE key = 'schema_version'");
+    await sql(stub, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
   });
 
   it("replays the stored scene and ignores its trim", async () => {
@@ -9641,7 +9645,7 @@ async function openSocket(
 describe("configurable queue and chat limits", () => {
   const putConfig = (instance: ChannelTestStub, body: Record<string, unknown>) =>
     instance.fetch(new Request("https://channel.internal/config", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(body)
     }));
 
   it("stores valid limits and keeps the rest of the config", async () => {
@@ -9712,7 +9716,7 @@ describe("configurable queue and chat limits", () => {
       { revision: number };
     expect((await putConfig(instance, { expected_revision: revision, chat_global_cap_per_min: 1 })).status).toBe(200);
     const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Cap via config", enabled: true, priority: 0,
         conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "user",
         always_actions: [{ type: "chat_reply", mode: "fixed", text: "Hi" }], choices: [], expected_revision: 0 })

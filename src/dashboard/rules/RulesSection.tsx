@@ -10,7 +10,7 @@ import { EXPECTED_VERSIONS, eventPlaceholderNames, parseEvent } from "../../even
 import { fixtureFor } from "../../fixtures";
 import { renderActionTemplate } from "../../actions/template";
 import { TOPFI_TYPES } from "../../topfi";
-import { ApiError, request } from "../data/api";
+import { ApiError, historyError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { actionLabels, catalog, enumValueLabels, eventLabels, operatorLabels } from "../labels";
 import { useWrite } from "../data/writes";
@@ -2272,6 +2272,8 @@ function isRule(value: unknown): value is Rule {
 
 function ruleError(error: unknown): string {
   if (!(error instanceof Error)) return "Die Regel konnte nicht gespeichert werden.";
+  const history = historyError(error);
+  if (history) return history;
   if (error instanceof ApiError) {
     const first = error.data?.fields?.[0];
     if (first?.field === "as" && first.code === "include_gifts") {

@@ -368,7 +368,7 @@ describe("Medien section", () => {
           duration_ms: 1000, url: "/clip", used_by: [] }
       ] });
       if (url.pathname === apiPath("/media/14") && init.method === "DELETE") {
-        return Response.json({ error: "media_delete_failed" }, { status: 500 });
+        return Response.json({ error: "change_log_failed" }, { status: 500 });
       }
       return Response.json({});
     }));
@@ -385,6 +385,25 @@ describe("Medien section", () => {
     fireEvent.click(retry);
     await waitFor(() => expect(calls.filter((call) => call === `DELETE ${apiPath("/media/14")}`)).toHaveLength(2));
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no retry when the history is full", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname === apiPath("/media")) return Response.json({ media: [
+        { id: 14, name: "Clip.mp4", kind: "video", mime: "video/mp4", bytes: 100,
+          duration_ms: 1000, url: "/clip", used_by: [] }
+      ] });
+      if (init.method === "DELETE") return Response.json({ error: "change_history_full" }, { status: 409 });
+      return Response.json({});
+    }));
+
+    renderDashboard(<MediaSection channelId="fixture" active />);
+    fireEvent.click(await screen.findByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    const status = document.querySelector<HTMLElement>("[data-media-status]")!;
+    await waitFor(() => expect(status).toHaveTextContent("Der Änderungsverlauf ist voll"));
+    expect(screen.queryByRole("button", { name: "Erneut versuchen" })).toBeNull();
   });
 
   it("serializes uploads through the media write queue", async () => {

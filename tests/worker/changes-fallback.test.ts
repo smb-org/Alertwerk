@@ -2,10 +2,13 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { alertReferences, losesReferences, ruleReferences } from "../../src/channel/changes/references";
 import { raiseRevisionHighWater, nextRestoredRevision } from "../../src/channel/changes/revision";
+import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { channelRequest, isRollbackRequest } from "../../src/channel-request";
 import { createSessionCookie, signLink } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -20,12 +23,13 @@ interface DirectoryRpc {
 
 interface ChannelRpc {
   suppressAlarmsForTest(suppress: boolean): Promise<void>;
+  prepareSchema16ForTest(): Promise<void>;
   prepareSchema17ForTest(): Promise<void>;
   runMigrationsForTest(removeChatLockKey: boolean): Promise<void>;
   runAlarmForTest(): Promise<void>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: Json, allowMissing: boolean): Promise<{ status: number; json: string }>;
+  importConfig(body: Json, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
 }
 
 interface Channel { id: string; cookie: string }
@@ -82,6 +86,17 @@ async function schemaVersion(channel: Channel): Promise<string> {
   return (await sql(channel, "SELECT value FROM kv WHERE key = 'schema_version'"))[0]!.value as string;
 }
 
+const onLaterSchema = new Set<Channel>();
+
+/**
+ * As if a later version had migrated the channel and this state ran after a rollback. The version is raised under the
+ * running object: a start would reject it, because nothing above the own version is tolerated at the moment.
+ */
+async function simulateLaterSchema(channel: Channel): Promise<void> {
+  onLaterSchema.add(channel);
+  await sql(channel, "UPDATE kv SET value = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION + 1));
+}
+
 /** An own image with its file, as an upload leaves it. */
 async function addMedia(channel: Channel, name: string, pending = 0): Promise<{ id: number; key: string }> {
   const key = `c/${channel.id}/media/${name}`;
@@ -116,7 +131,7 @@ function deleteInObject(channel: Channel, path: string, body: Json): Promise<str
     try {
       const response = await (instance as { fetch(request: Request): Promise<Response> }).fetch(
         new Request(`https://channel.internal${path}`, { method: "DELETE", body: JSON.stringify(body),
-          headers: { "content-type": "application/json" } }));
+          headers: { ...actorHeaders(), "content-type": "application/json" } }));
       return String(response.status);
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -143,11 +158,16 @@ beforeEach(suspendActiveChannels);
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  // Otherwise a later start of the object would fail.
+  for (const channel of onLaterSchema) {
+    await sql(channel, "UPDATE kv SET value = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION));
+  }
+  onLaterSchema.clear();
   await suspendActiveChannels();
   await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
 });
 
-describe("fallback state on schema 17", () => {
+describe("schema 17 and the fallback from a later schema", () => {
   it("starts on schema 17 without migrating", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
@@ -208,12 +228,12 @@ describe("fallback state on schema 17", () => {
       choices: [{ weight_pct: 60, actions: [{ type: "alert", alert_id: alert.id }] },
         { weight_pct: 40, actions: [{ type: "alert", alert_id: other.id }] }], expected_revision: 0 }, 201);
 
-    await stub.prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     const now = Date.now();
     await sql(channel, `INSERT INTO change_entry (seq, at, expires_at, actor_kind, action)
-      VALUES (1, ?, ?, 'unknown', 'delete')`, now, now + 90 * 24 * 60 * 60_000);
+      VALUES (1000, ?, ?, 'unknown', 'delete')`, now, now + 90 * 24 * 60 * 60_000);
     await sql(channel, `INSERT INTO change_element (seq, element_kind, element_key, element_name, summary, state_version,
-      before, guarded) VALUES (1, 'alert', ?, 'Gelöscht', '{}', 17, ?, 1)`, String(gone.id), JSON.stringify(goneRow));
+      before, guarded) VALUES (1000, 'alert', ?, 'Gelöscht', '{}', 17, ?, 1)`, String(gone.id), JSON.stringify(goneRow));
     const history = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM change_entry ORDER BY seq"),
       await sql(channel, "SELECT * FROM change_element ORDER BY id")];
     const configuration = async (): Promise<Json[][]> => [await sql(channel, "SELECT * FROM alert ORDER BY id"),
@@ -247,7 +267,7 @@ describe("fallback state on schema 17", () => {
     expect(await edit.json()).toEqual({ error: "delete_locked" });
     expect(edit.status).toBe(503);
     const exported = JSON.parse((await stub.exportConfig()).json) as Json;
-    const imported = await stub.importConfig(exported, true);
+    const imported = await stub.importConfig(exported, true, testActor);
     expect(imported.status, imported.json).toBe(503);
     expect(JSON.parse(imported.json)).toEqual({ error: "delete_locked" });
 
@@ -259,7 +279,16 @@ describe("fallback state on schema 17", () => {
       expect(await fetchStatus(key)).toEqual([404, 404]);
     }
     expect(await configuration()).toEqual(configurationBefore);
-    expect(await history()).toEqual(historyBefore);
+    // Nothing of the history is touched. The media deletions add their entries, which keeps the next start from adding
+    // them a second time.
+    const [entries, elements] = await history();
+    expect(entries!.slice(0, historyBefore[0]!.length)).toEqual(historyBefore[0]);
+    expect(elements!.slice(0, historyBefore[1]!.length)).toEqual(historyBefore[1]);
+    const added = entries!.slice(historyBefore[0]!.length);
+    expect(added).toMatchObject(videos.map(() => ({ action: "delete", actor_kind: "user", actor_id: channel.id })));
+    expect(elements!.slice(historyBefore[1]!.length)).toMatchObject(videos.map(({ id }, index) =>
+      ({ seq: added[index]!.seq, element_kind: "media", element_key: String(id) })));
+    expect(added).toHaveLength(videos.length);
   });
 
   it("moves media to the trash on schema 17", async () => {
@@ -276,7 +305,7 @@ describe("fallback state on schema 17", () => {
     expect(row!.trashed_at).toBeLessThanOrEqual(Date.now());
     const listed = await apiJson(channel, "/media");
     expect(listed.media.some((item: Json) => item.id === media.id)).toBe(false);
-    expect(listed.usage).toMatchObject({ count: 1, bytes: 4, deleting: 1 });
+    expect(listed.usage).toMatchObject({ count: 1, bytes: 4, deleting: 0, trashed: { count: 1, bytes: 4 } });
 
     const again = await api(channel, `/media/${media.id}`, "DELETE", {});
     expect(again.status).toBe(409);
@@ -284,20 +313,12 @@ describe("fallback state on schema 17", () => {
     expect(await sql(channel, "SELECT pending_deletion, trashed_at FROM media WHERE id = ?", media.id)).toEqual([row]);
   });
 
-  it("still deletes the file and row of a medium on schema 16", async () => {
-    const channel = await addChannel();
-    const media = await addMedia(channel, "endgueltig.png");
-    expect((await api(channel, `/media/${media.id}`, "DELETE", {})).status).toBe(204);
-    expect(await env.MEDIA.head(media.key)).toBeNull();
-    expect(await sql(channel, "SELECT id FROM media WHERE id = ?", media.id)).toEqual([]);
-  });
-
-  it("deletes nothing for good on schema 17", async () => {
+  it("deletes nothing for good on a later schema", async () => {
     const channel = await addChannel();
     // A deletion that was interrupted before the upgrade has no trash time.
     const interrupted = await addMedia(channel, "unterbrochen.png", 1);
     const stub = channelStub(channel.id);
-    await stub.prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     const media = await addMedia(channel, "alt.png");
     expect((await api(channel, `/media/${media.id}`, "DELETE", {})).status).toBe(204);
     const rows = await sql(channel, "SELECT * FROM media WHERE pending_deletion = 1 ORDER BY id");
@@ -319,15 +340,15 @@ describe("fallback state on schema 17", () => {
     expect(await env.MEDIA.head(interrupted.key)).not.toBeNull();
   });
 
-  for (const version of [16, 17]) {
-    it(`${version === 16 ? "deletes" : "locks deleting"} alert, rule, list and counter on schema ${version}`, async () => {
+  for (const later of [false, true]) {
+    it(`${later ? "locks deleting" : "deletes"} alert, rule, list and counter on ${later ? "a later" : "the own"} schema`, async () => {
       const channel = await addChannel();
       const used = await createAlert(channel, "Verwendet");
       const alert = await createAlert(channel, "Unbenutzt");
       const rule = await createRule(channel, "Löschbar", used.id);
       const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
       const counter = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
-      if (version === 17) await channelStub(channel.id).prepareSchema17ForTest();
+      if (later) await simulateLaterSchema(channel);
       const snapshot = async (): Promise<Json[][]> => [
         await sql(channel, "SELECT * FROM alert ORDER BY id"), await sql(channel, "SELECT * FROM rule ORDER BY id"),
         await sql(channel, "SELECT * FROM user_list ORDER BY id"), await sql(channel, "SELECT * FROM counter ORDER BY name"),
@@ -337,7 +358,7 @@ describe("fallback state on schema 17", () => {
       const targets: Array<[string, Json]> = [[`/alerts/${alert.id}`, identity(alert)], [`/rules/${rule.id}`, identity(rule)],
         [`/lists/${list.id}`, identity(list)], [`/counters/${counter.name}`, {}]];
 
-      if (version === 16) {
+      if (!later) {
         for (const [path, body] of targets) expect((await api(channel, path, "DELETE", body)).status, path).toBe(204);
         const after = await snapshot();
         for (const index of [0, 1, 2, 3]) expect(after[index]).toHaveLength(before[index]!.length - 1);
@@ -370,7 +391,7 @@ describe("fallback state on schema 17", () => {
     const rule = await createRule(channel, "Löschbar", used.id);
     const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
     const counter = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
-    await channelStub(channel.id).prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     for (const [path, body] of [[`/alerts/${alert.id}`, identity(alert)], [`/rules/${rule.id}`, identity(rule)],
       [`/lists/${list.id}`, identity(list)], [`/counters/${counter.name}`, {}]] as Array<[string, Json]>) {
       const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}${path}`, {
@@ -383,9 +404,9 @@ describe("fallback state on schema 17", () => {
     expect(await sql(channel, "SELECT id FROM rule WHERE id = ?", rule.id)).toHaveLength(1);
   });
 
-  it("still takes back a new chat rule without a chat slot on schema 17", async () => {
+  it("still takes back a new chat rule without a chat slot on a later schema", async () => {
     const channel = await addChannel();
-    await channelStub(channel.id).prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
     const before = await sql(channel, "SELECT id FROM rule ORDER BY id");
     const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/rules`, {
@@ -404,7 +425,7 @@ describe("fallback state on schema 17", () => {
 describe("revision high water", () => {
   const tables = { alerts: "alert", rules: "rule", lists: "user_list" } as const;
 
-  it("raises the revision high water to the deleted record on schema 16, never below", async () => {
+  it("raises the revision high water to the deleted record, never below", async () => {
     const channel = await addChannel();
     const used = await createAlert(channel, "Verwendet");
     const create: Record<keyof typeof tables, () => Promise<Json>> = {
@@ -457,10 +478,10 @@ describe("revision high water", () => {
     };
     await raise("alert", 9);
 
-    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
+    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true, testActor);
     expect(rejected.status).toBe(400);
     // Fails inside the transaction: the rule points at an alert the file does not contain.
-    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true);
+    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true, testActor);
     expect(aborted.status, aborted.json).toBe(400);
     expect(JSON.parse(aborted.json)).toMatchObject({ error: "validation_failed",
       fields: expect.arrayContaining([expect.objectContaining({ code: "alert_reference" })]) });
@@ -469,9 +490,10 @@ describe("revision high water", () => {
     for (const [index, table] of tableNames.entries()) {
       const revision = 9 + index * 10;
       await raise(table, revision);
-      const imported = await stub.importConfig(exported, true);
+      const imported = await stub.importConfig(exported, true, testActor);
       expect(imported.status, imported.json).toBe(200);
-      expect(await highWater(channel), table).toBe(revision);
+      // The imported records take the next one.
+      expect(await highWater(channel), table).toBe(revision + 1);
     }
   });
 
@@ -487,7 +509,7 @@ describe("revision high water", () => {
   });
 });
 
-describe("references on schema 17", () => {
+describe("references on a later schema", () => {
   interface Setup { channel: Channel; a: Json; b: Json; list: Json; other: Json; rule: Json }
 
   const alertAction = (alert: Json): Json => ({ type: "alert", alert_id: alert.id });
@@ -496,7 +518,7 @@ describe("references on schema 17", () => {
   const cloneOf = (value: Json): Json => structuredClone(value);
 
   /** A rule with every kind of reference. */
-  async function setup(version: 16 | 17 = 17): Promise<Setup> {
+  async function setup(later = true): Promise<Setup> {
     const channel = await addChannel();
     const a = await createAlert(channel, "Alert A");
     const b = await createAlert(channel, "Alert B");
@@ -516,7 +538,7 @@ describe("references on schema 17", () => {
         { weight_pct: 20, actions: [alertAction(b), { type: "counter", counter: "tode", delta: 1 }] },
         { weight_pct: 10, actions: [{ type: "topfi", fallback_alert_id: a.id }] }
       ], expected_revision: 0 }, 201);
-    if (version === 17) await channelStub(channel.id).prepareSchema17ForTest();
+    if (later) await simulateLaterSchema(channel);
     return { channel, a, b, list, other, rule };
   }
 
@@ -607,7 +629,7 @@ describe("references on schema 17", () => {
     ...(ids ? { media_list: { ids } } : {}) });
 
   /** An alert with a media list, a second layer and a sound; `extra` is not used yet. */
-  async function setupAlert(version: 16 | 17 = 17): Promise<{ channel: Channel; alert: Json; media: Record<string, number> }> {
+  async function setupAlert(later = true): Promise<{ channel: Channel; alert: Json; media: Record<string, number> }> {
     const channel = await addChannel();
     const media: Record<string, number> = {};
     for (const name of ["one", "two", "single", "extra", "clip", "sound", "sound2"]) {
@@ -619,7 +641,7 @@ describe("references on schema 17", () => {
     const doc = { ...base.doc, sound_media_id: media.sound,
       layers: [...base.doc.layers, layer("list", "image", media.one!, [media.one!, media.two!]), layer("single", "image", media.single!)] };
     const alert = await apiJson(channel, `/alerts/${base.id}`, "PUT", { name: base.name, doc, ...identity(base) });
-    if (version === 17) await channelStub(channel.id).prepareSchema17ForTest();
+    if (later) await simulateLaterSchema(channel);
     return { channel, alert, media };
   }
 
@@ -705,8 +727,8 @@ describe("references on schema 17", () => {
     }
   });
 
-  it("locks nothing of this on schema 16", async () => {
-    const context = await setup(16);
+  it("locks nothing of this on the own schema", async () => {
+    const context = await setup(false);
     let revision = context.rule.revision;
     for (const [name, edit] of Object.entries(lockedRuleEdits)) {
       await sql(context.channel, "UPDATE rule SET conditions = ?, always_actions = ?, choices = ? WHERE id = ?",
@@ -718,7 +740,7 @@ describe("references on schema 17", () => {
       expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
       revision = (await response.json() as Json).revision;
     }
-    const { channel, alert, media } = await setupAlert(16);
+    const { channel, alert, media } = await setupAlert(false);
     revision = alert.revision;
     for (const [name, edit] of Object.entries(lockedAlertEdits)) {
       const body = { name: alert.name, doc: cloneOf(alert.doc), ...identity({ ...alert, revision }) };
@@ -729,7 +751,7 @@ describe("references on schema 17", () => {
     }
   });
 
-  it("refuses to overwrite defective stored JSON on schema 17", async () => {
+  it("refuses to overwrite defective stored JSON on a later schema", async () => {
     const context = await setup();
     const { channel, rule, a } = context;
     for (const column of ["conditions", "always_actions", "choices"]) {
@@ -755,7 +777,7 @@ describe("references on schema 17", () => {
       enabled: false, priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5,
       cooldown_scope: "rule", always_actions: [{ type: "chat_reply", mode: "fixed", text: "Danke" }], choices: [],
       expected_revision: 0 }, 201);
-    await channelStub(channel.id).prepareSchema17ForTest();
+    await simulateLaterSchema(channel);
     const body = { ...ruleBody(rule), enabled: true, choices: [{ weight_pct: 100, actions: [alertAction(alert)] }] };
     const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/rules/${rule.id}`, {
       method: "PUT", body: JSON.stringify(body), headers: { cookie: channel.cookie, origin: "https://alertwerk.test",
