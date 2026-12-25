@@ -1442,6 +1442,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   async patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
     return this.updateCounter(name, input, actor);

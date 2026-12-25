@@ -93,7 +93,9 @@ export function readElementState(ctx: SqlContext, kind: ChangeElementKind, key: 
  * rule whose variants were unreadable before; `recordChange` protects its state for that reason.
  *
  * If one of several variants with the same actions is gone, the weights tell which. Limit: when all weights changed and
- * no other variant shows by how much, the last one is named. The full state before the change is stored either way.
+ * no other variant shows by how much, the last one is named. If somebody moved the weights by hand at the same time, the
+ * wrong one of the variants with the same actions, and so a wrong weight, can be named. The full state before the change
+ * is stored either way.
  */
 export function ruleRemoved(before: ElementState, after: ElementState | null): RemovedVariant[] {
   const refs = before.refs;

@@ -271,6 +271,11 @@ describe("writing needs a person", () => {
       expect(await response.json()).toEqual({ error: "actor_missing" });
     }
     expect(await stub.createCounter!("Tode", { ...testActor, login: null })).toEqual({ ok: false, error: "actor_missing" });
+    // Also before it tells whether the counter exists.
+    for (const name of ["fehlt", "Kein Name"]) {
+      expect(await stub.patchCounter!(name, { goal: 5 }, { ...testActor, login: null }), name)
+        .toEqual({ ok: false, error: "actor_missing" });
+    }
     expect(await snapshot(channel)).toEqual(before);
   });
 
@@ -360,6 +365,26 @@ describe("the person who arrives", () => {
       expect(arrivals.splice(0)).toEqual([{ what: "importConfig", actor }, { what: "setSuspended", actor },
         { what: "setSuspended", actor }]);
     }
+  });
+
+  it("is a super admin even as a member of the channel", async () => {
+    const channel = await addChannel();
+    const superAdmin = await person(SUPER_ADMIN_ID, "super_admin", "admin");
+    await directory().addMember(channel.id, SUPER_ADMIN_ID, "super_admin", "manager", channel.id);
+    const arrivals: Arrival[] = [];
+    expect((await send(channel, { method: "POST", path: "/lists", body: { name: "Gäste", expected_revision: 0 } },
+      watchedEnvironment(arrivals), superAdmin)).status).toBe(201);
+    expect(arrivals.map((item) => item.actor)).toEqual([superAdmin.actor]);
+  });
+
+  it("is the person of the session if a request also has the admin token", async () => {
+    const channel = await addChannel();
+    const superAdmin = await person(SUPER_ADMIN_ID, "super_admin", "admin");
+    const arrivals: Arrival[] = [];
+    const access = { cookie: superAdmin.cookie, authorization: `Bearer ${testEnv.ADMIN_TOKEN}` };
+    expect((await admin(`/channels/${channel.id}/suspend`, { suspended: true }, access, watchedEnvironment(arrivals))).status)
+      .toBe(200);
+    expect(arrivals).toEqual([{ what: "setSuspended", actor: superAdmin.actor }]);
   });
 
   it("is the same when the Worker takes back a chat rule", async () => {
