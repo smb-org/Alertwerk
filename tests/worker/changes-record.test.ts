@@ -220,6 +220,35 @@ describe("removed variants", () => {
       { index: 0, weight_pct: 20, actions: play(1), alert_record_ids: ["a"] }]);
   }));
 
+  it("erkennt gleiche Varianten auch, wenn die übrigen Gewichte mitgewachsen sind", () => inChannel((ctx) => {
+    addAlert(ctx, 1, "a");
+    addAlert(ctx, 2, "b");
+    addRule(ctx, "r", [choice(20, play(1)), choice(30, play(1)), choice(50, play(2))]);
+    const before = read(ctx, "rule", "r");
+    for (const [index, weights] of [[0, [38, 62]], [0, [30, 70]], [1, [29, 71]]] as const) {
+      setChoices(ctx, "r", [choice(weights[0], play(1)), choice(weights[1], play(2))]);
+      expect(ruleRemoved(before, read(ctx, "rule", "r")), String(weights)).toMatchObject([{ index }]);
+    }
+  }));
+
+  it("vergleicht Alerts über `record_id`, nicht über ihre ID", () => inChannel((ctx) => {
+    const topfi = (id: number): unknown => ({ type: "topfi", fallback_alert_id: id });
+    addAlert(ctx, 1, "a");
+    addRule(ctx, "r", [choice(50, play(1)), choice(50, [topfi(1)])]);
+    const before = read(ctx, "rule", "r");
+    ctx.sql.exec("UPDATE alert SET id = 7");
+    addAlert(ctx, 1, "fremd");
+    const sameIds = read(ctx, "rule", "r");
+    setChoices(ctx, "r", [choice(50, play(7)), choice(50, [topfi(7)])]);
+    expect(ruleRemoved(before, read(ctx, "rule", "r"))).toEqual([]);
+    expect(ruleRemoved(before, sameIds)).toEqual([{ index: 0, weight_pct: 50, actions: play(1), alert_record_ids: ["a"] },
+      { fallback_alert_record_id: "a", path: "choices[1].actions[0]" }]);
+
+    addRule(ctx, "unbekannt", [choice(100, play(99))]);
+    const unknown = read(ctx, "rule", "unbekannt");
+    expect(ruleRemoved(unknown, unknown)).toEqual([]);
+  }));
+
   it("nennt entfernte Ersatz-Alerts für Topfi mit ihrer Stelle", () => inChannel((ctx) => {
     addAlert(ctx, 1, "a");
     addAlert(ctx, 2, "b");
@@ -322,6 +351,19 @@ describe("recording", () => {
     expect(alert).toMatchObject({ refs: '{"unreadable":true}', guarded: 1 });
   }));
 
+  it("nennt weggefallene Varianten auch, wenn nur die Bedingungen defekt sind", () => inChannel((ctx) => {
+    addAlert(ctx, 1, "a");
+    addRule(ctx, "r", [choice(100, play(1))]);
+    ctx.sql.exec("UPDATE rule SET conditions = '{kaputt'");
+    const rule = remove(ctx, "rule", "r");
+    expect(JSON.parse(String(elements(ctx)[0]!.refs))).toEqual({ unreadable: true,
+      alerts: [{ id: 1, record_id: "a" }], lists: [], counters: [] });
+    expect(JSON.parse(String(elements(ctx)[0]!.removed))).toEqual([
+      { index: 0, weight_pct: 100, actions: play(1), alert_record_ids: ["a"] }]);
+    const alert = remove(ctx, "alert", "a", NOW + 80 * DAY);
+    expect(expiry(ctx, rule)).toBe(expiry(ctx, alert));
+  }));
+
   it("schreibt höchstens 10 Zeilen je Einzeländerung", () => inChannel((ctx) => {
     addAlert(ctx, 1, "a");
     addAlert(ctx, 2, "b");
@@ -395,6 +437,49 @@ describe("limit of the stored states", () => {
     ctx.writeKv("change_state_bytes", "5000");
     fill(ctx, "danach", 100);
     expect(before(ctx)).toEqual([true, true]);
+    expectSums(ctx);
+  }, 900));
+
+  it("zählt vor dem Ablehnen nach, wenn die geschützte Summe zu hoch ist", () => inChannel((ctx) => {
+    fill(ctx, "geschützt", 100, true);
+    for (const deleted of [true, false]) {
+      ctx.writeKv("change_guarded_bytes", "5000");
+      ctx.writeKv("change_state_bytes", "5000");
+      fill(ctx, "danach", 100, deleted);
+      expectSums(ctx);
+    }
+    expect(before(ctx)).toEqual([true, true, true]);
+  }, 900));
+
+  it("nutzt den Platz bis genau zur Grenze", () => inChannel((ctx) => {
+    const overhead = JSON.stringify({ text: "" }).length;
+    fill(ctx, "gewöhnlich", 100 - overhead);
+    fill(ctx, "geschützt", 200 - overhead, true);
+    expect(before(ctx)).toEqual([true, true]);
+    expect((errorOf(() => fill(ctx, "ein Byte zu viel", 101 - overhead, true)) as ChangeLogError).code)
+      .toBe("change_history_full");
+    expect(before(ctx)).toEqual([true, true]);
+    fill(ctx, "passt genau", 100 - overhead, true);
+    expect(before(ctx)).toEqual([false, true, true]);
+    expect(ctx.readKv("change_guarded_bytes")).toBe("300");
+    expectSums(ctx);
+  }, 300));
+
+  it("scheitert ein späteres Element, bleibt auch das schon Verdrängte erhalten", () => inChannel((ctx) => {
+    fill(ctx, "geschützt", 200, true);
+    fill(ctx, "gewöhnlich", 400);
+    const snapshot = (): unknown => [rows(ctx, "SELECT * FROM change_entry"), elements(ctx), rows(ctx, "SELECT * FROM kv ORDER BY key")];
+    const unchanged = snapshot();
+    const state = (bytes: number): ElementState => ({ key: "x", name: "x", row: { text: "x".repeat(bytes) }, print: "p", refs: null });
+    let evicted = false;
+    function* two(): Generator<ElementChange> {
+      yield change("settings", "eins", state(400), null);
+      evicted = elements(ctx)[1]!.before === null;
+      yield change("settings", "zwei", state(400), null);
+    }
+    expect((errorOf(() => record(ctx, two(), { action: "delete" })) as ChangeLogError).code).toBe("change_history_full");
+    expect(evicted).toBe(true);
+    expect(snapshot()).toEqual(unchanged);
     expectSums(ctx);
   }, 900));
 

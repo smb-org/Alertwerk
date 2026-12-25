@@ -11,10 +11,11 @@ export interface RecordReference { id: number; record_id: string | null }
 
 /**
  * What a rule or an alert pointed to. Ids can be assigned again later, `record_id` cannot. `unreadable` means nobody
- * can tell what it pointed to, which is not the same as pointing to nothing.
+ * can tell everything it pointed to, which is not the same as pointing to nothing. A rule with readable variants still
+ * names what is known beside it.
  */
 export type ElementRefs =
-  | { alerts: RecordReference[]; lists: RecordReference[]; counters: string[] }
+  | { unreadable?: true; alerts: RecordReference[]; lists: RecordReference[]; counters: string[] }
   | { media: number[] }
   | { unreadable: true };
 
@@ -55,7 +56,10 @@ const RECORD_KINDS: Partial<Record<ChangeElementKind, RecordKind>> = {
   media: { table: "media", keyColumn: "id", nameColumn: "name", omitted: ["r2_key"], json: [] }
 };
 
-/** Columns that say when, where or in which revision a record is, not what it contains. */
+/**
+ * Columns that say when, where or in which revision a record is, not what it contains. A content column added later may
+ * enter the print only if it differs from its default, so that prints stored before stay valid.
+ */
 const NOT_CONTENT = ["id", "position", "revision", "updated_at", "created_at", "trashed_at",
   "activation_state", "activation_revision", "activation_operation"];
 
@@ -86,30 +90,35 @@ export function readElementState(ctx: SqlContext, kind: ChangeElementKind, key: 
 /**
  * What a rule loses by a change; `after` is null if it is deleted. Every variant counts for itself, also if it plays the
  * same alert as another one. A variant that only has another weight or place is still there. Nothing can be told about a
- * rule that was unreadable before; `recordChange` protects its state for that reason.
+ * rule whose variants were unreadable before; `recordChange` protects its state for that reason.
+ *
+ * If one of several variants with the same actions is gone, the weights tell which. Limit: when all weights changed and
+ * no other variant shows by how much, the last one is named. The full state before the change is stored either way.
  */
 export function ruleRemoved(before: ElementState, after: ElementState | null): RemovedVariant[] {
   const refs = before.refs;
   if (refs === null || !("alerts" in refs)) return [];
   const recordIds = new Map(refs.alerts.map((alert) => [alert.id, alert.record_id]));
-  const recordId = (id: unknown): string | null => recordIds.get(id as number) ?? null;
   const oldChoices = readChoices(before);
   const newChoices = after ? readChoices(after) : [];
+  const scale = weightScale(oldChoices, newChoices);
 
   const variants = oldChoices.filter((choice) => choice.actions.some((action) => isRecord(action) && action.type === "alert"));
   const goneVariants = unmatched(variants, newChoices, [
-    (a, b) => a.print === b.print && a.weight === b.weight, (a, b) => a.print === b.print]);
+    (a, b) => a.print === b.print && Math.abs(a.weight * scale - b.weight) < 1,
+    (a, b) => a.print === b.print && a.weight === b.weight,
+    (a, b) => a.print === b.print]);
   const goneFallbacks = unmatched(topfiFallbacks(before, oldChoices), after ? topfiFallbacks(after, newChoices) : [], [
-    (a, b) => a.id === b.id && a.path === b.path, (a, b) => a.id === b.id]);
+    (a, b) => a.target === b.target && a.path === b.path, (a, b) => a.target === b.target]);
   return [
     ...goneVariants.map(({ index, weight, actions }) => ({ index, weight_pct: weight, actions,
       alert_record_ids: [...new Set(actions.flatMap((action) => {
-        const id = isRecord(action) && action.type === "alert" ? recordId(action.alert_id) : null;
-        return id === null ? [] : [id];
+        const recordId = isRecord(action) && action.type === "alert" ? recordIds.get(action.alert_id as number) : null;
+        return recordId ? [recordId] : [];
       }))] })),
     ...goneFallbacks.flatMap(({ id, path }) => {
-      const fallback = recordId(id);
-      return fallback === null ? [] : [{ fallback_alert_record_id: fallback, path }];
+      const recordId = recordIds.get(id as number);
+      return recordId ? [{ fallback_alert_record_id: recordId, path }] : [];
     })
   ];
 }
@@ -122,11 +131,21 @@ function readableJson(value: unknown): unknown {
 function elementRefs(ctx: SqlContext, kind: ChangeElementKind, row: Record<string, unknown>): ElementRefs | null {
   if (kind !== "rule" && kind !== "alert") return null;
   const json = (column: string): unknown => parseJson(String(row[column]));
-  const counts = kind === "alert" ? alertReferences(json("doc")) : ruleReferences(
-    { conditions: json("conditions"), always_actions: json("always_actions"), choices: json("choices") });
+  if (kind === "alert") {
+    const counts = alertReferences(json("doc"));
+    return counts ? { media: numericTargets(counts, "media") } : { unreadable: true };
+  }
+  const conditions = json("conditions");
+  const always = json("always_actions");
+  const choices = json("choices");
+  const complete = ruleReferences({ conditions, always_actions: always, choices });
+  // Broken conditions or common actions do not hide which alerts the variants play.
+  const counts = complete ?? ruleReferences({ choices,
+    conditions: isRecord(conditions) && Array.isArray(conditions.all) ? conditions : { all: [] },
+    always_actions: Array.isArray(always) ? always : [] });
   if (counts === null) return { unreadable: true };
-  if (kind === "alert") return { media: numericTargets(counts, "media") };
   return {
+    ...(complete ? {} : { unreadable: true as const }),
     alerts: withRecordIds(ctx, "alert", [...numericTargets(counts, "alert"), ...numericTargets(counts, "fallback_alert")]),
     lists: withRecordIds(ctx, "user_list", numericTargets(counts, "list")),
     counters: [...(counts.get("counter")?.keys() ?? [])].map(String)
@@ -148,20 +167,54 @@ function withRecordIds(ctx: SqlContext, table: "alert" | "user_list", ids: numbe
 
 interface Choice { index: number; weight: number; actions: unknown[]; print: string }
 
-function readChoices(state: ElementState): Choice[] {
-  const choices = parseJson(String(state.row.choices));
-  return (Array.isArray(choices) ? choices as unknown[] : []).flatMap((choice, index) =>
-    isRecord(choice) && Array.isArray(choice.actions)
-      ? [{ index, weight: Number(choice.weight_pct), actions: choice.actions as unknown[], print: canonicalJson(choice.actions) }]
-      : []);
+/** What an alert id meant when the state was read: ids can be assigned again. An unknown alert keeps its bare id. */
+function alertTarget(state: ElementState): (id: unknown) => unknown {
+  const known = new Map(state.refs && "alerts" in state.refs
+    ? state.refs.alerts.map((alert) => [alert.id, alert.record_id]) : []);
+  return (id) => {
+    const recordId = known.get(id as number);
+    return recordId ? `record:${recordId}` : id;
+  };
 }
 
-function topfiFallbacks(state: ElementState, choices: Choice[]): Array<{ id: unknown; path: string }> {
+/** `print` compares the actions of two variants, with each alert by its `record_id`. */
+function readChoices(state: ElementState): Choice[] {
+  const target = alertTarget(state);
+  const comparable = (action: unknown): unknown => !isRecord(action) ? action
+    : action.type === "alert" ? { ...action, alert_id: target(action.alert_id) }
+      : action.type === "topfi" ? { ...action, fallback_alert_id: target(action.fallback_alert_id) } : action;
+  const choices = parseJson(String(state.row.choices));
+  return (Array.isArray(choices) ? choices as unknown[] : []).flatMap((choice, index) => {
+    if (!isRecord(choice) || !Array.isArray(choice.actions)) return [];
+    const actions = choice.actions as unknown[];
+    return [{ index, weight: Number(choice.weight_pct), actions, print: canonicalJson(actions.map(comparable)) }];
+  });
+}
+
+/** By how much the weights of the variants grew that are clearly the same before and after; 1 if there are none. */
+function weightScale(before: readonly Choice[], after: readonly Choice[]): number {
+  const only = (choices: readonly Choice[], print: string): Choice | null => {
+    const same = choices.filter((choice) => choice.print === print);
+    return same.length === 1 ? same[0]! : null;
+  };
+  let old = 0;
+  let now = 0;
+  for (const choice of before) {
+    const partner = only(before, choice.print) && only(after, choice.print);
+    if (!partner) continue;
+    old += choice.weight;
+    now += partner.weight;
+  }
+  return old > 0 ? now / old : 1;
+}
+
+function topfiFallbacks(state: ElementState, choices: Choice[]): Array<{ id: unknown; target: unknown; path: string }> {
+  const target = alertTarget(state);
   const always = parseJson(String(state.row.always_actions));
   return [{ path: "always_actions", actions: Array.isArray(always) ? always as unknown[] : [] },
     ...choices.map((choice) => ({ path: `choices[${String(choice.index)}].actions`, actions: choice.actions }))]
     .flatMap(({ path, actions }) => actions.flatMap((action, index) => isRecord(action) && action.type === "topfi"
-      ? [{ id: action.fallback_alert_id, path: `${path}[${String(index)}]` }] : []));
+      ? [{ id: action.fallback_alert_id, target: target(action.fallback_alert_id), path: `${path}[${String(index)}]` }] : []));
 }
 
 /** The items of `before` without a partner in `after`. Each partner counts once; the closest match is taken first. */

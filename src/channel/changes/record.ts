@@ -116,6 +116,7 @@ class StateRoom {
   private readonly saved: { total: number; guarded: number };
   private total: number;
   private guarded: number;
+  private counted = false;
 
   constructor(private readonly ctx: ChangeContext) {
     this.total = Number(ctx.readKv(STATE_BYTES_KEY) ?? 0);
@@ -126,6 +127,7 @@ class StateRoom {
   /** Whether the state may be stored. Throws if a protected one does not fit; takes nothing from others in vain. */
   take(bytes: number, guarded: boolean): boolean {
     const limit = this.ctx.stateLimitBytes ?? CHANGE_STATE_LIMIT_BYTES;
+    if (this.guarded + bytes > limit) this.recount();
     if (this.guarded + bytes > limit) {
       if (guarded) throw new ChangeLogError("change_history_full");
       return false;
@@ -141,6 +143,17 @@ class StateRoom {
     if (this.guarded !== this.saved.guarded) this.ctx.writeKv(GUARDED_BYTES_KEY, String(this.guarded));
   }
 
+  /** Corrects both sums from the table, at most once per entry. A wrong sum must not block every further deletion. */
+  private recount(): void {
+    if (this.counted) return;
+    this.counted = true;
+    const sums = this.ctx.sql.exec<{ total: number; guarded: number }>(
+      `SELECT COALESCE(SUM(state_bytes), 0) AS total,
+         COALESCE(SUM(CASE WHEN guarded = 1 THEN state_bytes END), 0) AS guarded FROM change_element`).one();
+    this.total = sums.total;
+    this.guarded = sums.guarded;
+  }
+
   /** Ordinary changes lose their state, oldest first. The entry stays. */
   private evictUntil(allowed: number): void {
     while (this.total > allowed) {
@@ -148,8 +161,7 @@ class StateRoom {
         `SELECT id, state_bytes FROM change_element WHERE guarded = 0 AND before IS NOT NULL ORDER BY seq, id LIMIT ?`,
         EVICTION_BATCH).toArray();
       if (oldest.length === 0) {
-        // Nothing ordinary is left, so the sum was too high. A wrong sum must not block every further change.
-        this.total = this.guarded;
+        this.recount(); // Nothing ordinary is left, so the sum was too high.
         return;
       }
       for (const element of oldest) {
