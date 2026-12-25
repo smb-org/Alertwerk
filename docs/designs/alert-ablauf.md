@@ -297,27 +297,27 @@ Die Rechnung wird als freie Funktion geprüft, die Wiedergabe mit steuerbarer Uh
 
 **Rechnung und Validierung**
 
-- [ ] Ein Dokument ohne neue Felder ergibt dieselbe Szene und Frist wie zuvor, mit und ohne Stimme.
-- [ ] Mit neuen Feldern, aber ohne Stimme, gleicht die Szene der eines Dokuments ohne sie.
-- [ ] Das Beispiel oben ergibt 21,5 s. Mit 2 s und 15 s Stimme verschiebt sich nur der Start des Videos.
-- [ ] Alle Dauer-Einstellungen, Bild und Video aus der Medienliste, Zuschnitt sowie Sound unter und über 4 s.
-- [ ] 5 s Stimme, genaue Dauer, „Bilder und GIFs zeigen“ 6 s: Ein wiederholter 2-s-Ausschnitt und ein Video ohne bekannte Länge ergeben je 11 s, ein spätes Bild neben einem späten 2-s-Video 7 s.
-- [ ] `A` in allen drei Dauer-Einstellungen: 5 s Stimme, späte Ebene und ein sofortiges 30-s-Video ergeben bei fester Dauer 8 s 13 s, ungenau mit 4 bis 15 s 15 s, genau 30 s.
-- [ ] Eine Szene mit `after_voice` hat nie `end_uncertain` oder `early_end`, in `render.trim` stehen beide auf `null`. Bestandsszenen mit unsicherem Ende behalten sie.
-- [ ] Ein Bestandsdatensatz in `render.trim` bleibt bytegleich, ein neuer ist für den bisherigen Parser gültig.
-- [ ] Alle Ebenen enden mit der Stimme; ein sofortiges Video ist länger als Stimme und Rest.
-- [ ] Zeitbudget: `V` = 9,5 s und 50 s feste Dauer ergeben 58 s sichtbar und 60 s Frist, mit Startreserve 56 s sichtbar. Das Beispiel oben hat 25,5 s Frist, eine kurze Stimme mit langer Ausblendung (S20) 9 s.
-- [ ] Ungültige Werte, beide Felder zusammen und Felder an der Sprechanzeige werden abgelehnt.
-- [ ] Server und Editor liefern für dasselbe Dokument und dieselbe Stimmlänge dieselben Zeiten. Verglichen wird die Fassung für Seiten mit `trim`, denn der Editor zeigt immer den Zuschnitt.
+- [x] Ein Dokument ohne neue Felder ergibt dieselbe Szene und Frist wie zuvor, mit und ohne Stimme.
+- [x] Mit neuen Feldern, aber ohne Stimme, gleicht die Szene der eines Dokuments ohne sie.
+- [x] Das Beispiel oben ergibt 21,5 s. Mit 2 s und 15 s Stimme verschiebt sich nur der Start des Videos.
+- [x] Alle Dauer-Einstellungen, Bild und Video aus der Medienliste, Zuschnitt sowie Sound unter und über 4 s.
+- [x] 5 s Stimme, genaue Dauer, „Bilder und GIFs zeigen“ 6 s: Ein wiederholter 2-s-Ausschnitt und ein Video ohne bekannte Länge ergeben je 11 s, ein spätes Bild neben einem späten 2-s-Video 7 s.
+- [x] `A` in allen drei Dauer-Einstellungen: 5 s Stimme, späte Ebene und ein sofortiges 30-s-Video ergeben bei fester Dauer 8 s 13 s, ungenau mit 4 bis 15 s 15 s, genau 30 s.
+- [x] Eine Szene mit `after_voice` hat nie `end_uncertain` oder `early_end`, in `render.trim` stehen beide auf `null`. Bestandsszenen mit unsicherem Ende behalten sie.
+- [x] Ein Bestandsdatensatz in `render.trim` bleibt bytegleich, ein neuer ist für den bisherigen Parser gültig.
+- [x] Alle Ebenen enden mit der Stimme; ein sofortiges Video ist länger als Stimme und Rest.
+- [x] Zeitbudget: `V` = 9,5 s und 50 s feste Dauer ergeben 58 s sichtbar und 60 s Frist, mit Startreserve 56 s sichtbar. Das Beispiel oben hat 25,5 s Frist, eine kurze Stimme mit langer Ausblendung (S20) 9 s.
+- [x] Ungültige Werte, beide Felder zusammen und Felder an der Sprechanzeige werden abgelehnt.
+- [x] Server und Editor liefern für dasselbe Dokument und dieselbe Stimmlänge dieselben Zeiten. Verglichen wird die Fassung für Seiten mit `trim`, denn der Editor zeigt immer den Zuschnitt.
 
 **Wiedergabe**
 
-- [ ] Vor dem Übergang ist das Video unsichtbar, stumm und angehalten, danach läuft es von vorn oder ab seinem Zuschnittsbeginn in voller Länge.
-- [ ] Die Fälle der folgenden Tabelle, jeweils mit Endzeit und `done.reason`.
-- [ ] Verzögerung und Effekte zählen ab dem Start der Ebene, Effekte enden am tatsächlichen Ausgang; der Ausgang mit der Stimme verdrängt einen noch wartenden Eingang.
-- [ ] Stopp vor dem Übergang; Replay mit und ohne vorhandene Sprachdatei, auch mit Zuschnitt.
-- [ ] Der Topfi-Ersatz-Alert hält die Reihenfolge ein.
-- [ ] Das Dashboard zeigt bei einer Overlay-Seite ohne `after_voice` den Hinweis.
+- [x] Vor dem Übergang ist das Video unsichtbar, stumm und angehalten, danach läuft es von vorn oder ab seinem Zuschnittsbeginn in voller Länge.
+- [x] Die Fälle der folgenden Tabelle, jeweils mit Endzeit und `done.reason`.
+- [x] Verzögerung und Effekte zählen ab dem Start der Ebene, Effekte enden am tatsächlichen Ausgang; der Ausgang mit der Stimme verdrängt einen noch wartenden Eingang.
+- [x] Stopp vor dem Übergang; Replay mit und ohne vorhandene Sprachdatei, auch mit Zuschnitt.
+- [x] Der Topfi-Ersatz-Alert hält die Reihenfolge ein.
+- [x] Das Dashboard zeigt bei einer Overlay-Seite ohne `after_voice` den Hinweis.
 
 Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und keine Startreserve, und das Video steht am Übergang bereit.
 
@@ -349,18 +349,18 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 
 **Editor**
 
-- [ ] Reiter: Tastatur, Rollen, Wechsel bei Ebenenwahl, neuer Alert, keine Ebene, Fehler beim Speichern.
-- [ ] Alert-Einstellungen stehen nur unter „Alert“. Der Standard wird nicht gespeichert und erzeugt keine Änderung.
-- [ ] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s.
-- [ ] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
-- [ ] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, Symbol nur an verankerten Seiten, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie und keine Marken, die gespeicherten Felder bleiben.
-- [ ] Marken: Umschalten per Klick, Enter und Leertaste, Rückgängig und Wiederholen in je einem Schritt, Panel und Zeitleiste zeigen denselben Wert, `aria-label` in allen sechs Fällen.
-- [ ] Bei 360 px liegen Balken, Marken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
+- [x] Reiter: Tastatur, Rollen, Wechsel bei Ebenenwahl, neuer Alert, keine Ebene, Fehler beim Speichern.
+- [x] Alert-Einstellungen stehen nur unter „Alert“. Der Standard wird nicht gespeichert und erzeugt keine Änderung.
+- [x] Zeitleiste, Abspielen, Vorspulen und Schleife zeigen dieselbe Reihenfolge. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s.
+- [x] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
+- [x] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, Symbol nur an verankerten Seiten, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie und keine Marken, die gespeicherten Felder bleiben.
+- [x] Marken: Umschalten per Klick, Enter und Leertaste, Rückgängig und Wiederholen in je einem Schritt, Panel und Zeitleiste zeigen denselben Wert, `aria-label` in allen sechs Fällen.
+- [x] Bei 360 px liegen Balken, Marken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
 - [ ] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.
-- [ ] Keine Beispielstimme, wenn beim Vorschauereignis nichts gesprochen würde.
-- [ ] Die widersprüchliche Kombination ist in Panel und Zeitleiste gesperrt.
-- [ ] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke und bei deckungsgleichen Balken; Ziehen an einer Marke ändert nichts, auch wenn es auf ihr endet. Umschalten während eines Zugs ist wirkungslos. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.
-- [ ] 1519 × 739 px und 360 px Breite: ein Scrollbereich im Panel, kein waagerechtes Scrollen.
+- [x] Keine Beispielstimme, wenn beim Vorschauereignis nichts gesprochen würde.
+- [x] Die widersprüchliche Kombination ist in Panel und Zeitleiste gesperrt.
+- [x] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke und bei deckungsgleichen Balken; Ziehen an einer Marke ändert nichts, auch wenn es auf ihr endet. Umschalten während eines Zugs ist wirkungslos. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.
+- [x] 1519 × 739 px und 360 px Breite: ein Scrollbereich im Panel, kein waagerechtes Scrollen.
 
 ## Risiken
 

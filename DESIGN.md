@@ -197,7 +197,7 @@ Eine warm-graue Nachtpalette mit einem einzigen Signalton.
 ### Weitere Tokens
 Alle weiteren Farben sind benannte Tokens und stehen in den Kopfdaten (`colors`). Sie sind nach Zweck gruppiert:
 - **Status-Nebenfarben:** `ok-line` (Rahmen des Status-Chips „ok“), `conflict-bg` und `conflict-line` (Konflikte).
-- **Zeitleiste und Medien:** `conflict-line` (Eingangsbalken), `track-exit` (Ausgangsbalken), `ok-line` (Sprachausgabe-Spur), `media-wave` (Wellenform der Audio-Vorschau).
+- **Zeitleiste und Medien:** `conflict-line` (Eingangsbalken), `track-exit` (Ausgangsbalken), `ok-line` (Sprachausgabe-Spur), `ok` (Linie am Sprachende), `line` (Sichtbarkeitsbalken), `ink` (Symbol am Anker), `muted` (Marken, beim Überfahren `amber`), `media-wave` (Wellenform der Audio-Vorschau).
 - **Abdunkelungen:** `scrim` (hinter Namen und Abspielknopf, Schleier hinter einem Dialog), `scrim-soft` (Alert-Rahmen in der Szene), `mask` (deckender Teil von Masken).
 - **Schatten:** `shadow-toast`, `shadow-popover`, `shadow-dialog` (Zuschneide-Warnung über der Szene, Dialog). Versatz und Weichzeichnung stehen je Stelle im Selektor.
 - **Topfi-Vorschau:** `topfi-*` für Verlauf, Lichtschein, Ring, Avatar und Untertitel.
@@ -314,7 +314,7 @@ Sie liegt fest am unteren Rand. Links steht der Zustand („Alle Änderungen ges
 Eine Regelzeile hat Griff, Schalter, Name mit Satz-Zusammenfassung und Aktionen. Die feste Zeile „Sonst“ steht immer am Ende. Im Editor wird die Regel als Satz gelesen: „Bei **Raid**: ■ **Alert ‚Standard‘**. Danach **ohne Pause**.“ Darunter folgen die Abschnitte „Wann?“ und „Was passiert?“. Die Bedienelemente einer Zeile stehen auf einer Höhe, auch wenn einzelne eine Beschriftung tragen. Auf dem Handy stehen Griff, Schalter und Text in einer Zeile, die Knöpfe darunter; über dem Schalter bleibt kein Leerraum. Wird die Liste schmal, rutschen Chips und Knöpfe auch auf breiteren Fenstern unter Name und Satz, damit diese mindestens 200 px behalten. Hinweise, Platzhalter und Wochentage stehen darunter in der Spalte ihres Feldes.
 
 ### Szenen-Editor (Signatur)
-Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bernstein-Umriss mit Maßfahne („Panel · 76,0 × 26,0 %“). Die Zeitleiste zeigt Ein- und Ausgänge als Bernstein-Balken und die Sprachausgabe als grüne Spur.
+Leinwand auf Schachbrett in `rail`. Die ausgewählte Ebene hat einen 1,5-px-Bernstein-Umriss mit Maßfahne („Panel · 76,0 × 26,0 %“). Die Zeitleiste zeigt Ein- und Ausgänge als Bernstein-Balken auf dem Sichtbarkeitsbalken der Ebene und die Sprachausgabe als grüne Spur mit gestrichelter Linie an ihrem Ende. Klammern von 16 px vor und hinter jedem Balken schalten Start und Ende der Ebene um, eine Raute zeigt den Anker am Sprachende. Das Panel rechts hat die Reiter „Ebene“ und „Alert“; sie stehen über seinem einzigen Scrollbereich.
 
 ### Belegung
 Eine Zeile in Mono nennt Belegtes, Grenze und Freies mit Einheit, darunter liegt ein Balken von 6 px auf `line`. Er ist `muted` gefüllt. Ab 90 % wird er Bernstein, und ein Hinweis sagt dasselbe in Worten.

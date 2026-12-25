@@ -121,7 +121,7 @@ Das Overlay meldet `started` erst bei diesem gemeinsamen Beginn, beim Wiederverb
 
 - Neue Video-Ebenen haben Ton an. Gibt es im Alert schon eine hörbare Video-Ebene, startet die neue stumm, weil höchstens eine erlaubt ist.
 - Wird eine Bild-Ebene durch Anhaken zur Video-Ebene, gilt dieselbe Regel. Bestehende Video-Ebenen behalten ihre Einstellung.
-- Die Sprachausgabe liegt über dem Videoton, wie heute: Ohne festen Sound spricht sie ab Sekunde 0. Ist „Text vorlesen“ an und eine Video-Ebene hörbar, steht im Inspector: „Die Stimme spricht über den Ton des Videos.“
+- Die Sprachausgabe liegt über dem Videoton, wie heute: Ohne festen Sound spricht sie ab Sekunde 0. Ist „Text vorlesen“ an und startet eine hörbare Video-Ebene sofort, steht im Reiter „Alert“: „Die Stimme spricht über den Ton des Videos.“ Mit „Start: Nach der Sprachausgabe“ beginnt das Video erst nach der Stimme ([alert-ablauf.md](alert-ablauf.md)).
 - Eine duplizierte hörbare Video-Ebene ist stumm. Eine duplizierte Listen-Ebene verliert die Liste und behält `media_id` **(F)**.
 
 ### Vorladen
