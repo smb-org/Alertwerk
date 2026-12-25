@@ -1,9 +1,10 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeContext } from "../../src/channel/changes/context";
+import { changeElement } from "../../src/channel/changes/element";
 import { canonicalJson, contentPrint } from "../../src/channel/changes/print";
 import {
-  ChangeLogError, changeErrorResponse, recordChange, type ChangeInput, type ElementChange
+  ChangeLogError, changeErrorResponse, recordChange, recording, type ChangeInput, type ElementChange
 } from "../../src/channel/changes/record";
 import { readElementState, ruleRemoved, type ElementState } from "../../src/channel/changes/state";
 import { CHANGE_RETENTION_MS, type ChangeActor, type ChangeElementKind } from "../../src/shared/changes";
@@ -16,7 +17,10 @@ const NOW = 20_000 * DAY;
 const ACTOR: ChangeActor = { kind: "user", id: "person-1", login: "beispiel_mod", role: "manager" };
 const stubs = new Set<ChannelAlarmStub>();
 
-afterEach(() => cleanupWorkerTestEnvironment(stubs, new Set(), new Set()));
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await cleanupWorkerTestEnvironment(stubs, new Set(), new Set());
+});
 
 /** Runs `run` inside a channel without its own alerts and rules. */
 async function inChannel(run: (ctx: ChangeContext) => void | Promise<void>, stateLimitBytes?: number): Promise<void> {
@@ -611,6 +615,58 @@ describe("errors", () => {
       throw own;
     }
     expect(errorOf(() => record(ctx, failing()))).toBe(own);
+    expect(rows(ctx, "SELECT * FROM change_entry")).toEqual([]);
+  }));
+});
+
+describe("the cause of a refused change", () => {
+  const thrownBy = (run: () => unknown): unknown => {
+    try { run(); } catch (error) { return error; }
+    return null;
+  };
+  const update = { kind: "alert", key: "a", actor: ACTOR, now: NOW } as const;
+
+  it("is logged with its code, but never with a value", () => inChannel((ctx) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    record(ctx, [], { operationId: "geheim-1" });
+    expect(thrownBy(() => record(ctx, [], { operationId: "geheim-1" }))).toMatchObject({ code: "change_log_failed" });
+    expect(log.mock.calls).toEqual([[expect.stringMatching(
+      /^change_log_failed: Error: UNIQUE constraint failed: change_entry\.operation_id.*SQLITE_CONSTRAINT/u)]]);
+
+    // These messages contain what they stumbled over.
+    log.mockClear();
+    const fail = (cause: () => unknown): void => {
+      expect(thrownBy(() => recording(cause))).toMatchObject({ code: "change_log_failed" });
+    };
+    fail(() => JSON.parse("geheimer Inhalt"));
+    fail(() => ctx.sql.exec("SELECT 1 FROM alert WHERE geheim Inhalt"));
+    fail(() => { throw new Error("Person 123_456_789".replaceAll("_", "")); });
+    fail(() => { throw "geheim"; });
+    expect(log).toHaveBeenCalledTimes(4);
+    const logged = log.mock.calls.flat().join("\n");
+    expect(logged).toContain("SyntaxError");
+    expect(logged).toContain("SQLITE_ERROR");
+    expect(logged).not.toMatch(/geheim|Inhalt|[0-9]{6}/u);
+  }));
+
+  it("is also reported if a state cannot be read, but errors of the change itself pass", () => inChannel((ctx) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    addAlert(ctx, 1, "a");
+    const failing = (at: number): ChangeContext => {
+      let reads = 0;
+      const sql = new Proxy(ctx.sql, { get: (target, key) => key !== "exec" ? Reflect.get(target, key) as unknown
+        : (query: string, ...values: SqlStorageValue[]) => {
+          if (query.startsWith("SELECT * FROM alert") && ++reads === at) throw new Error("disk I/O error: SQLITE_IOERR");
+          return target.exec(query, ...values);
+        } });
+      return { ...ctx, sql };
+    };
+    for (const at of [1, 2]) {
+      expect(thrownBy(() => changeElement(failing(at), update, () => undefined)), String(at))
+        .toMatchObject({ name: "ChangeLogError", code: "change_log_failed" });
+    }
+    const own = new Error("eigener Fehler");
+    expect(thrownBy(() => changeElement(ctx, update, () => { throw own; }))).toBe(own);
     expect(rows(ctx, "SELECT * FROM change_entry")).toEqual([]);
   }));
 });

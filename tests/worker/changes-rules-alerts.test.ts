@@ -204,7 +204,9 @@ describe("Alerts, Regeln und Reihenfolge im Verlauf", () => {
       updateRule: async () => ({ action: "update", element_kind: "rule", element_key: await recordId("rule", "Umbenannt"),
         element_name: "Geändert", summary: { event_type: "channel.cheer", fields: ["name"], name: "Umbenannt" }, guarded: 0 }),
       deleteRule: async () => ({ action: "delete", element_kind: "rule", element_key: writes.deleteRule!.body.expected_record_id,
-        element_name: "Gelöscht", summary: { event_type: "channel.cheer" }, after_print: null, guarded: 1 }),
+        element_name: "Gelöscht", summary: { event_type: "channel.cheer" }, after_print: null, guarded: 1,
+        removed: [{ index: 0, weight_pct: 100, actions: [{ type: "alert", alert_id: expect.any(Number) }],
+          alert_record_ids: [await recordId("alert", "Verwendet")] }] }),
       reorderRules: async () => ({ action: "reorder", element_kind: "rule_order", element_key: "channel.raid",
         element_name: "channel.raid", summary: { fields: ["record_ids"] }, before: { record_ids: order }, refs: null, guarded: 0 }),
       createAlert: async () => ({ action: "create", element_kind: "alert", element_key: await recordId("alert", "Neu"),
@@ -332,6 +334,41 @@ describe("Alerts, Regeln und Reihenfolge im Verlauf", () => {
     expect(variant!.expires_at).toBe(deleted!.expires_at);
     expect(variant!.expires_at).toBeGreaterThan(variant!.at + 169 * DAY);
     expect(renamed!.expires_at).toBe(renamed!.at + CHANGE_RETENTION_MS);
+  });
+
+  it("Regel an Tag 0 gelöscht, ihr Alert an Tag 80: Beide Stände laufen zusammen ab", async () => {
+    const channel = await addChannel();
+    const gone = await newAlert(channel, "Weg");
+    const rule = await newRule(channel, [choice(100, play(gone.id))]);
+    await clearHistory(channel);
+    await call(channel, "DELETE", `/rules/${String(rule.id)}`, identity(rule));
+    await sql(channel, "UPDATE change_entry SET at = at - ?, expires_at = expires_at - ?", 80 * DAY, 80 * DAY);
+    await call(channel, "DELETE", `/alerts/${String(gone.id)}`, identity(gone));
+    const [ruleEntry, alertEntry] = await history(channel);
+    expect(ruleEntry).toMatchObject({ action: "delete", element_kind: "rule", element_key: rule.record_id });
+    expect(alertEntry).toMatchObject({ action: "delete", element_kind: "alert", element_key: gone.record_id });
+    expect(ruleEntry!.expires_at).toBe(alertEntry!.expires_at);
+  });
+
+  it("scheitert der Eintrag bei einer Regel, die die Sub-Abdeckung ändert, ist nichts geändert", async () => {
+    const channel = await addChannel();
+    const alert = await newAlert(channel, "Sub");
+    // Only this rule asks for subscriptions, so switching it on changes what has to be covered.
+    await sql(channel, "DELETE FROM rule WHERE event_type = 'alertwerk.sub'");
+    const body = { ...ruleBody([choice(100, play(alert.id))], "Sub"), event_type: "alertwerk.sub", enabled: false };
+    const rule = await call(channel, "POST", "/rules", { ...body, expected_revision: 0 });
+    const write = { method: "PUT", path: `/rules/${String(rule.id)}`, body: { ...body, enabled: true, ...identity(rule) } };
+    await sql(channel, `INSERT INTO sub_state (user_id, tier, source, updated_at, source_event_at) VALUES ('77', '1000', 'paid', 1, 1)`);
+    const state = async (): Promise<unknown> => [await snapshot(channel), await sql(channel, "SELECT * FROM sub_state")];
+    const before = await state();
+    await sql(channel, `CREATE TRIGGER broken_history BEFORE INSERT ON change_element BEGIN SELECT RAISE(ABORT, 'kaputt'); END`);
+    const response = await send(channel, write);
+    expect(await response.json()).toEqual({ error: "change_log_failed" });
+    expect(await state()).toEqual(before);
+    // Without the fault the same write does touch the coverage.
+    await sql(channel, "DROP TRIGGER broken_history");
+    await call(channel, write.method, write.path, write.body);
+    expect((await sql(channel, "SELECT ended_at FROM sub_state"))[0]!.ended_at).not.toBeNull();
   });
 
   it("defektes JSON in Regel und Alert: Ändern und Löschen gehen weiter, der Rohstand bleibt", async () => {

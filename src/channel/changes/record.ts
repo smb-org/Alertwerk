@@ -80,10 +80,25 @@ export function recordChange(ctx: ChangeContext, input: ChangeInput): number {
   return seq;
 }
 
-function recording<T>(run: () => T): T {
+/** Turns whatever goes wrong while recording into a `ChangeLogError`. Not for the change itself: its errors are its own. */
+export function recording<T>(run: () => T): T {
   try { return run(); } catch (error) {
-    throw error instanceof ChangeLogError ? error : new ChangeLogError("change_log_failed", { cause: error });
+    if (error instanceof ChangeLogError) throw error;
+    // Logged here and not where it is answered, because an alarm or a webhook answers nobody.
+    console.error(`change_log_failed: ${describeCause(error)}`);
+    throw new ChangeLogError("change_log_failed", { cause: error });
   }
+}
+
+/**
+ * Name, message and code of an error without the content of the channel. SQLite names tables and columns, but quotes
+ * parts of a query, and `JSON.parse` quotes what it read. So nothing from the first quote on is kept, and no long number.
+ */
+function describeCause(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown";
+  const message = error.message.replace(/["'`].*$/su, "…").replace(/[0-9]{5,}/gu, "…").slice(0, 200);
+  const code = /\bSQLITE_[A-Z_]+/u.exec(error.message)?.[0];
+  return `${error.name}: ${message}${code && !message.includes(code) ? ` ${code}` : ""}`;
 }
 
 function isDeletion(element: ElementChange): boolean {
