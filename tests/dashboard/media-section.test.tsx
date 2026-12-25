@@ -13,7 +13,7 @@ const KB = 1024;
 const MB = 1024 * KB;
 
 function usage(values: Partial<MediaUsage> = {}): MediaUsage {
-  return { count: 12, bytes: 184 * MB, deleting: 0, max_count: 100, max_bytes: 500 * MB, ...values };
+  return { count: 12, bytes: 184 * MB, deleting: 0, trashed: { count: 0, bytes: 0 }, max_count: 100, max_bytes: 500 * MB, ...values };
 }
 
 function clip(values: Record<string, unknown> = {}): Record<string, unknown> {
@@ -70,9 +70,45 @@ describe("describeMediaUsage", () => {
     expect(describeMediaUsage(usage({ deleting: 1 })).hint).toBe("1 davon wird noch gelöscht.");
     expect(describeMediaUsage(usage({ deleting: 2, count: 95 })).hint).toBe("Fast voll. 2 davon werden noch gelöscht.");
   });
+
+  it("names what is in the trash", () => {
+    expect(describeMediaUsage(usage({ trashed: { count: 12, bytes: 140 * MB } }), true).hint)
+      .toBe("12 davon im Papierkorb (140 MB).");
+    expect(describeMediaUsage(usage({ count: 95, trashed: { count: 1, bytes: 4 * KB } }), true).hint)
+      .toBe("Fast voll. 1 davon im Papierkorb (4 kB).");
+  });
+
+  it.each([
+    ["the count", { count: 100 }],
+    ["the storage", { bytes: 500 * MB }]
+  ])("does not advise to delete when %s is used up and the trash holds media", (_name, full) => {
+    const values = usage({ ...full, trashed: { count: 3, bytes: 30 * MB } });
+    const owner = describeMediaUsage(values, true).hint;
+    expect(owner).toMatch(/^Voll: .*„Endgültig löschen“/u);
+    expect(owner).not.toMatch(/Lösche|Besitzer/u);
+    const manager = describeMediaUsage(values, false).hint;
+    expect(manager).toMatch(/^Voll: .*der Besitzer im Papierkorb „Endgültig löschen“/u);
+    expect(manager).not.toMatch(/Lösche/u);
+  });
+
+  it("says that deleting alone frees nothing when space is gone and the trash is empty", () => {
+    const values = usage({ count: 100 });
+    expect(describeMediaUsage(values, true).hint).toMatch(/Lösche .*Papierkorb „Endgültig löschen“/u);
+    expect(describeMediaUsage(values, false).hint).toMatch(/Lösche .*erst .*der Besitzer im Papierkorb „Endgültig löschen“/u);
+  });
 });
 
 describe("Medien usage", () => {
+  it.each([
+    [true, /du im Papierkorb „Endgültig löschen“/u],
+    [false, /der Besitzer im Papierkorb „Endgültig löschen“/u]
+  ])("tells the owner and a manager (%s) who can make room", async (canPurge, expected) => {
+    stubApi(() => Response.json({ media: [], usage: usage({ count: 100, trashed: { count: 2, bytes: MB } }) }));
+    renderDashboard(<MediaSection channelId="fixture" active canPurge={canPurge} />);
+    await screen.findByRole("meter");
+    expect(usageBox()).toHaveTextContent(expected);
+  });
+
   it("shows the usage with a bar for screen readers and names the channel limits only there", async () => {
     stubApi(() => Response.json({ media: [], usage: usage({ count: 95 }) }));
     renderDashboard(<MediaSection channelId="fixture" active />);
@@ -220,7 +256,7 @@ describe("Medien usage", () => {
     uploads[1]!.responseText = JSON.stringify({ error: "media_limit" });
     uploads[1]!.onload?.();
     await waitFor(() => expect(document.querySelector("[data-media-status]")).toHaveTextContent(
-      "b.png passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst."));
+      "b.png passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Gelöschte Medien zählen mit, solange sie im Papierkorb liegen."));
   });
 });
 

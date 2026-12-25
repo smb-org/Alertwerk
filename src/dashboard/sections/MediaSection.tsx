@@ -53,7 +53,8 @@ interface MediaFeedback {
 
 const acceptedTypes = "image/png,image/jpeg,image/webp,image/gif,video/webm,video/mp4,audio/mpeg,audio/ogg,audio/wav,audio/x-wav";
 
-export function MediaSection({ channelId, active = false }: { channelId: string; active?: boolean }) {
+export function MediaSection({ channelId, active = false, canPurge = false }:
+  { channelId: string; active?: boolean; canPurge?: boolean }) {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<MediaFeedback | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -163,7 +164,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
       toast(names ? `Medium wird noch verwendet: ${names}` : displayError(error), "error");
       return;
     }
-    const text = apiError?.code === "media_delete_failed"
+    const text = apiError?.code === "change_log_failed"
       ? "Medium konnte nicht gelöscht werden."
       : displayError(error);
     setFeedback({ text, kind: "error", hidden: false, retry: () => {
@@ -194,7 +195,7 @@ export function MediaSection({ channelId, active = false }: { channelId: string;
         <span className="btn-small upload-select-button">Dateien auswählen</span>
         <small>Bis zu 50 MB je Datei</small>
       </label>
-      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} />
+      <MediaUsage usage={mediaQuery.isError ? undefined : mediaQuery.data?.usage} canPurge={canPurge} />
       <div className="upload-progress-slot">
         <progress data-upload-progress max={100} value={progress} hidden={!isUploading} />
       </div>
@@ -468,7 +469,7 @@ function uploadErrorMessage(error: unknown, file: File, usage: Usage | undefined
     upload_too_large: "Datei ist größer als 50 MB.",
     unsupported_type: "Dateityp wird nicht unterstützt.",
     upload_length_mismatch: "Die übertragene Dateigröße stimmt nicht mit der angekündigten Größe überein.",
-    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Lösche Medien, die du nicht brauchst.`,
+    media_limit: `${file.name} passt nicht mehr in die Medien dieses Kanals (höchstens 100 Medien und 500 MB). Gelöschte Medien zählen mit, solange sie im Papierkorb liegen.`,
     media_storage_failed: "Das Medium konnte gerade nicht gespeichert werden. Bitte erneut versuchen.",
     media_metadata_failed: "Die Dateiinformationen konnten nicht gespeichert werden."
   };

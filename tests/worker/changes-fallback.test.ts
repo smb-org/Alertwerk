@@ -279,7 +279,16 @@ describe("schema 17 and the fallback from a later schema", () => {
       expect(await fetchStatus(key)).toEqual([404, 404]);
     }
     expect(await configuration()).toEqual(configurationBefore);
-    expect(await history()).toEqual(historyBefore);
+    // Nothing of the history is touched. The media deletions add their entries, which keeps the next start from adding
+    // them a second time.
+    const [entries, elements] = await history();
+    expect(entries!.slice(0, historyBefore[0]!.length)).toEqual(historyBefore[0]);
+    expect(elements!.slice(0, historyBefore[1]!.length)).toEqual(historyBefore[1]);
+    const added = entries!.slice(historyBefore[0]!.length);
+    expect(added).toMatchObject(videos.map(() => ({ action: "delete", actor_kind: "user", actor_id: channel.id })));
+    expect(elements!.slice(historyBefore[1]!.length)).toMatchObject(videos.map(({ id }, index) =>
+      ({ seq: added[index]!.seq, element_kind: "media", element_key: String(id) })));
+    expect(added).toHaveLength(videos.length);
   });
 
   it("moves media to the trash on schema 17", async () => {
@@ -296,23 +305,12 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(row!.trashed_at).toBeLessThanOrEqual(Date.now());
     const listed = await apiJson(channel, "/media");
     expect(listed.media.some((item: Json) => item.id === media.id)).toBe(false);
-    expect(listed.usage).toMatchObject({ count: 1, bytes: 4, deleting: 1 });
+    expect(listed.usage).toMatchObject({ count: 1, bytes: 4, deleting: 0, trashed: { count: 1, bytes: 4 } });
 
     const again = await api(channel, `/media/${media.id}`, "DELETE", {});
     expect(again.status).toBe(409);
     expect(await again.json()).toEqual({ error: "media_delete_pending" });
     expect(await sql(channel, "SELECT pending_deletion, trashed_at FROM media WHERE id = ?", media.id)).toEqual([row]);
-  });
-
-  it("still deletes the file and row of a medium on schema 16", async () => {
-    const channel = await addChannel();
-    // Under the running object: a start would migrate it to schema 17.
-    await channelStub(channel.id).prepareSchema16ForTest();
-    const media = await addMedia(channel, "endgueltig.png");
-    expect((await api(channel, `/media/${media.id}`, "DELETE", {})).status).toBe(204);
-    expect(await env.MEDIA.head(media.key)).toBeNull();
-    expect(await sql(channel, "SELECT id FROM media WHERE id = ?", media.id)).toEqual([]);
-    expect((await addMedia(channel, "danach.png")).id).toBeGreaterThan(media.id);
   });
 
   it("deletes nothing for good on schema 17", async () => {

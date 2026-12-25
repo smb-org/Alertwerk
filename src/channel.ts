@@ -29,6 +29,7 @@ import {
 import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
+import { recordFallbackTrash } from "./channel/changes/trash";
 import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
@@ -94,6 +95,8 @@ export class ChannelObject extends ChannelTestHooks {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.runMigrations();
+      // At every start, not only after a migration: a rollback keeps the schema and deletes media without an entry.
+      recordFallbackTrash(this.changeContext(), Date.now());
       if (this.appTokenOnly) return;
       await this.ensureSeeded();
       this.invalidateRuleCache();

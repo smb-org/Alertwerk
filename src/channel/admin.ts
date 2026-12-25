@@ -24,7 +24,7 @@ import { isCounterName } from "../actions/counter";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
+import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
   persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
@@ -39,7 +39,7 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
-import { updateMediaRecord } from "./media-update";
+import { recordUpload, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
@@ -48,7 +48,6 @@ import {
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
 import { runsOnNewerSchema } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
-import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
@@ -204,17 +203,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
-    if (path === "/media" && request.method === "POST") return this.createMedia(request);
+    if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
     const mediaMatch = path.match(/^\/media\/([1-9][0-9]*)$/u);
     if (mediaMatch && request.method === "PATCH") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateMedia(Number(mediaMatch[1]), parsed.value);
+      return this.updateMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
     if (mediaMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteMedia(Number(mediaMatch[1]), parsed.value);
+      return this.deleteMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
     if (path === "/lists" && request.method === "GET") {
       return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
@@ -1224,7 +1223,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     })), usage: readMediaUsage(this.ctx.storage.sql) });
   }
 
-  private async createMedia(request: Request): Promise<Response> {
+  private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
     let reservationId: string | null = null;
@@ -1238,12 +1237,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!result.ok) return apiError(result.error, result.status);
       const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
         this.ctx.storage.transactionSync(() => {
-          this.ctx.storage.sql.exec(
+          const now = Date.now();
+          const { id } = this.ctx.storage.sql.exec<{ id: number }>(
             `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
             result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
-            result.media.name, Date.now()
-          );
+            result.media.name, now
+          ).one();
+          recordUpload(this.changeContext(), id, actor, now);
           if (reservationId) this.ctx.storage.sql.exec(
             "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
         });
@@ -1276,14 +1277,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
     });
   }
 
-  private async updateMedia(id: number, value: Record<string, unknown>): Promise<Response> {
-    const result = updateMediaRecord(this.ctx.storage.sql, id, value);
+  private async updateMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Promise<Response> {
+    const result = updateRecordedMedia(this.changeContext(), id, value, actor, Date.now());
     if (!result.ok) return result.status === 404 ? apiError(result.error, 404) : apiValidation(result.fields);
     if (result.trimChanged) await this.nextWake();
     return apiJson(result.media);
   }
 
-  private async deleteMedia(id: number, value: Record<string, unknown>): Promise<Response> {
+  private deleteMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
     if (Object.keys(value).length > 0) return apiValidation([{ field: Object.keys(value)[0]!, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<{ r2_key: string; pending_deletion: number }>(
       "SELECT r2_key, pending_deletion FROM media WHERE id = ?", id).toArray()[0];
@@ -1292,20 +1293,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (row.pending_deletion === 1) return apiError("media_delete_pending", 409);
     const usedBy = this.mediaReferences().get(id) ?? [];
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    const changes = this.changeContext();
-    if (hasMediaTrash(changes)) {
-      trashMedia(changes, id, Date.now());
-      return new Response(null, { status: 204, headers: noStoreHeaders() });
-    }
-    try {
-      await deleteMediaObject(row.r2_key, this.env.MEDIA, () => {
-        this.ctx.storage.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1", id);
-      }, () => {
-        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 1 WHERE id = ? AND pending_deletion = 0", id);
-      }, () => {
-        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 0 WHERE id = ?", id);
-      });
-    } catch { return apiError("media_delete_failed", 503); }
+    trashRecordedMedia(this.changeContext(), id, actor, Date.now());
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 

@@ -368,7 +368,7 @@ describe("Medien section", () => {
           duration_ms: 1000, url: "/clip", used_by: [] }
       ] });
       if (url.pathname === apiPath("/media/14") && init.method === "DELETE") {
-        return Response.json({ error: "media_delete_failed" }, { status: 500 });
+        return Response.json({ error: "change_log_failed" }, { status: 500 });
       }
       return Response.json({});
     }));

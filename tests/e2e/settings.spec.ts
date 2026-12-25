@@ -674,7 +674,7 @@ test.describe("media library length", () => {
   test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
   // Läuft vor dem allgemeinen Aufräumen, das die echte Medienliste braucht.
 
-  const limits = { deleting: 0, max_count: 100, max_bytes: 500 * 1024 * 1024 };
+  const limits = { deleting: 0, trashed: { count: 0, bytes: 0 }, max_count: 100, max_bytes: 500 * 1024 * 1024 };
   const item = (id: number, kind: "video" | "image" | "audio", url: string) => ({
     id, name: `medium-${String(id)}`, kind, mime: { video: "video/mp4", image: "image/png", audio: "audio/mpeg" }[kind],
     bytes: 1024, duration_ms: null, url, used_by: []
