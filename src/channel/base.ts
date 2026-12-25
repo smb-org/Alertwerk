@@ -17,9 +17,9 @@ import {
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
-import type { ChangeContext, MediaDueCache } from "./changes/context";
+import type { ChangeContext, MediaDueCache, UnplannedEntries } from "./changes/context";
 import { recordNamed } from "./changes/element";
-import { tryChange } from "./changes/record";
+import { tryChange, type ChangeRefusal } from "./changes/record";
 import type { ChangeActor } from "../shared/changes";
 import { rulesForEvaluation } from "../shared/gift-rules";
 import { isServableMedia } from "./changes/trash";
@@ -69,6 +69,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
   protected overlayMediaTokenWrites = 0;
   private chatRulesCache: Rule[] | null = null;
   private readonly mediaDue: MediaDueCache = {};
+  protected readonly unplannedEntries: UnplannedEntries = {};
   protected fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
     text?: string; error?: string; delayMs?: number }> = [];
   protected readonly testFetchRequestGates: TestFetchRequestGate[] = [];
@@ -201,7 +202,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
       return { ok: false, error: "token_generation_changed" };
     }
     const changes = this.changeContext();
-    return tryChange(changes, () => {
+    return this.tryRecordedChange(changes, () => {
       this.writeKv("user_token", JSON.stringify({ kid: key.kid, ...envelope } satisfies EncryptedToken));
       this.writeKv("user_token_generation", String(stored.generation));
       this.writeKv("user_token_validated_at", "0");
@@ -349,8 +350,24 @@ export abstract class ChannelBase extends DurableObject<Env> {
       transaction: (run) => this.ctx.storage.transactionSync(run),
       readKv: (key) => this.readKv(key),
       writeKv: (key, value) => this.writeKv(key, value),
-      mediaDue: this.mediaDue
+      mediaDue: this.mediaDue,
+      unplanned: this.unplannedEntries
     };
+  }
+
+  /**
+   * Plans the alarm for new entries of a suspended channel. Call it after every recorded change that does not end with
+   * `nextWake()` anyway, outside its transaction.
+   */
+  protected planNewEntries(): Promise<void> {
+    const mustPlan = this.unplannedEntries.exist === true && this.isSuspended();
+    this.unplannedEntries.exist = false;
+    return mustPlan ? this.nextWake() : Promise.resolve();
+  }
+
+  /** `tryChange` for the methods the Worker calls, with the alarm for the entry. */
+  protected tryRecordedChange(changes: Pick<ChangeContext, "transaction">, change: () => void): ChangeRefusal | null {
+    try { return tryChange(changes, change); } finally { this.trackBackgroundWork(this.planNewEntries()); }
   }
 
   protected nextArrivalSequence(): number {

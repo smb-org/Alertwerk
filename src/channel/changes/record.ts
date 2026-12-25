@@ -97,6 +97,8 @@ export function recordChange(ctx: ChangeContext, input: ChangeInput): number {
     room.save();
     if (deletedAlerts.size > 0) extendLinkedEntries(ctx, deletedAlerts, input.now, expiresAt);
   });
+  // Survives a rollback, which only means that the alarm is planned once in vain.
+  if (ctx.unplanned) ctx.unplanned.exist = true;
   return seq;
 }
 

@@ -670,7 +670,10 @@ export abstract class ChannelEventSub extends ChannelStage {
     if (tryChange({ transaction: (run) => this.applySubscriptionCoverageChange(Date.now(), run, { interruptedTypes: [type] }) },
       update)) return "retry";
     if (revoked) {
-      if (await this.retryPendingEpochInvalidation()) return "handled";
+      if (await this.retryPendingEpochInvalidation()) {
+        await this.planNewEntries();
+        return "handled";
+      }
       await this.nextWake();
       return "retry";
     }

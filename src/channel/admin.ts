@@ -52,7 +52,6 @@ import { runsOnNewerSchema } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
-import { tryChange } from "./changes/record";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor } from "../shared/changes";
@@ -1391,7 +1390,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     try {
       const envelope = await encryptAesGcm(key.bytes, rawUrl, `${channelId}|webhook|${id}`);
       const changes = this.changeContext();
-      const refused = tryChange(changes, () => {
+      const refused = this.tryRecordedChange(changes, () => {
         const current = this.readWebhookTargetRows();
         if (current.length >= 20) return;
         current.push({ id, name: name.trim(), host, kid: key.kid, ...envelope });
@@ -1412,7 +1411,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!removed) return { ok: false, error: "webhook_target_not_found" };
     if (this.webhookTargetIsReferenced(id)) return { ok: false, error: "webhook_target_in_use" };
     const changes = this.changeContext();
-    return tryChange(changes, () => {
+    return this.tryRecordedChange(changes, () => {
       this.writeKv("webhook_targets", JSON.stringify(targets.filter((target) => target.id !== id)));
       recordNamed(changes, { kind: "webhook_target", key: id, name: removed.name, summary: { host: removed.host },
         action: "delete", actor, now: Date.now() });
@@ -1435,7 +1434,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let name = "";
     let labelTaken = false;
     const changes = this.changeContext();
-    const refused = tryChange(changes, () => {
+    const refused = this.tryRecordedChange(changes, () => {
       if (this.counterLabelIsTaken(cleanedLabel)) {
         labelTaken = true;
         return;
@@ -1477,7 +1476,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let labelTaken = false;
     let nameReserved = false;
     const changes = this.changeContext();
-    const refused = tryChange(changes, () => {
+    const refused = this.tryRecordedChange(changes, () => {
       const current = this.readCounter(name);
       if (!current && this.counterNameIsReserved(name)) {
         nameReserved = true;
@@ -1521,7 +1520,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
     const changes = this.changeContext();
     const change = { kind: "counter", key: name, action: "reset", actor, now: Date.now() } as const;
-    const refused = tryChange(changes, () => changeElement(changes, change, () => {
+    const refused = this.tryRecordedChange(changes, () => changeElement(changes, change, () => {
       this.ctx.storage.sql.exec("UPDATE counter SET value = 0, updated_at = ? WHERE name = ?", change.now, name);
     }));
     if (refused) return refused;
@@ -1537,7 +1536,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     let error: string | undefined;
     let rules: string[] = [];
-    const refused = tryChange(changes, () => {
+    const refused = this.tryRecordedChange(changes, () => {
       if (!this.readCounter(name)) {
         error = "counter_not_found";
         return;

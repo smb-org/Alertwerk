@@ -10,7 +10,15 @@ export interface ChangeContext {
   stateLimitBytes?: number;
   /** Lives as long as the object; without it the media are read every time. */
   mediaDue?: MediaDueCache;
+  /** Lives as long as the object; without it nobody has to plan an alarm for new entries. */
+  unplanned?: UnplannedEntries;
 }
+
+/**
+ * Whether an entry was written since the alarm was last planned. An active channel always has an alarm that plans again, a
+ * suspended one may have none, and the entry would then outlive its time.
+ */
+export interface UnplannedEntries { exist?: boolean }
 
 /** When the next medium is due for its final deletion, null for never. Without `at` it has to be read again. */
 export interface MediaDueCache { at?: number | null }

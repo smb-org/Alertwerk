@@ -117,7 +117,7 @@ export class ChannelObject extends ChannelTestHooks {
         const refused = changeErrorResponse(error);
         if (refused) return refused;
         throw error;
-      }
+      } finally { await this.planNewEntries(); }
     }
     const url = new URL(request.url);
     const role = url.searchParams.get("r");
@@ -701,6 +701,7 @@ export class ChannelObject extends ChannelTestHooks {
 
   /** Plans the next alarm. With `syncOwner = false`, only for the constructor, it sends nothing to the overlay owner. */
   protected async nextWake(now = Date.now(), syncOwner = true): Promise<void> {
+    this.unplannedEntries.exist = false;
     if (this.env.TEST_MODE === "1" && this.readKv("test_alarm_suppressed") === "true") {
       await this.ctx.storage.deleteAlarm();
       return;

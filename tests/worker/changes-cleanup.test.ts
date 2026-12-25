@@ -12,6 +12,7 @@ import { EVENT_VERSIONS } from "../../src/channel/constants";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { fixtureFor } from "../../src/fixtures";
 import { CHANGE_RETENTION_MS, CHANGE_STATE_LIMIT_BYTES, MEDIA_TRASH_RETENTION_MS, type ChangeActor } from "../../src/shared/changes";
+import { GOOGLE_TTS_VOICES } from "../../src/shared/voice";
 import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
@@ -28,6 +29,7 @@ interface ChannelRpc extends ChannelAlarmStub {
   setFetchFixturesForTest(responses: unknown[]): Promise<void>;
   fetchCallsForTest(): Promise<Array<{ url: string }>>;
   ingest(...args: unknown[]): Promise<string>;
+  createCounter(label: string, actor: ChangeActor): Promise<{ ok: boolean }>;
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -526,6 +528,37 @@ describe("Alarm", () => {
     expect(response.status).toBe(204);
     const [medium] = await ownMedia(channel);
     expect(await channel.rpc.getAlarmForTest()).toBe(Number(medium!.trashed_at) + MEDIA_TRASH_RETENTION_MS);
+  });
+
+  const putVoice = (): Request => new Request("https://channel.internal/voices", { method: "PUT",
+    headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ voice: GOOGLE_TTS_VOICES[1] }) });
+
+  it("gesperrter Kanal ohne Alarm: Schreiben über Route und Methode plant den Ablauf des Eintrags", async () => {
+    for (const write of [
+      async (channel: Channel) => { expect((await channel.rpc.fetch(putVoice())).status).toBe(200); },
+      async (channel: Channel) => { expect(await channel.rpc.createCounter("Tode", testActor)).toMatchObject({ ok: true }); }
+    ]) {
+      const channel = await addChannel();
+      await within(channel, (ctx) => { ctx.writeKv("admin", JSON.stringify({ suspended: true })); });
+      await channel.rpc.deleteAlarmForTest();
+      expect(await channel.rpc.getAlarmForTest()).toBeNull();
+      await write(channel);
+      const entries = await sql(channel, "SELECT expires_at FROM change_entry");
+      expect(entries).toHaveLength(1);
+      expect(await channel.rpc.getAlarmForTest()).toBe(entries[0]!.expires_at);
+    }
+  });
+
+  it("aktiver Kanal: Schreiben plant nicht zusätzlich", async () => {
+    const channel = await addChannel();
+    await within(channel, async (_ctx, instance) => {
+      const wake = vi.spyOn(instance as { nextWake(): Promise<void> }, "nextWake");
+      expect((await (instance.fetch as (request: Request) => Promise<Response>).call(instance, putVoice())).status).toBe(200);
+      expect(await (instance.createCounter as (label: string, actor: ChangeActor) => Promise<Json>)
+        .call(instance, "Tode", testActor)).toMatchObject({ ok: true });
+      expect(wake).not.toHaveBeenCalled();
+    });
+    expect(await sql(channel, "SELECT seq FROM change_entry")).toHaveLength(2);
   });
 
   it("gesperrter Kanal: Fristen laufen, sonst passiert nichts", async () => {

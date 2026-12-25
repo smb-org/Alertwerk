@@ -459,8 +459,10 @@ const CALLS: Record<string, Call> = {
 
   "Widerruf": { action: "delete", kinds: ["oauth"], reason: "authorization_revoked", act: async (channel) => {
     await storeToken(channel);
-    await channel.rpc.setEventSubState!({ ids: ["abo"] });
-    return { by: SYSTEM, run: (environment) => revoke(channel, "abo", environment) };
+    // Unique, because the Directory counts each revocation only once.
+    const subscriptionId = `abo-${channel.id}`;
+    await channel.rpc.setEventSubState!({ ids: [subscriptionId] });
+    return { by: SYSTEM, run: (environment) => revoke(channel, subscriptionId, environment) };
   } },
   "Token abgelehnt": { action: "delete", kinds: ["oauth"], reason: "token_rejected", act: async (channel) => {
     await storeToken(channel);
@@ -641,6 +643,53 @@ describe("Wirkung", () => {
         : [`POST /admin/channels/${channel.id}/suspend`]), reached);
     });
   }
+
+  // Only the channel itself is suspended here, not the Directory, so that every call still reaches it.
+  const suspendedCalls = Object.entries(CALLS).filter(([name, item]) => item.write || ["Import", "Widerruf"].includes(name));
+  for (const [name, item] of suspendedCalls) {
+    it(`${name}: Im gesperrten Kanal ist der Ablauf des Eintrags geplant`, async () => {
+      const channel = await addChannel();
+      let run: () => Promise<void>;
+      if (item.write) {
+        const write = await item.write(channel);
+        run = async () => { await (await send(channel, write)).arrayBuffer(); };
+      } else if (item.admin) {
+        const { path, body } = await item.admin(channel);
+        run = async () => { expect((await admin(path, body, bearer)).status).toBe(200); };
+      } else {
+        const step = await item.act!(channel);
+        run = () => step.run(testEnv);
+      }
+      for (const query of ["DELETE FROM change_entry", "DELETE FROM change_element", "DELETE FROM kv WHERE key LIKE 'change_%'",
+        `INSERT OR REPLACE INTO kv (key, value) VALUES ('admin', '{"suspended":true}')`]) await sql(channel, query);
+      await channel.rpc.suppressAlarmsForTest!(false);
+      await channel.rpc.deleteAlarmForTest!();
+      await run();
+      const [{ at }] = await sql(channel, "SELECT MIN(expires_at) AS at FROM change_entry") as [Json];
+      if (name.endsWith("-Link")) {
+        expect(at, "a suspended channel gets no new link").toBeNull();
+        return;
+      }
+      expect(at).toEqual(expect.any(Number));
+      // Media can be due earlier.
+      await vi.waitFor(async () => {
+        const planned = await channel.rpc.getAlarmForTest!();
+        expect(planned).toEqual(expect.any(Number));
+        expect(planned).toBeLessThanOrEqual(at as number);
+      });
+    });
+  }
+
+  it("Autorisieren: Im gesperrten Kanal ist der Ablauf des Eintrags geplant", async () => {
+    const channel = await addChannel();
+    await sql(channel, "DELETE FROM change_entry");
+    await sql(channel, `INSERT OR REPLACE INTO kv (key, value) VALUES ('admin', '{"suspended":true}')`);
+    await channel.rpc.suppressAlarmsForTest!(false);
+    await channel.rpc.deleteAlarmForTest!();
+    await storeToken(channel);
+    const [entry] = await sql(channel, "SELECT expires_at FROM change_entry WHERE action = 'authorize'");
+    expect(await channel.rpc.getAlarmForTest!()).toBe(entry!.expires_at);
+  });
 
   it("was bewusst nicht protokolliert wird, ändert keine Konfiguration", async () => {
     const channel = await addChannel();
