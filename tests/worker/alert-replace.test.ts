@@ -122,6 +122,92 @@ async function setup(): Promise<{ channel: Channel; old: Json; next: Json; split
   return { channel, old, next, split, off, voice };
 }
 
+/** Entries with their elements, oldest first. */
+const history = (channel: Channel, since = 0): Promise<Json[]> => sql(channel, `SELECT entry.seq, entry.action,
+  entry.actor_id, entry.actor_role, element.element_kind, element.element_name, element.before, element.guarded
+  FROM change_entry AS entry JOIN change_element AS element ON element.seq = entry.seq
+  WHERE entry.seq > ? ORDER BY entry.seq, element.id`, since);
+const lastSeq = async (channel: Channel): Promise<number> =>
+  (await sql(channel, "SELECT COALESCE(MAX(seq), 0) AS seq FROM change_entry"))[0]!.seq as number;
+const breakHistory = (channel: Channel, when = "1"): Promise<unknown> => sql(channel,
+  `CREATE TRIGGER broken_history BEFORE INSERT ON change_element WHEN ${when} BEGIN SELECT RAISE(ABORT, 'kaputt'); END`);
+
+describe("history of a replaced and deleted alert", () => {
+  it("writes one entry with the alert and every switched rule", async () => {
+    const { channel, old, next } = await setup();
+    const list = chosen(await usage(channel, old), next.id);
+    const since = await lastSeq(channel);
+    expect((await remove(channel, old, list)).status).toBe(204);
+    const entries = await history(channel, since);
+    expect(new Set(entries.map((entry) => entry.seq)).size).toBe(1);
+    expect(entries.map((entry) => [entry.element_kind, entry.element_name]).sort())
+      .toEqual([["alert", "Alt"], ["rule", "Aus"], ["rule", "Geteilt"], ["rule", "Stimme"]]);
+    for (const entry of entries) {
+      expect(entry).toMatchObject({ action: "delete", actor_id: channel.id, actor_role: "owner", guarded: 1 });
+    }
+    const voice = entries.find((entry) => entry.element_name === "Stimme")!;
+    expect(JSON.parse(JSON.parse(voice.before as string).choices)[0].actions)
+      .toEqual([{ type: "topfi", fallback_alert_id: old.id }]);
+  });
+
+  it("changes nothing if a rule cannot be recorded", async () => {
+    const { channel, old, next } = await setup();
+    const list = chosen(await usage(channel, old), next.id);
+    const untouched = await rules(channel);
+    const since = await lastSeq(channel);
+    await breakHistory(channel, "NEW.element_kind = 'rule'");
+    const response = await remove(channel, old, list);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "change_log_failed" });
+    expect(await rules(channel)).toEqual(untouched);
+    expect(await history(channel, since)).toEqual([]);
+    await apiJson(channel, `/alerts/${old.id}`);
+  });
+
+  it("offers a deleted alert neither as replacement nor for usage", async () => {
+    const { channel, old, next } = await setup();
+    const spare = await createAlert(channel, "Weg");
+    expect((await remove(channel, spare)).status).toBe(204);
+    const response = await remove(channel, old, chosen(await usage(channel, old), spare.id));
+    expect(await response.json()).toEqual({ error: "replacement_not_found" });
+    await apiJson(channel, `/alerts/${spare.id}/usage`, "GET", undefined, 404);
+    await apiJson(channel, `/alerts/${next.id}/usage`);
+  });
+});
+
+describe("history of a counter value", () => {
+  const value = (channel: Channel, name: string, body: Json): Promise<Response> =>
+    api(channel, `/counters/${name}/value`, "POST", body);
+  const stored = async (channel: Channel, name: string): Promise<unknown> =>
+    (await sql(channel, "SELECT value FROM counter WHERE name = ?", name))[0]!.value;
+
+  it("records the value before, like a reset", async () => {
+    const channel = await addChannel();
+    const { name } = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
+    expect((await value(channel, name, { value: 4 })).status).toBe(200);
+    const since = await lastSeq(channel);
+    expect((await value(channel, name, { delta: 3 })).status).toBe(200);
+    const [entry, ...more] = await history(channel, since);
+    expect(more).toEqual([]);
+    expect(entry).toMatchObject({ action: "set_value", element_kind: "counter", element_name: "Tode", actor_id: channel.id,
+      actor_role: "owner", guarded: 0 });
+    expect(JSON.parse(entry!.before as string)).toMatchObject({ value: 4 });
+    expect((await value(channel, name, { delta: 0 })).status).toBe(400);
+    expect((await value(channel, "gibtsnicht", { value: 1 })).status).toBe(404);
+    expect(await history(channel, since)).toHaveLength(1);
+  });
+
+  it("changes nothing if it cannot be recorded", async () => {
+    const channel = await addChannel();
+    const { name } = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
+    await breakHistory(channel);
+    const response = await value(channel, name, { value: 9 });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "change_log_failed" });
+    expect(await stored(channel, name)).toBe(0);
+  });
+});
+
 describe("replace and delete a used alert", () => {
   it("lists every rule that uses the alert", async () => {
     const { channel, old, split, off, voice } = await setup();

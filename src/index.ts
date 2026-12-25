@@ -141,7 +141,7 @@ interface ChannelRpc {
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
   deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
-  setCounterValue(name: string, change: CounterChange): Promise<CounterValueResult>;
+  setCounterValue(name: string, change: CounterChange, actor: ChangeActor): Promise<CounterValueResult>;
   resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
@@ -998,9 +998,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
     const change = parseCounterChange(parsed.value);
     if (!change) return errorResponse("invalid_counter", 400);
-    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change);
+    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change, actor);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
-      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+      rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
         result.error === "counter_overflow" ? 409 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);

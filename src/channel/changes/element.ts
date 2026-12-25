@@ -42,6 +42,22 @@ export function changeElement<T>(ctx: ChangeContext, change: SingleChange, apply
 }
 
 /**
+ * Changes several elements with `apply` and writes one entry with the state of each before, so they belong together.
+ * Otherwise like `changeElement`.
+ */
+export function changeElements(ctx: ChangeContext, change: { elements: ReadonlyArray<Pick<SingleChange, "kind" | "key">>;
+  action: ChangeAction; actor: ChangeActor; now: number }, apply: () => void): void {
+  const read = (): Array<ElementState | null> =>
+    recording(() => change.elements.map(({ kind, key }) => readElementState(ctx, kind, key)));
+  const before = read();
+  apply();
+  const after = read();
+  const elements = recording(() => change.elements.map(({ kind, key }, index) =>
+    elementChange(kind, key, before[index]!, after[index]!)));
+  recordChange(ctx, { actor: change.actor, now: change.now, action: change.action, elements });
+}
+
+/**
  * Changes settings with `apply` and writes one entry that names only the `groups` with another content, so none if
  * nothing is different. `also` names further elements of the same change. Otherwise like `changeElement`.
  */

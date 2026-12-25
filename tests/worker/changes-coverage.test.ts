@@ -71,7 +71,7 @@ const WORKER_ROUTES: Record<string, Coverage> = {
   "POST /webhook-targets": logged("Webhook-Ziel anlegen"), "DELETE /webhook-targets/*": logged("Webhook-Ziel löschen"),
   "POST /counters": logged("Zähler anlegen"), "PATCH /counters/*": logged("Zähler ändern"),
   "PUT /counters/*": logged("Zähler setzen", "Zähler setzen, neu"), "DELETE /counters/*": logged("Zähler löschen"),
-  "POST /counters/*/reset": logged("Zähler auf 0"),
+  "POST /counters/*/reset": logged("Zähler auf 0"), "POST /counters/*/value": logged("Zähler auf Wert"),
   "PUT /topfi/secrets": logged("Topfi-Zugang setzen"), "DELETE /topfi/secrets": logged("Topfi-Zugang entfernen"),
   "POST /media": logged("Medium hochladen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
@@ -88,10 +88,11 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
 
 /** `handleRulesCrud`: everything the Worker passes on. */
 const CHANNEL_ROUTES: Record<string, Coverage> = {
-  "GET /alerts": READS, "GET /alerts/*": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
+  "GET /alerts": READS, "GET /alerts/*": READS, "GET /alerts/*/usage": READS, "GET /catalog": READS, "GET /config": READS, "GET /events": READS,
   "GET /events/*": READS, "GET /lists": READS, "GET /lists/*": READS, "GET /lists/*/members": READS, "GET /media": READS,
   "GET /media/trash": READS, "GET /changes": READS, "GET /changes/*": READS, "GET /rules": READS, "GET /rules/counts": READS, "GET /topfi": READS, "GET /voices": READS,
-  "POST /alerts": logged("Alert anlegen"), "PUT /alerts/*": logged("Alert ändern"), "DELETE /alerts/*": logged("Alert löschen"),
+  "POST /alerts": logged("Alert anlegen"), "PUT /alerts/*": logged("Alert ändern"),
+  "DELETE /alerts/*": logged("Alert löschen", "Alert ersetzen und löschen"),
   "POST /rules": logged("Regel anlegen"), "PUT /rules/*": logged("Regel ändern"), "DELETE /rules/*": logged("Regel löschen"),
   "POST /rules/reorder": logged("Regeln sortieren"),
   "POST /rules/*/preview": { not: "prüft eine Regel, speichert nichts" },
@@ -119,7 +120,8 @@ const CHANNEL_METHODS: Record<string, Coverage> = {
   rotateLink: logged("Overlay-Link", "Goal-Link"),
   addWebhookTarget: logged("Webhook-Ziel anlegen"), deleteWebhookTarget: logged("Webhook-Ziel löschen"),
   createCounter: logged("Zähler anlegen"), updateCounter: logged("Zähler setzen", "Zähler setzen, neu"),
-  patchCounter: logged("Zähler ändern"), resetCounter: logged("Zähler auf 0"), deleteCounter: logged("Zähler löschen"),
+  patchCounter: logged("Zähler ändern"),
+  setCounterValue: logged("Zähler auf Wert"), resetCounter: logged("Zähler auf 0"), deleteCounter: logged("Zähler löschen"),
   setTopfiSecret: logged("Topfi-Zugang setzen"), removeTopfiSecret: logged("Topfi-Zugang entfernen"),
   importConfig: logged("Import"), setSuspended: logged("Sperren", "Freigeben", "Sperre im Alarm"),
   storeUserToken: logged("Autorisieren"), onRevocation: logged("Widerruf"), getUserAccessToken: logged("Token abgelehnt"),
@@ -345,6 +347,14 @@ const CALLS: Record<string, Call> = {
     const alert = await newAlert(channel);
     return { method: "DELETE", path: `/alerts/${String(alert.id)}`, body: identity(alert) };
   } },
+  "Alert ersetzen und löschen": { action: "delete", kinds: ["alert", "rule"], write: async (channel) => {
+    const alert = await newAlert(channel);
+    await call(channel, "POST", "/rules", { ...ruleBody(), expected_revision: 0,
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: alert.id }] }] });
+    const { rules } = await call(channel, "GET", `/alerts/${String(alert.id)}/usage`);
+    return { method: "DELETE", path: `/alerts/${String(alert.id)}`, body: { ...identity(alert),
+      rules: (rules as Json[]).map((rule) => ({ id: rule.id, ...identity(rule), replacement_alert_id: null })) } };
+  } },
   "Regel anlegen": { action: "create", kinds: ["rule"], write: async () =>
     ({ method: "POST", path: "/rules", body: { ...ruleBody(), expected_revision: 0 } }) },
   "Regel ändern": { action: "update", kinds: ["rule"], write: async (channel) => {
@@ -442,6 +452,8 @@ const CALLS: Record<string, Call> = {
     ({ method: "PUT", path: "/counters/neu", body: { label: "Neu" } }) },
   "Zähler auf 0": { action: "reset", kinds: ["counter"], write: async (channel) =>
     ({ method: "POST", path: `${await newCounter(channel)}/reset` }) },
+  "Zähler auf Wert": { action: "set_value", kinds: ["counter"], write: async (channel) =>
+    ({ method: "POST", path: `${await newCounter(channel)}/value`, body: { value: 7 } }) },
   "Zähler löschen": { action: "delete", kinds: ["counter"], write: async (channel) =>
     ({ method: "DELETE", path: await newCounter(channel) }) },
   "Overlay-Link": { action: "rotate", kinds: ["link"], ownerOnly: true, write: async () =>
