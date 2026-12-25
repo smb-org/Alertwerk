@@ -311,8 +311,36 @@ describe("recording", () => {
     remove(ctx, "alert", "a");
     addAlert(ctx, 1, "fremd");
     expect(JSON.parse(String(elements(ctx)[0]!.refs))).toEqual({
-      alerts: [{ id: 1, record_id: "a" }, { id: 99, record_id: null }, { id: 2, record_id: "b" }],
-      lists: [{ id: 50, record_id: "l" }], counters: ["tode"] });
+      alerts: [{ id: 1, record_id: "a", name: "Alert a" }, { id: 99, record_id: null, name: null },
+        { id: 2, record_id: "b", name: "Alert b" }],
+      lists: [{ id: 50, record_id: "l", name: "Gäste" }], counters: ["tode"], webhooks: [] });
+  }));
+
+  it("Webhook-Ziele stehen mit ID und Name in `refs`, nie mit Host oder Adresse", () => inChannel((ctx) => {
+    addAlert(ctx, 1, "a");
+    ctx.writeKv("webhook_targets", JSON.stringify([
+      { id: "ziel-1", name: "Discord", host: "geheim.example", kid: "k", iv: "geheim-iv", ct: "geheim-ct" },
+      { id: "ziel-2", name: "Ungenutzt", host: "geheim.example", kid: "k", iv: "geheim-iv", ct: "geheim-ct" }]));
+    const webhook = (id: string): unknown => ({ type: "webhook", target_id: id, template: "Hallo" });
+    addRule(ctx, "r", [choice(100, play(1, webhook("ziel-1")))], [], [webhook("ziel-1"), webhook("weg")]);
+    remove(ctx, "rule", "r");
+    const refs = String(elements(ctx)[0]!.refs);
+    expect(JSON.parse(refs)).toMatchObject({ webhooks: [{ id: "ziel-1", name: "Discord" }, { id: "weg", name: null }] });
+    expect(refs).not.toContain("geheim");
+    ctx.writeKv("webhook_targets", "{kaputt");
+    addRule(ctx, "s", [], [], [webhook("ziel-1")]);
+    expect(read(ctx, "rule", "s").refs).toMatchObject({ webhooks: [{ id: "ziel-1", name: null }] });
+  }));
+
+  it("verlängert auch Einträge ohne Namen und Webhook-Ziele in `refs`", () => inChannel((ctx) => {
+    addAlert(ctx, 1, "a");
+    ctx.sql.exec("INSERT INTO user_list (id, name, record_id) VALUES (50, 'Gäste', 'l')");
+    addRule(ctx, "r", [choice(100, play(1))], [{ field: "user.id", op: "in_list", value: { list_id: 50 } }]);
+    const [rule, list] = [remove(ctx, "rule", "r"), remove(ctx, "list", "l")];
+    ctx.sql.exec("UPDATE change_element SET refs = ? WHERE seq = ?", JSON.stringify({
+      alerts: [{ id: 1, record_id: "a" }], lists: [{ id: 50, record_id: "l" }], counters: [] }), rule);
+    const alert = remove(ctx, "alert", "a", NOW + 80 * DAY);
+    expect([expiry(ctx, rule), expiry(ctx, list)]).toEqual([expiry(ctx, alert), expiry(ctx, alert)]);
   }));
 
   it("löst mehr als 100 Verweise einer Regel auf", () => inChannel((ctx) => {
@@ -365,7 +393,7 @@ describe("recording", () => {
     ctx.sql.exec("UPDATE rule SET conditions = '{kaputt'");
     const rule = remove(ctx, "rule", "r");
     expect(JSON.parse(String(elements(ctx)[0]!.refs))).toEqual({ unreadable: true,
-      alerts: [{ id: 1, record_id: "a" }], lists: [], counters: [] });
+      alerts: [{ id: 1, record_id: "a", name: "Alert a" }], lists: [], counters: [], webhooks: [] });
     expect(JSON.parse(String(elements(ctx)[0]!.removed))).toEqual([
       { index: 0, weight_pct: 100, actions: play(1), alert_record_ids: ["a"] }]);
     const alert = remove(ctx, "alert", "a", NOW + 80 * DAY);

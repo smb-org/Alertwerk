@@ -52,12 +52,12 @@ export function trimChanges(ctx: ChangeContext, now: number, limit = 500): numbe
       let last: number | null = null;
       let isComplete = true;
       // Only sizes, never the states. Row by row, because SQLite passes over a state to reach what is stored behind it.
-      for (const element of ctx.sql.exec<{ id: number; state_bytes: number; guarded: number; summary_length: number }>(
-        `SELECT id, state_bytes, guarded, LENGTH(summary) AS summary_length FROM change_element WHERE seq = ? ORDER BY id`, seq)) {
+      for (const element of ctx.sql.exec<{ id: number; state_bytes: number; guarded: number; text_length: number }>(
+        `SELECT id, state_bytes, guarded, LENGTH(summary) + COALESCE(LENGTH(refs), 0) AS text_length FROM change_element WHERE seq = ? ORDER BY id`, seq)) {
         if (isFull()) { isComplete = false; break; }
         last = element.id;
         elements += 1;
-        deletedBytes += element.state_bytes + element.summary_length;
+        deletedBytes += element.state_bytes + element.text_length;
         stateBytes += element.state_bytes;
         if (element.guarded === 1) guardedBytes += element.state_bytes;
       }

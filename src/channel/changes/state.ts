@@ -2,22 +2,29 @@ import type { ChangeElementKind } from "../../shared/changes";
 import { isRecord, parseJson } from "../helpers";
 import type { ChangeContext } from "./context";
 import { canonicalJson, contentPrint } from "./print";
-import { alertReferences, ruleReferences, type ReferenceCounts, type ReferenceKind } from "./references";
+import { alertReferences, ruleReferences, webhookTargets, type ReferenceCounts, type ReferenceKind } from "./references";
 import { readSettings } from "./settings";
 
 type SqlContext = Pick<ChangeContext, "sql">;
 type ReadContext = Pick<ChangeContext, "sql" | "readKv">;
 
-/** A referenced record when the state was read. `record_id` is null if there was none with this id. */
-export interface RecordReference { id: number; record_id: string | null }
+/**
+ * A referenced record when the state was read. `record_id` and `name` are null if there was none with this id. The name is
+ * kept because the entry of its deletion can expire earlier than this state.
+ */
+export interface RecordReference { id: number; record_id: string | null; name: string | null }
+
+/** A webhook target, only by name: its address is a secret. */
+export interface WebhookReference { id: string; name: string | null }
 
 /**
  * What a rule or an alert pointed to. Ids can be assigned again later, `record_id` cannot. `unreadable` means nobody
  * can tell everything it pointed to, which is not the same as pointing to nothing. A rule with readable variants still
- * names what is known beside it.
+ * names what is known beside it. Whoever reads stored references has to cope with entries without names and `webhooks`.
  */
 export type ElementRefs =
-  | { unreadable?: true; alerts: RecordReference[]; lists: RecordReference[]; counters: string[] }
+  | { unreadable?: true; alerts: RecordReference[]; lists: RecordReference[]; counters: string[];
+    webhooks: WebhookReference[] }
   | { media: number[] }
   | { unreadable: true };
 
@@ -202,7 +209,7 @@ function readableJson(value: unknown): unknown {
   try { return JSON.parse(String(value)) as unknown; } catch { return { unreadable: value }; }
 }
 
-function elementRefs(ctx: SqlContext, kind: ChangeElementKind, row: Record<string, unknown>): ElementRefs | null {
+function elementRefs(ctx: ReadContext, kind: ChangeElementKind, row: Record<string, unknown>): ElementRefs | null {
   if (kind !== "rule" && kind !== "alert") return null;
   const json = (column: string): unknown => parseJson(String(row[column]));
   if (kind === "alert") {
@@ -222,8 +229,17 @@ function elementRefs(ctx: SqlContext, kind: ChangeElementKind, row: Record<strin
     ...(complete ? {} : { unreadable: true as const }),
     alerts: withRecordIds(ctx, "alert", [...numericTargets(counts, "alert"), ...numericTargets(counts, "fallback_alert")]),
     lists: withRecordIds(ctx, "user_list", numericTargets(counts, "list")),
-    counters: [...(counts.get("counter")?.keys() ?? [])].map(String)
+    counters: [...(counts.get("counter")?.keys() ?? [])].map(String),
+    webhooks: webhookReferences(ctx, webhookTargets(always, choices))
   };
+}
+
+function webhookReferences(ctx: ReadContext, ids: string[]): WebhookReference[] {
+  if (ids.length === 0) return [];
+  const stored = parseJson(ctx.readKv("webhook_targets"));
+  const names = new Map((Array.isArray(stored) ? stored as unknown[] : []).flatMap((target): Array<[unknown, string]> =>
+    isRecord(target) && typeof target.name === "string" ? [[target.id, target.name]] : []));
+  return ids.map((id) => ({ id, name: names.get(id) ?? null }));
 }
 
 function numericTargets(counts: ReferenceCounts, kind: ReferenceKind): number[] {
@@ -233,10 +249,10 @@ function numericTargets(counts: ReferenceCounts, kind: ReferenceKind): number[] 
 function withRecordIds(ctx: SqlContext, table: "alert" | "user_list", ids: number[]): RecordReference[] {
   if (ids.length === 0) return [];
   // One parameter for all ids: a query takes at most 100.
-  const found = new Map(ctx.sql.exec<{ id: number; record_id: string }>(
-    `SELECT id, record_id FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)
-  ).toArray().map((record) => [record.id, record.record_id]));
-  return [...new Set(ids)].map((id) => ({ id, record_id: found.get(id) ?? null }));
+  const found = new Map(ctx.sql.exec<{ id: number; record_id: string; name: string }>(
+    `SELECT id, record_id, name FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)
+  ).toArray().map((record) => [record.id, record]));
+  return [...new Set(ids)].map((id) => ({ id, record_id: found.get(id)?.record_id ?? null, name: found.get(id)?.name ?? null }));
 }
 
 interface Choice { index: number; weight: number; actions: unknown[]; print: string }

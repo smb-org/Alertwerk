@@ -151,7 +151,7 @@ describe("Aufräumen des Verlaufs", () => {
   it("ein Regelstand, der an einem später gelöschten Alert hängt, bleibt so lange wie der Alert", async () => {
     const channel = await addChannel();
     await within(channel, (ctx) => {
-      const refs = { alerts: [], lists: [], counters: [] };
+      const refs = { alerts: [], lists: [], counters: [], webhooks: [] };
       ctx.transaction(() => { recordChange(ctx, { actor: ACTOR, action: "update", now: DAY, elements: [
         { kind: "rule", key: "regel", name: "regel", before: { ...state(5), refs }, after: null, summary: {}, guarded: true }] }); });
       ctx.sql.exec("UPDATE change_element SET removed = ?", JSON.stringify([{ alert_record_ids: ["alert-1"] }]));

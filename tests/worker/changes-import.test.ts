@@ -221,7 +221,8 @@ describe("Import im Verlauf", () => {
       before: { name: "Gäste", members: [["70", "gast", "GAST", expect.any(Number)]] } }]);
     // The rule was read while its alert and list were still there.
     expect(of("rule").find((item) => item.element_key === rule.record_id)).toMatchObject({ summary: { event_type: "channel.cheer" },
-      refs: { alerts: [{ id: alert.id, record_id: alert.record_id }], lists: [{ id: list.id, record_id: list.record_id }],
+      refs: { alerts: [{ id: alert.id, record_id: alert.record_id, name: alert.name }],
+        lists: [{ id: list.id, record_id: list.record_id, name: "Gäste" }],
         counters: [counter.name] },
       removed: [{ index: 0, weight_pct: 100, alert_record_ids: [alert.record_id] }] });
     for (const kind of ["rule", "alert", "list"]) {
