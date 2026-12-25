@@ -21,6 +21,8 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
+  - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
+  - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `media-usage.ts`: freie Funktion, die eigene Medien gegen das Kontingent zählt, für Upload-Prüfung und Anzeige.
   - `latest-alert.ts`: freie Funktion für den letzten Alert in `GET /status`, liest zeilenweise bis zum ersten Treffer.
   - `topfi-credentials.ts`: freie Funktionen zu Topfi-Zugangsdaten und Delegationsschalter, vor allem das Entfernen in einer Transaktion.
