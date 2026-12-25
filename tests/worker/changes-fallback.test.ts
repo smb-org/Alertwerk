@@ -1,6 +1,7 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { raiseRevisionHighWater, nextRestoredRevision } from "../../src/channel/changes/revision";
+import { channelRequest, isRollbackRequest } from "../../src/channel-request";
 import { createSessionCookie } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
@@ -318,12 +319,15 @@ describe("fallback state on schema 17", () => {
     const stub = channelStub(channel.id);
     const alert = await createAlert(channel, "Alt");
     await createRule(channel, "Alte Regel", alert.id);
-    const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
+    await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
     const exported = JSON.parse((await stub.exportConfig()).json) as Json;
-    for (const [table, revision] of [["alert", 3], ["rule", 4], ["user_list", 2]] as const) {
-      await sql(channel, `UPDATE ${table} SET revision = ?`, revision);
-    }
-    await sql(channel, "UPDATE user_list SET revision = 9 WHERE id = ?", list.id);
+    const tableNames = Object.values(tables);
+    /** Gives one record of `top` the highest revision; every other record stays far below. */
+    const raise = async (top: string, revision: number): Promise<void> => {
+      for (const table of tableNames) await sql(channel, `UPDATE ${table} SET revision = 2`);
+      await sql(channel, `UPDATE ${top} SET revision = ? WHERE id = (SELECT MAX(id) FROM ${top})`, revision);
+    };
+    await raise("alert", 9);
 
     const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
     expect(rejected.status).toBe(400);
@@ -332,9 +336,13 @@ describe("fallback state on schema 17", () => {
     expect(aborted.status, aborted.json).toBe(400);
     expect(await highWater(channel)).toBeNull();
 
-    const imported = await stub.importConfig(exported, true);
-    expect(imported.status, imported.json).toBe(200);
-    expect(await highWater(channel)).toBe(9);
+    for (const [index, table] of tableNames.entries()) {
+      const revision = 9 + index * 10;
+      await raise(table, revision);
+      const imported = await stub.importConfig(exported, true);
+      expect(imported.status, imported.json).toBe(200);
+      expect(await highWater(channel), table).toBe(revision);
+    }
   });
 
   it("numbers restored records above the high water", () => {
@@ -346,6 +354,15 @@ describe("fallback state on schema 17", () => {
     expect(nextRestoredRevision(ctx)).toBe(8);
     expect(nextRestoredRevision(ctx)).toBe(9);
     expect(kv.get("revision_high_water")).toBe("9");
+  });
+
+  it("applies the given method to a passed-on client request", async () => {
+    const source = new Request("https://alertwerk.test/x", { method: "POST", body: "inhalt",
+      headers: { "x-alertwerk-origin": "rollback" } });
+    const request = channelRequest("/rules/1", source, { method: "PUT" });
+    expect(request.method).toBe("PUT");
+    expect(await request.text()).toBe("inhalt");
+    expect(isRollbackRequest(request)).toBe(false);
   });
 
   it("ignores an origin header sent by the client", async () => {

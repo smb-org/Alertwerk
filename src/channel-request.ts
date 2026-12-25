@@ -7,6 +7,7 @@ const ACTOR_HEADER = `${INTERNAL_PREFIX}actor-id`;
 const ORIGIN_HEADER = `${INTERNAL_PREFIX}origin`;
 
 export interface ChannelRequestOptions {
+  /** Overrides the method of `source`. */
   method?: string;
   /** Body sent as JSON. Required if the body of `source` has already been read. */
   json?: unknown;
@@ -29,7 +30,7 @@ export function channelRequest(path: string, source: Request | null, options: Ch
   }
   if (options.actorId !== undefined) headers.set(ACTOR_HEADER, options.actorId);
   if (options.origin !== undefined) headers.set(ORIGIN_HEADER, options.origin);
-  if (base) return new Request(base, { headers });
+  if (base) return new Request(base, { headers, method: options.method ?? base.method });
   return new Request(url, {
     method: options.method ?? source?.method ?? "GET",
     headers,
