@@ -731,10 +731,10 @@ test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", a
   await page.getByRole("button", { name: /^Papierkorb \(\d+\)$/u }).click();
   await expect(page.getByRole("heading", { name: "Papierkorb" })).toBeFocused();
   await card.getByRole("button", { name: "Zurückholen: korb-eins.png" }).click();
-  await pickMedium(page, "korb-eins.png");
-  await expect(page.getByRole("button", { name: "Medium korb-eins.png löschen" })).toBeVisible();
   await expect(card.getByRole("heading", { name: "korb-eins.png" })).toHaveCount(0);
   await expect(page.locator(":focus"), "Der Tastaturfokus bleibt im Papierkorb").toHaveText(/^(korb-zwei\.png|Papierkorb)$/u);
+  await pickMedium(page, "korb-eins.png");
+  await expect(page.getByRole("button", { name: "Medium korb-eins.png löschen" })).toBeVisible();
 
   await card.getByRole("button", { name: "Endgültig löschen: korb-zwei.png" }).click();
   await expect(page.locator("[data-toast]")).toContainText("Der Platz wird gleich frei");
