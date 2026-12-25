@@ -830,7 +830,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const eventLabel = eventLabels[eventType] ?? "Ereignis";
   const supportsTopfi = eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]);
   const fallback = Boolean(selectedSaved?.is_fallback);
-  const advancedChanged = draft.priority !== 0 || draft.tts_user_text !== null || Boolean(draft.text_override);
+  const advancedChanged = draft.priority !== 0 || draft.tts_user_text !== null || draft.text_override !== null;
   const choicePlayback = (choice: Rule["choices"][number]): RuleAction => choice.actions.find(isPlaybackAction) ??
     choice.actions.find(isNoopIgnore) ?? { type: "ignore", count_as: null };
   const extraSummary = (action: RuleAction): string => {

@@ -442,6 +442,7 @@ body {
 .satz-advanced-toggle[aria-expanded=true]{color:var(--color-amber);border-color:var(--color-amber)}
 .satz-advanced-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
 .satz-advanced-dot{position:absolute;top:-4px;right:-4px;width:8px;height:8px;border-radius:50%;background:var(--color-amber)}
+@media(forced-colors:active){.satz-advanced-dot{background:CanvasText}}
 .satz-summary{max-width:78ch;margin:0 0 4px;color:var(--color-muted);font-size:14px;line-height:1.75}
 .satz-summary-token{display:inline;border:0;border-radius:0;padding:0;background:transparent;color:var(--color-ink);font:inherit;font-weight:600;cursor:pointer;text-align:left}
 .satz-summary-token:hover{text-decoration:underline;text-decoration-color:var(--satz-color,var(--color-muted));text-underline-offset:4px;text-decoration-thickness:2px}

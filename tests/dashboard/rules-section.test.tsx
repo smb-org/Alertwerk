@@ -1136,6 +1136,7 @@ describe("rules page editor", () => {
     ["a high priority", { priority: 1 }, true],
     ["a changed viewer text setting", { tts_user_text: false }, true],
     ["an own text", { text_override: "Own text" }, true],
+    ["an imported empty own text", { text_override: "" }, true],
     ["only default values", {}, false]
   ] as const)("marks the closed advanced toggle for %s", async (_label, change, marked) => {
     const rule = { ...roundTripRule, text_override: null, ...change };

@@ -482,6 +482,7 @@ test("the advanced toggle shows its state without moving the editor head", async
     await page.setViewportSize({ width, height: 739 });
     await page.reload();
     await page.locator("#rules .rule-info").first().click();
+    await page.evaluate(() => document.fonts.ready);
     const toggle = page.locator("[data-advanced-toggle]");
     const head = page.locator(".satz-head");
     // Relative to the head, because opening the section may scroll the page.
@@ -508,6 +509,12 @@ test("the advanced toggle shows its state without moving the editor head", async
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Erweitert (Einstellungen angepasst)");
     await expect(toggle.locator("[data-advanced-changed]")).toBeVisible();
+    // Forced colors drop author backgrounds; the dot must still stand out from the page.
+    await page.emulateMedia({ forcedColors: "active" });
+    const [dot, canvas] = await toggle.locator("[data-advanced-changed]").evaluate((element) =>
+      [getComputedStyle(element).backgroundColor, getComputedStyle(document.body).backgroundColor]);
+    expect(dot).not.toBe(canvas);
+    await page.emulateMedia({ forcedColors: "none" });
     expect(await geometry()).toEqual(closed);
     // Head stays on one line: name and toggle share a row.
     const [row, button] = [(await page.locator(".satz-rule-name").boundingBox())!, (await toggle.boundingBox())!];
