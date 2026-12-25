@@ -2328,7 +2328,7 @@ describe("ChannelObject schema and seed", () => {
     await alreadyLive.storeUserToken(alreadyLiveId, { accessToken: "fixture-user-token",
       refreshToken: "fixture-refresh-token", expiresAt: start + 3_600_000, scopes: [...OAUTH_REQUIRED_SCOPES] }, testActor);
     await alreadyLive.activate(alreadyLiveId);
-    expect(await alreadyLive.getAlarmForTest()).toBe(start + 10 * 60_000);
+    expect(await alreadyLive.getAlarmForTest()).toBe(start); // the live state is due for the directory
     await expect(alreadyLive.streamSnapshotForTest()).resolves.toMatchObject({ live: true, sessions: [
       { ended_at: null }
     ] });

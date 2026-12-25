@@ -12,6 +12,8 @@ import {
   type LinkRole,
   type SessionClaims
 } from "./crypto";
+import { authErrorPage } from "./auth-error-page";
+import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
@@ -139,6 +141,7 @@ interface ChannelRpc {
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
   deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
+  setCounterValue(name: string, change: CounterChange): Promise<CounterValueResult>;
   resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
@@ -269,12 +272,12 @@ export async function handleRequest(
     return finishOAuth(request, env);
   }
   if (url.pathname === "/auth/authorize" && request.method === "GET") {
-    if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
+    if (!isStrongSecret(env.SESSION_KEY)) return authErrorPage("session_signing_unavailable", 503);
     const session = await currentSession(request, env);
-    if (!session) return errorResponse("unauthorized", 401);
+    if (!session) return authErrorPage("unauthorized", 401);
     const channelId = url.searchParams.get("c") ?? "";
     if (session.uid !== channelId || !await directory(env).isOwner(session.uid, session.epoch, channelId)) {
-      return errorResponse("forbidden", 403);
+      return authErrorPage("forbidden", 403);
     }
     return startOAuth(env, "authorize", channelId, session);
   }
@@ -484,13 +487,13 @@ export default worker;
 
 async function startOAuth(env: WorkerEnvironment, purpose: "login" | "authorize",
   channelId?: string, session?: SessionClaims): Promise<Response> {
-  if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
-  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return errorResponse("twitch_auth_unavailable", 503);
+  if (!isStrongSecret(env.SESSION_KEY)) return authErrorPage("session_signing_unavailable", 503);
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return authErrorPage("twitch_auth_unavailable", 503);
   if (purpose === "authorize" && !isValidEventSubSecret(env.EVENTSUB_SECRET)) {
-    return errorResponse("eventsub_unavailable", 503);
+    return authErrorPage("eventsub_unavailable", 503);
   }
   const base = publicBaseUrl(env);
-  if (!base) return errorResponse("public_base_unavailable", 503);
+  if (!base) return authErrorPage("public_base_unavailable", 503);
   const now = Math.floor(Date.now() / 1000);
   const state = randomState();
   const stateClaims = {
@@ -616,7 +619,7 @@ function oauthRedirect(location: string, cookies: string[]): Response {
 }
 
 function oauthFailure(error: string, status: number, clearCookie: string): Response {
-  return Response.json({ error }, { status, headers: { ...noStoreHeaders(), "Set-Cookie": clearCookie } });
+  return authErrorPage(error, status, clearCookie);
 }
 
 async function reconcileChannelSubscriptions(input: {
@@ -986,6 +989,19 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     });
     return rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
       result.error === "delete_locked" ? 503 : 400);
+  }
+  const counterValueMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/value$/u);
+  if (counterValueMatch && request.method === "POST") {
+    if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
+    if (!validOrigin(request, env) || !isJsonContent(request)) return errorResponse("invalid_request", 403);
+    const parsed = await readJson(request, 2_048);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
+    const change = parseCounterChange(parsed.value);
+    if (!change) return errorResponse("invalid_counter", 400);
+    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change);
+    return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
+      errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+        result.error === "counter_overflow" ? 409 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {
