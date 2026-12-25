@@ -22,6 +22,7 @@ interface ChannelRpc {
   setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }): Promise<{ ok: boolean }>;
   addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string }>;
   createCounter(label: string): Promise<{ ok: boolean; counter?: { name: string } }>;
+  prepareSchema17ForTest(): Promise<void>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
 }
@@ -353,6 +354,28 @@ describe("channel export and import", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: "channel_busy" });
     expect((await exportOf(target.id)).text).toBe(before);
+  });
+
+  it("locks the import on schema 17 before any other check, while the export still works", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    await seedSource(source);
+    await seedSource(target);
+    const valid = await exportJson(source.id);
+    valid.settings = { ...valid.settings, timezone: "Europe/Berlin", voice: "de-DE-Neural2-C" };
+    await channelStub(target.id).prepareSchema17ForTest();
+    const before = await exportOf(target.id);
+    expect(before.response.status).toBe(200);
+
+    for (const [body, query] of [[valid, ""], [valid, "?allow_missing=1"], [{}, ""], [{ ...valid, version: 2 }, ""],
+      [{ ...valid, rules: "keine Liste" }, "?allow_missing=1"]] as const) {
+      const response = await importInto(target.id, body, query);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "delete_locked" });
+    }
+    const after = await exportOf(target.id);
+    expect(after.response.status).toBe(200);
+    expect(after.text).toBe(before.text);
   });
 
   it("schedules exactly one subscription reconcile when the import needs new subscriptions", async () => {

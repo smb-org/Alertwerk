@@ -43,6 +43,8 @@ import { updateMediaRecord } from "./media-update";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
+import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
+import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
@@ -595,6 +597,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private deleteRule(id: number, value: Record<string, unknown>): Response {
+    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; event_type: string; position: number; is_fallback: number; revision: number }>(
       "SELECT id, record_id, event_type, position, is_fallback, revision FROM rule WHERE id = ?", id
     ).toArray()[0];
@@ -899,6 +902,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private deleteAlert(id: number, value: Record<string, unknown>): Response {
+    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
       "SELECT revision, record_id FROM alert WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("alert_not_found", 404);
@@ -1237,6 +1241,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (row.pending_deletion === 1) return apiError("media_delete_pending", 409);
     const usedBy = this.mediaReferences().get(id) ?? [];
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
+    const changes = this.changeContext();
+    if (hasMediaTrash(changes)) {
+      trashMedia(changes, id, Date.now());
+      return new Response(null, { status: 204, headers: noStoreHeaders() });
+    }
     try {
       await deleteMediaObject(row.r2_key, this.env.MEDIA, () => {
         this.ctx.storage.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1", id);
@@ -1322,6 +1331,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private deleteList(id: number, value: Record<string, unknown>): Response {
+    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ system: number; revision: number; record_id: string }>(
       "SELECT system, revision, record_id FROM user_list WHERE id = ?", id
     ).toArray()[0];
@@ -1589,6 +1599,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   deleteCounter(name: string): { ok: boolean; error?: string; rules?: string[] } {
+    if (runsOnNewerSchema(this.changeContext())) return { ok: false, error: "delete_locked" };
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     let error: string | undefined;
     let rules: string[] = [];
@@ -1740,12 +1751,18 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
-  private configTransferContext(): ConfigTransferContext {
+  private changeContext(): ChangeContext {
     return {
       sql: this.ctx.storage.sql,
       transaction: (run) => this.ctx.storage.transactionSync(run),
       readKv: (key) => this.readKv(key),
-      writeKv: (key, value) => this.writeKv(key, value),
+      writeKv: (key, value) => this.writeKv(key, value)
+    };
+  }
+
+  private configTransferContext(): ConfigTransferContext {
+    return {
+      ...this.changeContext(),
       readRules: () => this.readRules(null),
       readWebhookTargets: () => this.readWebhookTargetRows(),
       blockTerms: () => this.blockTerms(),

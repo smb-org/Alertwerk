@@ -426,6 +426,57 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     });
   }
 
+  /**
+   * The state a later version leaves behind: both change tables with their indexes, `media.trashed_at`, the three
+   * activation columns on rule and version 17. This is the fixed contract of schema 17, not a draft of it.
+   */
+  async prepareSchema17ForTest(): Promise<void> {
+    this.requireTestMode();
+    this.ctx.storage.transactionSync(() => {
+      for (const statement of [
+        `CREATE TABLE change_entry (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          actor_kind TEXT NOT NULL,
+          actor_id TEXT,
+          actor_login TEXT,
+          actor_role TEXT,
+          action TEXT NOT NULL,
+          origin TEXT,
+          reason TEXT,
+          operation_id TEXT UNIQUE
+        )`,
+        "CREATE INDEX change_entry_expires ON change_entry(expires_at)",
+        "CREATE INDEX change_entry_at ON change_entry(at, seq)",
+        `CREATE TABLE change_element (
+          id INTEGER PRIMARY KEY,
+          seq INTEGER NOT NULL,
+          element_kind TEXT NOT NULL,
+          element_key TEXT NOT NULL,
+          element_name TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          refs TEXT,
+          removed TEXT,
+          state_version INTEGER,
+          state_bytes INTEGER NOT NULL DEFAULT 0,
+          before TEXT,
+          after_print TEXT,
+          guarded INTEGER NOT NULL DEFAULT 0,
+          source_seq INTEGER
+        )`,
+        "CREATE INDEX change_element_seq ON change_element(seq)",
+        "CREATE INDEX change_element_key ON change_element(element_kind, element_key, seq)",
+        "CREATE INDEX change_element_evictable ON change_element(seq) WHERE guarded = 0 AND before IS NOT NULL",
+        "ALTER TABLE media ADD COLUMN trashed_at INTEGER",
+        "ALTER TABLE rule ADD COLUMN activation_state TEXT",
+        "ALTER TABLE rule ADD COLUMN activation_revision INTEGER",
+        "ALTER TABLE rule ADD COLUMN activation_operation TEXT"
+      ]) this.ctx.storage.sql.exec(statement);
+      this.writeKv("schema_version", "17");
+    });
+  }
+
   /** Writes plan or render of an event unchecked, also as broken JSON. */
   async setEventJsonRawForTest(messageId: string, column: "plan" | "render", value: string | null): Promise<void> {
     this.requireTestMode();

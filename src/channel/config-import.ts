@@ -7,6 +7,7 @@ import {
   isRecord, parseJson, isTwitchId, eventSubTypesChanged, isListName, isLogin, isDisplayName, validateAlertName
 } from "./helpers";
 import { ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult
 } from "./config-transfer";
@@ -14,11 +15,7 @@ import {
 type CounterState = { name: string; label: string; value: number; goal: number | null };
 
 /** What export and import need of a channel. */
-export interface ConfigTransferContext {
-  sql: SqlStorage;
-  transaction(run: () => void): void;
-  readKv(key: string): string | null;
-  writeKv(key: string, value: string): void;
+export interface ConfigTransferContext extends ChangeContext {
   readRules(): Rule[];
   readWebhookTargets(): Array<{ id: string; name: string }>;
   blockTerms(): string[];
@@ -97,6 +94,7 @@ export function applyImport(ctx: ConfigTransferContext, body: Record<string, unk
   allowMissing: boolean): TransferResult {
   const fail = (error: string, status: number, extra: Record<string, unknown> = {}): TransferResult =>
     ({ status, body: { error, ...extra } });
+  if (runsOnNewerSchema(ctx)) return fail("delete_locked", 503);
   if (body.format !== EXPORT_FORMAT) return fail("unsupported_format", 400);
   if (body.version !== EXPORT_VERSION) return fail("unsupported_version", 400, { supported: [EXPORT_VERSION] });
   const unknownKey = Object.keys(body).find((key) => !(EXPORT_KEYS as readonly string[]).includes(key));

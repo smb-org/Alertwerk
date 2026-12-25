@@ -63,6 +63,7 @@ export function displayError(error: unknown): string {
     list_limit: "Die maximale Anzahl an Listen ist erreicht.",
     list_member_limit: "Die maximale Anzahl an Listeneinträgen ist erreicht.",
     list_name_exists: "Eine Liste mit diesem Namen existiert bereits.",
+    delete_locked: "Löschen und Entfernen ist vorübergehend gesperrt. Bitte später erneut versuchen.",
     media_delete_pending: "Das Medium wird gerade gelöscht.",
     channel_suspended: "Der Kanal ist gesperrt. Es wird nichts gesendet.",
     invalid_test_event: "Der Test konnte nicht zusammengestellt werden.",

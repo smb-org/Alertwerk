@@ -972,7 +972,8 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (result.error === "counter_in_use") return Response.json({ error: "counter_in_use", rules: result.rules ?? [] }, {
       status: 409, headers: noStoreHeaders()
     });
-    return errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 : 400);
+    return errorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
+      result.error === "delete_locked" ? 503 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {
