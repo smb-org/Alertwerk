@@ -327,3 +327,37 @@ test("logging out on a phone goes through the channel list", async ({ page }) =>
   expect((await logout.boundingBox())!.height).toBeGreaterThanOrEqual(32);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
 });
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`a running stream asks once before a test at ${width} px; cancelling keeps focus`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.route("**/api/c/4567/status", (route) => route.fulfill({ json: { configured: {}, unconfigured: [], queue_size: 0,
+      overlay_socket: { connected: true, count: 2, ready: true }, live_since: Date.now() - 94 * 60_000 } }));
+    let sent = 0;
+    await page.route("**/api/c/4567/test", (route) => { sent += 1; return route.fulfill({ json: {} }); });
+    await open(page);
+    await openView(page, "connection");
+    await expect(page.locator("[data-live-status]")).toHaveAttribute("data-state", "live");
+
+    const send = page.locator("[data-test-send]");
+    const dialog = page.locator("[data-live-ask]");
+    // Auf dem Handy ist die Seitenspalte zugeklappt.
+    if (!await send.isVisible()) await page.locator("[data-settings-aside] summary").first().click();
+    await send.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Der Test erscheint sofort im Stream von Beispielkanal.");
+    await expect(dialog.getByRole("button", { name: "Abbrechen" })).toBeFocused();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/live-ask-${width}.png` });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(send).toBeFocused();
+    expect(sent).toBe(0);
+
+    await send.click();
+    await dialog.getByRole("button", { name: "Trotzdem testen" }).click();
+    await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
+    expect(sent).toBe(1);
+  });
+}

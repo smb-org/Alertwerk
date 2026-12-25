@@ -15,6 +15,7 @@ import { AlertsSection } from "../editor/AlertsSection";
 import { RulesSection } from "../rules/RulesSection";
 import { SaveBar } from "./SaveBar";
 import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
+import { LiveAsk } from "./live-ask";
 import { LiveBlock } from "./LiveBlock";
 import { PlaceHead, Rail } from "./Rail";
 import { useViewHistory } from "./useViewHistory";
@@ -113,6 +114,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
 
   return <>
     <Toasts />
+    <LiveAsk channelId={channelId} channelName={identity.name} />
     <div className="app-shell" data-foreign={foreign ? "" : undefined} data-switcher={place.views.length > 1 ? "" : undefined}
       data-invited={invited ? "" : undefined}>
       <Rail view={activeSection} onSelect={(name) => selectSection(name)} />

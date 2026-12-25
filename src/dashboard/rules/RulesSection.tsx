@@ -23,6 +23,7 @@ import { RuleTestPanel, type RuleCheckResult } from "./RuleTestPanel";
 import { previewOfRule, shownChoiceIndex } from "./rule-preview";
 import { giftTestFields } from "./gift-rules-ui";
 import { revealRuleEditor } from "./reveal-editor";
+import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { conditionObject, defaultConditionValue, isListCondition } from "./rule-conditions";
 import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackIntoChoices, normalizeRuleForSentenceEditor,
@@ -494,6 +495,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     const targetCounter = targetAction?.type === "counter" ? targetAction.counter : undefined;
     const targetCounterVersion = targetIdentity === null ? 0 : (counterSelectionVersions.current.get(targetIdentity) ?? 0) + 1;
     if (targetIdentity !== null) counterSelectionVersions.current.set(targetIdentity, targetCounterVersion);
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     try {
       const counter = await request<CounterItem>(api + "/counters", { method: "POST", body: { label } });
       queryClient.setQueryData<{ counters: CounterItem[] }>(keys.channel(channelId, "counters"), (current) => ({
@@ -572,10 +575,9 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
 
   async function toggleRule(rule: Rule): Promise<void> {
     if (write.isPending || rule.is_fallback) return;
-    if (dirty) {
-      if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
-      discard();
-    }
+    const ok = confirmLive("save", dirty ? "Ungespeicherte Regeländerungen verwerfen?" : undefined);
+    if (ok !== true && !(await ok)) return;
+    if (dirty) discard();
     const normalizedRule = moveAlwaysPlaybackIntoChoices(rule);
     const body: Record<string, unknown> = {
       ...normalizedRule, event_type: eventType, enabled: !rule.enabled,
@@ -587,11 +589,11 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   }
 
   async function deleteRule(rule: Rule): Promise<void> {
-    if (write.isPending || rule.is_fallback || !window.confirm("Regel „" + rule.name + "“ löschen?")) return;
-    if (dirty) {
-      if (!window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
-      discard();
-    }
+    if (write.isPending || rule.is_fallback) return;
+    const ok = confirmLive("delete", "Regel „" + rule.name + "“ löschen?" +
+      (dirty ? " Ungespeicherte Regeländerungen werden verworfen." : ""));
+    if (ok !== true && !(await ok)) return;
+    if (dirty) discard();
     setForceChoice("");
     await runWrite({ kind: "delete", eventType, event_type: eventType, rule });
   }
@@ -643,7 +645,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
     }
     const ruleId = selectedSaved.id;
     if (testInFlight.current.has(ruleId)) return;
-    if (runActions && !window.confirm("Die Aktionen können echte Nebenwirkungen auslösen. Test senden?")) return;
+    const ok = confirmLive("test", runActions ? "Die Aktionen können echte Nebenwirkungen auslösen. Test senden?" : undefined);
+    if (ok !== true && !(await ok)) return;
     const sentGift = giftTest;
     const allFields = ruleTestFields(selectedSaved, catalog[eventType]);
     const fields = sentGift ? giftTestFields(allFields) : allFields;

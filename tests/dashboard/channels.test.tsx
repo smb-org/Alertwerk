@@ -223,3 +223,23 @@ describe("add channel form", () => {
     expect(view.container.querySelectorAll(".channel-initial")[0]).toHaveTextContent("F");
   });
 });
+
+describe("channel admin while the target stream runs", () => {
+  it("adds the stream sentence to the existing lock question and import dialog", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user_id: "2222", super_admin: true,
+      channels: [channel({ role: "admin", liveSince: Date.now() - 60_000 })] })));
+    const confirm = vi.fn<(message?: string) => boolean>(() => false);
+    vi.stubGlobal("confirm", confirm);
+    renderDashboard(<ChannelsPage />);
+    const menu = await screen.findByRole("button", { name: "Verwaltung für Fixture Channel" });
+
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole("button", { name: "Kanal sperren" }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]?.[0]).toContain("Der Stream läuft gerade (seit ");
+
+    // Die abgelehnte Frage lässt das Menü offen.
+    fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
+    expect(document.querySelector("[data-live-hint]")).toHaveTextContent("Der Import wirkt sofort im Stream.");
+  });
+});

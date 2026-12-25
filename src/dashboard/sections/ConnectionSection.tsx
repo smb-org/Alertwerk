@@ -11,6 +11,7 @@ import { copyText } from "../shell/clipboard";
 import { useDraft } from "../shell/drafts";
 import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
+import { confirmLive } from "../shell/live-ask";
 import {
   overlayOutdatedHints, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
 } from "./connection-data";
@@ -108,6 +109,7 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   const testWrite = useWrite<{ event_type: string }, unknown>({
     channelId,
     resource: "test",
+    ask: "test",
     fn: (body) => request(`${api}/test`, { method: "POST", body }),
     onSaved: () => toast("Test gesendet."),
     onError: (error) => toast(`Test konnte nicht gesendet werden: ${channelError(error)}`, "error")
@@ -143,6 +145,8 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   }
 
   async function reconcile(): Promise<void> {
+    const ok = confirmLive("save");
+    if (ok !== true && !(await ok)) return;
     setBusy("reconcile");
     try {
       const result = await request<{ failedTypes?: string[] }>(`${api}/subscriptions/reconcile`, { method: "POST", body: {} });
@@ -157,8 +161,9 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
   }
 
   async function rotate(kind: "overlay" | "goal", label: string): Promise<void> {
-    if (!window.confirm(`Neue ${label}-Adresse erzeugen? Die alte funktioniert dann nicht mehr. ` +
-      "Trage die neue danach in OBS ein.")) return;
+    const ok = confirmLive("rotate", `Neue ${label}-Adresse erzeugen? Die alte funktioniert dann nicht mehr. ` +
+      "Trage die neue danach in OBS ein.");
+    if (ok !== true && !(await ok)) return;
     setBusy(kind);
     try {
       await request(`${api}/links/${kind}/rotate`, { method: "POST", body: {} });

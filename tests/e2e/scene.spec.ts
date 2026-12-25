@@ -1162,3 +1162,33 @@ test("keeps the Topfi coordinate input focused when its placement row becomes se
   await topfiRow.focus();
   await expect(topfiRow).toBeFocused();
 });
+
+test("an arrow key sequence is one write and one question; cancelling snaps back", async ({ page }) => {
+  await page.route("**/api/c/4567/status", (route) => route.fulfill({ json: { configured: {}, unconfigured: [],
+    queue_size: 0, overlay_socket: { connected: true, count: 1, ready: true }, live_since: Date.now() - 60_000 } }));
+  const session = await startSession(page);
+  let writes = 0;
+  page.on("request", (request) => { if (request.method() === "PUT" && /\/alerts\/\d+$/u.test(request.url())) writes += 1; });
+  await page.goto(settingsPath(session));
+  await openView(page, "alerts");
+  await openView(page, "scene");
+  const row = page.locator("[data-scene-values], .scene-list-row[data-target-id]:not([data-target-id=topfi])").last();
+  await row.focus();
+  const x = page.locator('[data-scene-values] [data-scene-field="x"]');
+  await expect(x).toBeEnabled();
+  const before = await x.inputValue();
+  const dialog = page.locator("[data-live-ask]");
+
+  for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowRight");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Abbrechen" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(x).toHaveValue(before);
+  expect(writes).toBe(0);
+
+  await row.focus();
+  for (let step = 0; step < 4; step += 1) await page.keyboard.press("ArrowRight");
+  await dialog.getByRole("button", { name: "Trotzdem speichern" }).click();
+  await expect(x).toHaveValue(String(Number(before) + 2));
+  await expect.poll(() => writes).toBe(1);
+});

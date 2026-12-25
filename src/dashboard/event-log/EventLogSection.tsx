@@ -70,6 +70,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   });
 
   const replayWrite = useWrite<number, { seq?: number }>({
+    ask: "test",
     channelId,
     resource: "event-replay",
     fn: (seq) => request<{ seq?: number }>(`/api/c/${encodeURIComponent(channelId)}/events/${String(seq)}/replay`, {

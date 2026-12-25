@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { saveWithLiveAsk } from "./live-ask";
 
 export interface DraftEntry {
   dirty: boolean;
@@ -27,7 +28,9 @@ export function getDraftSnapshot(): ReadonlyMap<string, DraftEntry> {
   return snapshot;
 }
 
-export function registerDraft(sectionId: string, entry: DraftEntry): () => void {
+export function registerDraft(sectionId: string, draft: DraftEntry): () => void {
+  // Jedes „Speichern“ läuft hier durch: bei laufendem Stream genau eine Rückfrage.
+  const entry = { ...draft, save: () => saveWithLiveAsk(draft.save) };
   entries = new Map(entries).set(sectionId, entry);
   publishDrafts();
   return () => {

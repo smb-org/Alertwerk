@@ -2,12 +2,19 @@ import { useEffect, useState } from "react";
 import { useConnectionStatus } from "../sections/connection-data";
 import { Icon } from "./icons";
 
+/** `since` ist der Streambeginn; null, wenn der Stream nicht läuft oder der Status nicht bekannt ist (`failed`). */
+export function useLiveSince(channelId: string, enabled = true) {
+  const status = useConnectionStatus(channelId, { enabled, live: enabled });
+  const failed = status.isError || (status.isPending && status.errorUpdateCount > 0);
+  const value = Number(status.data?.live_since);
+  const since = !failed && Number.isSafeInteger(value) && value > 0 ? value : null;
+  return { status, failed, since };
+}
+
 /** Sagt, ob der Stream läuft. Die Fläche hat feste Maße, damit ein Wechsel im Kopf nichts verschiebt. */
 export function LiveBlock({ channelId, invited }: { channelId: string; invited: boolean }) {
-  const status = useConnectionStatus(channelId, { live: true });
-  const failed = status.isError || (status.isPending && status.errorUpdateCount > 0);
-  const since = Number(status.data?.live_since);
-  const live = !failed && Number.isSafeInteger(since) && since > 0;
+  const { status, failed, since } = useLiveSince(channelId);
+  const live = since !== null;
   const unknown = !live && (failed || status.isPending);
   const now = useNow();
 

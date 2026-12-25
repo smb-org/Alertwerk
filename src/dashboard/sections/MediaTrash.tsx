@@ -7,6 +7,7 @@ import { displayError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
 import { roleLabels } from "../labels";
+import { confirmLive } from "../shell/live-ask";
 import { toast } from "../shell/toast";
 import { AudioPreview, mediaKindLabels, mediaSeconds, mediaSize, VideoPreview } from "./MediaPreview";
 import { trashShare } from "./MediaUsage";
@@ -84,8 +85,9 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
   });
 
   async function run(action: Action): Promise<void> {
-    if (action === "purge" &&
-        !window.confirm(`„${item.name}“ endgültig löschen? Das lässt sich nicht rückgängig machen.`)) return;
+    const ok = confirmLive(action === "purge" ? "delete" : "restore", action === "purge"
+      ? `„${item.name}“ endgültig löschen? Das lässt sich nicht rückgängig machen.` : undefined);
+    if (ok !== true && !(await ok)) return;
     const result = await write.run(action);
     if (!result) return;
     if (result.error !== undefined) {
