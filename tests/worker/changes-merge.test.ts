@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  insertVariants, restoredName, scaleWeights, variantVersions, type RuleChangeEntry, type RuleVariant
+  insertVariants, missingVariants, restoredName, scaleWeights, variantVersions, type RuleChangeEntry, type RuleVariant
 } from "../../src/channel/changes/merge";
 import type { ChangeActor } from "../../src/shared/changes";
 
@@ -42,7 +42,51 @@ describe("scaleWeights", () => {
 
 describe("insertVariants", () => {
   const insert = (choices: RuleVariant[], ...variants: Array<RuleVariant & { index: number }>): ReturnType<typeof insertVariants> =>
-    insertVariants({ choices }, variants);
+    insertVariants({ choices }, variants.map((item) => ({ seq: 1, ...item })));
+
+  /** Removes the variants with these actions one after the other, like the editor does, and puts them all back. */
+  function removeAndInsert(before: RuleVariant[], gone: unknown[][]): { left: RuleVariant[]; result: ReturnType<typeof insertVariants> } {
+    let left = before;
+    const removed = gone.map((actions, step) => {
+      const index = left.findIndex((choice) => JSON.stringify(choice.actions) === JSON.stringify(actions));
+      const { weight_pct } = left[index]!;
+      const others = left.filter((_, at) => at !== index);
+      const weights = scaleWeights(others.map((choice) => choice.weight_pct), 100);
+      left = others.map((choice, at) => ({ ...choice, weight_pct: weights[at]! }));
+      return { seq: step + 1, index, weight_pct, actions };
+    });
+    return { left, result: insertVariants({ choices: left }, removed) };
+  }
+
+  it("nimmt nacheinander entfernte Varianten rückwärts zurück", () => {
+    const [a1, a2, b, c] = [play(1, say("a")), play(1, say("b")), play(2), play(3)];
+    const cases: Array<[number[], unknown[][]]> = [
+      [[60, 20, 20], [a1, a2]], [[60, 20, 20], [a2, a1]], [[40, 30, 30], [a1, a2]], [[20, 60, 20], [a1, a2]]];
+    for (const [weights, gone] of cases) {
+      const before = [a1, a2, b].map((actions, index) => variant(weights[index]!, actions));
+      const { left, result } = removeAndInsert(before, gone);
+      expect(left).toEqual([variant(100, b)]);
+      expect(result, JSON.stringify(weights)).toEqual({ ok: true, rule: { choices: before } });
+    }
+    // The places are those of the states in between.
+    const four = [variant(25, b), variant(25, a1), variant(25, c), variant(25, a2)];
+    for (const gone of [[a1, c, a2], [a2, a1, c], [c, a2, a1]]) {
+      expect(removeAndInsert(four, gone).result).toEqual({ ok: true, rule: { choices: four } });
+    }
+  });
+
+  it("setzt zwei völlig gleiche Varianten aus getrennten Einträgen beide wieder ein", () => {
+    const before = [variant(25, play(1)), variant(25, play(1)), variant(50, play(2))];
+    expect(removeAndInsert(before, [play(1), play(1)])).toEqual({ left: [variant(100, play(2))],
+      result: { ok: true, rule: { choices: before } } });
+  });
+
+  it("setzt zehn nacheinander entfernte Varianten wieder ein", () => {
+    const before = Array.from({ length: 10 }, (_, index) => variant(10, play(index + 1)));
+    const all = before.map((choice) => [...choice.actions]);
+    expect(removeAndInsert(before, all)).toEqual({ left: [], result: { ok: true, rule: { choices: before } } });
+    expect(removeAndInsert(before, all.slice(1)).result).toEqual({ ok: true, rule: { choices: before } });
+  });
 
   it("50/50 wird nach Entfernen und Einfügen wieder 50/50", () => {
     expect(insert([variant(100, play(2))], { index: 0, ...variant(50, play(1)) }))
@@ -58,7 +102,7 @@ describe("insertVariants", () => {
   it("lässt alles andere an der Regel und die Eingabe unverändert", () => {
     const rule = { name: "Später umbenannt", enabled: false, choices: [variant(100, play(2, say("neu")))] };
     const before = structuredClone(rule);
-    expect(insertVariants(rule, [{ index: 5, ...variant(0, play(1)) }])).toEqual({ ok: true,
+    expect(insertVariants(rule, [{ seq: 1, index: 5, ...variant(0, play(1)) }])).toEqual({ ok: true,
       rule: { ...before, choices: [variant(100, play(2, say("neu"))), variant(0, play(1))] } });
     expect(rule).toEqual(before);
   });
@@ -102,9 +146,9 @@ describe("insertVariants", () => {
     // Another weight or order of keys makes no other variant.
     const same = [{ alert_id: 1, type: "alert" }, say("a")];
     expect(insert(now, { index: 0, ...variant(40, same) })).toEqual({ ok: true, rule: { choices: now } });
-    // Of two equal ones only the missing one is added.
-    const twice = insert([variant(100, play(1))], { index: 0, ...variant(20, play(1)) }, { index: 1, ...variant(20, play(1)) });
-    expect(twice).toEqual({ ok: true, rule: { choices: [variant(80, play(1)), variant(20, play(1))] } });
+    // One in the rule of today stands for all equal ones, from whatever entry.
+    expect(insertVariants({ choices: now }, [{ seq: 1, index: 0, ...variant(20, same) }, { seq: 2, index: 1, ...variant(20, same) }]))
+      .toEqual({ ok: true, rule: { choices: now } });
   });
 });
 
@@ -165,6 +209,13 @@ describe("variantVersions", () => {
       .toEqual([["2:30:c", "1:30:a"], ["2:20:d", "1:20:b"]]);
   });
 
+  it("bei mehreren neuen entscheidet der Platz, nicht wer zuerst kommt", () => {
+    // `a` became `c`; `b` was added later, in the place of another variant before it.
+    const [a, b, c] = [variant(50, play(1, say("a"))), variant(50, play(1, say("b"))), variant(50, play(1, say("c")))];
+    expect(versionsOf([entry(1, [variant(50, [{ type: "ignore", count_as: null }]), a], [1]), entry(2, [b, c], [0, 1])]))
+      .toEqual([["2:50:c", "1:50:a"], ["2:50:b"]]);
+  });
+
   it("zwei völlig gleiche Varianten bleiben zwei", () => {
     const same = variant(25, play(1, say("a")));
     expect(versionsOf([entry(1, [same, same, other], [0]), entry(2, [variant(33, play(1, say("a"))), other], [0])]))
@@ -193,6 +244,28 @@ describe("variantVersions", () => {
     for (const broken of [null, "text", [null, 5, { index: 0 }, { fallback_alert_record_id: "alert-a", path: "always_actions[0]" }]]) {
       expect(variantVersions([entry(1, [variant(50, actions)], [], { removed: broken })], "alert-a")).toEqual([]);
     }
+  });
+});
+
+describe("missingVariants", () => {
+  const version = (group: number, seq: number, text: string): { variant: number; seq: number; actions: unknown[] } =>
+    ({ variant: group, seq, actions: play(1, say(text)) });
+  const missing = (texts: string[], ...versions: Array<ReturnType<typeof version>>): string[] =>
+    missingVariants({ choices: texts.map((text) => variant(10, play(1, say(text)))) }, versions)
+      .map((item) => `${String(item.variant)}:${(item.actions[1] as { text: string }).text}`);
+
+  it("lässt eine ganze Gruppe weg, wenn eine ihrer Fassungen schon in der Regel steht", () => {
+    expect(missing(["alt"], version(0, 2, "neu"), version(0, 1, "alt"), version(1, 3, "b"))).toEqual(["1:b"]);
+    expect(missing([], version(0, 2, "neu"), version(0, 1, "alt"))).toEqual(["0:neu", "0:alt"]);
+  });
+
+  it("eine Variante der Regel erledigt nur eine Gruppe, die mit der neuesten gleichen Fassung", () => {
+    expect(missing(["a"], version(0, 2, "c"), version(0, 1, "a"), version(1, 3, "a"))).toEqual(["0:c"]);
+    expect(missing(["a", "c"], version(0, 2, "c"), version(0, 1, "a"), version(1, 3, "a"))).toEqual([]);
+  });
+
+  it("nennt nichts, was insertVariants auslassen würde", () => {
+    expect(missing(["a"], version(0, 1, "a"), version(1, 2, "a"))).toEqual([]);
   });
 });
 

@@ -25,37 +25,61 @@ export function scaleWeights(weights: readonly number[], total: number): number[
   return result;
 }
 
+/** A variant to put back. `seq` is the entry that removed it, `index` and the weight are those right before. */
+export type InsertedVariant = RuleVariant & { seq: number; index: number };
+
 /**
- * Puts variants back into a rule that was changed since. They keep their weight, those of today shrink in proportion;
- * nothing else changes. `index` is the place a variant had, as in `removed`. A variant the rule already has with equal
- * actions is left out, whatever its weight, but each one of the rule stands for only one of `variants`.
+ * Puts variants back into a rule that was changed since. The entries are taken back one by one, the newest first, because
+ * weight and place of a variant belong to the state right before its entry. In each step the variants of the entry get
+ * their weight and the others shrink in proportion; nothing else changes. If there is no other, they grow to 100 together.
  *
- * The actions have to name the ids of today, because they are compared with those of the rule and written like that. If
- * the rule has no variant at all, the inserted ones grow to 100 together.
+ * A variant with the same actions as one that is in the rule before the first step is left out, whatever its weight. The
+ * actions have to name the ids of today, because they are compared with those of the rule and written like that.
  */
 export function insertVariants<R extends { choices: readonly RuleVariant[] }>(
-  rule: R, variants: ReadonlyArray<RuleVariant & { index: number }>
+  rule: R, variants: readonly InsertedVariant[]
 ): { ok: true; rule: Omit<R, "choices"> & { choices: RuleVariant[] } } | { ok: false; reason: "too_many" | "no_weight_left" } {
-  const present = rule.choices.map((choice) => canonicalJson(choice.actions));
-  const missing = variants.filter(({ actions }) => {
-    const index = present.indexOf(canonicalJson(actions));
-    if (index >= 0) present.splice(index, 1);
-    return index < 0;
-  }).sort((a, b) => a.index - b.index);
-  if (missing.length === 0) return { ok: true, rule: { ...rule, choices: [...rule.choices] } };
-  if (rule.choices.length + missing.length > RULE_VARIANT_LIMIT) return { ok: false, reason: "too_many" };
+  const present = new Set(rule.choices.map((choice) => canonicalJson(choice.actions)));
+  const missing = variants.filter(({ actions }) => !present.has(canonicalJson(actions)));
+  if (missing.length > 0 && rule.choices.length + missing.length > RULE_VARIANT_LIMIT) return { ok: false, reason: "too_many" };
 
-  const inserted = missing.reduce((sum, variant) => sum + variant.weight_pct, 0);
-  const isEmpty = rule.choices.length === 0;
-  if (inserted > 100 || (inserted === 100 && !isEmpty)) return { ok: false, reason: "no_weight_left" };
-  const oldWeights = missing.map((variant) => variant.weight_pct);
-  const weights = isEmpty ? scaleWeights(oldWeights, 100) : oldWeights;
-  const rest = scaleWeights(rule.choices.map((choice) => choice.weight_pct), 100 - inserted);
-  const choices: RuleVariant[] = rule.choices.map((choice, index) => ({ ...choice, weight_pct: rest[index]! }));
-  for (const [position, { index, actions }] of missing.entries()) {
-    choices.splice(index, 0, { weight_pct: weights[position]!, actions });
+  let choices: RuleVariant[] = [...rule.choices];
+  for (const seq of [...new Set(missing.map((variant) => variant.seq))].sort((a, b) => b - a)) {
+    const step = missing.filter((variant) => variant.seq === seq).sort((a, b) => a.index - b.index);
+    const oldWeights = step.map((variant) => variant.weight_pct);
+    const inserted = oldWeights.reduce((sum, weight) => sum + weight, 0);
+    const isEmpty = choices.length === 0;
+    if (inserted > 100 || (inserted === 100 && !isEmpty)) return { ok: false, reason: "no_weight_left" };
+    const weights = isEmpty ? scaleWeights(oldWeights, 100) : oldWeights;
+    const rest = scaleWeights(choices.map((choice) => choice.weight_pct), 100 - inserted);
+    choices = choices.map((choice, index) => ({ ...choice, weight_pct: rest[index]! }));
+    for (const [position, { index, actions }] of step.entries()) {
+      choices.splice(index, 0, { weight_pct: weights[position]!, actions });
+    }
   }
   return { ok: true, rule: { ...rule, choices } };
+}
+
+/**
+ * The versions from `variantVersions` that can still be put into the rule of today. If one version of a variant is in the
+ * rule, the whole variant is there and none of its other versions is offered. Each variant of the rule stands for one
+ * variant of the history, the one with the newest equal version. What `insertVariants` would leave out is not named.
+ *
+ * As for `insertVariants`, the actions have to name the ids of today.
+ */
+export function missingVariants<V extends { variant: number; seq: number; actions: readonly unknown[] }>(
+  rule: { choices: readonly RuleVariant[] }, versions: readonly V[]
+): V[] {
+  const present = rule.choices.map((choice) => canonicalJson(choice.actions));
+  const unclaimed = [...present];
+  const restored = new Set<number>();
+  for (const { variant, actions } of [...versions].sort((a, b) => b.seq - a.seq)) {
+    const index = restored.has(variant) ? -1 : unclaimed.indexOf(canonicalJson(actions));
+    if (index < 0) continue;
+    unclaimed.splice(index, 1);
+    restored.add(variant);
+  }
+  return versions.filter(({ variant, actions }) => !restored.has(variant) && !present.includes(canonicalJson(actions)));
 }
 
 /** One change of a rule, from `change_entry` and `change_element`. JSON is parsed; what is missing or broken may be null. */
@@ -71,8 +95,9 @@ export interface RuleChangeEntry {
 
 export interface VariantVersion {
   /**
-   * Versions with the same number are versions of the same variant: only one of them can be put back. Those with different
-   * numbers were in the rule side by side.
+   * Versions with the same number are versions of the same variant: only one of them can be put back, and none if one of
+   * them is in the rule of today already, which `missingVariants` sorts out. Those with different numbers were in the rule
+   * side by side.
    */
   variant: number;
   /** The entry that removed this version or gave the variant other actions. */
@@ -96,6 +121,8 @@ interface TrackedVariant { print: string; index: number; seq: number; versions: 
  * Another weight makes no other version; the last weight counts. Two variants that were in the rule at the same time are
  * never versions of each other. Otherwise a variant that turns up later continues the one that was gone last, the
  * nearest one if there are several, so that the user chooses instead of getting both.
+ *
+ * Nothing is said about the rule of today: pass the result through `missingVariants` before offering or inserting it.
  */
 export function variantVersions(entries: readonly RuleChangeEntry[], alertRecordId: string): VariantVersion[] {
   const tracked: TrackedVariant[] = [];
@@ -130,13 +157,14 @@ function assignVariants(tracked: TrackedVariant[], present: ReadonlyArray<readon
     () => true
   ];
   for (const matchesPrint of matches) {
-    for (const [index, print] of present) {
-      if (assigned.has(index)) continue;
-      const nearest = [...free].filter((variant) => matchesPrint(variant, print))
-        .sort((a, b) => b.seq - a.seq || Math.abs(a.index - index) - Math.abs(b.index - index))[0];
-      if (!nearest) continue;
-      free.delete(nearest);
-      assigned.set(index, nearest);
+    // All pairs are compared before any is taken, so a place does not win only because it comes first.
+    const pairs = present.filter(([index]) => !assigned.has(index)).flatMap(([index, print]) =>
+      [...free].filter((variant) => matchesPrint(variant, print))
+        .map((variant) => ({ index, variant, distance: Math.abs(variant.index - index) })))
+      .sort((a, b) => b.variant.seq - a.variant.seq || a.distance - b.distance);
+    for (const { index, variant } of pairs) {
+      if (assigned.has(index) || !free.delete(variant)) continue;
+      assigned.set(index, variant);
     }
   }
   for (const [index, print] of present) {

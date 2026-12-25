@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_GROUPS } from "../../src/channel/changes/settings";
-import { readElementState } from "../../src/channel/changes/state";
+import { readElementState, readMembersState } from "../../src/channel/changes/state";
 import { upgradeState, type StateUpgrade } from "../../src/channel/changes/upgrade";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { validateRule } from "../../src/rules";
@@ -99,6 +99,32 @@ describe("Beispielstände", () => {
         // Whatever is stored today can also be read again.
         expect(upgrade(kind, row), kind).toEqual({ ok: true, state: row });
       }
+
+      const list = sql.exec<{ id: number; record_id: string }>("SELECT id, record_id FROM user_list LIMIT 1").one();
+      const { user_ids: userIds, members } = example("list_members") as { user_ids: string[]; members: SqlStorageValue[][] };
+      sql.exec("INSERT INTO list_member (list_id, user_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)",
+        list.id, ...members[0]!);
+      const some = readMembersState({ sql }, list.record_id, userIds)!.row;
+      expect(some).toEqual(example("list_members"));
+      expect(upgrade("list_members", some)).toEqual({ ok: true, state: some });
+
+      const settings = current().states.filter((state) => state.kind === "settings");
+      const read = (key: string): Record<string, unknown> => readElementState({ sql, readKv }, "settings", key)!.row;
+      for (const { key, before } of settings) {
+        // What a new channel starts with has no other keys than the example.
+        expect(Object.keys(before), key).toEqual(expect.arrayContaining(Object.keys(read(key))));
+        expect(upgrade("settings", read(key)), key).toEqual({ ok: true, state: read(key) });
+      }
+      const save = (key: string, value: unknown): void => {
+        sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key,
+          JSON.stringify(value));
+      };
+      const stored = (key: string): Record<string, unknown> => settings.find((state) => state.key === key)!.before;
+      save("config", Object.fromEntries(Object.keys(CONFIG_GROUPS).flatMap((group) => Object.entries(stored(group)))));
+      save("block_terms", stored("block_terms").block_terms);
+      save("voice_default", stored("voice"));
+      save("topfi", stored("topfi"));
+      for (const { key, before } of settings) expect(read(key), key).toEqual(before);
     });
   });
 });
@@ -161,6 +187,18 @@ describe("upgradeState", () => {
       const failing = (result: Record<string, unknown> | null): StateUpgrade[] => [{ version: later, upgrade: () => result }];
       expect(run("counter", example("counter"), SCHEMA_VERSION, failing(null))).toEqual(OLD_FORMAT);
       expect(run("counter", example("counter"), SCHEMA_VERSION, failing({}))).toEqual(OLD_FORMAT);
+    });
+
+    it("eine fehlende JSON-Spalte ist corrupt, außer sie kam erst später dazu", () => {
+      const withoutDoc = example("alert");
+      delete withoutDoc.doc;
+      expect(run("alert", withoutDoc, SCHEMA_VERSION)).toEqual(CORRUPT);
+      expect(run("alert", { ...withoutDoc, doc: null }, SCHEMA_VERSION)).toEqual(CORRUPT);
+      const adding: StateUpgrade[] = [{ version: SCHEMA_VERSION + 1, jsonColumns: { alert: ["extra"] },
+        upgrade: (_kind, row) => ({ ...row, extra: "{}" }) }];
+      expect(run("alert", example("alert"), SCHEMA_VERSION, adding)).toMatchObject({ ok: true, state: { extra: "{}" } });
+      expect(run("alert", example("alert"), SCHEMA_VERSION + 1, adding)).toEqual(CORRUPT);
+      expect(run("alert", { ...example("alert"), extra: "{" }, SCHEMA_VERSION + 1, adding)).toEqual(CORRUPT);
     });
 
     it("gibt keinem Schritt defektes JSON", () => {

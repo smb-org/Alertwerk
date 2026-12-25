@@ -9,12 +9,19 @@ const FIRST_STATE_VERSION = 17;
 /** A stored state as `ElementState.row` has it: JSON columns stay text. */
 export type StateRow = Record<string, unknown>;
 
+type JsonColumns = Partial<Record<ChangeElementKind, readonly string[]>>;
+
+/** Those of `FIRST_STATE_VERSION`. */
+const JSON_COLUMNS: JsonColumns = { alert: ["doc"], rule: ["conditions", "always_actions", "choices"] };
+
 /**
  * What a migration to `version` changed in the stored form of an element. `upgrade` gets every kind and returns the ones it
- * does not concern as they are, or null if a state cannot be converted. The JSON columns it gets can be parsed.
+ * does not concern as they are, or null if a state cannot be converted. The JSON columns it gets can be parsed. New ones
+ * are named in `jsonColumns`: only states from `version` on must have them.
  */
 export interface StateUpgrade {
   version: number;
+  jsonColumns?: JsonColumns;
   upgrade(kind: ChangeElementKind, row: StateRow): StateRow | null;
 }
 
@@ -29,7 +36,7 @@ export type UpgradedState = { ok: true; state: StateRow } | { ok: false; reason:
 
 /**
  * Brings the text of a stored state (`change_element.before`) to the current version. `corrupt` means that it or one of
- * its JSON columns cannot be read, or that it lacks what the kind needs. `old_format` means that this version does not
+ * its JSON columns is missing or cannot be read, or that it lacks what the kind needs. `old_format` means that this version does not
  * know the format: no step leads here, or the state is from a later version and was kept over a rollback.
  *
  * Whether the content is allowed today, and whether what it points to exists, is not checked here.
@@ -40,7 +47,9 @@ export function upgradeState(kind: ChangeElementKind, state: string, fromVersion
     return { ok: false, reason: "old_format" };
   }
   const stored = parseJson(state);
-  if (!isRecord(stored) || !hasReadableJson(kind, stored)) return { ok: false, reason: "corrupt" };
+  const columns = [JSON_COLUMNS, ...target.steps.filter((step) => step.version <= fromVersion).map((step) => step.jsonColumns)]
+    .flatMap((added) => added?.[kind] ?? []);
+  if (!isRecord(stored) || !hasReadableJson(stored, columns)) return { ok: false, reason: "corrupt" };
   let row: StateRow | null = stored;
   for (const step of target.steps) {
     if (step.version <= fromVersion) continue;
@@ -51,12 +60,8 @@ export function upgradeState(kind: ChangeElementKind, state: string, fromVersion
   return { ok: true, state: row };
 }
 
-const JSON_COLUMNS: Partial<Record<ChangeElementKind, readonly string[]>> = {
-  alert: ["doc"], rule: ["conditions", "always_actions", "choices"]
-};
-
-function hasReadableJson(kind: ChangeElementKind, row: StateRow): boolean {
-  return (JSON_COLUMNS[kind] ?? []).every((column) => typeof row[column] !== "string" || parseJson(row[column]) !== null);
+function hasReadableJson(row: StateRow, columns: readonly string[]): boolean {
+  return columns.every((column) => typeof row[column] === "string" && parseJson(row[column]) !== null);
 }
 
 /** Whether everything is there without which the element could not be written again. */
