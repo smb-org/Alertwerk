@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Window } from "happy-dom";
 import { COMPOSITION_PRESETS } from "../../src/composition-presets";
-import { overlayAnimationStyle, overlayCanvasFit, readVideoTrim, renderScene, RENDER_SCENE_EFFECTS, videoStartReady } from "../../src/stage";
+import { overlayAnimationStyle, overlayCanvasFit, overlayTiming, readVideoTrim, renderScene, RENDER_SCENE_EFFECTS, videoStartReady } from "../../src/stage";
 import type { ResolvedLayer, ResolvedScene } from "../../src/shared/types";
+import { sceneSpans, type LayerWindow } from "../../src/shared/voice-order";
 
 const renderSceneWithEffects = renderScene as unknown as (canvas: HTMLElement, scene: ResolvedScene,
   clock?: Parameters<typeof renderScene>[2], effects?: Parameters<typeof renderScene>[3]) => ReturnType<typeof renderScene>;
@@ -720,6 +721,110 @@ describe("shared composition renderer", () => {
 
 });
 
+describe("effects of a scene with an order after the voice", () => {
+  /** Two equal panels, 5 s of voice: `now` runs from the start, `late` starts after the voice; planned end 21 s. */
+  function orderedScene(patch: Partial<ResolvedLayer> = {}): ResolvedScene {
+    const scene = effectsScene();
+    const panel = { ...scene.layers[1]!, ...patch };
+    return { ...scene, visual_ms: 16_000, visible_ms: 21_000,
+      after_voice: { voice_end_ms: 5_000, wait_ms: 2_000, min_visible_ms: 0, rest_ms: 16_000 },
+      layers: [{ ...panel, id: "now" }, { ...panel, id: "late", start: "after_voice" }] };
+  }
+
+  function mountEffects(scene: ResolvedScene) {
+    const window = new Window();
+    enableFxCapabilities(window);
+    const canvas = window.document.createElement("div") as unknown as HTMLElement;
+    const rendered = renderScene(canvas, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+    const phase = (id: string) => Number(canvas.querySelector<HTMLElement>(`[data-layer-id="${id}"] [data-fx-sheet]`)?.dataset.fxPhase);
+    return { window, canvas, rendered, phase };
+  }
+
+  it("counts the effect of a late layer from its start", async () => {
+    for (const delay of [0, 400]) {
+      const scene = orderedScene({ enter: { type: "fade", delay_ms: delay, duration_ms: 200 } });
+      const { window, rendered, phase } = mountEffects(scene);
+      const spans = sceneSpans(scene, overlayTiming);
+      const windowOf = (id: string): LayerWindow | null => spans.get(id) ?? null;
+      rendered.seekEffects(1_000, windowOf);
+      const expected = phase("now");
+      expect(expected).toBeCloseTo((1_000 - delay) / 6_000, 3);
+      expect(phase("late")).toBe(0);
+      rendered.seekEffects(6_000, windowOf);
+      expect(phase("late")).toBe(expected);
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("keeps the window of the plan without windowOf", async () => {
+    const { window, rendered, phase } = mountEffects(orderedScene());
+    expect(rendered.seekEffects(1_000)).toBe(false);
+    expect(phase("late")).toBe(phase("now"));
+    expect(phase("late")).toBeCloseTo(1 / 6, 3);
+    // The planned window ends at `visual_ms`; the tail holds the last frame.
+    expect(rendered.seekEffects(16_000)).toBe(true);
+    const last = phase("now");
+    rendered.seekEffects(18_000);
+    expect(phase("now")).toBe(last);
+    await window.happyDOM.abort();
+  });
+
+  it("keeps the effect loop alive before the start and while the end is open", async () => {
+    const { window, rendered, phase } = mountEffects(orderedScene());
+    const ended: LayerWindow = { startMs: 0, exitStartMs: 3_000, endMs: 3_000 };
+    let late: LayerWindow | null = null;
+    const windowOf = (id: string) => id === "now" ? ended : late;
+    expect(rendered.seekEffects(4_000, windowOf)).toBe(false);
+    expect(phase("late")).toBe(0);
+    late = { startMs: 5_000, exitStartMs: null, endMs: null };
+    // Far behind the planned end: an open end is never reached.
+    expect(rendered.seekEffects(51_500, windowOf)).toBe(false);
+    expect(phase("late")).toBe(0.75);
+    late = { startMs: 5_000, exitStartMs: 52_000, endMs: 52_000 };
+    expect(rendered.seekEffects(51_500, windowOf)).toBe(false);
+    expect(rendered.seekEffects(52_000, windowOf)).toBe(true);
+    await window.happyDOM.abort();
+  });
+
+  it("freezes the effect at the real exit start", async () => {
+    const { window, rendered, phase } = mountEffects(orderedScene({ exit: { type: "fade", delay_ms: 200, duration_ms: 300 } }));
+    const at = (elapsedMs: number, exitStartMs: number) => {
+      const settled = rendered.seekEffects(elapsedMs, () => ({ startMs: 0, exitStartMs, endMs: exitStartMs + 500 }));
+      return { settled, phase: phase("now") };
+    };
+    // The plan ends the effect with `visual_ms` at 16 s; the exit really starts at 22.3 s, 0.2 s of delay included 22.5 s.
+    expect(at(22_000, 22_300)).toEqual({ settled: false, phase: 0.6667 });
+    expect(at(22_500, 22_300)).toEqual({ settled: true, phase: 0.75 });
+    expect(at(22_700, 22_300)).toEqual({ settled: true, phase: 0.75 });
+    // Moved forward to 15 s.
+    expect(at(14_900, 14_800)).toEqual({ settled: false, phase: 0.4833 });
+    expect(at(15_000, 14_800)).toEqual({ settled: true, phase: 0.5 });
+    expect(at(15_200, 14_800)).toEqual({ settled: true, phase: 0.5 });
+    await window.happyDOM.abort();
+  });
+
+  it("ends an effect without an exit animation at the end of the layer", async () => {
+    const { window, rendered, phase } = mountEffects(orderedScene());
+    const windowOf = () => ({ startMs: 0, exitStartMs: 9_000, endMs: 21_000 });
+    expect(rendered.seekEffects(19_500, windowOf)).toBe(false);
+    expect(phase("now")).toBe(0.25);
+    expect(rendered.seekEffects(21_000, windowOf)).toBe(true);
+    await window.happyDOM.abort();
+  });
+
+  it("builds the effect although the planned window is empty", async () => {
+    const scene = orderedScene({ enter: { type: "fade", delay_ms: 3_000, duration_ms: 200 } });
+    scene.visual_ms = 2_000;
+    const { window, canvas, rendered, phase } = mountEffects(scene);
+    expect(canvas.querySelector("[data-fx-fallback]")).toBeNull();
+    expect(rendered.seekEffects(3_500)).toBe(true);
+    expect(phase("late")).toBe(0);
+    rendered.seekEffects(9_500, () => ({ startMs: 5_000, exitStartMs: null, endMs: null }));
+    expect(phase("late")).toBe(0.25);
+    await window.happyDOM.abort();
+  });
+});
+
 describe("trimmed videos in the shared renderer", () => {
   type Trim = { start_ms: number; end_ms: number | null };
   type MediaState = { readyState: number; seeking: boolean; duration: number; error: MediaError | null };
@@ -782,6 +887,51 @@ describe("trimmed videos in the shared renderer", () => {
     expect(plain.video().currentTime).toBe(0);
     expect(plain.video().style.visibility).toBe("");
     await Promise.all([window, open.window, plain.window].map((item) => item.happyDOM.abort()));
+  });
+
+  /** An immediate and a late video with sound, and a late text. */
+  function orderedVideos(trim?: Trim): ResolvedScene {
+    const scene = videoScene(trim);
+    const clip = { ...scene.layers[0]!, audio: true };
+    return { ...scene, after_voice: { voice_end_ms: 5_000, wait_ms: 2_000, min_visible_ms: 0, rest_ms: 6_000 },
+      layers: [{ ...clip, id: "now", media: { url: "/m/now.webm", kind: "video" } }, { ...clip, start: "after_voice" },
+        { ...effectsScene().layers[0]!, id: "title", fx: undefined, start: "after_voice" }] };
+  }
+
+  it("hides and mutes a late video until it is released", async () => {
+    for (const trim of [undefined, { start_ms: 2_000, end_ms: 8_000 }]) {
+      const { window, canvas } = mount(orderedVideos(trim), { holdLate: true });
+      const layer = (id: string) => canvas.querySelector<HTMLElement>(`[data-layer-id="${id}"]`)!;
+      const late = layer("clip").querySelector("video")!;
+      const now = layer("now").querySelector("video")!;
+      expect(layer("clip").style.visibility).toBe("hidden");
+      expect(layer("title").style.visibility).toBe("hidden");
+      expect([late.muted, late.autoplay]).toEqual([true, false]);
+      // It loads all the same and stands at its start.
+      expect(late.getAttribute("src")).toBe("/m/clip.webm");
+      expect(late.preload).toBe("auto");
+      expect(late.currentTime).toBe(trim ? 2 : 0);
+      expect(layer("now").style.visibility).toBe("");
+      expect([now.muted, now.autoplay]).toEqual([false, true]);
+      // The trim guard clears only the visibility of the video, so the layer stays hidden until it is released.
+      stubMedia(late, { readyState: 4, duration: 10 });
+      late.dispatchEvent(new window.Event("canplay") as unknown as Event);
+      expect(late.style.visibility).toBe("");
+      expect(layer("clip").style.visibility).toBe("hidden");
+      await window.happyDOM.abort();
+    }
+  });
+
+  it("shows every layer without holdLate", async () => {
+    const { window, canvas } = mount(orderedVideos(), {});
+    for (const element of canvas.querySelectorAll<HTMLElement>(".aw-layer")) expect(element.style.visibility).toBe("");
+    for (const video of canvas.querySelectorAll("video")) expect([video.muted, video.autoplay]).toEqual([false, true]);
+    // Without the block there is no order, so nothing would ever release the layer.
+    const unordered = orderedVideos();
+    delete unordered.after_voice;
+    const plain = mount(unordered, { holdLate: true });
+    for (const element of plain.canvas.querySelectorAll<HTMLElement>(".aw-layer")) expect(element.style.visibility).toBe("");
+    await Promise.all([window, plain.window].map((item) => item.happyDOM.abort()));
   });
 
   it("stops at the end and repeats only the clip", async () => {

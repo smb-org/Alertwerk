@@ -8,6 +8,7 @@ import {
   renderGoalHtml, renderOverlayHtml, videoStartReady
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
+import { lateWaitUntil, sceneSpans, voiceTransition } from "../../src/shared/voice-order";
 
 describe("overlay rendering helpers", () => {
   it("renders a transparent responsive canvas with scene playback and reconnect support", () => {
@@ -429,6 +430,15 @@ describe("overlay rendering helpers", () => {
     expect(body).not.toContain("video.error||video.readyState>=3");
     // Ein leerer Ausschnitt spielt nicht.
     expect(body).toContain("if(video.getAttribute('data-trim-error')==='empty')continue;");
+  });
+
+  it("embeds the rules for the order after the voice as copies of the shared functions", () => {
+    const body = renderOverlayHtml("test-overlay-token", "https://alertwerk.test").body;
+
+    expect(body).toContain("const overlayTiming=" + overlayTiming.toString());
+    expect(body).toContain("const lateWaitUntil=" + lateWaitUntil.toString());
+    expect(body).toContain("const voiceTransition=" + voiceTransition.toString());
+    expect(body).toContain("const sceneSpans=" + sceneSpans.toString());
   });
 
   it("ends sound and speech at audio_end_ms and finishes early on an uncertain end", () => {

@@ -512,6 +512,46 @@ describe("stage text effects", () => {
     }
   });
 
+  it("runs glyph effects in the window of their layer and stays unsettled while its end is open", async () => {
+    const effects: Array<NonNullable<ResolvedLayer["fx"]>> = [
+      { type: "split", duration_ms: 400, direction: "forward" }, { type: "decrypt", duration_ms: 400, direction: "forward" },
+      { type: "wave", amplitude_em: 0.25, period_ms: 1000, direction: "forward" }
+    ];
+    for (const fx of effects) {
+      const window = new Window();
+      enableTextMeasurements(window);
+      const canvas = browserDocument(window).createElement("div");
+      const scene = textScene("AB", fx);
+      scene.after_voice = { voice_end_ms: 5000, wait_ms: 2000, min_visible_ms: 0, rest_ms: 1000 };
+      scene.layers[0]!.start = "after_voice";
+      const rendered = renderScene(canvas as unknown as HTMLElement, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+      const glyphs = () => [...canvas.querySelectorAll<HTMLElement>("[data-fx-glyph]")]
+        .map((glyph) => [glyph.textContent, glyph.style.opacity, glyph.style.transform]);
+
+      try {
+        rendered.seekEffects(0);
+        const first = glyphs();
+        rendered.seekEffects(100);
+        const running = glyphs();
+        expect(first).toHaveLength(2);
+        expect(running).not.toEqual(first);
+
+        expect(rendered.seekEffects(4000, () => null)).toBe(false);
+        expect(glyphs()).toEqual(first);
+        const open = () => ({ startMs: 5000, exitStartMs: null, endMs: null });
+        expect(rendered.seekEffects(5100, open)).toBe(false);
+        expect(glyphs()).toEqual(running);
+        // Split and Decrypt are done after their duration and show the native text, but the loop goes on.
+        expect(rendered.seekEffects(8000, open)).toBe(false);
+        expect(glyphs()).toHaveLength(fx.type === "wave" ? 2 : 0);
+        expect(rendered.seekEffects(8000, () => ({ startMs: 5000, exitStartMs: 7000, endMs: 7000 }))).toBe(true);
+      } finally {
+        rendered.disposeEffects();
+        await window.happyDOM.abort();
+      }
+    }
+  });
+
   it("moves Wave crests forward and reverse across successive graphemes", async () => {
     const window = new Window();
     enableTextMeasurements(window);

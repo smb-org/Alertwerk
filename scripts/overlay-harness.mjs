@@ -42,7 +42,8 @@ async function overlayClientScript(entry) {
  * - `sent` lists the messages the page sent on the channel socket, each with its time `at`,
  * - `video(layerId)` / `audio(url)` control a media fake: `set(state)`, `emit(type)`, `rejectPlay()`, `entries`,
  * - `rejectPlay(url)` makes `play()` reject for that source, also for an element that does not exist yet,
- * - `log` is the time protocol: media calls, sent messages and visibility changes of the layers.
+ * - `log` is the time protocol: media calls, sent messages and visibility changes of the layers,
+ * - `script` is the text of the bundled browser script.
  * A rejected `play()` reaches the page in a microtask: await one turn before asserting on it.
  */
 export async function createOverlayHarness({ entry = fileURLToPath(new URL("../src/stage.ts", import.meta.url)) } = {}) {
@@ -252,6 +253,7 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
   assert.ok(link, "overlay opens its channel socket");
 
   return {
+    script,
     canvas,
     root,
     window: browserWindow,

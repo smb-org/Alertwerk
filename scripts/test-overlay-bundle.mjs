@@ -274,6 +274,37 @@ const fileEnds = ({ video, media }, seconds) => {
   assert.deepEqual(doneOf("full-reserve").map((packet) => packet.reason), ["ok"],
     "after a full start reserve the alert ends regularly, not with timeout");
 }
+{
+  // The embedded functions for the order after the voice, run from the text of the bundled script: every definition
+  // up to the first one after `renderScene`, without the page around it.
+  const end = harness.script.indexOf("const obsAuthentication=");
+  assert.ok(end > 0, "the bundled script defines its functions before the page starts");
+  const { renderScene, effectOptions, overlayTiming, lateWaitUntil, voiceTransition, sceneSpans } = runInNewContext(
+    `${harness.script.slice(0, end)}return {renderScene,effectOptions,overlayTiming,lateWaitUntil,voiceTransition,sceneSpans};})()`, {});
+  const order = { voice_end_ms: 5000, wait_ms: 2000, min_visible_ms: 0, rest_ms: 12000 };
+  const panel = { ...effectScene.layers[1], fx: { ...effectScene.layers[1].fx } };
+  const scene = { ...effectScene, visual_ms: 12000, visible_ms: 17000, after_voice: order, layers: [
+    { ...panel, id: "now" }, { ...panel, id: "late", start: "after_voice" },
+    { ...clipLayer("late-clip", 0, undefined), audio: true, start: "after_voice" }] };
+  assert.equal(lateWaitUntil({ order, completedMs: 5000, limitMs: 58000 }), 7000, "bundled wait for late videos");
+  assert.deepEqual({ ...voiceTransition({ order, visualMs: 12000, result: "spoken", transitionMs: 6000, limitMs: 58000,
+    hasLate: true, exitMs: 0 }) }, { endMs: 18000, playLate: true }, "bundled end of the scene");
+  const spans = sceneSpans(scene, overlayTiming);
+  assert.deepEqual({ ...spans.get("late") }, { startMs: 5000, exitStartMs: 17000, endMs: 17000 }, "bundled window of a late layer");
+  const stage = browserWindow.document.createElement("div");
+  const rendered = renderScene(stage, scene, { holdLate: true, reducedMotion: false }, effectOptions);
+  const layerOf = (id) => stage.querySelector(`[data-layer-id="${id}"]`);
+  assert.deepEqual(["now", "late", "late-clip"].map((id) => layerOf(id).style.visibility), ["", "hidden", "hidden"],
+    "bundled renderer hides the late layers");
+  assert.equal(layerOf("late-clip").querySelector("video").muted, true, "bundled renderer mutes the late video");
+  const phaseOf = (id) => layerOf(id).querySelector("[data-fx-sheet]").dataset.fxPhase;
+  assert.equal(rendered.seekEffects(1000, (id) => spans.get(id)), false);
+  const expected = phaseOf("now");
+  assert.equal(phaseOf("late"), "0", "bundled effect of a late layer waits for its start");
+  rendered.seekEffects(6000, (id) => spans.get(id));
+  assert.equal(phaseOf("late"), expected, "bundled effect of a late layer counts from its start");
+  rendered.disposeEffects();
+}
 await harness.close();
 // Time protocols of scenes without the fields for an order within the alert: recorded from the unchanged page; a later
 // change must not alter them. They are literals on purpose and are never written by a test run.

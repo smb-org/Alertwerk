@@ -1,7 +1,7 @@
 import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
 import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
-import { overlayTiming } from "./shared/voice-order";
+import { lateWaitUntil, overlayTiming, sceneSpans, voiceTransition, type LayerWindow } from "./shared/voice-order";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
 
@@ -91,6 +91,11 @@ export interface RenderSceneClock {
   videoPreload?: "none" | "metadata" | "auto";
   reducedMotion?: boolean;
   hiddenLayerIds?: ReadonlySet<string>;
+  /**
+   * Layers that start after the voice are built hidden, their videos muted and without `autoplay`; they load and seek
+   * to their start all the same. Whoever sets it releases them: `visibility` of the element, `muted` by `layer.audio`.
+   */
+  holdLate?: boolean;
 }
 
 export interface RenderedSceneLayer {
@@ -104,12 +109,16 @@ export interface RenderedSceneLayer {
 export interface RenderSceneResult {
   layers: RenderedSceneLayer[];
   media: HTMLMediaElement[];
-  seekEffects: (elapsedMs: number) => boolean;
+  /**
+   * Shows every effect at scene time `elapsedMs`; true once none of them changes any more. `windowOf` gives the window
+   * a layer really has, `null` before its start; without it the window planned at mount applies.
+   */
+  seekEffects: (elapsedMs: number, windowOf?: (layerId: string) => LayerWindow | null) => boolean;
   disposeEffects: () => void;
 }
 
 export interface LayerEffectController {
-  seek: (elapsedMs: number) => boolean;
+  seek: (elapsedMs: number, live?: LayerWindow | null) => boolean;
   dispose: () => void;
 }
 
@@ -173,7 +182,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   const canvasWidth = canvasHeight * scene.canvas.w / scene.canvas.h;
   const media: HTMLMediaElement[] = [];
   const layers: RenderedSceneLayer[] = [];
-  const effectControllers: LayerEffectController[] = [];
+  const effectControllers: Array<{ layerId: string; controller: LayerEffectController }> = [];
   const existingVideos = new Map([...canvasEl.querySelectorAll<HTMLVideoElement>(".aw-layer[data-layer-id] video")]
     .map((video) => [video.parentElement?.dataset.layerId ?? "", video]));
   canvasEl.replaceChildren();
@@ -327,6 +336,8 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       left: `${String(layer.x)}%`, top: `${String(layer.y)}%`, width: `${String(layer.w)}%`,
       height: `${String(layer.h)}%`, zIndex: String(layer.z), opacity: String(layer.opacity)
     });
+    const held = clock.holdLate === true && Boolean(scene.after_voice) && layer.start === "after_voice";
+    if (held) element.style.visibility = "hidden";
     if (layer.type === "image" || layer.type === "avatar") {
       const source = layer.type === "avatar" ? layer.avatar_url : layer.media?.url;
       if (!source) continue;
@@ -352,11 +363,11 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       const reused = video === previousVideo;
       if (!reused) video.src = layer.media.url;
       video.playsInline = true;
-      video.autoplay = clock.autoplay !== false;
+      video.autoplay = clock.autoplay !== false && !held;
       const trim = validTrim(layer.media.trim);
       // A trimmed video repeats only its clip: the native loop would jump to 0, the guard repeats instead.
       video.loop = layer.loop === true && trim === null;
-      video.muted = clock.muted === true || layer.audio !== true;
+      video.muted = clock.muted === true || layer.audio !== true || held;
       video.volume = scene.volume;
       video.preload = clock.videoPreload ?? "auto";
       Object.assign(video.style, { width: "100%", height: "100%", objectFit: layer.fit ?? "contain" });
@@ -443,7 +454,7 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       }
       const controller = effects.factory(doc, layer, scene, element, effects.catalogue, effects.validate,
         effects.maxCssSurfacePixels, reducedMotion, effects.maxParticleCanvasPixels);
-      if (controller) effectControllers.push(controller);
+      if (controller) effectControllers.push({ layerId: layer.id, controller });
     }
     layers.push({ element, exit: layer.exit, opacity: layer.opacity, type: layer.type, geometry: layer });
   }
@@ -451,16 +462,18 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
   return {
     layers,
     media,
-    seekEffects(elapsedMs) {
+    seekEffects(elapsedMs, windowOf) {
       if (disposed) return true;
       let settled = true;
-      for (const controller of effectControllers) if (!controller.seek(elapsedMs)) settled = false;
+      for (const { layerId, controller } of effectControllers) {
+        if (!controller.seek(elapsedMs, windowOf?.(layerId))) settled = false;
+      }
       return settled;
     },
     disposeEffects() {
       if (disposed) return;
       disposed = true;
-      for (const controller of effectControllers) controller.dispose();
+      for (const { controller } of effectControllers) controller.dispose();
       effectControllers.length = 0;
     }
   };
@@ -505,7 +518,8 @@ export function createLayerEffectFactory(
   const baseEnd = Math.min(visualMs, visibleMs);
   const end = layer.exit && layer.exit.type !== "none"
     ? Math.min(baseEnd, exitStartMs + layer.exit.delay_ms) : baseEnd;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fallback("empty_window");
+  // With an order after the voice the real window is known only during playback, so an empty plan decides nothing.
+  if (!Number.isFinite(start) || !Number.isFinite(end) || (end <= start && !scene.after_voice)) return fallback("empty_window");
 
   const width = scene.canvas.w * layer.w / 100;
   const height = scene.canvas.h * layer.h / 100;
@@ -522,11 +536,25 @@ export function createLayerEffectFactory(
     try { return view?.CSS?.supports?.(property, value) === true; }
     catch { return false; }
   };
-  const readPhase = (elapsedMs: number, periodMs: number): { phase: number; settled: boolean } => {
+  // Time since the effect began, held at its end. `live` is the real window of the layer, `null` before its start;
+  // without it the planned one applies. `open`: the end is not certain yet, so the effect never counts as settled.
+  const readWindow = (elapsedMs: number, live?: LayerWindow | null): { localMs: number; lengthMs: number; ended: boolean; open: boolean } => {
+    if (live === null) return { localMs: 0, lengthMs: Infinity, ended: false, open: true };
     const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
-    const localMs = Math.min(Math.max(0, elapsed - start), end - start);
-    const phase = Number(((localMs / periodMs) % 1).toFixed(4));
-    return { phase, settled: elapsed >= end };
+    let from = start;
+    let to = end;
+    if (live) {
+      from = live.startMs + start;
+      const layerEnd = live.endMs ?? Infinity;
+      to = !layer.exit || layer.exit.type === "none" ? layerEnd
+        : live.exitStartMs === null ? Infinity : Math.min(layerEnd, live.exitStartMs + layer.exit.delay_ms);
+    }
+    const lengthMs = Math.max(0, to - from);
+    return { localMs: Math.min(Math.max(0, elapsed - from), lengthMs), lengthMs, ended: elapsed >= to, open: to === Infinity };
+  };
+  const readPhase = (elapsedMs: number, periodMs: number, live?: LayerWindow | null): { phase: number; settled: boolean } => {
+    const { localMs, ended } = readWindow(elapsedMs, live);
+    return { phase: Number(((localMs / periodMs) % 1).toFixed(4)), settled: ended };
   };
 
   if (layer.type === "text" && (effectName === "split" || effectName === "decrypt" || effectName === "wave")) {
@@ -806,7 +834,6 @@ export function createLayerEffectFactory(
     const fontReady = fonts?.ready;
     if (fontReady) void fontReady.then(remeasure).catch(() => {});
 
-    const duration = Math.min(fx.type === "wave" ? end - start : fx.duration_ms as number, end - start);
     const clampUnit = (value: number): number => Math.min(1, Math.max(0, value));
     const hash = (value: string): number => {
       let state = 7919;
@@ -852,16 +879,15 @@ export function createLayerEffectFactory(
       glyph.fittedRevision = geometryRevision;
       glyph.fittedReplacement = replacement;
     };
-    const seek = (elapsedMs: number): boolean => {
-      const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
-      const localMs = Math.min(Math.max(0, elapsed - start), end - start);
-      const settled = fx.type === "wave" ? elapsed >= end : elapsed >= start + duration;
-      if (settled && fx.type !== "wave") {
+    const seek = (elapsedMs: number, live?: LayerWindow | null): boolean => {
+      const { localMs, lengthMs, ended, open } = readWindow(elapsedMs, live);
+      const duration = fx.type === "wave" ? lengthMs : Math.min(fx.duration_ms as number, lengthMs);
+      if (fx.type !== "wave" && localMs >= duration) {
         restoreNative();
-        return true;
+        return !open;
       }
       activate();
-      if (!active) return true;
+      if (!active) return !open;
       const progress = clampUnit(localMs / duration);
       const phase = ((localMs / (fx.type === "wave" ? fx.period_ms as number : 1)) % 1) * Math.PI * 2;
       for (const glyph of glyphs) {
@@ -888,7 +914,7 @@ export function createLayerEffectFactory(
           glyph.element.style.opacity = "1";
         }
       }
-      return settled;
+      return fx.type === "wave" && ended;
     };
     return {
       seek,
@@ -935,8 +961,8 @@ export function createLayerEffectFactory(
     highlight.style.setProperty("-webkit-text-fill-color", "transparent");
     viewport.appendChild(highlight);
     element.appendChild(viewport);
-    const seek = (elapsedMs: number): boolean => {
-      const sample = readPhase(elapsedMs, period);
+    const seek = (elapsedMs: number, live?: LayerWindow | null): boolean => {
+      const sample = readPhase(elapsedMs, period, live);
       const position = direction === "reverse" ? 50 + sample.phase * 50 : 100 - sample.phase * 50;
       highlight.style.backgroundPosition = `${String(Number(position.toFixed(4)))}% 50%`;
       viewport.dataset.fxPhase = String(sample.phase);
@@ -979,8 +1005,8 @@ export function createLayerEffectFactory(
     });
     viewport.appendChild(sheet);
     element.appendChild(viewport);
-    const seek = (elapsedMs: number): boolean => {
-      const sample = readPhase(elapsedMs, period);
+    const seek = (elapsedMs: number, live?: LayerWindow | null): boolean => {
+      const sample = readPhase(elapsedMs, period, live);
       const translate = direction === "reverse" ? -sample.phase * 50 : -50 + sample.phase * 50;
       sheet.style.transform = `translateX(${String(Number(translate.toFixed(4)))}%)`;
       sheet.dataset.fxPhase = String(sample.phase);
@@ -1031,8 +1057,8 @@ export function createLayerEffectFactory(
     }));
     viewport.appendChild(canvas);
     element.appendChild(viewport);
-    const seek = (elapsedMs: number): boolean => {
-      const sample = readPhase(elapsedMs, period);
+    const seek = (elapsedMs: number, live?: LayerWindow | null): boolean => {
+      const sample = readPhase(elapsedMs, period, live);
       const pixelScaleX = canvas.width / width;
       const pixelScaleY = canvas.height / height;
       context!.clearRect(0, 0, canvas.width, canvas.height);
@@ -1407,6 +1433,9 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
     const token=${safeScriptJson(token)};
     const __name=(fn,name)=>{try{Object.defineProperty(fn,'name',{value:name,configurable:true});}catch{}return fn;};
     const overlayTiming=${overlayTiming.toString()};
+    const lateWaitUntil=${lateWaitUntil.toString()};
+    const voiceTransition=${voiceTransition.toString()};
+    const sceneSpans=${sceneSpans.toString()};
     const overlayAnimationStyle=${overlayAnimationStyle.toString()};
     const overlayCanFinish=${overlayCanFinish.toString()};
     const videoStartReady=${videoStartReady.toString()};
