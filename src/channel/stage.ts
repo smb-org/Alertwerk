@@ -1,13 +1,14 @@
 import type { AlertDocument, ResolvedScene, RuleAction } from "../shared/types";
 import { applyMediaChoice, type MediaChoice } from "../shared/media-list";
 import { applySceneTrim, parseSceneTrim } from "../shared/scene-trim";
+import { alertSpeech } from "../shared/speech";
 import { parsePersistedEvent } from "../events";
 import { capChatReply, renderSafeChatReply } from "../actions/chat_reply";
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
 import { obsSceneMessage } from "../actions/obs_scene";
 import { renderDiscordWebhookTemplate, sendDiscordWebhook, validateDiscordWebhookUrl } from "../actions/webhook";
 import { greet } from "../greet";
-import { speak, speakPolicy } from "../voice";
+import { speak } from "../voice";
 import { signLink } from "../crypto";
 import { getUsers, getChannelInfo, sendChatMessage } from "../twitch";
 import type { EventSqlRow, AlarmWork, TickFetchBudget, ActionFetcher, WebhookTargetInput } from "./types";
@@ -710,16 +711,12 @@ export abstract class ChannelStage extends ChannelTopfi {
     const planTextOverride = typeof planValue?.text_override === "string" ? planValue.text_override : null;
     const mainTemplate = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
     const fallbackText = planTextOverride ?? (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
-    const ttsTemplate = typeof doc.tts.text === "string" && doc.tts.text.trim() ? doc.tts.text : null;
-    const spokenFallback = planTextOverride ?? ttsTemplate ??
-      (mainTemplate?.type === "text" ? mainTemplate.text : parsedEvent.event.phrase);
-    const readUserText = typeof planValue?.tts_user_text === "boolean"
-      ? planValue.tts_user_text : doc.tts.read_user_text;
+    const planUserText = typeof planValue?.tts_user_text === "boolean" ? planValue.tts_user_text : null;
     const actionEnv = this.actionEnvironment();
     let aiText: string | null = null;
     if (doc.ai.enabled && mainTemplate && !neutral && Date.now() < deadlineAt) {
       const aiPlaceholders = { ...placeholders };
-      if (!readUserText) {
+      if (!(planUserText ?? doc.tts.read_user_text)) {
         delete aiPlaceholders.message;
         delete aiPlaceholders.args;
       }
@@ -737,16 +734,11 @@ export abstract class ChannelStage extends ChannelTopfi {
     let ttsText: string | null = null;
     let ttsVoice: string | null = null;
     let cacheHit: boolean | null = null;
-    if (doc.tts.enabled && (mainTemplate || ttsTemplate) && !neutral && linkToken && Date.now() < deadlineAt) {
-      const speech = speakPolicy({
-        template: aiText ?? spokenFallback,
-        placeholders,
-        literal: aiText !== null,
-        viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
-          .map(String).join(" "),
-        readUserText,
-        blockTerms: this.blockTerms()
-      });
+    const speech = linkToken && Date.now() < deadlineAt ? alertSpeech({
+      doc, placeholders, phrase: parsedEvent.event.phrase, neutral, aiText, textOverride: planTextOverride,
+      readUserText: planUserText, blockTerms: this.blockTerms()
+    }) : null;
+    if (linkToken && speech) {
       if (!speech.ok) ttsIssue = "policy";
       else {
         ttsText = speech.text;
