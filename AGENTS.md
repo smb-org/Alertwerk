@@ -22,7 +22,11 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `schema.ts`, `types.ts`, `constants.ts`, `helpers.ts`: zustandslos, Schema und Migrationen, Typen, Konstanten, Helfer.
   - `media-choice.ts`, `prefetch.ts`, `alert-test.ts`: freie Funktionen mit schmalem Kontext. Wahl und Ablage des Eintrags aus der Medienliste eines Alerts, Vorladen des nächsten Alerts, Alert-Test (`force_alert_id`).
   - `overlay-owner.ts`: freie Funktionen zur Wahl des Overlay- und Goal-Besitzers (offen, `hello`, frisches Lebenszeichen).
-  - `changes/`: freie Funktionen zum Schutz vor endgültigem Löschen: schmaler Kontext (`context.ts`), Papierkorb und Auslieferbarkeit von Medien (`trash.ts`), Höchststand der Revision (`revision.ts`), Verweise von Regeln und Alerts (`references.ts`).
+  - `changes/`: Änderungsverlauf und Schutz vor endgültigem Löschen, freie Funktionen mit schmalem Kontext (`context.ts`).
+    - Aufzeichnen: `element.ts` (Einstieg: eine Änderung samt Eintrag, für Alerts, Regeln, Listen, Zähler, Einstellungen und benannte Vorgänge), `record.ts` (Eintrag schreiben, Platz für Stände, Fehlercodes), `state.ts` (Stand eines Elements lesen und vergleichen), `print.ts` (Fingerabdruck eines Inhalts), `settings.ts` (Gruppen der Einstellungen), `import.ts` (Elemente eines Imports), `suspension.ts` (Sperren und Freigeben).
+    - Person: `actor.ts` (wer ändert, Weitergabe in internen Headern), `authorize.ts` (Session und Rolle ein zweites Mal prüfen).
+    - Medien: `media.ts` (hochladen, ändern, löschen, zurückholen, leeren, je mit Eintrag), `trash.ts` (Papierkorb, Auslieferbarkeit, Nacherfassen nach einem Rückfall), `cleanup.ts` (Fristen: abgelaufene Einträge und Medien endgültig entfernen).
+    - Verweise und Revision: `references.ts` (Verweise von Regeln und Alerts), `revision.ts` (Höchststand der Revision).
   - `config-transfer.ts`: reine Helfer für Export und Import (Format, Medienverweise, Aktionen einer Regel).
   - `config-import.ts`: freie Funktionen für Export und Import der Kanal-Konfiguration mit schmalem Kontext.
   - `lists.ts`: freie Funktionen für Listen und ihre Mitglieder (anlegen, umbenennen, löschen, Mitglieder lesen, hinzufügen, entfernen) mit schmalem Kontext.
@@ -34,11 +38,13 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `src/channel/*.ts` ist eine Klasse in mehreren Dateien. Die Reihenfolge der Kette hat keine Bedeutung, sie trennt nur Dateien und kapselt nichts.
   - Neue Logik kommt als eigenes Modul mit freien Funktionen und schmalem Kontext (Vorbild `src/actions/`), nicht als weitere Methoden der Kette.
   - Keine Datei unter `src/channel*` hat mehr als 2.000 Zeilen.
+  - Wer Konfiguration eines Kanals ändert, schreibt den Eintrag im Verlauf in derselben Transaktion (`src/channel/changes/element.ts`). Jede neue Route und jede neue öffentliche Methode des `ChannelObject` gehört in die Inventur in `tests/worker/changes-coverage.test.ts`, sonst scheitert der Test.
   - Neue `…ForTest`-Methoden stehen nur in `src/channel/test-hooks.ts`.
   - `channel.ts` enthält nur Einstiegspunkte und Scheduler.
+- `src/changes-api.ts`: Routen des Kanals für Papierkorb und Vorschau gelöschter Medien.
 - `src/directory.ts`: `DirectoryObject`, Kanalverzeichnis, Rollen, Freigabe.
 - `src/rules.ts`, `src/events.ts`: Regelauswertung und Event-Parsing.
-- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
+- `src/shared/`: Code für Server und Dashboard gemeinsam, vor allem `catalog.ts` (Ereignistypen, Felder, Operatoren, Platzhalter) und `compose.ts` (Kompositions-Schema), `media-list.ts` (Medienliste anwenden, genaue Länge und Frist), `media-limits.ts` (Kanalgrenzen für Medien), `changes.ts` (Typen, Kürzel und Fristen des Verlaufs), `gift-rules.ts` (Prüfreihenfolge der Regeln bei verschenkten Subs).
 - `src/twitch.ts`: EventSub und Helix. `src/topfi.ts`: Delegation an Topfi. `src/voice.ts`, `src/greet.ts`: TTS und Begrüßung. `src/media.ts`: Medien und Kontingente.
 - `src/stage.ts`: Overlay-Szene im Browser. `src/actions/`: Aktionen (Chat, Webhook, OBS, Zähler).
 - `src/dashboard/`: React-Oberfläche unter `/settings/<channel_id>`.

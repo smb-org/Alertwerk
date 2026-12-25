@@ -461,15 +461,14 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 ### Freigabe Schritt 1 (Menschen)
 
 **Vor dem Merge und dem Release**
-- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das weder mergen noch veröffentlichen.
+- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das weder mergen noch veröffentlichen. Erfüllt: Er läuft dort seit dem 25.12.2026 als v0.2.0.
 - Schritt 1 bekommt ein eigenes Release mit eigenem Tag.
 - Das Schema im PR ist gleich dem Vertrag oben.
-- Probe auf der Testinstanz: Schritt 1 deployen, Alert mit Video löschen; Schritt 0 deployen, ein weiteres Video löschen, einen Alert zu löschen und aus einer Regel zu entfernen versuchen (beides gesperrt), ebenso einen Import; Schritt 1 erneut deployen; beide Videos stehen im Papierkorb, eines zurückholen und abspielen.
-- Volles Kontingent auf der Testinstanz: löschen, endgültig löschen, hochladen gelingt.
+- Keine Probe auf einer Testinstanz (Entscheidung vom 25.12.2026): Noch nutzt niemand das Overlay. An ihre Stelle tritt der Kurztest nach dem Deploy. **Damit bleibt offen:** Der Wechsel zurück auf v0.2.0 und wieder vor ist nur durch automatische Tests geprüft (`changes-fallback.test.ts`, `changes-rollback.test.ts`), nicht auf echtem Cloudflare; dasselbe gilt für das volle Kontingent.
 - Beim Deploy läuft kein Stream. Schritt 1 ist für sich nutzbar und muss nicht auf Schritt 2 warten.
 
-**Nach dem Deploy:** `/health` grün; Overlay verbindet sich neu; Test-Alert spielt; Alert und Regel speichern; ein Testmedium löschen und aus dem Papierkorb zurückholen.
-**Rückweg:** nur auf Schritt 0 mit `gh workflow run release.yml -f tag=<Tag von Schritt 0>`, nie mit dem Ausgangs-Tag oder weiter zurück, sonst starten die Kanäle nicht. Nur durch Menschen und nur, wenn kein Stream läuft. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf.
+**Nach dem Deploy, Kurztest in der Produktion:** `/health` grün; Overlay verbindet sich neu; einen Alert mit Bild und Ton spielen; einen Alert und eine Regel speichern; ein Video löschen, im Papierkorb ansehen, zurückholen und abspielen; ein anderes endgültig löschen.
+**Rückweg:** nur auf Schritt 0 mit `gh workflow run release.yml -f tag=v0.2.0`, nie mit dem Ausgangs-Tag oder weiter zurück, sonst starten die Kanäle nicht. Nur durch Menschen und nur, wenn kein Stream läuft. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf. Ein gesperrter Kanal wird nach Rückfall und erneutem Upgrade erst beim nächsten Aufruf geweckt; sein Papierkorb wird dann zu spät geleert, nie zu früh.
 
 ---
 

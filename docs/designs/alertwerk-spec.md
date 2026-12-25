@@ -11,7 +11,7 @@ Diese Teile sind überholt oder nicht gebaut:
 
 | Abschnitt | Abweichung |
 |---|---|
-| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition` und `media_upload_reservation` sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id`, `rule.include_gifts` und `media.trim_start_ms`/`media.trim_end_ms` (beide INTEGER, nullable, ab Migration 16); `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
+| 3.1 | Der SQL-Block zeigt den Entwurf. Maßgeblich sind das Schema und die Migrationen in `src/channel/schema.ts`. Im Block fehlen die Tabellen `sub_transition`, `media_upload_reservation`, `change_entry` und `change_element` (die beiden letzten beschreibt der Text unter dem Block) sowie spätere Spalten, etwa `revision`, `record_id`, `arrival_seq`, `alert.media_last_id`/`alert.media_next_id`, `rule.include_gifts` und `media.trim_start_ms`/`media.trim_end_ms` (beide INTEGER, nullable, ab Migration 16) und `media.trashed_at` (ab Migration 17); `sub_end_reconcile` hat dort einen anderen Primärschlüssel. |
 | 3.2 | `channel` und `webhooks_per_day` gibt es nicht. `tokens` heißt im Code `user_token`. Der Code verwendet weitere Schlüssel, die hier fehlen. |
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
@@ -438,13 +438,20 @@ Migration 13 ist append-only und ergänzt `sub_message_reconcile.confirm_transit
 
 Migration 15 ist append-only und ergänzt `rule.include_gifts INTEGER NOT NULL DEFAULT 0`: der Haken „Gilt auch für verschenkte Subs“ einer Sub-Regel. Erlaubt ist `1` nur bei `alertwerk.sub`, nicht bei der migrierten Verlängerungsregel (`is_legacy_fallback`); die API meldet sonst `400 validation_failed` mit `field:"include_gifts"` (`code:"include_gifts"`, bei einem Nicht-Boolean `code:"boolean"`). Migration 12 ruft die Abo-Abfrage auf, bevor die Spalte existiert; sie liest die Regeln deshalb mit `SELECT *`, und ein fehlender Wert gilt als aus. Ein älterer Stand startet nach Migration 15 nicht mehr, ein Rollback braucht eine neue Version.
 
+Migration 17 ist append-only und legt den Änderungsverlauf an; sie schreibt selbst keinen Eintrag:
+- `change_entry` ist ein Vorgang: Zeit (`at`), Ablauf (`expires_at`, 90 Tage), Person (`actor_kind` `user`, `admin_token`, `system` oder `unknown`, dazu ID, Login und damalige Rolle), `action`, `origin` (`rollback`, `restore`), `reason` (Kürzel bei `system` und `unknown`) und `operation_id` (eindeutig, verhindert doppelte Einträge).
+- `change_element` ist ein betroffenes Element des Vorgangs: Art, Schlüssel und Name, `summary` (Kürzel der geänderten Felder, nie der Wert eines Geheimnisses), `refs` und `removed` (Verweise einer Regel und dabei entfernte Varianten), der Stand davor (`before`, mit `state_version` und `state_bytes`), der Fingerabdruck des Stands danach (`after_print`), `guarded` (Stand aus einer Löschung, wird nie verdrängt) und `source_seq`.
+- `media.trashed_at` ist die Zeit, zu der ein Medium in den Papierkorb kam. `rule.activation_state`, `rule.activation_revision` und `rule.activation_operation` sind für das Zurückholen von Chat-Regeln vorgesehen und werden nicht beschrieben.
+
+**Änderungsverlauf.** Jede Änderung an der Konfiguration eines Kanals im `ChannelObject` schreibt genau einen Eintrag, in derselben Transaktion wie die Änderung. Lässt er sich nicht schreiben, bleibt auch die Änderung aus (`500 change_log_failed`). Stände belegen je Kanal höchstens 100 MB: Gewöhnliche verdrängen die ältesten gewöhnlichen, reicht der Platz für geschützte nicht, antwortet das Löschen mit `409 change_history_full`. Was der Kanal selbst tut (Token verloren, Zähler einer Aktion angelegt, Papierkorb abgelaufen), steht mit `actor_kind = 'system'` und `reason` darin. Nicht im Verlauf stehen Ereignisse und Zählerstände daraus, der Abgleich mit Twitch und Topfi, Mitglieder und das Anlegen eines Kanals. Welche Route und welche Methode einen Eintrag schreibt, hält `tests/worker/changes-coverage.test.ts` fest; eine neue ohne Zuordnung lässt ihn scheitern.
+
 Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending_eval`; Spalten `seq`, `phase`, `is_test`, `opts`, `priority`, `fx_pending`, `fx_due_at`, `plan`, `user_name`, `attempts`, `next_try_at`; Tabellen `seen_id`, `counter`, `session`, `stat`, `raider`, `sub_seen`, `recent`, `user_cache` (Anforderungen aus Dedupe, Zählern, Chat, abgeleiteten Bedingungen). `counter` ist eine Tabelle statt `kv`-Eintrag, weil Zielleiste und Reset einzelne Zeilen brauchen.
 
 ### 3.2 `kv`-Schlüssel
 
 | Schlüssel | Wert (JSON) | Anmerkung |
 |---|---|---|
-| `schema_version` | `15` | Migrationsstand |
+| `schema_version` | `17` | Migrationsstand |
 | `channel_id` | Twitch-User-ID | beim Aktivieren im Channel-DO gespeichert; Name des DO muss derselben ID entsprechen |
 | `link_gen` | `{"overlay":0,"goal":0}` | Generation je signiertem Link-Token; Rotation erhöht nur die betroffene Generation; ein gespeicherter Wert einer früheren Rolle wird ignoriert |
 | `cleanup_next_at` | Unix-Millisekunden (`INTEGER`) | Nächster Lauf der stündlichen Aufräumarbeiten (`nextWake()`) |
@@ -464,6 +471,11 @@ Ergänzungen gegenüber dem Architekturkonzept (begründet): Statuswert `pending
 | `channel` | `{"login":"...","display_name":"..."}` | aus OAuth-Callback |
 | `admin` | `{"suspended":false,"webhooks_per_day":n}` | Kanal-Sperre und späteres Schreiblimit |
 | `suspension_cleanup_pending` | `true` \| `null` | Sperre oder Freigabe begonnen, aber nicht abgeschlossen; der Kanal blockt, der Alarm schließt die Sperre ab |
+| `suspension_actor` | `{"actor":{...},"operation_id":"..."}` \| `null` | wer die noch nicht abgeschlossene Sperre verlangt hat, damit ihr Eintrag im Verlauf auch aus dem Alarm die Person nennt |
+| `change_state_bytes`, `change_guarded_bytes` | Bytes (`INTEGER`) | Summe aller gespeicherten Stände des Verlaufs und der geschützten darunter; werden aus der Tabelle neu gezählt, sobald sie nicht stimmen können |
+| `change_purge_retry_at` | `{"at":ms,"ids":[...]}` \| `null` | Medien, deren endgültiges Löschen scheiterte oder unterbrochen wurde, und die Zeit des nächsten Versuchs |
+| `change_trim_retry_at` | Unix-Millisekunden (`INTEGER`) | nächster Versuch, abgelaufene Einträge zu entfernen, nach einem Fehler |
+| `revision_high_water` | `7` | höchste Revision eines gelöschten Alerts, einer Regel oder Liste; ein zurückgeholtes Element beginnt darüber |
 | `suspension_channel_id` | Twitch-User-ID | Kanal-ID für den Directory-Status, solange `channel_id` fehlt (nie aktivierter Kanal) |
 | `channel_state` | `{"live":bool,"session_id":n,"category":{"id":"..","name":".."}\|null,"fetched_at":ms}` | Abschnitt 4.3 |
 | `eventsub_state` | `{"ids":[...],"observedIds"?:[...],"secretVersions"?:{...},"enabledTypesById"?:{...}}` | vom EventSub-Abgleich geschrieben; `GET /api/c/<id>/subscriptions` liefert diesen Stand als `subscriptions` und das Ergebnis des letzten Abgleichs als `sync` |
@@ -543,14 +555,17 @@ Löschen von Medien, Alerts oder Listen, die noch referenziert werden, liefert `
 - Liste referenziert von Regel-Bedingungen (`value.list_id`). Die System-Liste `blocklist` ist nicht löschbar (`403`).
 Prüfung im Anwendungscode durch Lesen aller Regeln/Alerts (höchstens 500 Regeln, daher keine JSON-SQL-Konstrukte). Die "Sonst"-Regel ist nicht löschbar (`403 fallback_protected`) und nicht abschaltbar (die API lehnt `enabled=0` bei `is_fallback` ab, `400 fallback_always_on`; zusätzlich `CHECK`); sie bleibt immer an letzter Position; ihre Aktionen und Cooldown sind editierbar, ihre Bedingungen nicht (leer).
 
-**Medien löschen.** Ein nicht referenziertes Medium wird samt Datei und Zeile gelöscht. Sobald es zum Löschen vorgemerkt ist (`pending_deletion = 1`), liefert `/media/` die eigene Datei weder über den Overlay-Link noch über die Session aus (`404`), ein zweites Löschen antwortet mit `409 media_delete_pending`.
+**Medien löschen.** Ein nicht referenziertes Medium kommt in den Papierkorb (`pending_deletion = 1`, `trashed_at`); Datei und Zeile bleiben 30 Tage und zählen weiter zum Kontingent. So lange holt `POST /media/:id/restore` es zurück, abspielbar unter derselben ID. Danach löscht der Alarm Datei und Zeile endgültig, auch in einem gesperrten Kanal; Besitzer und Super-Admin können das mit `POST /media/:id/purge` vorziehen. Vor dem Löschen der Datei wird `trashed_at` geleert, ab dann ist das Medium nicht mehr zurückholbar (`409 media_not_in_trash`); scheitert R2, folgt nach einer Stunde der nächste Versuch. Solange es zum Löschen vorgemerkt ist (`pending_deletion = 1`), liefert `/media/` die eigene Datei weder über den Overlay-Link noch über die Session aus (`404`), ein zweites Löschen antwortet mit `409 media_delete_pending`.
 
-**Rückfall von einer späteren Version.** Das `ChannelObject` startet auch auf Kanaldaten im Schema 17 ohne zu migrieren (`SCHEMA_TOLERATED_VERSION`), damit ein Revert migrierte Kanäle nicht lahmlegt. In diesem Zustand kann es nichts aufzeichnen und löscht deshalb nichts endgültig (`src/channel/changes/`):
+**Rückfall von einer späteren Version.** Bis zu welcher Schemaversion das `ChannelObject` ohne Migration startet, sagt `SCHEMA_TOLERATED_VERSION`. Liegt sie über der eigenen, legt ein Revert migrierte Kanäle nicht lahm; ist sie gleich der eigenen, wird nichts Späteres geduldet. Auf Kanaldaten einer späteren Version löscht es nichts endgültig, weil nur diese weiß, was sie noch braucht (`src/channel/changes/`):
 - Ein gelöschtes Medium kommt in den Papierkorb (`pending_deletion = 1`, `trashed_at`); die Datei bleibt in R2.
 - Alerts, Regeln, Listen und Zähler zu löschen und eine Konfiguration zu importieren antwortet mit `503 {"error":"delete_locked"}`.
 - Dasselbe gilt für Änderungen, bei denen ein Verweis wegfiele: Alert-Aktion oder Topfi-Ersatz einer Variante, Listen-Bedingung, Zähler einer Aktion, Medium eines Alerts aus Ton, Ebene oder Medienliste. Unlesbares gespeichertes JSON zählt als Verlust.
 - Ausgenommen ist das Zurücknehmen eines eigenen Schreibzugriffs durch den Worker, wenn für eine Chat-Regel kein Platz frei ist.
-- Möglich bleiben das Entfernen einzelner Listenmitglieder und das Zurücksetzen von Zählern, beides ohne Verlauf.
+- Möglich bleiben das Entfernen einzelner Listenmitglieder und das Zurücksetzen von Zählern.
+- Den Papierkorb zu leeren ist gesperrt, und auch der Alarm löscht nichts. Zurückholen bleibt möglich.
+
+Hat eine Version ohne Verlauf ein Medium in den Papierkorb gelegt, bekommt es beim nächsten Start auf der eigenen Schemaversion genau einen Löscheintrag, mit der ursprünglichen Löschzeit und `actor_kind = 'unknown'` (`reason = 'fallback'`). Die Frist läuft ab der Löschzeit. Der Alarm eines gesperrten Kanals wird nach einem Rückfall erst beim nächsten Aufruf des Kanals wieder gestellt; sein Papierkorb wird dann zu spät geleert, nie zu früh.
 
 Migration 12 übernimmt eine abweichende alte Erneuerungs-"Sonst"-Regel als bedingte Regel mit `ctx.sub_kind=renewal` und `is_legacy_fallback=1`. Sie bleibt direkt oberhalb der gemeinsamen "Sonst"-Regel. Neue Regeln werden vor beiden eingefügt; die migrierte Zeile ist fest angeordnet und zeigt im Editor den Hinweis „Aus der Umstellung: alle Verlängerungen“.
 
@@ -1551,6 +1566,7 @@ Die kanalbezogenen CRUD-Unterpfade bleiben gegenüber Rev. 2 gleich, mit `/api/c
 - `GET/POST /lists`, `GET/PUT/DELETE /lists/:id`, `GET/POST /lists/:id/members`, `DELETE /lists/:id/members/:user_id`.
 - `GET/POST /media` (GET liefert neben `media` die Belegung `usage: {count, bytes, deleting, max_count, max_bytes}`, gezählt wie beim Upload: ohne `default/*`, mit den zur Löschung vorgemerkten Medien (`deleting` nennt ihre Anzahl, sie fehlen in `media`), ohne laufende Reservierungen), `PATCH/DELETE /media/:id`, `GET/PUT /voices`, `POST /voices/preview`, `GET /events`, `GET /events/:seq`, `POST /events/:seq/replay`, `POST /test` (auch `force_alert_id`, `force_alert_record_id` und `force_media_id`, 5.6).
   - `PATCH /media/:id` benennt um (`name`) und/oder setzt den Zuschnitt eines Videos (`trim_start_ms`, `trim_end_ms`; je `null` oder ganze Millisekunden, nur gemeinsam, beide `null` hebt ihn auf). Die Felder werden gegen die wirksamen Grenzen geprüft (`src/shared/media-trim.ts`): `range`, `order`, `too_short` (Ausschnitt mindestens 1 s), `end_required` (Start mit offenem Ende nur bei bekannter Dateilänge), `not_video`; dazu `required` (ein Feld fehlt) und `unknown_key`. Antwort 200 mit `id`, `name`, `kind`, `bytes`, `duration_ms`, `trim_start_ms`, `trim_end_ms`; vorgemerkte oder fehlende Medien ergeben 404. Gespeichert wird normalisiert (Start 0 und Ende gleich der bekannten Länge werden zu `null`). `GET /media` liefert beide Felder je Eintrag, ein Upload `null`. Alerts bleiben unverändert.
+- `GET /media/trash` nennt die Medien im Papierkorb mit Löschzeit, Person und Frist, `POST /media/:id/restore` holt eines zurück, `POST /media/:id/purge` löscht es vorzeitig (nur Besitzer und Super-Admin). `GET /changes/media/:id` liefert seine Datei zur Ansicht: nur mit Session und Rolle, nie über einen Overlay-Link, mit `Cache-Control: no-store`.
 - `GET/PUT /topfi`, `PUT/DELETE /topfi/secrets` (Besitzer, Manager, Super-Admin), `GET /topfi/status`, `POST /topfi/check`, `POST /topfi/test`, `GET /topfi/jobs/:event_id`; `GET/POST /webhook-targets`, `DELETE /webhook-targets/:id`.
 - `GET /counters`, `POST /counters` (Label anlegen, stabilen Slug `[a-z0-9_-]{1,32}` generieren), `PUT/PATCH /counters/:name` (Label ändern und/oder Ziel setzen), `DELETE /counters/:name` (409 mit referenzierenden Regelnamen, solange eine Regel den Zähler verwendet), `POST /counters/:name/reset`; `GET /subscriptions` und `POST /subscriptions/reconcile` (nur Owner und Super-Admin); `GET /status`; `GET/POST /members`, `DELETE /members/:user_id`.
 
