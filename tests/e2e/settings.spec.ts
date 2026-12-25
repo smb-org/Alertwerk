@@ -318,6 +318,8 @@ test("failed logout toasts do not block retry clicks on settings or the channel 
     settingsPath(e2eSession), "[data-toast]"
   ], [channelPickerPath(), "[data-channel-toast]"]] as const) {
     await page.goto(path);
+    // In den Einstellungen liegt „Abmelden“ im Kanalmenü, in der Kanalliste steht der Knopf frei.
+    if (path !== channelPickerPath()) await page.locator("[data-channel-identity]").click();
     const button = page.getByRole("button", { name: "Abmelden" });
     const startingPosts = logoutPosts;
     await button.click();
@@ -375,6 +377,7 @@ test("logout stays on the current SPA page until the request succeeds", async ({
   });
 
   try {
+    await page.locator("[data-channel-identity]").click();
     await page.getByRole("button", { name: "Abmelden" }).click();
     await requestStarted;
     expect(page.url()).toBe(settingsUrl);
@@ -557,7 +560,8 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   await expect(save).toBeVisible();
   await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeicherte Änderungen");
   expect((await card.boundingBox())!.height, "Die Karte springt nicht").toBe(height);
-  await page.locator("[data-panel-heading=media]").click();
+  // Klick ins Freie: Die Bereichsüberschrift ist unsichtbar, sichtbar steht der Ortsname.
+  await page.locator(".place-name").click();
   await expect(field).not.toBeFocused();
   await openView(page, "lists");
   await openMedia(page);

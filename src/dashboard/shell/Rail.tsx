@@ -62,6 +62,8 @@ export function Rail({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId
     }
     if (event.key === "ArrowRight" && link.hasAttribute("aria-expanded")) {
       event.preventDefault();
+      // Ein noch laufendes Schließen (Maus hat eben einen Ort verlassen) würde das neue Menü sonst wegnehmen.
+      window.clearTimeout(timer.current);
       muted.current = null;
       setOpen(link.dataset.place as Place["id"]);
       window.requestAnimationFrame(() => (item.querySelector<HTMLElement>(".rail-menu [aria-current]") ??

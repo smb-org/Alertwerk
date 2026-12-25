@@ -463,7 +463,7 @@ a.btn-small{display:inline-flex;align-items:center;justify-content:center;backgr
 .composition-warning{min-height:20px;color:var(--color-muted);font-size:12px}
 .selection-label{position:absolute;z-index:60;max-width:240px;padding:2px 6px;transform:translateY(-100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:8px;background:var(--color-signal);color:var(--color-ground);font:11px "Commit Mono",monospace;pointer-events:none}
 .alert-box-row .box-settings .box-copy-field button{white-space:nowrap}
-:root{--savebar-min:69px;--savebar-height:var(--savebar-min);color-scheme:dark;accent-color:var(--color-signal);font:14px/1.45 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;background:var(--color-ground);color:var(--color-ink)}
+:root{--savebar-min:69px;--savebar-height:var(--savebar-min);color-scheme:dark;accent-color:var(--color-picked);font:14px/1.45 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;background:var(--color-ground);color:var(--color-ink)}
 .rule-row .rule-info{display:grid;min-width:0;padding:0;border:0;background:transparent;text-align:left;width:100%}
 .fallback-row .rule-info{grid-column:3;width:100%}
 .fallback-row .rule-tags{grid-column:4}

@@ -188,7 +188,10 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
 
   return <>
     <section className="editor-column layer-column">
-      <div className="layer-head"><h3>Ebenen</h3><div className="layer-add-menu"><details ref={menuRef} onKeyDown={(event) => {
+      <div className="layer-head"><h3>Ebenen</h3><div className="layer-add-menu"><details ref={menuRef} onToggle={(event) => {
+        // Auf dem Telefon scrollt der Editor in sich: Das geöffnete Menü soll ganz im Bild stehen.
+        if (event.currentTarget.open) event.currentTarget.querySelector(".layer-menu-popover")?.scrollIntoView({ block: "nearest" });
+      }} onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.open) return;
         event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false;
         event.currentTarget.querySelector("summary")?.focus();

@@ -105,6 +105,14 @@ describe("settings shell", () => {
       fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "Escape" });
       expect(rail.queryByRole("group", { name: place })).not.toBeInTheDocument();
     }
+    // Die Maus hat eben einen Ort verlassen: Sein laufendes Schließen darf das per Tastatur geöffnete Menü nicht wegnehmen.
+    vi.useFakeTimers();
+    fireEvent.pointerOut(rail.getByRole("link", { name: "Kanal" }).closest("li")!, { pointerType: "mouse", relatedTarget: document.body });
+    fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "ArrowRight" });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(rail.getByRole("group", { name: "Material" })).toBeInTheDocument();
+    fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "Escape" });
+    vi.useRealTimers();
     for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
