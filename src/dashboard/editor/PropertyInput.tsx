@@ -19,7 +19,7 @@ export interface PropertyInputProps {
   options?: readonly (readonly [string, string])[];
   /** Options of a select that cannot be chosen. */
   disabledOptions?: readonly string[];
-  /** Id of a text that describes a select. */
+  /** Id of a text that describes the field (not the checkbox). */
   describedBy?: string;
   onCommit: (value: string | number | boolean) => void;
 }
@@ -58,7 +58,7 @@ export function PropertyInput({ label, name, value, type = "text", step, min, ma
     if (finish) setEditing(false);
   };
 
-  const props = { "data-property": name, "aria-invalid": invalid || undefined,
+  const props = { "data-property": name, "aria-invalid": invalid || undefined, "aria-describedby": describedBy,
     value: editing ? raw : String(value), onFocus: () => { setRaw(String(value)); }, onBlur: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (skipBlurCommit.current) { skipBlurCommit.current = false; setEditing(false); return; }
     if (!immediate) commit(event.currentTarget, true);

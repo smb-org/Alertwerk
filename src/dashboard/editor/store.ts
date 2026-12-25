@@ -260,7 +260,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
         panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
         openCount: alert.id == null || alert.id !== state.alert.id ? state.openCount + 1 : state.openCount,
         hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
-        savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
+        savedSnapshot: saved ? editorSnapshotOf(clonedDoc, name) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
       history = new BoundedHistory(historyEntry(state));
       historyBack = 0;
@@ -346,7 +346,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       update({ lockedLayers });
     },
     markSaved(doc, name, alert) {
-      state = { ...state, doc: clone(doc), name, alert, savedSnapshot: JSON.stringify({ doc, name }), editorConflict: false };
+      state = { ...state, doc: clone(doc), name, alert, savedSnapshot: editorSnapshotOf(doc, name), editorConflict: false };
       state.dirty = isDirty(state);
       history = new BoundedHistory(historyEntry(state));
       historyBack = 0;
@@ -356,10 +356,10 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       publish();
     },
     acknowledgeSaved(submittedDoc, submittedName, canonicalName, alert, editorDoc = submittedDoc) {
-      const unchanged = editorState(state) === JSON.stringify({ doc: editorDoc, name: submittedName });
+      const unchanged = editorState(state) === editorSnapshotOf(editorDoc, submittedName);
       const current = historyEntry(state);
       state = { ...state, doc: unchanged ? clone(submittedDoc) : current.doc, name: unchanged ? canonicalName : current.name,
-        alert, savedSnapshot: JSON.stringify({ doc: submittedDoc, name: canonicalName }), editorConflict: false };
+        alert, savedSnapshot: editorSnapshotOf(submittedDoc, canonicalName), editorConflict: false };
       history = new BoundedHistory(historyEntry({ ...state, doc: clone(submittedDoc), name: canonicalName }));
       historyBack = 0;
       historyForward = 0;
@@ -401,7 +401,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
     panelTab: "layer",
     openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
-    savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
+    savedSnapshot: editorSnapshotOf(doc, name), dirty: false,
     box, boxDirty: false, zoom: "100",
     preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
@@ -418,8 +418,18 @@ function previewFor(preview: EditorSnapshot["preview"], doc: AlertDocument | nul
   return media && !doc?.layers.some((layer) => layer.id === media.layerId) ? { ...preview, media: null } : preview;
 }
 
+/**
+ * Text to compare editor contents with `savedSnapshot`. Object keys are sorted: a field that is removed and set again,
+ * like an anchor, moves to the end of its object and is no change.
+ */
+export function editorSnapshotOf(doc: AlertDocument | null, name: string): string {
+  return JSON.stringify({ doc, name }, (_key, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1))
+    : value);
+}
+
 function editorState(state: EditorSnapshot): string {
-  return JSON.stringify({ doc: state.doc, name: state.name });
+  return editorSnapshotOf(state.doc, state.name);
 }
 
 function isDirty(state: EditorSnapshot): boolean {

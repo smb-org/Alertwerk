@@ -1883,6 +1883,29 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("asks for the connection status after a save even if another alert is open by then", async () => {
+    let finishSave!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { finishSave = resolve; });
+    let started = false;
+    const alert = fixtureAlert();
+    const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
+    const { window, client } = await initializeEditor(async (path, method, _body, signal) => {
+      if (method === "PUT" && path.endsWith("/alerts/1")) { started = true; return waitForAbortableGate(gate, signal); }
+      return Response.json({});
+    }, undefined, [alert, second]);
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Saved later");
+    save(window);
+    await vi.waitFor(() => expect(started).toBe(true));
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    query<HTMLButtonElement>(window.document, '[data-alert-open="2"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Second alert"));
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    finishSave(Response.json({ ...alert, name: "Saved later", revision: 2 }));
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status("1234") }));
+    await window.happyDOM.abort();
+  });
+
   it("keeps the tab on the first save of a new alert, on network errors and on conflicts", async () => {
     let answer = 0;
     const { window } = await initializeEditor((path, method, body) => {

@@ -93,4 +93,13 @@ describe("editor panel tab", () => {
     store.actions.setDocument(null, "Neuer Alert");
     expect(store.getSnapshot().panelTab).toBe("layer");
   });
+
+  it("does not count a different key order as a change", () => {
+    const anchored: AlertDocument = { ...doc, layers: [{ start: "after_voice", ...doc.layers[0]! } as AlertDocument["layers"][number]] };
+    const store = createEditorStore({ doc: anchored });
+    store.actions.mutate((next) => { delete next.layers[0]!.start; });
+    expect(store.getSnapshot().dirty).toBe(true);
+    store.actions.mutate((next) => { next.layers[0]!.start = "after_voice"; });
+    expect(store.getSnapshot().dirty).toBe(false);
+  });
 });

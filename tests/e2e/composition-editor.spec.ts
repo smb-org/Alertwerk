@@ -1614,8 +1614,7 @@ test("„Ablauf“ is in view without scrolling at 1519 x 739, also with the ext
     await openPanelTab(page, "Ebene");
     const hidden = await page.locator("[data-properties]").evaluate((scroller) => {
       const view = scroller.getBoundingClientRect();
-      return Math.max(...[...scroller.querySelectorAll("[data-layer-order] select")]
-        .map((select) => select.getBoundingClientRect().bottom - view.bottom));
+      return scroller.querySelector("[data-layer-order]")!.getBoundingClientRect().bottom - view.bottom;
     });
     expect(hidden, type).toBeLessThanOrEqual(0);
   }

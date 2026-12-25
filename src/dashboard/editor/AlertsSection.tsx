@@ -19,7 +19,7 @@ import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
-import { createEditorStore, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -177,7 +177,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
   const sceneSizeDraft = snapshot.boxDirty;
-  const alertDraftDirty = Boolean(snapshot.doc && JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
+  const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
   const media = mediaQuery.data?.media ?? emptyMedia;
@@ -222,7 +222,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         }, variables.editorDoc);
         const acknowledged = store.getSnapshot();
         const alertDraftRemains = Boolean(acknowledged.doc &&
-          JSON.stringify({ doc: acknowledged.doc, name: acknowledged.name }) !== acknowledged.savedSnapshot);
+          editorSnapshotOf(acknowledged.doc, acknowledged.name) !== acknowledged.savedSnapshot);
         if (!alertDraftRemains) {
           reopenKeptDraftOnAlerts.current = false;
           reopenedKeptDraft.current = false;
@@ -396,7 +396,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     };
     const submittedDoc = structuredClone(submitted.doc);
     const submittedName = submitted.name.trim();
-    const alertDirty = JSON.stringify({ doc: submittedDoc, name: submitted.name }) !== submitted.savedSnapshot;
+    const alertDirty = editorSnapshotOf(submittedDoc, submitted.name) !== submitted.savedSnapshot;
     if (!alertDirty) return;
     // A validation error shows where it can be fixed: on its layer, otherwise on the alert tab.
     const showIssue = (layerId?: string): void => {
@@ -461,10 +461,10 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
         revision: submitted.alert.revision, name: submittedName, editorName: submitted.name,
         doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
+      // The saved alert may be the first to need a newer overlay page, also if another alert is open by now.
+      if (saved) void refreshConnectionStatus(queryClient, channelId);
       if (abandonIfStale()) return;
       if (!saved) throw new Error("Der Alert wird gerade gespeichert.");
-      // The saved alert may be the first to need a newer overlay page.
-      void refreshConnectionStatus(queryClient, channelId);
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => {
         const list = current?.alerts ?? [];
         const index = list.findIndex((item) => item.id === saved.id);
@@ -476,7 +476,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       if (abandonIfStale()) return;
       const current = store.getSnapshot();
       const changedWhileSaving = generation.current === submittedGeneration && Boolean(current.doc) &&
-        JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot;
+        editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot;
       savingToastRef.current = null;
       toast(["Alert gespeichert.", changedWhileSaving ? "Weitere Änderungen sind noch ungespeichert." : ""]
         .filter(Boolean).join(" "));
@@ -602,7 +602,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   function create(): void {
     const state = store.getSnapshot();
-    const alertDirty = Boolean(state.doc && JSON.stringify({ doc: state.doc, name: state.name }) !== state.savedSnapshot);
+    const alertDirty = Boolean(state.doc && editorSnapshotOf(state.doc, state.name) !== state.savedSnapshot);
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
     clearEditorConflictToast();
     openedPreview.current = null;
@@ -620,7 +620,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
     if (scenePlacementBusyIdsRef.current.has(alert.id)) return false;
     const current = store.getSnapshot();
-    const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
+    const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
     if (alertDirty && current.alert.id === alert.id && current.alert.recordId === alert.record_id) {
       beforeOpen?.();
       editorOpenedByUser.current = true;
@@ -650,7 +650,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   function close(): void {
     const current = store.getSnapshot();
-    const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
+    const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
     if (alertDirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return;
     openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;

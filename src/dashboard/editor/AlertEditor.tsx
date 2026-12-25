@@ -13,7 +13,7 @@ import type { SceneBackground } from "./SceneBackground";
 import { createPreviewPlayback, type PreviewPlayback } from "./playback";
 import { eventLabels, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
-import type { EditorStore } from "./store";
+import { editorSnapshotOf, type EditorStore } from "./store";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
 
 interface AlertEditorProps {
@@ -51,7 +51,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
-    JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
+    editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);

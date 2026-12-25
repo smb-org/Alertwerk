@@ -1,3 +1,4 @@
+import { PropertyInput } from "../../src/dashboard/editor/PropertyInput";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Inspector } from "../../src/dashboard/editor/Inspector";
@@ -169,6 +170,19 @@ describe("layer-order", () => {
       setLayerAnchor(voice, edge, true);
       expect(voice).toEqual(speaking);
       expect(voice).not.toHaveProperty(edge);
+    }
+  });
+});
+
+describe("PropertyInput", () => {
+  it("links the describing text to text, number and multiline fields", () => {
+    renderDashboard(<>
+      <PropertyInput label="Name" name="name" value="a" describedBy="hint" onCommit={() => undefined} />
+      <PropertyInput label="Zahl" name="z" type="number" value={1} describedBy="hint" onCommit={() => undefined} />
+      <PropertyInput label="Text" name="text" value="a" multiline describedBy="hint" onCommit={() => undefined} />
+    </>);
+    for (const name of ["name", "z", "text"]) {
+      expect(document.querySelector(`[data-property="${name}"]`)!.getAttribute("aria-describedby")).toBe("hint");
     }
   });
 });
