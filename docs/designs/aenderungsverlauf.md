@@ -506,7 +506,7 @@ Jeder Schritt ist ein eigener PR und für sich nutzbar. Alle gehören zu Issue #
 
 Schritt 1 muss nicht auf Schritt 2 warten. Auf dem bisherigen Schema verhält sich Schritt 0 beim Löschen wie heute. Nach einem Rollback schreibt er Änderungen ohne Verlauf; überschriebene Stände aus dieser Zeit fehlen. Beim Zurückholen fällt eine solche Änderung über `after_print` trotzdem auf.
 
-**Verweise im Rückfall (F):** Ohne Verlauf wäre ein entfernter Verweis endgültig verloren, auch wenn der Alert oder das Video später zurückkommt. Deshalb sperrt Schritt 0 auf dem neuen Schema auch das Entfernen und Ersetzen von Verweisen. Hinzufügen, Gewichte, Bedingungen ohne Liste, Texte, Schalter und Reihenfolge bleiben erlaubt. Ausgenommen ist die interne Rücknahme einer Chat-Regel ohne Chat-Platz.
+**Verweise im Rückfall (F):** Ohne Verlauf wäre ein entfernter Verweis endgültig verloren, auch wenn der Alert oder das Video später zurückkommt. Deshalb sperrt Schritt 0 auf dem neuen Schema auch das Entfernen und Ersetzen von Verweisen. Hinzufügen, Gewichte, Bedingungen ohne Liste, Texte, Schalter und Reihenfolge bleiben erlaubt. Ausgenommen ist die interne Rücknahme einer Chat-Regel ohne Chat-Platz. Möglich bleiben im Rückfall außerdem das Entfernen einzelner Listenmitglieder und das Zurücksetzen von Zählern, beides ohne Verlauf.
 
 **Nacherfassen (F):** Startet Schritt 1 erneut, bekommt jedes im Rückfall gelöschte Medium genau einen Löscheintrag, mit der ursprünglichen Löschzeit und der Person `unknown`. Die Fristen laufen ab der Löschzeit. Das Nacherfassen prüft keine Obergrenze, damit ein voller Verlauf den Start nie verhindert.
 

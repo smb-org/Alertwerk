@@ -16,7 +16,7 @@ Diese Teile sind überholt oder nicht gebaut:
 | 3.6 | Das Verzeichnis speichert zusätzlich verbrauchte OAuth-States, verschlüsselte Identitäts-Tokens und die Belegung der Chat-Plätze (`src/directory.ts`). |
 | 2.3 Nr. 4, 7.6 | Die Nachricht `mirror` gibt es nicht; weitere Overlays zeigen nichts an. Nur diese Pflicht entfällt, die Regeln zu Besitz und `started`/`done` gelten weiter. |
 | 7.5, 7.6 | Vorgeladen werden nur die Medien des nächsten wartenden Alerts (höchstens 10), gesendet als `{t:"prefetch", media:[{url, kind, full?}]}` (7.4, 7.5). Animationen nutzen nicht die Web Animations API, sondern Timer, `requestAnimationFrame()` und CSS-Transitions. |
-| 9 | Einige Admin-Routen wurden nicht gebaut; sie stehen dort unter der Tabelle. Damit entfallen auch Export und ADM-Import, die 3.2, 6.5, 10.1, 12 und 13.3 erwähnen. |
+| 9 | Unter `/admin/c/<id>` wurden die Pfade `status`, `subscribe`, `test` und `export-fixture/<message_id>` nicht gebaut. Status, Abo-Abgleich und Test gibt es für angemeldete Nutzer unter `/api/c/<id>`. |
 | 12 | Die Karten beschreiben die gewünschten Fälle, nicht den Testbestand. |
 | 13 | Historischer Plan bis zum Demo. Datei- und Testnamen dort entsprechen teils nicht dem heutigen Stand. |
 
@@ -550,6 +550,7 @@ Prüfung im Anwendungscode durch Lesen aller Regeln/Alerts (höchstens 500 Regel
 - Alerts, Regeln, Listen und Zähler zu löschen und eine Konfiguration zu importieren antwortet mit `503 {"error":"delete_locked"}`.
 - Dasselbe gilt für Änderungen, bei denen ein Verweis wegfiele: Alert-Aktion oder Topfi-Ersatz einer Variante, Listen-Bedingung, Zähler einer Aktion, Medium eines Alerts aus Ton, Ebene oder Medienliste. Unlesbares gespeichertes JSON zählt als Verlust.
 - Ausgenommen ist das Zurücknehmen eines eigenen Schreibzugriffs durch den Worker, wenn für eine Chat-Regel kein Platz frei ist.
+- Möglich bleiben das Entfernen einzelner Listenmitglieder und das Zurücksetzen von Zählern, beides ohne Verlauf.
 
 Migration 12 übernimmt eine abweichende alte Erneuerungs-"Sonst"-Regel als bedingte Regel mit `ctx.sub_kind=renewal` und `is_legacy_fallback=1`. Sie bleibt direkt oberhalb der gemeinsamen "Sonst"-Regel. Neue Regeln werden vor beiden eingefügt; die migrierte Zeile ist fest angeordnet und zeigt im Editor den Hinweis „Aus der Umstellung: alle Verlängerungen“.
 

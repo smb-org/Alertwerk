@@ -15,7 +15,7 @@ Der Plan enthält bewusst keinen Code: Er legt Namen, Verträge, Grenzfälle und
 ## Global Constraints
 
 - Drei PRs, je Lieferschritt einer, alle zu Issue #180 (vorher zugewiesen). Die PRs schreiben „Teil von #180“; `Closes #180` steht erst im letzten PR nach Schritt 4. **Agenten mergen nie.**
-- **Schritt 0 muss in Produktion laufen, bevor Schritt 1 gemergt wird.** Maßgeblich ist der laufende Stand, nicht der Merge: Heute deployt jeder Merge auf `main`, mit #178 erst ein veröffentlichtes Release. Schritt 0 und 1 kommen nie im selben Release.
+- **Schritt 0 muss in Produktion laufen, bevor Schritt 1 als Release veröffentlicht wird.** Maßgeblich ist der laufende Stand, nicht der Merge: Ein Merge auf `main` deployt nicht, erst ein veröffentlichtes Release oder ein Handstart mit vorhandenem Tag. Jeder Schritt bekommt ein eigenes Release mit eigenem Tag. Schritt 1 wird erst gemergt, wenn Schritt 0 läuft, sonst nähme ihn jedes Release vom Stand von `main` mit.
 - Die Schemaversionen 17 (`ChannelObject`) und 8 (`DirectoryObject`) sind für dieses Vorhaben reserviert. Braucht eine andere Arbeit vorher ein Schema, etwa #183, muss der Vertrag unten zuerst angepasst werden.
 - Gates vor jedem PR: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm e2e` grün; `grep -rnE '[0-9]{6,}' src tests wrangler.jsonc .dev.vars.example` ohne neue Treffer außer Farbwerten. Große Zahlen als Produkt oder mit `_` schreiben.
 - Öffentliches Repo: keine echten Namen, IDs oder Secrets. Doku, Commits, PRs deutsch, Bezeichner englisch. Commits: Gitmoji plus Conventional Commits mit Scope `changes`.
@@ -225,9 +225,11 @@ Branch `feat/verlauf-rueckfallstand`. Auf Schema 16 ändert sich für Nutzer nic
 
 ### Freigabe Schritt 0 (Menschen)
 
-**Vor dem Deploy** (heute löst ihn der Merge aus, mit #178 das Release)**:** CI grün; kein Stream nutzt gerade das Overlay; auf der Testinstanz (`pnpm run deploy:test`) Alert auslösen, Medium hochladen, im Overlay sehen, löschen.
-**Nach dem Deploy:** `/health` grün. In der Produktion: Overlay verbindet sich neu, ein Test-Alert spielt Video und Ton, die Mediathek zeigt Vorschauen, eine Sprachausgabe ist zu hören. Danach mindestens einen Stream damit laufen lassen, bevor Schritt 1 gemergt wird.
-**Rückweg:** einfach zurücknehmen, beide Schemas sind unverändert (16 und 7).
+**Vor dem Release:** CI grün; kein Stream nutzt gerade das Overlay; auf der Testinstanz (`pnpm run deploy:test`) Alert auslösen, Medium hochladen, im Overlay sehen, löschen.
+**Ausgangs-Tag:** Vor dem Release von Schritt 0 setzt ein Mensch einen reinen Git-Tag `vX.Y.Z` ohne Release auf den Commit, der gerade in Produktion läuft. Welcher das ist, stellt der Mensch fest. Der Commit muss auf `main` liegen und dort eine grüne CI haben, sonst lehnt der Release-Workflow den Rückweg ab.
+**Release:** eigenes Release mit eigenem Tag für Schritt 0.
+**Nach dem Deploy:** `/health` grün. In der Produktion: Overlay verbindet sich neu, ein Test-Alert spielt Video und Ton, die Mediathek zeigt Vorschauen, eine Sprachausgabe ist zu hören. Danach mindestens einen Stream damit laufen lassen, bevor Schritt 1 gemergt und veröffentlicht wird.
+**Rückweg:** `gh workflow run release.yml -f tag=<Ausgangs-Tag>`, nur durch Menschen und nur, wenn kein Stream läuft. Beide Schemas sind unverändert (16 und 7).
 
 ---
 
@@ -242,7 +244,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 **Files:**
 - Create: `src/shared/changes.ts`
 - Modify: `src/channel/schema.ts` (`SCHEMA_VERSION = 17`, Migration 17), `src/channel/test-hooks.ts`
-- Test: `tests/worker/changes-schema.test.ts` (neu)
+- Test: `tests/worker/changes-schema.test.ts` (neu), `tests/worker/changes-fallback.test.ts`, `tests/worker/config-transfer.test.ts`
 
 **Interfaces:**
 - Produces in `src/shared/changes.ts`: `CHANGE_RETENTION_MS`, `MEDIA_TRASH_RETENTION_MS`, `CHANGE_STATE_LIMIT_BYTES` (100 × 1024 × 1024), `RESTORE_ENTRY_LIMIT` (200); Typen `ChangeActorKind`, `ChangeActorRole` (`owner`, `manager`, `admin`), `ChangeAction` (`create`, `update`, `delete`, `restore`, `reorder`, `reset`, `rotate`, `purge`, `suspend`, `resume`, `authorize`, `migrate`, `import`), `ChangeElementKind` (`alert`, `rule`, `rule_order`, `list`, `list_members`, `counter`, `settings`, `topfi_secret`, `media`, `webhook_target`, `link`, `channel`, `oauth`, `migration`).
@@ -253,6 +255,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
   - „bricht die Migration ab, bleibt Version 16 vollständig“.
   - „ein von Schritt 0 hinterlassener Stand startet“: Schema 17 mit Papierkorb-Medium und Höchststand; beides bleibt, die Löschsperre ist aus.
 - [ ] Umsetzen. Das Schema der Testhilfe aus 0.1 bleibt unverändert, es ist die Referenz. Die Testhilfe selbst wird wiederholbar: Auf einem Kanal, der schon auf 17 steht, tut sie nichts. Der Schemavergleich braucht deshalb einen Kanal, der vor der Migration auf Stand 16 zurückgesetzt ist. Migration 17 schreibt keinen Verlaufseintrag; künftige Migrationen, die Regeln oder Einstellungen ändern, schreiben einen Sammeleintrag (`migrate`), das steht als Kommentar an `MIGRATIONS`.
+- [ ] Rückfall-Tests anpassen: Mit `SCHEMA_VERSION = 17` erlischt die Sperre auf 17. Die Sperrtests in `changes-fallback.test.ts` und der Importtest in `config-transfer.test.ts` simulieren dann ein Schema oberhalb der eigenen Version (gespeicherte Version auf `SCHEMA_VERSION + 1`, ohne das Objekt neu zu starten, denn beim Start lehnt es sie ab). Sie entfallen nicht ersatzlos.
 - [ ] Commit: `✨ feat(changes): Schema 17 mit Verlaufstabellen`
 
 ### Task 1.2: Aufzeichnen
@@ -457,15 +460,16 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 
 ### Freigabe Schritt 1 (Menschen)
 
-**Vor dem Merge**
-- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das nicht mergen.
+**Vor dem Merge und dem Release**
+- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das weder mergen noch veröffentlichen.
+- Schritt 1 bekommt ein eigenes Release mit eigenem Tag.
 - Das Schema im PR ist gleich dem Vertrag oben.
 - Probe auf der Testinstanz: Schritt 1 deployen, Alert mit Video löschen; Schritt 0 deployen, ein weiteres Video löschen, einen Alert zu löschen und aus einer Regel zu entfernen versuchen (beides gesperrt), ebenso einen Import; Schritt 1 erneut deployen; beide Videos stehen im Papierkorb, eines zurückholen und abspielen.
 - Volles Kontingent auf der Testinstanz: löschen, endgültig löschen, hochladen gelingt.
 - Beim Deploy läuft kein Stream. Schritt 1 ist für sich nutzbar und muss nicht auf Schritt 2 warten.
 
 **Nach dem Deploy:** `/health` grün; Overlay verbindet sich neu; Test-Alert spielt; Alert und Regel speichern; ein Testmedium löschen und aus dem Papierkorb zurückholen.
-**Rückweg:** nur auf Schritt 0, nie weiter zurück, sonst starten die Kanäle nicht. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf.
+**Rückweg:** nur auf Schritt 0 mit `gh workflow run release.yml -f tag=<Tag von Schritt 0>`, nie mit dem Ausgangs-Tag oder weiter zurück, sonst starten die Kanäle nicht. Nur durch Menschen und nur, wenn kein Stream läuft. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf.
 
 ---
 
@@ -708,9 +712,9 @@ Branch `feat/verlauf-zurueckholen`. Kein neues Schema, ein Rückweg auf Schritt 
 
 ### Freigabe Schritt 2 (Menschen)
 
-**Vor dem Deploy:** CI grün; auf der Testinstanz den Anlassfall mit drei echten Videos von Hand durchspielen, einmal als Manager löschen und als Besitzer zurückholen; einen Import einspielen und zurückholen; Ansicht auf dem eigenen Bildschirm ansehen; kein Stream läuft.
+**Vor dem Release** (eigenes Release mit eigenem Tag)**:** CI grün; auf der Testinstanz den Anlassfall mit drei echten Videos von Hand durchspielen, einmal als Manager löschen und als Besitzer zurückholen; einen Import einspielen und zurückholen; Ansicht auf dem eigenen Bildschirm ansehen; kein Stream läuft.
 **Nach dem Deploy:** `/health` grün; „Änderungen“ zeigt die Einträge seit Schritt 1; einen Testalert samt Video löschen und zurückholen; Test-Alert im Overlay.
-**Rückweg:** auf Schritt 1. Zurückgeholtes bleibt; eine noch nicht aktive Chat-Regel bleibt ausgeschaltet.
+**Rückweg:** auf Schritt 1 mit `gh workflow run release.yml -f tag=<Tag von Schritt 1>`, nur durch Menschen und nur, wenn kein Stream läuft. Zurückgeholtes bleibt; eine noch nicht aktive Chat-Regel bleibt ausgeschaltet.
 
 ---
 
