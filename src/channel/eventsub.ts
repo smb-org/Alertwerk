@@ -5,7 +5,11 @@ import {
   type EventSubCreateIntent, type SubscriptionState
 } from "../twitch";
 import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./helpers";
-import { EVENTSUB_RECONCILE_DELAYS, CLEANUP_INTERVAL_MS } from "./constants";
+import { EVENTSUB_RECONCILE_DELAYS } from "./constants";
+import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import { changeRefusal, tryChange } from "./changes/record";
+import { recordRelease, recordSuspension, rememberSuspension } from "./changes/suspension";
+import type { ChangeActor } from "../shared/changes";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
 
@@ -162,7 +166,8 @@ export abstract class ChannelEventSub extends ChannelStage {
   }
 
   /** `channelId` is required for channels that were never activated: they have no stored `channel_id` yet. */
-  async setSuspended(suspended: boolean, channelId: string | null = null): Promise<SuspensionResult> {
+  async setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<SuspensionResult> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (typeof suspended !== "boolean") throw new TypeError("invalid_suspended_state");
     if (channelId !== null) {
       const current = this.readKv("channel_id");
@@ -170,8 +175,15 @@ export abstract class ChannelEventSub extends ChannelStage {
       if (current !== null && current !== channelId) throw new Error("channel_id_mismatch");
       if (current === null) this.writeKv("suspension_channel_id", channelId);
     }
-    if (!suspended) return this.resume();
-    await this.completeSuspensionCleanup(true);
+    try {
+      if (!suspended) return await this.resume(actor);
+      await this.completeSuspensionCleanup(true, this.fetcher, actor);
+    } catch (error) {
+      // The state is not switched, but still pending: the alarm suspends both sides, now or again.
+      const refused = changeRefusal(error);
+      if (refused) return refused;
+      throw error;
+    }
     return { ok: true, status: "suspended" };
   }
 
@@ -179,7 +191,7 @@ export abstract class ChannelEventSub extends ChannelStage {
    * Writes the Directory first and opens the channel last, so a failed or interrupted resume never opens it.
    * Until then the suspension counts as pending: whatever stops this call, the alarm suspends both sides again.
    */
-  private async resume(): Promise<SuspensionResult> {
+  private async resume(actor: ChangeActor): Promise<SuspensionResult> {
     const lease = await this.acquireEventSubReconcileLease();
     if (!lease) throw new Error("eventsub_reconcile_busy");
     const ownsLease = this.eventSubLeaseGuard();
@@ -221,6 +233,7 @@ export abstract class ChannelEventSub extends ChannelStage {
       this.applySubscriptionCoverageChange(Date.now(), () => {
         this.writeKv("admin", JSON.stringify(admin));
         this.writeKv("suspension_cleanup_pending", "null");
+        recordRelease(this.changeContext(), actor, Date.now());
       }, { forceStale: true });
       this.writeKv("eventsub_reconcile_retry", "null");
       this.scheduleEventSubReconcile("resume");
@@ -259,11 +272,14 @@ export abstract class ChannelEventSub extends ChannelStage {
     }
   }
 
-  protected async completeSuspensionCleanup(waitForLease: boolean, fetcher: typeof fetch = this.fetcher): Promise<void> {
+  /** `actor` is who asks for the suspension; the alarm finishes one that somebody has already asked for. */
+  protected async completeSuspensionCleanup(waitForLease: boolean, fetcher: typeof fetch = this.fetcher,
+    actor: ChangeActor | null = null): Promise<void> {
     await runSuspensionUnderEventSubLease(() => this.acquireEventSubReconcileLease(waitForLease),
       () => this.readAdminConfig().suspended, async () => {
         const ownsLease = this.eventSubLeaseGuard();
         await this.ctx.storage.setAlarm(Date.now() + EVENTSUB_RECONCILE_LEASE_TTL_MS);
+        if (actor) rememberSuspension(this.changeContext(), actor, this.isSuspensionCleanupPending());
         this.writeKv("suspension_cleanup_pending", "true");
         this.writeKv("eventsub_reconcile_generation",
           String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
@@ -277,13 +293,15 @@ export abstract class ChannelEventSub extends ChannelStage {
         }
         const admin = this.readAdminConfig();
         admin.suspended = true;
-        this.writeKv("admin", JSON.stringify(admin));
-        this.writeKv("suspension_cleanup_pending", "null");
+        this.ctx.storage.transactionSync(() => {
+          this.writeKv("admin", JSON.stringify(admin));
+          this.writeKv("suspension_cleanup_pending", "null");
+          recordSuspension(this.changeContext(), Date.now());
+        });
         for (const socket of this.ctx.getWebSockets()) closeSocket(socket, "channel_suspended");
-        if (this.hasPendingEpochInvalidation()) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_INTERVAL_MS);
-        else await this.ctx.storage.deleteAlarm();
+        await this.nextWake();
       }, async () => {
-        // Already suspended here: only the Directory may differ. Releasing the lease sets or clears the alarm.
+        // Already suspended here: only the Directory may differ. Releasing the lease plans the alarm.
         const ownsLease = this.eventSubLeaseGuard();
         this.writeKv("suspension_cleanup_pending", "true");
         await this.suspendInDirectory(ownsLease);
@@ -623,7 +641,8 @@ export abstract class ChannelEventSub extends ChannelStage {
     const current = this.getEventSubState();
     if (!(current.ids.includes(subscriptionId) || current.observedIds?.includes(subscriptionId)) ||
         !this.eventSubConditionIsCurrent(type, version, condition)) return "ignored";
-    this.applySubscriptionCoverageChange(Date.now(), () => {
+    const revoked = status === "authorization_revoked" || status === "user_removed";
+    const update = (): void => {
       this.setEventSubState({
         ids: current.ids.filter((id) => id !== subscriptionId),
         observedIds: (current.observedIds ?? []).filter((id) => id !== subscriptionId),
@@ -633,8 +652,9 @@ export abstract class ChannelEventSub extends ChannelStage {
           .filter(([id]) => id !== subscriptionId))
       });
       this.writeKv("eventsub_revocation", JSON.stringify({ type, version, condition, status, at: Date.now() }));
-    }, { interruptedTypes: [type] });
-    if (status === "authorization_revoked" || status === "user_removed") {
+      if (!revoked) return;
+      // Twitch reports every subscription on its own, but the authorization is lost only once.
+      if (this.readKv("oauth_status") !== "reauthorize") this.recordLostAuthorization(status);
       this.writeKv("pending_epoch_invalidation", JSON.stringify({ operationId }));
       this.writeKv("user_token_generation", String(readGeneration(this.readKv("user_token_generation")) + 1));
       this.writeKv("user_token", "null");
@@ -645,7 +665,15 @@ export abstract class ChannelEventSub extends ChannelStage {
       this.writeKv("eventsub_reconcile_generation",
         String(readGeneration(this.readKv("eventsub_reconcile_generation")) + 1));
       this.setEventSubSyncStatus({ status: "reauthorize", updatedAt: Date.now() });
-      if (await this.retryPendingEpochInvalidation()) return "handled";
+    };
+    // Everything or nothing: without the subscription in the state, a repeated message would be ignored.
+    if (tryChange({ transaction: (run) => this.applySubscriptionCoverageChange(Date.now(), run, { interruptedTypes: [type] }) },
+      update)) return "retry";
+    if (revoked) {
+      if (await this.retryPendingEpochInvalidation()) {
+        await this.planNewEntries();
+        return "handled";
+      }
       await this.nextWake();
       return "retry";
     }

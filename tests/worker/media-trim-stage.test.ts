@@ -6,6 +6,7 @@ import { fixtureFor } from "../../src/fixtures";
 import type { WorkerEnvironment } from "../../src/index";
 import { parseSceneTrim } from "../../src/shared/scene-trim";
 import type { AlertDocument, ResolvedScene, VideoLayer } from "../../src/shared/types";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -104,8 +105,8 @@ async function setup(options: { canTrim?: boolean } = {}) {
   const sql = <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): Promise<T[]> =>
     runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<T>(query, ...bindings as SqlStorageValue[]).toArray());
   const request = (path: string, method = "GET", body?: unknown): Promise<Response> => instance.fetch(new Request(
-    `https://channel.internal${path}`, { method, ...(body === undefined ? {}
-      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) }));
+    `https://channel.internal${path}`, { method, headers: { ...actorHeaders(), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
   const video = (name: string, durationMs: number | null): Promise<number> => instance.insertMediaForTest("video", name, durationMs);
   const trim = async (id: number, start: number | null, end: number | null): Promise<void> => {
     const response = await request(`/media/${String(id)}`, "PATCH", { trim_start_ms: start, trim_end_ms: end });

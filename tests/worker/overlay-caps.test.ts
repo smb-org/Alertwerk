@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -52,7 +53,7 @@ async function setup() {
   const trimVideo = async (trim: Record<string, number | null> = { trim_start_ms: 0, trim_end_ms: 4_000 }) => {
     const id = await instance.insertMediaForTest("video", "clip", 10_000);
     const response = await instance.fetch(new Request(`https://channel.internal/media/${String(id)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(trim)
+      method: "PATCH", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify(trim)
     }));
     expect(response.status, await response.clone().text()).toBe(200);
     return id;
@@ -103,7 +104,7 @@ describe("overlay capabilities", () => {
     await hello("overlay");
     expect(await outdated()).toBe(true);
     const response = await instance.fetch(new Request(`https://channel.internal/media/${String(id)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" },
+      method: "PATCH", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ trim_start_ms: null, trim_end_ms: null })
     }));
     expect(response.status).toBe(200);

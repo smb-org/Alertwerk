@@ -4,6 +4,8 @@ import { fixtureFor } from "../../src/fixtures";
 import { EVENTSUB_DEFINITIONS } from "../../src/twitch";
 import { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, SUB_SNAPSHOT_RETRY_MS, SUB_SWITCH_GRACE_MS } from "../../src/channel";
 import { env } from "cloudflare:test";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, holdFetchRequest } from "./test-lifecycle";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
@@ -21,7 +23,7 @@ interface SubStateFixture {
 interface UpgradeChannel {
   alarm(): Promise<void>;
   activate(channelId: string): Promise<boolean>;
-  setSuspended(suspended: boolean): Promise<void>;
+  setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<void>;
   onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
     subscriptionId: string): Promise<"ignored" | "handled" | "retry">;
   eventSubTypes(): Promise<string[]>;
@@ -41,7 +43,7 @@ interface UpgradeChannel {
   rowCountsForTest(): Promise<Record<string, number>>;
   statsForTest(): Promise<Array<{ session_id: number; event_type: string; n: number; amount: number }>>;
   storeUserToken(channelId: string, token: { accessToken: string; refreshToken: string; expiresAt: number;
-    scopes: string[] }): Promise<{ ok: boolean; error?: string }>;
+    scopes: string[] }, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   setUserAccessTokenForTest(token: string): Promise<void>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     error?: string; delayMs?: number }>): Promise<void>;
@@ -126,7 +128,7 @@ async function storeSnapshotToken(instance: UpgradeChannel, channelId: string,
   scopes = ["channel:read:subscriptions"]): Promise<void> {
   await instance.activate(channelId);
   await instance.storeUserToken(channelId, { accessToken: "fixture-access-token", refreshToken: "fixture-refresh-token",
-    expiresAt: Date.now() + 60_000, scopes });
+    expiresAt: Date.now() + 60_000, scopes }, testActor);
   await instance.setUserAccessTokenForTest("fixture-access-token");
 }
 
@@ -137,7 +139,7 @@ function helixSubscription(userId: string, tier = "1000", isGift = false): Recor
 async function addUpgradeRule(instance: UpgradeChannel, cooldownSeconds = 0,
   minimumDurationMonths?: number): Promise<number> {
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: "alertwerk.sub", name: "Upgrade fixture", enabled: true, priority: 0,
       conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
         { field: "ctx.upgrade", op: "eq", value: true },
@@ -153,7 +155,7 @@ async function addUpgradeRule(instance: UpgradeChannel, cooldownSeconds = 0,
 
 async function addDurationRule(instance: UpgradeChannel, minimumDurationMonths: number): Promise<number> {
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: "alertwerk.sub", name: "Duration fixture", enabled: true, priority: 0,
       conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
         { field: "ctx.duration_months", op: "gte", value: minimumDurationMonths }] },
@@ -168,7 +170,7 @@ async function addDurationRule(instance: UpgradeChannel, minimumDurationMonths: 
 async function addBasicRule(instance: UpgradeChannel, eventType: "channel.subscribe" | "channel.subscription.message",
   name: string, conditions: Array<Record<string, unknown>>, actions: Array<Record<string, unknown>>): Promise<number> {
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority: 0,
       conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq",
         value: eventType === "channel.subscribe" ? "new" : "renewal" }, ...conditions] },
@@ -186,7 +188,7 @@ async function removeSubscribeFallbackCoverage(instance: UpgradeChannel): Promis
   const rules = await response.json() as { rules: Array<Record<string, unknown>> };
   const fallback = rules.rules.find((candidate) => candidate.is_fallback === true)!;
   const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(fallback.id)}`, {
-    method: "PUT", headers: { "content-type": "application/json" },
+    method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: fallback.event_type, name: fallback.name, enabled: true,
       priority: fallback.priority, conditions: fallback.conditions, text_override: fallback.text_override,
       cooldown_s: fallback.cooldown_s, cooldown_scope: fallback.cooldown_scope,
@@ -202,7 +204,7 @@ async function addRemoteThenUpgradeRules(instance: UpgradeChannel): Promise<numb
     [1, "Prime upgrade", { field: "ctx.upgrade", op: "eq", value: true }]
   ] as const) {
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, condition] }, text_override: null, cooldown_s: 0, cooldown_scope: "rule",
         always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0 })
@@ -260,7 +262,7 @@ async function addLateDurationEvidenceHold(instance: UpgradeChannel, ruleId: num
   const rule = rules.find((candidate) => candidate.id === ruleId)!;
   const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
   const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-    method: "PUT", headers: { "content-type": "application/json" },
+    method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
       priority: rule.priority, conditions: { ...conditions, all: [
         ...conditions.all, { field: "ctx.duration_months", op: "gte", value: 1 }
@@ -367,7 +369,7 @@ describe("subscription upgrade derivation", () => {
     const instance = channel("sub-preview-upgrade-stamp");
     await instance.activate("71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Upgrade preview", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, { field: "ctx.upgrade", op: "eq", value: true }] },
         text_override: "{previous_tier} · {upgrade_kind} · {duration_months}", cooldown_s: 0,
@@ -528,8 +530,8 @@ describe("subscription upgrade derivation", () => {
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "gift", ended_at: null,
       updated_at: priorAt }]);
 
-    await instance.setSuspended(true);
-    await instance.setSuspended(false);
+    await instance.setSuspended(true, null, testActor);
+    await instance.setSuspended(false, null, testActor);
     await instance.ingest("channel.subscribe", "1", "fixture-paid-sub-after-resume", Date.now(),
       subscribe("71", "72", "2000"));
 
@@ -578,7 +580,7 @@ describe("subscription upgrade derivation", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const fallback = rules.rules.find((candidate) => candidate.is_fallback === true)!;
     const fallbackUpdate = await instance.fetch(new Request(`https://channel.internal/rules/${String(fallback.id)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: fallback.event_type, name: fallback.name, enabled: true,
         priority: fallback.priority, conditions: fallback.conditions, text_override: fallback.text_override,
         cooldown_s: fallback.cooldown_s, cooldown_scope: fallback.cooldown_scope,
@@ -588,7 +590,7 @@ describe("subscription upgrade derivation", () => {
     expect(fallbackUpdate.status).toBe(200);
     const upgradeRule = rules.rules.find((candidate) => candidate.id === upgradeRuleId)!;
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${upgradeRuleId}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: upgradeRule.revision, expected_record_id: upgradeRule.record_id })
     }));
     expect(deleted.status).toBe(204);
@@ -613,7 +615,7 @@ describe("subscription upgrade derivation", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const fallback = rules.rules.find((candidate) => candidate.is_fallback === true)!;
     const disabled = await instance.fetch(new Request(`https://channel.internal/rules/${String(fallback.id)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: fallback.event_type, name: fallback.name, enabled: true,
         priority: fallback.priority, conditions: fallback.conditions, text_override: fallback.text_override,
         cooldown_s: fallback.cooldown_s, cooldown_scope: fallback.cooldown_scope,
@@ -652,7 +654,7 @@ describe("subscription upgrade derivation", () => {
       "authorization_revoked", "fixture-subscribe")).resolves.toBe("handled");
     const stored = await instance.storeUserToken("71", { accessToken: "fixture-access-token",
       refreshToken: "fixture-refresh-token", expiresAt: Date.now() + 60_000,
-      scopes: ["channel:read:subscriptions"] });
+      scopes: ["channel:read:subscriptions"] }, testActor);
     expect(stored.ok).toBe(true);
     await instance.setUserAccessTokenForTest("fixture-access-token");
     await expect(instance.activate("71")).resolves.toBe(true);
@@ -1101,7 +1103,7 @@ describe("subscription upgrade derivation", () => {
       throw new Error("expected_upgrade_rule_for_coverage_fixture");
     }
     const deleted = await instance.fetch(new Request("https://channel.internal/rules/" + String(upgradeRuleId), {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: upgradeRule.revision,
         expected_record_id: upgradeRule.record_id })
     }));
@@ -1190,8 +1192,8 @@ describe("subscription upgrade derivation", () => {
     const held = await holdFetchRequest(instance, "/helix/subscriptions");
     const snapshot = instance.refreshSubSnapshotForTest(runAt);
     await held.reached();
-    await instance.setSuspended(true);
-    await instance.setSuspended(false);
+    await instance.setSuspended(true, null, testActor);
+    await instance.setSuspended(false, null, testActor);
     const resumedState = await instance.subSnapshotForTest();
     await held.release();
     await snapshot;
@@ -1353,7 +1355,7 @@ describe("subscription upgrade derivation", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const upgradeRule = rules.rules.find((candidate) => candidate.id === upgradeRuleId)!;
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${String(upgradeRuleId)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: upgradeRule.revision,
         expected_record_id: upgradeRule.record_id })
     }));
@@ -1394,7 +1396,7 @@ describe("subscription upgrade derivation", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const upgradeRule = rules.rules.find((candidate) => candidate.id === upgradeRuleId)!;
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${String(upgradeRuleId)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: upgradeRule.revision,
         expected_record_id: upgradeRule.record_id })
     }));
@@ -1436,7 +1438,7 @@ describe("subscription upgrade derivation", () => {
     const rules = await rulesResponse.json() as { rules: Array<Record<string, unknown>> };
     const remoteRule = rules.rules.find((candidate) => candidate.id === remoteRuleId)!;
     const deleted = await instance.fetch(new Request(`https://channel.internal/rules/${String(remoteRuleId)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: remoteRule.revision, expected_record_id: remoteRule.record_id })
     }));
     expect(deleted.status).toBe(204);
@@ -1816,8 +1818,8 @@ describe("subscription upgrade derivation", () => {
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     await instance.setEventSubState({ ids: [] });
-    await instance.setSuspended(true);
-    await instance.setSuspended(false);
+    await instance.setSuspended(true, null, testActor);
+    await instance.setSuspended(false, null, testActor);
     await instance.setEventSubState({ ids: ["fixture-end-sub", "fixture-chat-sub"] });
     const endAt = Date.now();
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
@@ -1842,8 +1844,8 @@ describe("subscription upgrade derivation", () => {
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     await instance.setEventSubState({ ids: [] });
-    await instance.setSuspended(true);
-    await instance.setSuspended(false);
+    await instance.setSuspended(true, null, testActor);
+    await instance.setSuspended(false, null, testActor);
     await instance.setEventSubState({ ids: ["fixture-end-sub", "fixture-chat-sub"] });
     const endAt = Date.now();
     await instance.setSubStateForTest([{ user_id: "72", tier: "1000", source: "paid", ended_at: null,
@@ -2213,7 +2215,7 @@ describe("subscription upgrade ingest", () => {
     for (const rule of savedRules) {
       if (rule.is_fallback) {
         const updated = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}`, {
-          method: "PUT", headers: { "content-type": "application/json" },
+          method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
           body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: true, priority: rule.priority,
             conditions: rule.conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
             cooldown_scope: rule.cooldown_scope, always_actions: [{ type: "ignore", count_as: null }], choices: [],
@@ -2223,7 +2225,7 @@ describe("subscription upgrade ingest", () => {
         await updated.body?.cancel();
       } else if (rule.enabled) {
         const updated = await instance.fetch(new Request(`https://channel.internal/rules/${rule.id}`, {
-          method: "PUT", headers: { "content-type": "application/json" },
+          method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
           body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: false, priority: rule.priority,
             conditions: rule.conditions, text_override: rule.text_override, cooldown_s: rule.cooldown_s,
             cooldown_scope: rule.cooldown_scope, always_actions: rule.always_actions, choices: rule.choices,
@@ -2247,7 +2249,7 @@ describe("subscription upgrade ingest", () => {
       ]]
     ] as const) {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority,
           conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ...conditions] },
           text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -2702,7 +2704,7 @@ describe("subscription upgrade ingest", () => {
       ]]
     ] as const) {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority,
           conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ...conditions] },
           text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -2930,7 +2932,7 @@ describe("subscription upgrade ingest", () => {
     await configureSignals(instance, "71");
     const addRule = async (priority: number, name: string, conditions: Array<Record<string, unknown>>) => {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority,
           conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ...conditions] },
           text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3017,7 +3019,7 @@ describe("subscription upgrade ingest", () => {
     const instance = channel("sub-upgrade-placeholder-message-first");
     await instance.activate("71");
     const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Upgrade placeholders", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ] }, text_override: "{previous_tier} {upgrade_kind}",
         cooldown_s: 0, cooldown_scope: "rule", always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }],
@@ -3025,7 +3027,7 @@ describe("subscription upgrade ingest", () => {
     }));
     expect(ruleResponse.status).toBe(201);
     const silentMessageRule = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Ignore resub message",
         enabled: true, priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "renewal" }, ] }, text_override: null,
         cooldown_s: 0, cooldown_scope: "rule", always_actions: [{ type: "ignore", count_as: null }],
@@ -3190,7 +3192,7 @@ describe("subscription upgrade ingest", () => {
     await configureSignals(instance, "71");
     await storeSnapshotToken(instance, "71");
     const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Upgrade placeholders", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ] }, text_override: "{previous_tier} {upgrade_kind}",
         cooldown_s: 0, cooldown_scope: "rule", always_actions: [], choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 1 }] }], expected_revision: 0 })
@@ -3496,7 +3498,7 @@ describe("subscription upgrade ingest", () => {
     const instance = channel("sub-upgrade-held-merge-release");
     await instance.activate("71");
     const ruleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Ignore non-upgrades", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, { field: "ctx.upgrade", op: "eq", value: false }] },
         text_override: null, cooldown_s: 0, cooldown_scope: "rule",
@@ -3569,7 +3571,7 @@ describe("subscription upgrade ingest", () => {
   it("holds an enriched subscribe behind a pending shared cooldown predecessor", async () => {
     const instance = channel("sub-upgrade-held-shared-cooldown");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Remote upgrade cooldown", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "ctx.upgrade", op: "eq", value: true },
@@ -3609,7 +3611,7 @@ describe("subscription upgrade ingest", () => {
   it("establishes a notice hold for a cooldown deferred subscribe processed in a later batch", async () => {
     const instance = channel("sub-upgrade-later-batch-notice-hold");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Batched remote upgrade", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "3000" },
@@ -3621,7 +3623,7 @@ describe("subscription upgrade ingest", () => {
     expect(response.status).toBe(201);
     await response.body?.cancel();
     const ordinaryResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Gift age lookup", enabled: true,
         priority: 1, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "1000" },
@@ -3772,7 +3774,7 @@ describe("subscription upgrade ingest", () => {
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const remoteResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Remote predecessor", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "3000" },
@@ -3825,7 +3827,7 @@ describe("subscription upgrade ingest", () => {
   it("holds behind a pending lower-priority rule with a shared cooldown", async () => {
     const instance = channel("sub-upgrade-held-lower-rule-cooldown");
     const remoteResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Remote candidate", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "ctx.upgrade", op: "eq", value: true },
@@ -3836,7 +3838,7 @@ describe("subscription upgrade ingest", () => {
     expect(remoteResponse.status).toBe(201);
     await remoteResponse.body?.cancel();
     const cooldownResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Lower shared cooldown", enabled: true,
         priority: 1, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, { field: "ctx.upgrade", op: "eq", value: true }] },
         text_override: null, cooldown_s: 30, cooldown_scope: "rule",
@@ -3879,7 +3881,7 @@ describe("subscription upgrade ingest", () => {
       ], 30]
     ] as const) {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "alertwerk.sub", name, enabled: true, priority,
           conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" }, ...conditions] },
           text_override: null, cooldown_s: cooldownSeconds,
@@ -3924,7 +3926,7 @@ describe("subscription upgrade ingest", () => {
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Tier three upgrade", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "3000" },
@@ -3972,7 +3974,7 @@ describe("subscription upgrade ingest", () => {
     const instance = channel("sub-upgrade-held-notice-single-owner");
     await configureSignals(instance, "71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Tier three upgrade", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "3000" },
@@ -4025,7 +4027,7 @@ describe("subscription upgrade ingest", () => {
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const response = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Tier three upgrade", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "twitch.tier", op: "eq", value: "3000" },
@@ -4292,7 +4294,7 @@ describe("subscription upgrade ingest", () => {
     await instance.suppressAlarmsForTest(true);
     await configureSignals(instance, "71");
     const remoteResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "alertwerk.sub", name: "Remote upgrade", enabled: true,
         priority: 0, conditions: { v: 1, all: [{ field: "ctx.sub_kind", op: "eq", value: "new" },
           { field: "ctx.upgrade", op: "eq", value: true },
@@ -4825,7 +4827,7 @@ describe("subscription upgrade ingest", () => {
     const rule = rules.find((candidate) => candidate.id === ruleId)!;
     const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
         priority: rule.priority, conditions: { ...conditions, all: [
           ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }
@@ -4901,7 +4903,7 @@ describe("subscription upgrade ingest", () => {
     const rule = rules.find((candidate) => candidate.id === ruleId)!;
     const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
         priority: rule.priority, conditions: { ...conditions, all: [
           ...conditions.all,
@@ -4975,7 +4977,7 @@ describe("subscription upgrade ingest", () => {
     const rule = rules.find((candidate) => candidate.id === ruleId)!;
     const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
         priority: rule.priority, conditions: { ...conditions, all: [
           ...conditions.all,
@@ -5047,7 +5049,7 @@ describe("subscription upgrade ingest", () => {
     const rule = rules.find((candidate) => candidate.id === ruleId)!;
     const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(ruleId)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
         priority: rule.priority, conditions: { ...conditions, all: [
           ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }
@@ -5106,7 +5108,7 @@ describe("subscription upgrade ingest", () => {
     const rule = rules.find((candidate) => candidate.is_fallback !== true)!;
     const conditions = rule.conditions as { v: number; all: Array<Record<string, unknown>> };
     const updated = await instance.fetch(new Request(`https://channel.internal/rules/${String(rule.id)}`, {
-      method: "PUT", headers: { "content-type": "application/json" },
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
         priority: rule.priority, conditions: { ...conditions, all: [
           ...conditions.all, { field: "ctx.upgrade", op: "eq", value: true }

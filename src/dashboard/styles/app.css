@@ -724,3 +724,19 @@ body {
 @media(max-width:599px){
   .trim-dialog-fields{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Papierkorb der Mediathek: eine zweite Karte im Seitenfluss, ihre Einträge wie die Medienkarten. */
+.media-trash h2:focus-visible,.media-trash h3:focus-visible,[data-panel-heading=media]:focus-visible{outline:2px solid var(--color-amber);outline-offset:2px}
+.media-trash-intro{max-width:57ch;margin:0 0 12px;color:var(--color-muted);font-size:13px}
+.media-trash-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0;padding:0;list-style:none}
+.media-trash-item{display:flex;flex-direction:column;min-width:0;padding:12px;border:1px solid var(--color-line);border-radius:8px}
+.media-trash-item .media-preview{position:relative;flex:none}
+.media-trash-item audio{display:none}
+.media-trash-item h3{margin:12px 0 0;overflow:hidden;color:var(--color-ink);font-size:13px;font-weight:700;letter-spacing:0;text-overflow:ellipsis;text-transform:none;white-space:nowrap}
+.media-trash-item p{margin:6px 0 0;font-size:12px;overflow-wrap:anywhere}
+/* Am unteren Rand, damit die Knöpfe einer Reihe auf einer Höhe stehen. */
+.media-trash-actions{display:grid;gap:8px;margin-top:auto;padding-top:12px}
+.media-usage-text{align-items:baseline}
+.media-usage-jump{min-height:24px;margin-left:16px;padding:0;border:0;background:transparent;color:var(--color-ink);font:12px "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:600px){.media-usage-jump{justify-self:start;margin-left:0}}
+

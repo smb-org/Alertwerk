@@ -872,6 +872,18 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it.each([
+    ["change_history_full", 409, "Der Änderungsverlauf ist voll"],
+    ["change_log_failed", 500, "nicht im Änderungsverlauf festhalten"]
+  ])("says why an alert could not be deleted: %s", async (error, status, text) => {
+    const { window } = await initializeEditor((_path, method) =>
+      method === "DELETE" ? Response.json({ error }, { status }) : Response.json({}));
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    query<HTMLButtonElement>(window.document, '[data-alert-delete="1"]')!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain(text));
+    await window.happyDOM.abort();
+  });
+
   it("keeps a newly opened draft when an earlier alert deletion returns", async () => {
     let finishDelete!: () => void;
     let deleteStarted!: () => void;

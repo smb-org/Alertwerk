@@ -396,10 +396,23 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     }
   }
 
+  private dropSchema17ForTest(): void {
+    for (const table of ["change_element", "change_entry"]) this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    for (const [table, names] of [["media", ["trashed_at"]],
+      ["rule", ["activation_state", "activation_revision", "activation_operation"]]] as const) {
+      const columns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray()
+        .map((column) => column.name);
+      for (const name of names) {
+        if (columns.includes(name)) this.ctx.storage.sql.exec(`ALTER TABLE ${table} DROP COLUMN ${name}`);
+      }
+    }
+  }
+
   async prepareSchema15ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.writeKv("schema_version", "15");
     });
   }
@@ -409,14 +422,16 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
     this.ctx.storage.transactionSync(() => {
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.writeKv("schema_version", "14");
     });
   }
 
-  /** The state a later version leaves behind: two nullable trim columns on media and version 16. */
+  /** The state before migration 17: no change tables and none of its columns, but both trim columns on media. */
   async prepareSchema16ForTest(): Promise<void> {
     this.requireTestMode();
     this.ctx.storage.transactionSync(() => {
+      this.dropSchema17ForTest();
       const columns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(media)").toArray()
         .map((column) => column.name);
       for (const name of ["trim_start_ms", "trim_end_ms"]) {
@@ -427,11 +442,13 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
   }
 
   /**
-   * The state a later version leaves behind: both change tables with their indexes, `media.trashed_at`, the three
-   * activation columns on rule and version 17. This is the fixed contract of schema 17, not a draft of it.
+   * Turns schema 16 into schema 17 without the migration: both change tables with their indexes, `media.trashed_at` and
+   * the three activation columns on rule. This is the fixed contract of schema 17 that migration 17 is compared with,
+   * not a draft of it. Does nothing on a channel that already is on version 17.
    */
   async prepareSchema17ForTest(): Promise<void> {
     this.requireTestMode();
+    if (this.readKv("schema_version") === "17") return;
     this.ctx.storage.transactionSync(() => {
       for (const statement of [
         `CREATE TABLE change_entry (
@@ -493,6 +510,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.writeKv("schema_version", "13");
     });
   }
@@ -543,6 +561,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS event_log_history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN history");
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN trace");
@@ -564,6 +583,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_notice");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_state");
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS sub_end_reconcile");
@@ -582,6 +602,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       this.ctx.storage.sql.exec("ALTER TABLE event DROP COLUMN delivery_attempts");
       this.writeKv("schema_version", "10");
     });
@@ -915,6 +936,7 @@ export abstract class ChannelTestHooks extends ChannelAdmin {
       this.dropAlertMediaColumnsForTest();
       this.dropRuleIncludeGiftsForTest();
       this.dropMediaTrimColumnsForTest();
+      this.dropSchema17ForTest();
       const ruleColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(rule)").toArray();
       if (ruleColumns.some((column) => column.name === "is_legacy_fallback")) {
         this.ctx.storage.sql.exec("ALTER TABLE rule DROP COLUMN is_legacy_fallback");

@@ -190,3 +190,22 @@ export function validateAlertName(value: unknown): { field: string; code: string
   return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 80
     ? null : { field: "name", code: "text" };
 }
+
+export function noStoreHeaders(): HeadersInit { return { "Cache-Control": "no-store" }; }
+
+export function apiJson(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: noStoreHeaders() });
+}
+
+export function apiError(error: string, status: number, extra: Record<string, unknown> = {}): Response {
+  return apiJson({ error, ...extra }, status);
+}
+
+export function apiValidation(fields: Array<{ field: string; code: string }>): Response {
+  return apiJson({ error: "validation_failed", fields }, 400);
+}
+
+export function checkRevision(expected: unknown, current: number): Response | null {
+  if (!Number.isSafeInteger(expected) || (expected as number) < 0) return apiError("invalid_expected_revision", 400);
+  return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
+}

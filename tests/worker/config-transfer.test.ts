@@ -1,8 +1,11 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { fixtureFor } from "../../src/fixtures";
+import type { ChangeActor } from "../../src/shared/changes";
+import { testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -19,10 +22,9 @@ interface DirectoryRpc {
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   suppressAlarmsForTest(suppress: boolean): Promise<void>;
-  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }): Promise<{ ok: boolean }>;
-  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string }>;
-  createCounter(label: string): Promise<{ ok: boolean; counter?: { name: string } }>;
-  prepareSchema17ForTest(): Promise<void>;
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor): Promise<{ ok: boolean }>;
+  addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string }>;
+  createCounter(label: string, actor: ChangeActor): Promise<{ ok: boolean; counter?: { name: string } }>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
 }
@@ -124,8 +126,8 @@ const WEBHOOK_URL = "https://discord.com/api/webhooks/1/secret-hook-token";
 
 async function seedSource(source: { id: string; cookie: string }): Promise<void> {
   const stub = channelStub(source.id);
-  await stub.addWebhookTarget("Discord", WEBHOOK_URL);
-  await stub.createCounter("Tode");
+  await stub.addWebhookTarget("Discord", WEBHOOK_URL, testActor);
+  await stub.createCounter("Tode", testActor);
   const spare = await apiJson(source, "/alerts", "POST", {
     name: "Ersatz", doc: (await exportJson(source.id)).alerts[0].doc, expected_revision: 0 }, 201);
   const fresh = await apiJson(source, "/alerts", "POST", {
@@ -169,7 +171,7 @@ describe("channel export and import", () => {
     const source = await addChannel();
     const stub = channelStub(source.id);
     await stub.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
-      api_url: "https://topfi.example", api_key: "api-secret" });
+      api_url: "https://topfi.example", api_key: "api-secret" }, testActor);
     await seedSource(source);
     const { response, text } = await exportOf(source.id);
 
@@ -197,10 +199,12 @@ describe("channel export and import", () => {
     const target = await addChannel();
     await seedSource(source);
     const targetStub = channelStub(target.id);
-    const targetHook = await targetStub.addWebhookTarget("Discord", "https://discord.com/api/webhooks/2/other-token");
+    const targetHook = await targetStub.addWebhookTarget("Discord", "https://discord.com/api/webhooks/2/other-token", testActor);
     const oldRules = await apiJson(target, "/rules?event_type=channel.follow");
     const oldRule = oldRules.rules[0];
     const oldSettings = await apiJson(target, "/config");
+    const highest = Math.max(...[oldRules.rules, (await apiJson(target, "/alerts")).alerts, (await apiJson(target, "/lists")).lists]
+      .flat().map((record: Json) => record.revision as number));
     const sourceExport = await exportJson(source.id);
     expect(sourceExport.alerts.map((alert: Json) => alert.id)).toContain(5);
 
@@ -228,7 +232,7 @@ describe("channel export and import", () => {
     const staleSettings = await api(target, "/config", "PUT", { expected_revision: oldSettings.revision, timezone: "UTC" });
     expect(staleSettings.status).toBe(409);
     const refreshed = await apiJson(target, "/lists");
-    expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: 1 });
+    expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: highest + 1 });
   });
 
   it("keeps the layer timing through export and import", async () => {
@@ -379,14 +383,19 @@ describe("channel export and import", () => {
     expect((await exportOf(target.id)).text).toBe(before);
   });
 
-  it("locks the import on schema 17 before any other check, while the export still works", async () => {
+  it("locks the import on a later schema before any other check, while the export still works", async () => {
     const source = await addChannel();
     const target = await addChannel();
     await seedSource(source);
     await seedSource(target);
     const valid = await exportJson(source.id);
     valid.settings = { ...valid.settings, timezone: "Europe/Berlin", voice: "de-DE-Neural2-C" };
-    await channelStub(target.id).prepareSchema17ForTest();
+    // Raised under the running object: a start would reject a version above the own one.
+    const setSchemaVersion = (version: number): Promise<void> => runInDurableObject(env.CHANNEL.getByName(target.id),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.sql.exec("UPDATE kv SET value = ? WHERE key = 'schema_version'", String(version));
+      });
+    await setSchemaVersion(SCHEMA_VERSION + 1);
     const before = await exportOf(target.id);
     expect(before.response.status).toBe(200);
 
@@ -409,6 +418,9 @@ describe("channel export and import", () => {
     const after = await exportOf(target.id);
     expect(after.response.status).toBe(200);
     expect(after.text).toBe(before.text);
+
+    await setSchemaVersion(SCHEMA_VERSION);
+    expect((await importInto(target.id, valid, "?allow_missing=1")).status).toBe(200);
   });
 
   it("schedules exactly one subscription reconcile when the import needs new subscriptions", async () => {
@@ -425,8 +437,8 @@ describe("channel export and import", () => {
       const original = internals.queueEventSubReconcile.bind(instance);
       let calls = 0;
       internals.queueEventSubReconcile = () => { calls += 1; return original(); };
-      const result = (instance as unknown as { importConfig(body: unknown, allow: boolean): Promise<{ status: number }> })
-        .importConfig(full, false);
+      const result = (instance as unknown as { importConfig(body: unknown, allow: boolean, actor: ChangeActor): Promise<{ status: number }> })
+        .importConfig(full, false, testActor);
       const outcome = await result;
       expect(outcome.status, (outcome as { json?: string }).json).toBe(200);
       return calls;

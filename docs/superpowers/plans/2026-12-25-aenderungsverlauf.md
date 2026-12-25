@@ -328,7 +328,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
   - „Entfernen einer Variante ist geschützt und nennt sie in `removed`“.
   - „Varianten an Tag 0 entfernt, Alert an Tag 80 gelöscht: Der Regelstand läuft mit dem Alert-Stand ab“ (Teil von K7).
   - „Rücknahme einer Chat-Regel“: beide Einträge dieselbe Person, der zweite mit `origin = rollback`. Bei vollem geschütztem Platz und nach dem Schreiben gescheitertem `commitChatSlotReservation`: Anlegen und Ändern werden vollständig zurückgenommen, Antwort `409` mit `chat_capacity`.
-- [ ] Umsetzen. Der Eintrag entsteht in der Transaktion von `applySubscriptionCoverageChange`. Verschobene Nachbarregeln sind keine eigenen Elemente. `rowsWritten`-Budget: höchstens 8 zusätzliche Zeilen je Einzeländerung, im Test festhalten.
+- [ ] Umsetzen. Der Eintrag entsteht in der Transaktion von `applySubscriptionCoverageChange`. Verschobene Nachbarregeln sind keine eigenen Elemente. `rowsWritten`-Budget: höchstens 10 zusätzliche Zeilen je Einzeländerung (gemessen: Eintrag 5, Element 3 bis 4, je Summe in `kv` 1), im Test festhalten.
 - [ ] Commit: `✨ feat(changes): Alerts und Regeln protokollieren`
 
 ### Task 1.5: Listen, Zähler, Einstellungen, Geheimnisse, Links
@@ -430,7 +430,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 
 **Interfaces:**
 - `GET /media/trash` → `{ media: { id, name, kind, bytes, duration_ms, trashed_at, expires_at, actor }[] }`; `GET /changes/media/<id>`: Datei aus dem Papierkorb, `Cache-Control: no-store`, Range wie `serveMedia`.
-- `POST /media/<id>/restore` → 200 mit dem Medium; Besitzer, Manager, Super-Admin. `POST /media/<id>/purge` → 204; nur Besitzer und Super-Admin. Fehler: `forbidden` 403, `media_not_in_trash` 409, `authorization_unavailable` 503.
+- `POST /media/<id>/restore` → 200 mit dem Medium; Besitzer, Manager, Super-Admin. `POST /media/<id>/purge` mit `{ trashed_at }` aus der Liste → 204; nur Besitzer und Super-Admin. Fehler: `forbidden` 403, `media_not_in_trash` 409, `authorization_unavailable` 503.
 - `authorizeSession(env, channelId, session: { uid, epoch }, roles): Promise<ChangeActorRole>`: fragt `authorize` beim `DirectoryObject`, immer das letzte `await` vor der Transaktion. Beim Admin-Token entfällt der Aufruf.
 - `restoreMedia(ctx, id, now)`: hebt den Papierkorb auf; Schritt 2 nutzt dieselbe Funktion.
 
@@ -461,15 +461,14 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
 ### Freigabe Schritt 1 (Menschen)
 
 **Vor dem Merge und dem Release**
-- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das weder mergen noch veröffentlichen.
+- Schritt 0 **läuft in Produktion** (nicht nur gemergt), `SCHEMA_TOLERATED_VERSION` ist dort 17. Ohne das weder mergen noch veröffentlichen. Erfüllt: Er läuft dort seit dem 25.12.2026 als v0.2.0.
 - Schritt 1 bekommt ein eigenes Release mit eigenem Tag.
 - Das Schema im PR ist gleich dem Vertrag oben.
-- Probe auf der Testinstanz: Schritt 1 deployen, Alert mit Video löschen; Schritt 0 deployen, ein weiteres Video löschen, einen Alert zu löschen und aus einer Regel zu entfernen versuchen (beides gesperrt), ebenso einen Import; Schritt 1 erneut deployen; beide Videos stehen im Papierkorb, eines zurückholen und abspielen.
-- Volles Kontingent auf der Testinstanz: löschen, endgültig löschen, hochladen gelingt.
+- Keine Probe auf einer Testinstanz (Entscheidung vom 25.12.2026): Noch nutzt niemand das Overlay. An ihre Stelle tritt der Kurztest nach dem Deploy. **Damit bleibt offen:** Der Wechsel zurück auf v0.2.0 und wieder vor ist nur durch automatische Tests geprüft (`changes-fallback.test.ts`, `changes-rollback.test.ts`), nicht auf echtem Cloudflare; dasselbe gilt für das volle Kontingent.
 - Beim Deploy läuft kein Stream. Schritt 1 ist für sich nutzbar und muss nicht auf Schritt 2 warten.
 
-**Nach dem Deploy:** `/health` grün; Overlay verbindet sich neu; Test-Alert spielt; Alert und Regel speichern; ein Testmedium löschen und aus dem Papierkorb zurückholen.
-**Rückweg:** nur auf Schritt 0 mit `gh workflow run release.yml -f tag=<Tag von Schritt 0>`, nie mit dem Ausgangs-Tag oder weiter zurück, sonst starten die Kanäle nicht. Nur durch Menschen und nur, wenn kein Stream läuft. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf.
+**Nach dem Deploy, Kurztest in der Produktion:** `/health` grün; Overlay verbindet sich neu; einen Alert mit Bild und Ton spielen; einen Alert und eine Regel speichern; ein Video löschen, im Papierkorb ansehen, zurückholen und abspielen; ein anderes endgültig löschen.
+**Rückweg:** nur auf Schritt 0 mit `gh workflow run release.yml -f tag=v0.2.0`, nie mit dem Ausgangs-Tag oder weiter zurück, sonst starten die Kanäle nicht. Nur durch Menschen und nur, wenn kein Stream läuft. Dort sind Löschen, Import und das Entfernen von Verweisen gesperrt, Medien wandern weiter in den Papierkorb, andere Änderungen bleiben ohne Verlauf. Ein gesperrter Kanal wird nach Rückfall und erneutem Upgrade erst beim nächsten Aufruf geweckt; sein Papierkorb wird dann zu spät geleert, nie zu früh.
 
 ---
 
@@ -748,7 +747,7 @@ Alle stehen auch in der Spec. 1 bis 6 waren bei der Freigabe des Plans bekannt, 
 2. Im Rückfall gelöschte Medien werden mit unbekannter Person nacherfasst.
 3. Papierkorbliste, Zurückholen einzelner Medien und vorzeitiges Leeren kommen schon mit Schritt 1, in der Mediathek statt unter „Änderungen“.
 4. Die Rücknahme einer Chat-Regel hebt keinen Stand auf.
-5. Höchstens 8 statt rund 4 Schreibzeilen je Änderung.
+5. 10 statt rund 4 Schreibzeilen je Änderung, 11 beim Löschen, 14 bei der allerersten Löschung im Kanal (gemessen).
 6. „Nur der Verweis entfällt“ beim Topfi-Ersatz verlangt in Schritt 3, dass Topfi-Aktionen ohne Ersatz-Alert zulässig werden. Bis dahin entfällt beim Zurückholen die ganze Aktion.
 7. Der Import ist im Rückfall gesperrt, wird ab Schritt 1 gesichert und bei zu wenig Verlaufsplatz abgelehnt.
 8. Beim Zurückholen eines Imports lässt sich unverändert Importiertes mit entfernen.

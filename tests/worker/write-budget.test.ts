@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureFor } from "../../src/fixtures";
 import { EVENT_VERSIONS } from "../../src/channel";
 import { EVENT_TYPES, type EventType, type RuleCondition } from "../../src/shared/types";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment } from "./test-lifecycle";
 
 interface BudgetChannel {
@@ -26,7 +28,7 @@ interface BudgetChannel {
   totalSqlRowsWrittenForTest(): Promise<number>;
   setLegacyRuleActionsForTest(ruleId: number, actions: unknown[], choices?: unknown[]): Promise<void>;
   storeUserToken(channelId: string, token: { accessToken: string; refreshToken: string; expiresAt: number;
-    scopes: string[] }): Promise<{ ok: boolean; error?: string }>;
+    scopes: string[] }, actor: ChangeActor): Promise<{ ok: boolean; error?: string }>;
   setUserAccessTokenForTest(token: string): Promise<void>;
   setUserValidatedAtForTest(at: number): Promise<void>;
   setEventSubState(state: { ids: string[] }): Promise<void>;
@@ -44,7 +46,7 @@ function channel(id: string): BudgetChannel {
 async function createRule(instance: BudgetChannel, type: EventType, conditions: RuleCondition[] = [], cooldown = 0): Promise<void> {
   const effectiveCooldown = type === "channel.chat.message" ? Math.max(cooldown, 5) : cooldown;
   const response = await instance.fetch(new Request("https://channel.internal/rules", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ event_type: type, name: "Budget fixture", enabled: true, priority: 0,
       conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: effectiveCooldown,
       cooldown_scope: "user", always_actions: [],
@@ -172,7 +174,7 @@ describe("event write budget", () => {
       { type: "chat_reply", mode: "fixed", text: "Hallo" }
     ]);
     await instance.storeUserToken(channelId, { accessToken: "fixture-user-token", refreshToken: "fixture-refresh-token",
-      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] });
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:write:chat", "user:bot"] }, testActor);
     await instance.setUserAccessTokenForTest("fixture-user-token");
     await instance.setUserValidatedAtForTest(Date.now() + 60 * 60_000);
     await instance.suppressAlarmsForTest(true);
@@ -263,7 +265,7 @@ describe("event write budget", () => {
     })));
     const addRule = async (name: string, conditions: RuleCondition[]) => {
       const response = await instance.fetch(new Request("https://channel.internal/rules", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
         body: JSON.stringify({ event_type: "channel.chat.message", name, enabled: true, priority: 0,
           conditions: { v: 1, all: conditions }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
           always_actions: [{ type: "ignore", count_as: null }], choices: [], expected_revision: 0 })
@@ -275,7 +277,7 @@ describe("event write budget", () => {
       { field: "ctx.role", op: "in", value: ["follower"] }
     ]);
     const actionRuleResponse = await instance.fetch(new Request("https://channel.internal/rules", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ event_type: "channel.chat.message", name: "Local action", enabled: true, priority: 0,
         conditions: { v: 1, all: [{ field: "twitch.chatter_user_login", op: "eq", value: "action_viewer" }] },
         text_override: null, cooldown_s: 5, cooldown_scope: "user",

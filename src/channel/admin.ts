@@ -24,33 +24,39 @@ import { isCounterName } from "../actions/counter";
 import { validateDiscordWebhookUrl } from "../actions/webhook";
 import { speak, speakPolicy } from "../voice";
 import { DEFAULT_GOOGLE_TTS_VOICE, GOOGLE_TTS_VOICES, isGoogleTtsVoice } from "../shared/voice";
-import { deleteMediaObject, exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
+import { exceedsChannelMediaQuota, MEDIA_RESERVATION_TTL_MS, mediaKindsForValidation,
   persistMediaMetadata, storeMediaUpload } from "../media";
 import { matchesBlockTerms } from "../text-policy";
 import { topfiScenePlacement, type TopfiEmbed } from "../stage";
 import { decryptAesGcm, encryptAesGcm } from "../crypto";
-import { getUsers } from "../twitch";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, isEventType, numberInRange, eventSubTypesChanged,
-  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isListName, isLogin,
-  isDisplayName, validateAlertName
+  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
+  isDisplayName, validateAlertName,
+  apiError, apiJson, apiValidation, checkRevision, noStoreHeaders
 } from "./helpers";
-import { EVENT_VERSIONS, ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
+import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
-import { updateMediaRecord } from "./media-update";
+import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
+import { AuthorizationError, confirmActor } from "./changes/authorize";
+import { listTrash, trashedMediaKey } from "./changes/trash";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
+import {
+  addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
+} from "./lists";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
-import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
+import { runsOnNewerSchema } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
-import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { raiseRevisionHighWater } from "./changes/revision";
-import { isRollbackRequest, replayActorId } from "../channel-request";
+import { changeElement, changeSettings, recordNamed } from "./changes/element";
+import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
+import { isRollbackRequest, sessionEpochOf } from "../channel-request";
+import type { ChangeActor } from "../shared/changes";
+import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
-
-const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
 
 function slugCounterLabel(label: string): string {
   const slug = label.toLocaleLowerCase("de-DE").replace(/ß/gu, "ss").normalize("NFKD")
@@ -77,6 +83,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected async handleRulesCrud(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const actor = actorFromHeaders(request.headers);
+    if (!actor && requestNeedsActor(request.method, path)) return apiError(ACTOR_MISSING.error, 500);
     if (path === "/events" && request.method === "GET") return this.listEventLog(url);
     const eventDetailMatch = path.match(/^\/events\/([1-9][0-9]*)$/u);
     if (eventDetailMatch && request.method === "GET") return this.readEventDetail(Number(eventDetailMatch[1]));
@@ -87,7 +95,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         if (!parsed.ok) return apiError(parsed.error, parsed.status);
         if (Object.keys(parsed.value).length > 0) return apiError("invalid_replay_request", 400);
       }
-      return this.replayEvent(Number(replayMatch[1]), replayActorId(request));
+      return this.replayEvent(Number(replayMatch[1]), actor?.id ?? null);
     }
     if (path === "/catalog" && request.method === "GET") {
       const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
@@ -99,7 +107,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       return apiJson({ config: parseJson(this.readKv("config")), block_terms: parseJson(this.readKv("block_terms")) ?? [],
         revision: Number(this.readKv("settings_revision") ?? 1) });
     }
-    if (path === "/config" && request.method === "PUT") return this.updateSettingsConfig(await readApiJson(request, 16 * 1024));
+    if (path === "/config" && request.method === "PUT") return this.updateSettingsConfig(await readApiJson(request, 16 * 1024), actor!);
     if (path === "/voices" && request.method === "GET") {
       const voice = parseJson(this.readKv("voice_default"));
       return apiJson({ provider: "google", voice: isRecord(voice) && isGoogleTtsVoice(voice.voice)
@@ -110,7 +118,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
       if (Object.keys(parsed.value).some((key) => key !== "voice") || typeof parsed.value.voice !== "string" ||
           !isGoogleTtsVoice(parsed.value.voice)) return apiValidation([{ field: "voice", code: "voice" }]);
-      this.writeKv("voice_default", JSON.stringify({ provider: "google", voice: parsed.value.voice }));
+      const voice = JSON.stringify({ provider: "google", voice: parsed.value.voice });
+      this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "settings", key: "voice", actor: actor!,
+        now: Date.now() }, () => this.writeKv("voice_default", voice)));
       return apiJson({ provider: "google", voice: parsed.value.voice });
     }
     if (path === "/voices/preview" && request.method === "POST") return this.previewVoice(await readApiJson(request, 2_048));
@@ -128,7 +138,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         preview_media_id: previewKind === "image" ? previewMediaId : null,
         scene_place: topfiScenePlacement(embed, this.sceneSize()) });
     }
-    if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048));
+    if (path === "/topfi" && request.method === "PUT") return await this.updateTopfiSettings(await readApiJson(request, 2_048), actor!);
     if (path === "/rules" && request.method === "GET") {
       const eventType = url.searchParams.get("event_type");
       if (eventType && !(RULE_EVENT_TYPES as readonly string[]).includes(eventType)) return apiError("invalid_event_type", 400);
@@ -141,12 +151,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/rules" && request.method === "POST") {
       const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createRule(parsed.value);
+      return this.createRule(parsed.value, actor!);
     }
     if (path === "/rules/reorder" && request.method === "POST") {
       const parsed = await readApiJson(request, 16 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.reorderRules(parsed.value);
+      return this.reorderRules(parsed.value, actor!);
     }
     const ruleMatch = path.match(/^\/rules\/([1-9][0-9]*)$/u);
     const previewMatch = path.match(/^\/rules\/([1-9][0-9]*)\/preview$/u);
@@ -158,12 +168,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (ruleMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
+      return this.updateRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (ruleMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
+      return this.deleteRule(Number(ruleMatch[1]), parsed.value, actor!, isRollbackRequest(request));
     }
     if (path === "/alerts" && request.method === "GET") {
       return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
@@ -174,7 +184,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/alerts" && request.method === "POST") {
       const parsed = await readApiJson(request, 72 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createAlert(parsed.value);
+      return this.createAlert(parsed.value, actor!);
     }
     const alertMatch = path.match(/^\/alerts\/([1-9][0-9]*)$/u);
     if (alertMatch && request.method === "GET") {
@@ -186,25 +196,30 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (alertMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 72 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateAlert(Number(alertMatch[1]), parsed.value);
+      return this.updateAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (alertMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteAlert(Number(alertMatch[1]), parsed.value);
+      return this.deleteAlert(Number(alertMatch[1]), parsed.value, actor!);
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
-    if (path === "/media" && request.method === "POST") return this.createMedia(request);
+    if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
+    if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
+    const trashMatch = path.match(/^\/media\/([1-9][0-9]*)\/(restore|purge)$/u);
+    if (trashMatch && request.method === "POST") {
+      return this.changeTrash(request, Number(trashMatch[1]), trashMatch[2] as "restore" | "purge", actor!);
+    }
     const mediaMatch = path.match(/^\/media\/([1-9][0-9]*)$/u);
     if (mediaMatch && request.method === "PATCH") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateMedia(Number(mediaMatch[1]), parsed.value);
+      return this.updateMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
     if (mediaMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteMedia(Number(mediaMatch[1]), parsed.value);
+      return await this.deleteMedia(Number(mediaMatch[1]), parsed.value, actor!);
     }
     if (path === "/lists" && request.method === "GET") {
       return apiJson({ lists: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
@@ -215,10 +230,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (path === "/lists" && request.method === "POST") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.createList(parsed.value);
+      return createList(this.changeContext(), parsed.value, actor!);
     }
     const listMembersMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members$/u);
-    if (listMembersMatch && request.method === "GET") return this.readListMembers(Number(listMembersMatch[1]), url);
+    if (listMembersMatch && request.method === "GET") {
+      return readListMembers(this.changeContext(), Number(listMembersMatch[1]), url);
+    }
     if (listMembersMatch && request.method === "POST") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
@@ -237,19 +254,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
             new Set((logins as string[]).map((login) => login.toLowerCase())).size !== logins.length) {
           return apiValidation([{ field: "logins", code: "members" }]);
         }
-        try {
-          const resolved = await this.getUsersByLogins(logins as string[]);
-          const byLogin = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.login.toLowerCase(), user]));
-          const members = (logins as string[]).map((login) => byLogin.get(login.toLowerCase())).filter(
-            (user): user is HelixUserRecord => user !== undefined
-          ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
-          const missing = (logins as string[]).filter((login) => !byLogin.has(login.toLowerCase()));
-          if (members.length === 0) return apiJson({ error: "validation_failed",
-            fields: [{ field: "logins", code: "user_not_found", values: missing }] }, 400);
-          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing);
-        } catch {
-          return apiError("helix_unavailable", 502);
-        }
+        let resolved: unknown[];
+        try { resolved = await this.getUsersByLogins(logins as string[]); } catch { return apiError("helix_unavailable", 502); }
+        const byLogin = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.login.toLowerCase(), user]));
+        const members = (logins as string[]).map((login) => byLogin.get(login.toLowerCase())).filter(
+          (user): user is HelixUserRecord => user !== undefined
+        ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
+        const missing = (logins as string[]).filter((login) => !byLogin.has(login.toLowerCase()));
+        if (members.length === 0) return apiJson({ error: "validation_failed",
+          fields: [{ field: "logins", code: "user_not_found", values: missing }] }, 400);
+        return addResolvedListMembers(this.changeContext(), Number(listMembersMatch[1]), parsed.value,
+          members, actor!, missing);
       }
       if (Array.isArray(parsed.value.user_ids)) {
         const userIds = parsed.value.user_ids;
@@ -258,28 +273,26 @@ export abstract class ChannelAdmin extends ChannelIngest {
             new Set(userIds as string[]).size !== userIds.length) {
           return apiValidation([{ field: "user_ids", code: "members" }]);
         }
-        try {
-          const resolved = await this.withAppAccessToken((token) => getUsers(token, this.env.TWITCH_CLIENT_ID!,
-            userIds as string[]));
-          const byId = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.id, user]));
-          const members = (userIds as string[]).map((userId) => byId.get(userId)).filter(
-            (user): user is HelixUserRecord => user !== undefined
-          ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
-          const missing = (userIds as string[]).filter((userId) => !byId.has(userId));
-          if (members.length === 0) return apiJson({ error: "validation_failed",
-            fields: [{ field: "user_ids", code: "user_not_found", values: missing }] }, 400);
-          return this.addResolvedListMembers(Number(listMembersMatch[1]), parsed.value, members, missing, "user_ids");
-        } catch {
-          return apiError("helix_unavailable", 502);
-        }
+        let resolved: unknown[];
+        try { resolved = await this.getUsersByIds(userIds as string[]); } catch { return apiError("helix_unavailable", 502); }
+        const byId = new Map(resolved.filter(isHelixUserRecord).map((user) => [user.id, user]));
+        const members = (userIds as string[]).map((userId) => byId.get(userId)).filter(
+          (user): user is HelixUserRecord => user !== undefined
+        ).map((user) => ({ user_id: user.id, login: user.login, display_name: user.display_name }));
+        const missing = (userIds as string[]).filter((userId) => !byId.has(userId));
+        if (members.length === 0) return apiJson({ error: "validation_failed",
+          fields: [{ field: "user_ids", code: "user_not_found", values: missing }] }, 400);
+        return addResolvedListMembers(this.changeContext(), Number(listMembersMatch[1]), parsed.value,
+          members, actor!, missing, "user_ids");
       }
-      return this.addListMember(Number(listMembersMatch[1]), parsed.value);
+      return addListMember(this.changeContext(), Number(listMembersMatch[1]), parsed.value, actor!);
     }
     const listMemberMatch = path.match(/^\/lists\/([1-9][0-9]*)\/members\/([0-9]{1,25})$/u);
     if (listMemberMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteListMember(Number(listMemberMatch[1]), listMemberMatch[2]!, parsed.value);
+      return deleteListMember(this.changeContext(), Number(listMemberMatch[1]), listMemberMatch[2]!, parsed.value,
+        actor!);
     }
     const listMatch = path.match(/^\/lists\/([1-9][0-9]*)$/u);
     if (listMatch && request.method === "GET") {
@@ -291,12 +304,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (listMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateList(Number(listMatch[1]), parsed.value);
+      return updateList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
     if (listMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteList(Number(listMatch[1]), parsed.value);
+      return deleteList(this.changeContext(), Number(listMatch[1]), parsed.value, actor!);
     }
     return apiError("not_found", 404);
   }
@@ -508,7 +521,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counts;
   }
 
-  private createRule(value: Record<string, unknown>): Response {
+  private createRule(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     if (!(RULE_EVENT_TYPES as readonly unknown[]).includes(value.event_type)) {
       return apiValidation([{ field: "event_type", code: "event_type" }]);
@@ -528,7 +541,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
       `SELECT MIN(position) AS position FROM rule WHERE event_type = ?
        AND (is_fallback = 1 OR is_legacy_fallback = 1)`, eventType
     ).toArray()[0]?.position ?? count;
-    const id = this.applySubscriptionCoverageChange(now, () => {
+    const changes = this.changeContext();
+    const recordId = crypto.randomUUID();
+    const id = this.applySubscriptionCoverageChange(now, () => changeElement(changes, { kind: "rule", key: recordId, actor, now }, () => {
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
         eventType, fallbackPosition);
@@ -542,11 +557,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
         value.cooldown_s, value.cooldown_scope, value.priority,
         JSON.stringify(value.always_actions), JSON.stringify(value.choices),
         ruleNeedsRemote(eventType, conditions) ? 1 : 0,
-        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, crypto.randomUUID(),
+        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, recordId,
         value.include_gifts === true ? 1 : 0
       );
       return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
-    });
+    }));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -556,7 +571,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
-  private updateRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
+  private updateRule(id: number, value: Record<string, unknown>, actor: ChangeActor, rollback: boolean): Response {
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
     const conflict = checkRevision(value.expected_revision, row.revision);
@@ -579,7 +594,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const beforeTypes = this.eventSubTypes();
     const nextRevision = row.revision + 1;
     const now = Date.now();
-    this.applySubscriptionCoverageChange(now, () => this.ctx.storage.sql.exec(
+    const changes = this.changeContext();
+    const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
+    this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => this.ctx.storage.sql.exec(
         `UPDATE rule SET enabled = ?, name = ?, conditions = ?, text_override = ?, cooldown_s = ?, cooldown_scope = ?,
            priority = ?, always_actions = ?, choices = ?, needs_remote = ?, tts_user_text = ?, updated_at = ?,
            revision = ?, include_gifts = ?
@@ -591,7 +608,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, nextRevision,
         typeof value.include_gifts === "boolean" ? (value.include_gifts ? 1 : 0) : row.include_gifts,
         id, row.revision, row.record_id
-      ));
+      )));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -601,7 +618,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(this.readRule(id));
   }
 
-  private deleteRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
+  private deleteRule(id: number, value: Record<string, unknown>, actor: ChangeActor, rollback: boolean): Response {
     // A rejected new rule must not stay behind, so the Worker may take back its own write.
     if (!rollback && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; event_type: string; position: number; is_fallback: number; revision: number }>(
@@ -614,14 +631,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
       { revision: row.revision, record_id: row.record_id });
     const beforeTypes = this.eventSubTypes();
-    this.applySubscriptionCoverageChange(Date.now(), () => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
+    const now = Date.now();
+    const changes = this.changeContext();
+    const change = { kind: "rule", key: row.record_id, actor, now, rollback } as const;
+    this.applySubscriptionCoverageChange(now, () => changeElement(changes, change, () => {
+      raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
       this.ctx.storage.sql.exec(
         "UPDATE rule SET position = position - 1 WHERE event_type = ? AND position > ?",
         row.event_type, row.position);
-    });
+    }));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -631,7 +651,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
-  private reorderRules(value: Record<string, unknown>): Response {
+  private reorderRules(value: Record<string, unknown>, actor: ChangeActor): Response {
     const unknown = Object.keys(value).find((key) =>
       !["event_type", "ids", "expected_revisions", "expected_record_ids"].includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
@@ -655,14 +675,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (value.expected_record_ids[String(row.id)] !== row.record_id) return apiError("record_identity_conflict", 409,
         { revision: row.revision, record_id: row.record_id });
     }
-    this.ctx.storage.transactionSync(() => {
+    const now = Date.now();
+    const change = { kind: "rule_order", key: value.event_type as RuleEventType, action: "reorder", actor, now } as const;
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), change, () => {
       ids.forEach((id, position) => {
         const row = rows.find((candidate) => candidate.id === id);
         const current = this.ctx.storage.sql.exec<{ position: number }>("SELECT position FROM rule WHERE id = ?", id)
           .toArray()[0]?.position;
         if (row && current !== position) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          position, Date.now(), id
+          position, now, id
         );
       });
       const legacyFallback = rows.find((row) => row.is_legacy_fallback === 1);
@@ -671,7 +693,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
           legacyFallback.id).toArray()[0]?.position;
         if (current !== ids.length) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          ids.length, Date.now(), legacyFallback.id);
+          ids.length, now, legacyFallback.id);
       }
       const fallback = rows.find((row) => row.is_fallback === 1);
       if (fallback) {
@@ -680,9 +702,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
         const fallbackPosition = ids.length + (legacyFallback ? 1 : 0);
         if (current !== fallbackPosition) this.ctx.storage.sql.exec(
           "UPDATE rule SET position = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-          fallbackPosition, Date.now(), fallback.id);
+          fallbackPosition, now, fallback.id);
       }
-    });
+    }));
     this.invalidateRuleCache();
     return apiJson({ rules: this.readRules(value.event_type as RuleEventType) });
   }
@@ -863,7 +885,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return null;
   }
 
-  private createAlert(value: Record<string, unknown>): Response {
+  private createAlert(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
     const nameIssue = validateAlertName(value.name);
     if (nameIssue) return apiValidation([nameIssue]);
@@ -871,17 +893,20 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (count >= ALERT_LIMIT) return apiError("alert_limit", 409);
     const validation = this.validateAlertDocument(value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
-    try {
+    const name = String(value.name).trim();
+    if (this.alertNameIsTaken(name)) return apiError("alert_name_exists", 409);
+    const now = Date.now();
+    const recordId = crypto.randomUUID();
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), { kind: "alert", key: recordId, actor, now }, () =>
       this.ctx.storage.sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",
-        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), crypto.randomUUID());
-    } catch { return apiError("alert_name_exists", 409); }
+        name, JSON.stringify(value.doc), now, recordId)));
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
-      "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", String(value.name).trim()
+      "SELECT id, record_id, name, doc, revision FROM alert WHERE name = ?", name
     ).one();
     return apiJson({ ...row, doc: parseJson(row.doc) }, 201);
   }
 
-  private updateAlert(id: number, value: Record<string, unknown>): Response {
+  private updateAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).toArray()[0];
@@ -894,18 +919,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (nameIssue) return apiValidation([nameIssue]);
     const validation = this.validateAlertDocument(value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
-    if (runsOnNewerSchema(this.changeContext()) &&
-        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) {
-      const nameTaken = this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?",
-        String(value.name).trim(), id).toArray().length > 0;
-      return nameTaken ? apiError("alert_name_exists", 409) : apiError("delete_locked", 503);
-    }
-    try {
+    const name = String(value.name).trim();
+    if (this.alertNameIsTaken(name, id)) return apiError("alert_name_exists", 409);
+    const changes = this.changeContext();
+    if (runsOnNewerSchema(changes) &&
+        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) return apiError("delete_locked", 503);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => changeElement(changes, { kind: "alert", key: row.record_id, actor, now }, () =>
       this.ctx.storage.sql.exec(
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        String(value.name).trim(), JSON.stringify(value.doc), Date.now(), id, row.revision, row.record_id
-      );
-    } catch { return apiError("alert_name_exists", 409); }
+        name, JSON.stringify(value.doc), now, id, row.revision, row.record_id
+      )));
     const updated = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
       "SELECT id, record_id, name, doc, revision FROM alert WHERE id = ?", id
     ).one();
@@ -914,7 +938,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson({ ...updated, doc: parseJson(updated.doc) });
   }
 
-  private deleteAlert(id: number, value: Record<string, unknown>): Response {
+  private deleteAlert(id: number, value: Record<string, unknown>, actor: ChangeActor): Response {
     if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
       "SELECT revision, record_id FROM alert WHERE id = ?", id).toArray()[0];
@@ -944,12 +968,18 @@ export abstract class ChannelAdmin extends ChannelIngest {
       }
     }
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.transactionSync(() => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
+    const changes = this.changeContext();
+    const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
+    this.ctx.storage.transactionSync(() => changeElement(changes, change, () => {
+      raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
-    });
+    }));
     return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private alertNameIsTaken(name: string, exceptId = 0): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?", name, exceptId).toArray().length > 0;
   }
 
   private validateAlertDocument(doc: unknown): ReturnType<typeof validateComposition> {
@@ -959,11 +989,20 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return validateComposition(doc, mediaKinds);
   }
 
-  private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>): Response {
+  private updateSettingsConfig(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Response {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
-    const value = parsed.value;
-    const allowed = ["expected_revision", "alert_box", "timezone", "follow_wave", "block_terms", "scene_bg",
-      "platform_gift_user_id", "suppress_anonymous_gifts", "queue_max", "chat_global_cap_per_min"];
+    const settings = this.prepareSettingsConfig(parsed.value);
+    if (settings instanceof Response) return settings;
+    this.ctx.storage.transactionSync(() =>
+      changeSettings(this.changeContext(), { groups: CONFIG_ROUTE_GROUPS, actor, now: Date.now() }, settings.save));
+    settings.announce();
+    return apiJson(settings.saved);
+  }
+
+  /** Only checks. Call `save` in a transaction that also records the change, and `announce` once that is committed. */
+  private prepareSettingsConfig(value: Record<string, unknown>):
+      Response | { save: () => void; announce: () => void; saved: Record<string, unknown> } {
+    const allowed: string[] = ["expected_revision", "block_terms", ...Object.values(CONFIG_GROUPS).flat()];
     const unknown = Object.keys(value).find((key) => !allowed.includes(key));
     if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
     const currentRevision = Number(this.readKv("settings_revision") ?? 1);
@@ -1048,14 +1087,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       }
       terms = [...new Set(value.block_terms.map((term) => term.trim()))];
     }
-    this.ctx.storage.transactionSync(() => {
+    const save = (): void => {
       this.writeKv("config", JSON.stringify(next));
       if (terms) this.writeKv("block_terms", JSON.stringify(terms));
       this.writeKv("settings_revision", String(currentRevision + 1));
       if (sceneSizeChanged) this.bumpTopfiOverlayConfigVersion();
-    });
-    if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged();
-    return apiJson({ config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 });
+    };
+    return { save, announce: () => { if (sceneSizeChanged) this.notifyTopfiOverlayConfigChanged(); },
+      saved: { config: next, block_terms: terms ?? this.blockTerms(), revision: currentRevision + 1 } };
   }
 
   private async previewVoice(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
@@ -1077,7 +1116,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return result ? apiJson(result) : apiError("voice_preview_failed", 502);
   }
 
-  private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>): Promise<Response> {
+  private async updateTopfiSettings(parsed: Awaited<ReturnType<typeof readApiJson>>, actor: ChangeActor): Promise<Response> {
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const value = parsed.value;
     const validPlace = (place: unknown): place is Record<string, number> => isRecord(place) && Object.keys(place).length === 3 &&
@@ -1163,11 +1202,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
       currentEmbed.subtitles !== subtitles;
     const enabledChanged = enabled !== this.topfiDelegationEnabled();
     const overlayChanged = embedChanged || enabledChanged;
-    this.ctx.storage.transactionSync(() => {
+    const change = { kind: "settings", key: "topfi", actor, now: Date.now() } as const;
+    this.ctx.storage.transactionSync(() => changeElement(this.changeContext(), change, () => {
       this.writeKv("topfi", JSON.stringify(config));
       if (enabledChanged) recordTopfiSwitch(this.topfiCredentialContext());
       if (overlayChanged) this.bumpTopfiOverlayConfigVersion();
-    });
+    }));
     if (overlayChanged) this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
     return apiJson(config);
@@ -1186,10 +1226,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       width: row.width, height: row.height, name: row.name, created_at: row.created_at,
       trim_start_ms: row.trim_start_ms, trim_end_ms: row.trim_end_ms,
       url: `/media/${encodeURIComponent(row.r2_key)}`, used_by: references.get(row.id) ?? []
-    })), usage: readMediaUsage(this.ctx.storage.sql) });
+    })), usage: readMediaUsage(this.ctx.storage.sql, Date.now()) });
   }
 
-  private async createMedia(request: Request): Promise<Response> {
+  private async createMedia(request: Request, actor: ChangeActor): Promise<Response> {
     const channelId = this.readKv("channel_id");
     if (!channelId || !isTwitchId(channelId)) return apiError("channel_unavailable", 503);
     let reservationId: string | null = null;
@@ -1203,12 +1243,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (!result.ok) return apiError(result.error, result.status);
       const persisted = await persistMediaMetadata(result.media, this.env.MEDIA, () => {
         this.ctx.storage.transactionSync(() => {
-          this.ctx.storage.sql.exec(
+          const now = Date.now();
+          const { id } = this.ctx.storage.sql.exec<{ id: number }>(
             `INSERT INTO media (r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at)
-             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING id`,
             result.media.key, result.media.kind, result.media.mime, result.media.bytes, result.media.durationMs,
-            result.media.name, Date.now()
-          );
+            result.media.name, now
+          ).one();
+          recordUpload(this.changeContext(), id, actor, now);
           if (reservationId) this.ctx.storage.sql.exec(
             "DELETE FROM media_upload_reservation WHERE reservation_id = ?", reservationId);
         });
@@ -1230,7 +1272,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now();
       this.ctx.storage.sql.exec("DELETE FROM media_upload_reservation WHERE created_at < ?", now - MEDIA_RESERVATION_TTL_MS);
-      const usage = readMediaUsage(this.ctx.storage.sql);
+      const usage = readMediaUsage(this.ctx.storage.sql, now);
       const reservations = this.ctx.storage.sql.exec<{ count: number; bytes: number }>(
         "SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM media_upload_reservation").one();
       if (exceedsChannelMediaQuota(usage.count + reservations.count, usage.bytes + reservations.bytes, bytes)) return false;
@@ -1241,14 +1283,14 @@ export abstract class ChannelAdmin extends ChannelIngest {
     });
   }
 
-  private async updateMedia(id: number, value: Record<string, unknown>): Promise<Response> {
-    const result = updateMediaRecord(this.ctx.storage.sql, id, value);
+  private async updateMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Promise<Response> {
+    const result = updateRecordedMedia(this.changeContext(), id, value, actor, Date.now());
     if (!result.ok) return result.status === 404 ? apiError(result.error, 404) : apiValidation(result.fields);
     if (result.trimChanged) await this.nextWake();
     return apiJson(result.media);
   }
 
-  private async deleteMedia(id: number, value: Record<string, unknown>): Promise<Response> {
+  private async deleteMedia(id: number, value: Record<string, unknown>, actor: ChangeActor): Promise<Response> {
     if (Object.keys(value).length > 0) return apiValidation([{ field: Object.keys(value)[0]!, code: "unknown_key" }]);
     const row = this.ctx.storage.sql.exec<{ r2_key: string; pending_deletion: number }>(
       "SELECT r2_key, pending_deletion FROM media WHERE id = ?", id).toArray()[0];
@@ -1257,21 +1299,48 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (row.pending_deletion === 1) return apiError("media_delete_pending", 409);
     const usedBy = this.mediaReferences().get(id) ?? [];
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    const changes = this.changeContext();
-    if (hasMediaTrash(changes)) {
-      trashMedia(changes, id, Date.now());
-      return new Response(null, { status: 204, headers: noStoreHeaders() });
-    }
-    try {
-      await deleteMediaObject(row.r2_key, this.env.MEDIA, () => {
-        this.ctx.storage.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1", id);
-      }, () => {
-        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 1 WHERE id = ? AND pending_deletion = 0", id);
-      }, () => {
-        this.ctx.storage.sql.exec("UPDATE media SET pending_deletion = 0 WHERE id = ?", id);
-      });
-    } catch { return apiError("media_delete_failed", 503); }
+    trashRecordedMedia(this.changeContext(), id, actor, Date.now());
+    await this.nextWake();
     return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private async changeTrash(request: Request, id: number, action: "restore" | "purge", actor: ChangeActor): Promise<Response> {
+    const parsed = await readApiJson(request, 1_024);
+    if (!parsed.ok) return apiError(parsed.error, parsed.status);
+    const unknown = Object.keys(parsed.value).find((key) => action !== "purge" || key !== "trashed_at");
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    const { trashed_at: trashedAt } = parsed.value;
+    if (action === "purge" && !(Number.isSafeInteger(trashedAt) && (trashedAt as number) > 0)) {
+      return apiValidation([{ field: "trashed_at", code: trashedAt === undefined ? "required" : "range" }]);
+    }
+    // Only the later version deletes files, so an emptied medium would be neither restorable nor gone.
+    if (action === "purge" && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
+    let confirmed: ChangeActor;
+    try {
+      // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
+      confirmed = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor, sessionEpochOf(request),
+        action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
+    } catch (error) {
+      if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+      throw error;
+    }
+    const changes = this.changeContext();
+    const isChanged = action === "purge" ? purgeRecordedMedia(changes, id, trashedAt as number, confirmed, Date.now())
+      : restoreRecordedMedia(changes, id, confirmed, Date.now());
+    if (!isChanged) return apiError("media_not_in_trash", 409);
+    await this.nextWake();
+    if (action === "purge") return new Response(null, { status: 204, headers: noStoreHeaders() });
+    const references = this.mediaReferences();
+    const { r2_key, ...row } = this.ctx.storage.sql.exec<{ id: number; r2_key: string; kind: string; mime: string; bytes: number;
+      duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
+      trim_start_ms: number | null; trim_end_ms: number | null }>(
+      `SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms
+       FROM media WHERE id = ?`, id).one();
+    return apiJson({ ...row, url: `/media/${encodeURIComponent(r2_key)}`, used_by: references.get(id) ?? [] });
+  }
+
+  async trashedMediaKey(mediaId: number): Promise<string | null> {
+    return trashedMediaKey(this.changeContext(), mediaId, Date.now());
   }
 
   private mediaReferences(): Map<number, Array<{ kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string }>> {
@@ -1310,186 +1379,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return references;
   }
 
-  private createList(value: Record<string, unknown>): Response {
-    if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
-    const name = typeof value.name === "string" ? value.name.trim() : "";
-    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
-    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
-    const count = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM user_list WHERE system = 0").one().n;
-    if (count >= USER_LIST_LIMIT) return apiError("list_limit", 409);
-    try { this.ctx.storage.sql.exec("INSERT INTO user_list (name, system, record_id) VALUES (?, 0, ?)",
-      name, crypto.randomUUID()); }
-    catch { return apiError("list_name_exists", 409); }
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; revision: number }>(
-      "SELECT id, record_id, name, revision FROM user_list WHERE name = ?", name
-    ).one();
-    return apiJson({ ...row, system: false }, 201);
-  }
-
-  private updateList(id: number, value: Record<string, unknown>): Response {
-    const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; system: number; revision: number }>(
-      "SELECT id, record_id, name, system, revision FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!row) return apiError("list_not_found", 404);
-    if (row.system === 1) return apiError("system_list_protected", 403);
-    const conflict = checkRevision(value.expected_revision, row.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
-      { revision: row.revision, record_id: row.record_id });
-    const name = typeof value.name === "string" ? value.name.trim() : "";
-    if (!isListName(name)) return apiValidation([{ field: "name", code: "name" }]);
-    if (name.toLowerCase() === "blocklist") return apiError("system_list_protected", 403);
-    try { this.ctx.storage.sql.exec("UPDATE user_list SET name = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-      name, id, row.revision, row.record_id); }
-    catch { return apiError("list_name_exists", 409); }
-    return apiJson({ id, record_id: row.record_id, name, system: false, revision: row.revision + 1 });
-  }
-
-  private deleteList(id: number, value: Record<string, unknown>): Response {
-    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
-    const row = this.ctx.storage.sql.exec<{ system: number; revision: number; record_id: string }>(
-      "SELECT system, revision, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!row) return apiError("list_not_found", 404);
-    if (row.system === 1) return apiError("system_list_protected", 403);
-    const conflict = checkRevision(value.expected_revision, row.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== row.record_id) return apiError("record_identity_conflict", 409,
-      { revision: row.revision, record_id: row.record_id });
-    const usedBy: Array<Record<string, unknown>> = [];
-    for (const rule of this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule").toArray()) {
-      const conditions = parseJson(rule.conditions);
-      if (isRecord(conditions) && Array.isArray(conditions.all) && conditions.all.some((condition) => isRecord(condition) &&
-          (condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value) &&
-          condition.value.list_id === id)) usedBy.push({ kind: "rule", id: rule.id, name: String(rule.name) });
-    }
-    if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.transactionSync(() => {
-      raiseRevisionHighWater(this.changeContext(), row.revision);
-      this.ctx.storage.sql.exec("DELETE FROM user_list WHERE id = ? AND revision = ? AND record_id = ?",
-        id, row.revision, row.record_id);
-    });
-    return new Response(null, { status: 204, headers: noStoreHeaders() });
-  }
-
-  private readListMembers(id: number, url: URL): Response {
-    const list = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM user_list WHERE id = ?", id).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const requestedLimit = Number(url.searchParams.get("limit") ?? 100);
-    const offset = Number(url.searchParams.get("after") ?? 0);
-    const search = (url.searchParams.get("search") ?? "").trim();
-    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100 ||
-        !Number.isSafeInteger(offset) || offset < 0 || search.length > 64) return apiValidation([{ field: "pagination", code: "range" }]);
-    const pattern = `%${search.replace(/[\\%_]/gu, "\\$&")}%`;
-    const filter = search ? " AND (LOWER(login) LIKE LOWER(?) ESCAPE '\\' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '\\')" : "";
-    const parameters = search ? [id, pattern, pattern] : [id];
-    const total = this.ctx.storage.sql.exec<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?${filter}`, ...parameters).one().n;
-    const rows = this.ctx.storage.sql.exec<{ user_id: string; login: string; display_name: string; added_at: number }>(
-      `SELECT user_id, login, display_name, added_at FROM list_member WHERE list_id = ?${filter}
-       ORDER BY display_name COLLATE NOCASE, user_id LIMIT ? OFFSET ?`,
-      ...parameters, requestedLimit + 1, offset
-    ).toArray();
-    const hasMore = rows.length > requestedLimit;
-    return apiJson({ members: rows.slice(0, requestedLimit), next_cursor: hasMore ? String(offset + requestedLimit) : null, total });
-  }
-
-  private addListMember(id: number, value: Record<string, unknown>): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
-      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    if (!isTwitchId(value.user_id) || typeof value.login !== "string" || !isLogin(value.login) ||
-        typeof value.display_name !== "string" || !isDisplayName(value.display_name)) {
-      return apiValidation([{ field: "user_id", code: "member" }]);
-    }
-    const existing = this.ctx.storage.sql.exec<{ user_id: string }>(
-      "SELECT user_id FROM list_member WHERE list_id = ? AND user_id = ?", id, value.user_id).toArray().length > 0;
-    const count = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
-    if (!existing && count >= LIST_MEMBER_LIMIT) return apiError("list_member_limit", 409);
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
-           added_at = excluded.added_at`, value.user_id, id, String(value.login).toLowerCase(), value.display_name, Date.now()
-      );
-      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        id, list.revision, list.record_id);
-    });
-    return apiJson({ ok: true, revision: list.revision + 1 }, 201);
-  }
-
-  private addResolvedListMembers(id: number, value: Record<string, unknown>, members: Array<{
-    user_id: string; login: string; display_name: string
-  }>, missing: string[] = [], source: "logins" | "user_ids" = "logins"): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; system: number; record_id: string }>(
-      "SELECT revision, system, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    if (members.length < 1 || members.length > 100 || members.some((member) =>
-      !isTwitchId(member.user_id) || !isLogin(member.login) || !isDisplayName(member.display_name))) {
-      return apiValidation([{ field: "logins", code: "members" }]);
-    }
-    const uniqueIds = [...new Set(members.map((member) => member.user_id))];
-    const existingIds = new Set<string>();
-    for (let offset = 0; offset < uniqueIds.length; offset += LIST_MEMBER_LOOKUP_CHUNK_SIZE) {
-      const chunk = uniqueIds.slice(offset, offset + LIST_MEMBER_LOOKUP_CHUNK_SIZE);
-      for (const row of this.ctx.storage.sql.exec<{ user_id: string }>(
-        `SELECT user_id FROM list_member WHERE list_id = ? AND user_id IN (${chunk.map(() => "?").join(",")})`,
-        id, ...chunk).toArray()) existingIds.add(row.user_id);
-    }
-    const total = this.ctx.storage.sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM list_member WHERE list_id = ?", id).one().n;
-    if (total + uniqueIds.filter((userId) => !existingIds.has(userId)).length > LIST_MEMBER_LIMIT) {
-      return apiError("list_member_limit", 409);
-    }
-    this.ctx.storage.transactionSync(() => {
-      for (const member of members) this.ctx.storage.sql.exec(
-        `INSERT INTO list_member (user_id, list_id, login, display_name, added_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, list_id) DO UPDATE SET login = excluded.login, display_name = excluded.display_name,
-           added_at = excluded.added_at`, member.user_id, id, member.login.toLowerCase(), member.display_name, Date.now()
-      );
-      this.ctx.storage.sql.exec("UPDATE user_list SET revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",
-        id, list.revision, list.record_id);
-    });
-    return apiJson({ ok: true, added: members.length, revision: list.revision + 1,
-      ...(missing.length > 0 ? { not_found: { field: source, values: missing } } : {}) }, 201);
-  }
-
-  private deleteListMember(id: number, userId: string, value: Record<string, unknown>): Response {
-    const list = this.ctx.storage.sql.exec<{ revision: number; record_id: string }>(
-      "SELECT revision, record_id FROM user_list WHERE id = ?", id
-    ).toArray()[0];
-    if (!list) return apiError("list_not_found", 404);
-    const conflict = checkRevision(value.expected_revision, list.revision);
-    if (conflict) return conflict;
-    if (value.expected_record_id !== list.record_id) return apiError("record_identity_conflict", 409,
-      { revision: list.revision, record_id: list.record_id });
-    const removed = this.ctx.storage.transactionSync(() => {
-      const count = this.ctx.storage.sql.exec("DELETE FROM list_member WHERE list_id = ? AND user_id = ?", id, userId).rowsWritten;
-      if (count > 0) this.ctx.storage.sql.exec(
-        "UPDATE user_list SET revision = revision + 1 WHERE id = ? AND record_id = ?", id, list.record_id);
-      return count;
-    });
-    if (removed === 0) return apiError("member_not_found", 404);
-    return apiJson({ ok: true, revision: list.revision + 1 });
-  }
-
   async listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>> {
     return this.readWebhookTargetRows().map(({ id, name, host }) => ({ target_id: id, name, host }));
   }
 
-  async addWebhookTarget(name: string, rawUrl: string): Promise<{ ok: boolean; targetId?: string; error?: string }> {
+  async addWebhookTarget(name: string, rawUrl: string, actor: ChangeActor):
+      Promise<{ ok: boolean; targetId?: string; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 80 ||
         !validateDiscordWebhookUrl(rawUrl)) return { ok: false, error: "invalid_webhook_target" };
     const channelId = this.readKv("channel_id");
@@ -1500,23 +1396,33 @@ export abstract class ChannelAdmin extends ChannelIngest {
     let result: { ok: boolean; targetId?: string; error?: string } = { ok: false, error: "webhook_target_limit" };
     try {
       const envelope = await encryptAesGcm(key.bytes, rawUrl, `${channelId}|webhook|${id}`);
-      this.ctx.storage.transactionSync(() => {
+      const changes = this.changeContext();
+      const refused = this.tryRecordedChange(changes, () => {
         const current = this.readWebhookTargetRows();
         if (current.length >= 20) return;
         current.push({ id, name: name.trim(), host, kid: key.kid, ...envelope });
         this.writeKv("webhook_targets", JSON.stringify(current));
+        recordNamed(changes, { kind: "webhook_target", key: id, name: name.trim(), summary: { host }, action: "create", actor,
+          now: Date.now() });
         result = { ok: true, targetId: id };
       });
+      if (refused) return refused;
     } catch { return { ok: false, error: "webhook_target_unavailable" }; }
     return result;
   }
 
-  deleteWebhookTarget(id: string): { ok: boolean; error?: string } {
+  deleteWebhookTarget(id: string, actor: ChangeActor): { ok: boolean; error?: string } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const targets = this.readWebhookTargetRows();
-    if (!targets.some((target) => target.id === id)) return { ok: false, error: "webhook_target_not_found" };
+    const removed = targets.find((target) => target.id === id);
+    if (!removed) return { ok: false, error: "webhook_target_not_found" };
     if (this.webhookTargetIsReferenced(id)) return { ok: false, error: "webhook_target_in_use" };
-    this.writeKv("webhook_targets", JSON.stringify(targets.filter((target) => target.id !== id)));
-    return { ok: true };
+    const changes = this.changeContext();
+    return this.tryRecordedChange(changes, () => {
+      this.writeKv("webhook_targets", JSON.stringify(targets.filter((target) => target.id !== id)));
+      recordNamed(changes, { kind: "webhook_target", key: id, name: removed.name, summary: { host: removed.host },
+        action: "delete", actor, now: Date.now() });
+    }) ?? { ok: true };
   }
 
   async listCounters(): Promise<Array<{ name: string; label: string; value: number; goal: number | null }>> {
@@ -1525,15 +1431,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     ).toArray();
   }
 
-  async createCounter(label: string): Promise<{
+  async createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const cleanedLabel = typeof label === "string" ? label.trim() : "";
     if (cleanedLabel.length < 1 || cleanedLabel.length > 50) return { ok: false, error: "invalid_counter" };
     const base = slugCounterLabel(cleanedLabel);
     let name = "";
     let labelTaken = false;
-    this.ctx.storage.transactionSync(() => {
+    const changes = this.changeContext();
+    const refused = this.tryRecordedChange(changes, () => {
       if (this.counterLabelIsTaken(cleanedLabel)) {
         labelTaken = true;
         return;
@@ -1547,13 +1455,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
         ).toArray()[0];
         if (exists || this.counterNameIsReserved(candidate)) continue;
         name = candidate;
-        this.ctx.storage.sql.exec(
-          "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)",
-          name, cleanedLabel, Date.now()
-        );
+        const now = Date.now();
+        changeElement(changes, { kind: "counter", key: name, actor, now }, () => this.ctx.storage.sql.exec(
+          "INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, NULL, ?)", name, cleanedLabel, now));
         break;
       }
     });
+    if (refused) return refused;
     if (labelTaken) return { ok: false, error: "counter_label_taken" };
     if (!name) return { ok: false, error: "counter_limit" };
     const counter = this.readCounter(name);
@@ -1561,9 +1469,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  async updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name) || (input.label !== undefined &&
         (typeof input.label !== "string" || input.label.trim().length < 1 || input.label.length > 50)) ||
         (input.goal !== undefined && input.goal !== null &&
@@ -1573,7 +1482,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const label = input.label?.trim();
     let labelTaken = false;
     let nameReserved = false;
-    this.ctx.storage.transactionSync(() => {
+    const changes = this.changeContext();
+    const refused = this.tryRecordedChange(changes, () => {
       const current = this.readCounter(name);
       if (!current && this.counterNameIsReserved(name)) {
         nameReserved = true;
@@ -1584,14 +1494,16 @@ export abstract class ChannelAdmin extends ChannelIngest {
         labelTaken = true;
         return;
       }
-      this.ctx.storage.sql.exec(
+      const now = Date.now();
+      changeElement(changes, { kind: "counter", key: name, actor, now }, () => this.ctx.storage.sql.exec(
         `INSERT INTO counter (name, label, value, goal, updated_at) VALUES (?, ?, 0, ?, ?)
          ON CONFLICT(name) DO UPDATE SET label = COALESCE(?, counter.label),
            goal = CASE WHEN ? = 1 THEN ? ELSE counter.goal END, updated_at = excluded.updated_at`,
-        name, nextLabel, input.goal ?? null, Date.now(),
+        name, nextLabel, input.goal ?? null, now,
         label ?? null, input.goal !== undefined ? 1 : 0, input.goal ?? null
-      );
+      ));
     });
+    if (refused) return refused;
     if (labelTaken) return { ok: false, error: "counter_label_taken" };
     if (nameReserved) return { ok: false, error: "counter_not_found" };
     const counter = this.readCounter(name);
@@ -1599,30 +1511,39 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async patchCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  async patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
-    return this.updateCounter(name, input);
+    return this.updateCounter(name, input, actor);
   }
 
-  resetCounter(name: string): { ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
-    error?: string } {
+  resetCounter(name: string, actor: ChangeActor): { ok: boolean;
+    counter?: { name: string; label: string; value: number; goal: number | null }; error?: string } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
-    this.ctx.storage.sql.exec("UPDATE counter SET value = 0, updated_at = ? WHERE name = ?", Date.now(), name);
+    const changes = this.changeContext();
+    const change = { kind: "counter", key: name, action: "reset", actor, now: Date.now() } as const;
+    const refused = this.tryRecordedChange(changes, () => changeElement(changes, change, () => {
+      this.ctx.storage.sql.exec("UPDATE counter SET value = 0, updated_at = ? WHERE name = ?", change.now, name);
+    }));
+    if (refused) return refused;
     const counter = this.readCounter(name);
     if (counter) this.broadcastCounter(counter);
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  deleteCounter(name: string): { ok: boolean; error?: string; rules?: string[] } {
-    if (runsOnNewerSchema(this.changeContext())) return { ok: false, error: "delete_locked" };
+  deleteCounter(name: string, actor: ChangeActor): { ok: boolean; error?: string; rules?: string[] } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
+    const changes = this.changeContext();
+    if (runsOnNewerSchema(changes)) return { ok: false, error: "delete_locked" };
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     let error: string | undefined;
     let rules: string[] = [];
-    this.ctx.storage.transactionSync(() => {
+    const refused = this.tryRecordedChange(changes, () => {
       if (!this.readCounter(name)) {
         error = "counter_not_found";
         return;
@@ -1632,9 +1553,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
         error = "counter_in_use";
         return;
       }
-      this.reserveCounterName(name);
-      this.ctx.storage.sql.exec("DELETE FROM counter WHERE name = ?", name);
+      changeElement(changes, { kind: "counter", key: name, actor, now: Date.now() }, () => {
+        this.reserveCounterName(name);
+        this.ctx.storage.sql.exec("DELETE FROM counter WHERE name = ?", name);
+      });
     });
+    if (refused) return refused;
     if (error) return { ok: false, error, ...(error === "counter_in_use" ? { rules } : {}) };
     this.broadcastCounterRemoved(name);
     return { ok: true };
@@ -1765,18 +1689,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
-  async importConfig(body: unknown, allowMissing: boolean): Promise<{ status: number; json: string }> {
-    const result = applyImport(this.configTransferContext(), body, allowMissing);
+  async importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }> {
+    if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
+    const result = applyImport(this.configTransferContext(), body, allowMissing, actor);
     return { status: result.status, json: JSON.stringify(result.body) };
-  }
-
-  private changeContext(): ChangeContext {
-    return {
-      sql: this.ctx.storage.sql,
-      transaction: (run) => this.ctx.storage.transactionSync(run),
-      readKv: (key) => this.readKv(key),
-      writeKv: (key, value) => this.writeKv(key, value)
-    };
   }
 
   private configTransferContext(): ConfigTransferContext {
@@ -1788,7 +1704,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       validateAlertDocument: (doc) => this.validateAlertDocument(doc),
       validateRuleReferences: (type, conditions, always, choices) =>
         this.validateRuleReferences(type, conditions, always, choices),
-      saveSettings: (value) => this.updateSettingsConfig({ ok: true, value }),
+      prepareSettings: (value) => {
+        const settings = this.prepareSettingsConfig(value);
+        return settings instanceof Response ? null : settings;
+      },
       applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
       eventSubTypes: () => this.eventSubTypes(),
       reconcileEventSub: () => this.trackBackgroundWork(this.queueEventSubReconcile()),
@@ -1911,25 +1830,6 @@ function mergeFixtureFields(base: Record<string, unknown>, fields: Record<string
     target[segments.at(-1)!] = value;
   }
   return merged;
-}
-
-function noStoreHeaders(): HeadersInit { return { "Cache-Control": "no-store" }; }
-
-function apiJson(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: noStoreHeaders() });
-}
-
-function apiError(error: string, status: number, extra: Record<string, unknown> = {}): Response {
-  return apiJson({ error, ...extra }, status);
-}
-
-function apiValidation(fields: Array<{ field: string; code: string }>): Response {
-  return apiJson({ error: "validation_failed", fields }, 400);
-}
-
-function checkRevision(expected: unknown, current: number): Response | null {
-  if (!Number.isSafeInteger(expected) || (expected as number) < 0) return apiError("invalid_expected_revision", 400);
-  return expected === current ? null : apiError("revision_conflict", 409, { revision: current });
 }
 
 async function readApiJson(request: Request, maxBytes: number): Promise<

@@ -158,11 +158,12 @@ describe("Twitch OAuth routes", () => {
 
   it("completes OAuth on a local HTTP base and records skipped live webhook registration", async () => {
     const setStatus = vi.fn(async () => undefined);
+    const storeToken = vi.fn(async () => ({ ok: true }));
     const env = authEnv({
       PUBLIC_BASE_URL: "http://localhost:22173",
       TEST_MODE: "1",
       CHANNEL: { getByName: () => ({
-        storeUserToken: async () => ({ ok: true }),
+        storeUserToken: storeToken,
         activate: async () => true,
         setEventSubSyncStatus: setStatus
       }) }
@@ -188,6 +189,8 @@ describe("Twitch OAuth routes", () => {
 
     expect(callback.status).toBe(303);
     expect(callback.headers.get("location")).toBe("http://localhost:22173/settings/456?eventsub=skipped_local");
+    expect(storeToken).toHaveBeenCalledWith("456", expect.objectContaining({ accessToken: "authorization-token" }),
+      { kind: "user", id: "456", login: "owner", role: "owner" });
     expect(setStatus).toHaveBeenCalledWith({ status: "skipped_local", updatedAt: expect.any(Number) });
   });
 

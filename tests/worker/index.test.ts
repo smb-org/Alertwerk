@@ -13,6 +13,8 @@ import type { AlertDocument } from "../../src/shared/types";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import { fixtureFor } from "../../src/fixtures";
 import { waitForAbortableGate } from "../abort-aware-gate";
+import { CHANGE_RETENTION_MS, type ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -50,7 +52,7 @@ interface ChannelFixtureRpc {
   fetch(request: Request): Promise<Response>;
   deleteAlarmForTest(): Promise<void>;
   activate(channelId: string): Promise<boolean>;
-  setSuspended(suspended: boolean, channelId?: string): Promise<unknown>;
+  setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<unknown>;
   onRevocation(type: string, version: string, condition: Record<string, unknown>, status: string,
     subscriptionId: string): Promise<string>;
   eventSubTypes(): Promise<string[]>;
@@ -64,7 +66,7 @@ interface ChannelFixtureRpc {
   eventByMessageIdForTest(messageId: string): Promise<Record<string, unknown> | null>;
   setStoredSceneForTest(messageId: string, scene: unknown): Promise<void>;
   setEventStatusForTest(messageId: string, status: "done"): Promise<void>;
-  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }):
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
   setFetchFixturesForTest(responses: Array<{ path?: string; status?: number; body?: unknown;
     headers?: Record<string, string>; text?: string; error?: string; delayMs?: number }>): Promise<void>;
@@ -155,9 +157,9 @@ async function sendTopfiRuleTest(type: string, ruleType: string, fields?: Record
   const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
   await topfi.suppressAlarmsForTest(true);
   await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
-    api_url: "https://topfi.example", api_key: "api-secret" });
+    api_url: "https://topfi.example", api_key: "api-secret" }, testActor);
   await topfi.fetch(new Request("https://channel.internal/topfi", {
-    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+    method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
   }));
   const cookie = await sessionCookie(channelId, login);
   const api = (path: string, body: unknown) => sessionRequest(`/api/c/${channelId}${path}`, cookie, {
@@ -400,7 +402,7 @@ describe("multichannel Worker routes", () => {
     expect((await detail.json() as { event: { replayed_by: string | null } }).event.replayed_by).toBe(channelId);
   });
 
-  it("removes every internal header from requests it passes on to a channel", async () => {
+  it("replaces every internal header on requests it passes on to a channel", async () => {
     const { channelId, login } = await addActiveChannel();
     const cookie = await sessionCookie(channelId, login);
     const seen: Request[] = [];
@@ -425,8 +427,11 @@ describe("multichannel Worker routes", () => {
 
     expect(seen.map((item) => [item.method, new URL(item.url).pathname + new URL(item.url).search])).toEqual(
       [["POST", "/media"], ["DELETE", "/rules/2"], ["GET", "/lists?x=1"], ["GET", "/ws?r=overlay"]]);
-    for (const item of seen) {
-      expect([...item.headers.keys()].filter((name) => name.startsWith("x-alertwerk-"))).toEqual([]);
+    const owner = { "x-alertwerk-actor-kind": "user", "x-alertwerk-actor-id": channelId,
+      "x-alertwerk-actor-login": login, "x-alertwerk-actor-role": "owner" };
+    for (const [index, item] of seen.entries()) {
+      expect(Object.fromEntries([...item.headers].filter(([name]) => name.startsWith("x-alertwerk-"))))
+        .toEqual(index === 3 ? {} : owner);
       expect(item.headers.get("x-other")).toBe("kept");
     }
     expect(await seen[0]!.text()).toBe("file-bytes");
@@ -787,7 +792,8 @@ describe("multichannel Worker routes", () => {
     }), fakeEnv);
 
     expect(response.status).toBe(200);
-    expect(setTopfiSecret).toHaveBeenCalledWith(values);
+    expect(setTopfiSecret).toHaveBeenCalledWith(values,
+      { kind: "user", id: channelId, login: "topfi_admin", role: "admin" });
     const body = await response.text();
     expect(body).not.toContain(values.overlay_url);
     expect(body).not.toContain(values.api_key);
@@ -1079,8 +1085,8 @@ describe("multichannel Worker routes", () => {
 
     await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).activate(channelId);
     await (trackedWorkerChannel(channelId) as unknown as {
-      rotateLink(role: "overlay"): Promise<number | null>
-    }).rotateLink("overlay");
+      rotateLink(role: "overlay", actor: ChangeActor): Promise<number | null>
+    }).rotateLink("overlay", testActor);
     const overlay = await handleRequest(request(`/o/${oldToken}`), env);
     const socket = await handleRequest(request("/ws?r=overlay", {
       headers: { upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${oldToken}` }
@@ -1229,7 +1235,7 @@ describe("multichannel Worker routes", () => {
     await directory().touchUser(memberId, "suspended_member");
     await directory().addMember(channelId, memberId, "suspended_member", "manager", channelId);
     const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
-    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setSuspended(true, null, testActor);
     await directory().setStatus(channelId, "suspended");
 
     const api = await handleRequest(sessionRequest(`/api/c/${channelId}`, await sessionCookie(memberId, "suspended_member")), env);
@@ -1297,7 +1303,7 @@ describe("multichannel Worker routes", () => {
       sessionRequest(url, await sessionCookie(uid, name), { method: "DELETE", headers, body: "{}" }), testEnv);
     const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     const configure = async () => expect((await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
-      api_url: "https://topfi.example", api_key: "api-secret" })).ok).toBe(true);
+      api_url: "https://topfi.example", api_key: "api-secret" }, testActor)).ok).toBe(true);
     const configured = async () => (await (await handleRequest(sessionRequest(`/api/c/${channelId}/topfi/status`,
       await sessionCookie(channelId, login)), testEnv)).json() as { configured?: boolean }).configured;
 
@@ -1322,7 +1328,7 @@ describe("multichannel Worker routes", () => {
   it.each([["a configured super-admin", true, 204], ["an admin role without the configuration", false, 403]] as const)(
     "answers %s who removes the Topfi secrets", async (_who, listed, expected) => {
       const { channelId } = await addActiveChannel();
-      const removeTopfiSecret = vi.fn(async () => undefined);
+      const removeTopfiSecret = vi.fn(async () => ({ ok: true }));
       const fakeEnv = {
         SESSION_KEY: testEnv.SESSION_KEY,
         PUBLIC_BASE_URL: "https://alertwerk.test",
@@ -1570,7 +1576,7 @@ describe("multichannel Worker routes", () => {
     const { channelId, login } = await addActiveChannel();
     await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).setTopfiSecret({
       overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret"
-    });
+    }, testActor);
     const ownerCookie = await sessionCookie(channelId, login);
     const headers = { origin: "https://alertwerk.test", "content-type": "application/json" };
     const responses = await Promise.all(Array.from({ length: 7 }, () => handleRequest(sessionRequest(
@@ -1806,9 +1812,9 @@ describe("multichannel Worker routes", () => {
     const { channelId, login } = await addActiveChannel();
     const topfi = trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc;
     await topfi.suppressAlarmsForTest(true);
-    await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" });
+    await topfi.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret", api_url: "https://topfi.example", api_key: "api-secret" }, testActor);
     await topfi.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
     await topfi.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: true, reason: null, busy: false, current_job: null,
@@ -2727,7 +2733,7 @@ describe("multichannel Worker routes", () => {
     await directory().bumpEpoch(managerId);
     const revoked = await handleRequest(sessionRequest(`${firstPath}/rules`, managerCookie), env);
     expect(revoked.status).toBe(401);
-    await (trackedWorkerChannel(second.channelId) as unknown as ChannelFixtureRpc).setSuspended(true);
+    await (trackedWorkerChannel(second.channelId) as unknown as ChannelFixtureRpc).setSuspended(true, null, testActor);
     await directory().setStatus(second.channelId, "suspended");
     expect((await handleRequest(sessionRequest(`${secondPath}/rules`, secondOwnerCookie), env)).status).toBe(404);
   });
@@ -3262,7 +3268,8 @@ describe("lifting a channel suspension", () => {
     await provideTwitch(channelId, { body: { data: [] } });
     await suspend(channelId);
     expect(await follow(channelId, "while-suspended")).toBe("suspended");
-    expect(await channel.getAlarmForTest()).toBeNull();
+    // Only the entries of the history will expire.
+    expect(await channel.getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
     expect((await handleRequest(request(`/o/${token}`), env)).status).toBe(404);
     expect((await handleRequest(sessionRequest(`/api/c/${channelId}/status`, cookie), env)).status).toBe(404);
 
@@ -3423,7 +3430,7 @@ describe("lifting a channel suspension", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await expectState(channelId, "suspended");
     expect(await apiStatus()).toBe(404);
-    expect(await channelOf(channelId).getAlarmForTest()).toBeNull();
+    expect(await channelOf(channelId).getAlarmForTest()).toBeGreaterThan(Date.now() + CHANGE_RETENTION_MS - 3_600_000);
 
     expect((await callSuspend(channelId, { suspended: false })).status).toBe(200);
     await expectState(channelId, "active");
