@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
@@ -11,7 +12,7 @@ async function open(page: Page): Promise<void> {
   await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
     url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
   await page.goto((JSON.parse(await response.text()) as E2ESession).settings);
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await openView(page, "topfi");
 }
 
 test.afterEach(async ({ page }) => {
@@ -45,7 +46,7 @@ test("an open overlay shows the widget only while the delegation is on", async (
   const setDelegation = async (enabled: boolean) => {
     await page.getByRole("checkbox", { name: "Delegation aktiv" }).setChecked(enabled);
     await page.getByRole("button", { name: "Speichern", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Speichern", exact: true })).toBeDisabled();
+    await expect(page.locator("[data-page-save]")).toBeDisabled();
     await expect(chip).toHaveText(enabled ? "Noch nicht geprüft" : "Delegation ist aus");
   };
   await expect(page.locator("[data-shell-status]")).toContainText("Overlay verbunden", { timeout: 20_000 });

@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import { expect, test } from "./fixtures";
 import { settingsPath, type E2ESession } from "./session";
 
@@ -46,7 +47,7 @@ test.afterEach(async ({ page }) => {
 });
 
 test("alert tiles open the full editor and return to the overview", async ({ page }) => {
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   const tile = page.locator("[data-alert-list] .alert-tile").first();
   await expect(tile).toBeVisible();
   await tile.locator("[data-alert-open]").click();
@@ -496,7 +497,7 @@ test("the advanced toggle shows its state without moving the editor head", async
     await toggle.click();
     const amber = await page.evaluate(() => {
       const probe = document.body.appendChild(document.createElement("i"));
-      probe.style.color = "var(--color-amber)";
+      probe.style.color = "var(--color-signal)";
       const color = getComputedStyle(probe).color;
       probe.remove();
       return color;

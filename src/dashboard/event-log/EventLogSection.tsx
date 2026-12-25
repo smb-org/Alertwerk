@@ -175,9 +175,8 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   return <section
     className="panel event-log-panel"
     id="panel-event-log"
-    role="tabpanel"
     data-panel="event-log"
-    aria-labelledby="tab-event-log"
+    aria-label="Event-Log"
     hidden={!active}
   >
     <div>

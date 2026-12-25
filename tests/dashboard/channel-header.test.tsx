@@ -1,3 +1,4 @@
+import { openView, channelMenuLink } from "./navigation";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
@@ -48,7 +49,7 @@ describe("channel in the header", () => {
     expect(within(identity()).getByText("Beispielkanal")).toHaveAttribute("title", "Beispielkanal");
     expect(isForeign()).toBe(true);
     expect(backLink()).toHaveAttribute("href", "/settings/42");
-    expect(screen.getByRole("link", { name: "Kanäle" })).toHaveAttribute("href", "/channels");
+    expect(channelMenuLink()).toHaveAttribute("href", "/channels");
     expect(document.title).toBe("Fremd: Beispielkanal · Alertwerk");
   });
 
@@ -88,7 +89,7 @@ describe("channel in the header", () => {
     mount(channels);
     expect(await screen.findByText(/Fremder Kanal/u)).toBeInTheDocument();
     expect(backLink()).toBeNull();
-    expect(screen.getByRole("link", { name: "Kanäle" })).toBeInTheDocument();
+    expect(channelMenuLink()).toBeInTheDocument();
   });
 
   it("offers the way back to an own invited channel that a super-admin may open", async () => {
@@ -127,7 +128,7 @@ describe("Topfi secrets in a foreign channel", () => {
   afterEach(() => releasePendingSettingsResponses());
 
   const fill = () => {
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     for (const [label, value] of [["Overlay-URL", "https://topfi.example/widget"], ["API-URL", "https://topfi.example"],
       ["API-Key", "fixture-api-key"]] as const) fireEvent.change(screen.getByLabelText(label), { target: { value } });
   };
@@ -155,7 +156,7 @@ describe("Topfi secrets in a foreign channel", () => {
     const confirm = vi.fn<(message: string) => boolean>(() => true);
     vi.stubGlobal("confirm", confirm);
     await setup({ userId: "42", role: "manager" });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByRole("button", { name: "Zugangsdaten für Fixture Channel entfernen" }));
     expect(confirm.mock.calls[0]?.[0]).toMatch(/^Topfi-Zugangsdaten für Fixture Channel entfernen\? /u);
     expect(await screen.findByText("Zugangsdaten für Fixture Channel entfernt.")).toBeInTheDocument();
@@ -164,7 +165,7 @@ describe("Topfi secrets in a foreign channel", () => {
   it("names the channel and the reason when removing fails", async () => {
     vi.stubGlobal("confirm", () => true);
     await setup({ userId: "42", role: "manager", topfiSecretsFailure: "forbidden" });
-    fireEvent.click(screen.getByRole("tab", { name: "Topfi" }));
+    openView("Topfi");
     fireEvent.click(await screen.findByRole("button", { name: "Zugangsdaten für Fixture Channel entfernen" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Zugangsdaten für Fixture Channel konnten nicht " +
       "entfernt werden: Du darfst diese Änderung nicht vornehmen.");

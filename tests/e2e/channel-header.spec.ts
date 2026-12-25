@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
@@ -52,10 +53,12 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
       const edges = await page.evaluate(() => {
         const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-        return { header: box(".channel-header"), nav: box(".side-nav") };
+        return { header: box(".channel-header"), nav: box(".rail"), height: innerHeight };
       });
       expect(edges.header.top).toBe(0);
-      expect(edges.nav.top).toBe(edges.header.bottom);
+      // Die Leiste klebt links neben dem Kopf, auf dem Telefon unten.
+      if (width >= 900) expect([edges.nav.top, edges.nav.right <= edges.header.left]).toEqual([0, true]);
+      else expect(edges.nav.bottom).toBe(edges.height);
       // Nur Kopf und Navigation kleben, die Seitenspalte scrollt mit dem Inhalt.
       expect(asideMoved).toBeCloseTo(300, 0);
     });
@@ -66,7 +69,7 @@ for (const width of [1440, 390]) {
   test(`keyboard focus is not hidden behind the header at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await open(page, { foreign: true });
-    await page.getByRole("tab", { name: "Topfi" }).click();
+    await openView(page, "topfi");
     await page.setViewportSize({ width, height: 500 });
     for (const target of [page.getByLabel("Untertitel"), page.getByLabel("Overlay-URL", { exact: true })]) {
       // Ein gesperrtes Feld nimmt keinen Fokus an, „Untertitel“ ist es bis zum Laden der Einstellungen.
@@ -74,9 +77,10 @@ for (const width of [1440, 390]) {
       // Das Feld liegt zuerst oben im Fenster, also hinter dem klebenden Rand.
       await target.evaluate((element) => scrollTo({ top: element.getBoundingClientRect().top + scrollY - 10, behavior: "instant" }));
       await target.focus();
-      const edge = await page.evaluate(() => (innerWidth >= 1280 ? document.querySelector(".channel-header")!
-        : document.querySelector(".side-nav")!).getBoundingClientRect().bottom);
-      expect((await target.boundingBox())!.y).toBeGreaterThanOrEqual(edge);
+      const [header, rail] = await edges(page, ".channel-header", ".rail");
+      const box = (await target.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(header!.bottom);
+      if (width < 900) expect(box.y + box.height).toBeLessThanOrEqual(rail!.top);
     }
   });
 }
@@ -87,7 +91,7 @@ test("a long foreign name fits a phone without sideways scrolling", async ({ pag
   await expect(page.locator("[data-overlay-warning]")).toBeVisible();
   for (const width of [390, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect(channelName(page)).toBeVisible();
+    await expect(channelName(page), String(width)).toBeVisible();
     expect(await sideways(page), String(width)).toBeLessThanOrEqual(0);
     const boxes = await page.locator(".channel-header a, .channel-header button").evaluateAll((elements) => elements
       .map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0)
@@ -100,7 +104,7 @@ test("a long foreign name fits a phone without sideways scrolling", async ({ pag
   }
   await page.setViewportSize({ width: 390, height: 800 });
   expect(await channelName(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await openView(page, "topfi");
   await expect(page.locator("[data-topfi-save-secrets]")).toHaveText(`Zugangsdaten für ${LONG_NAME} speichern`);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
 });
@@ -115,7 +119,7 @@ for (const [label, options] of Object.entries({
     for (const width of [601, 700, 761, 899, 900, 960, 1024, 1100, 1200, 1279, 1280, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       await expect(page.locator("[data-shell-status]")).toHaveText("Overlay verbunden · 2");
-      await expect(page.locator("[data-live-status]")).toBeVisible({ visible: width > 760 });
+      await expect(page.locator("[data-live-status]")).toBeVisible();
       // Der eigene Name darf gekürzt werden. Vom fremden Kanal bleiben Name und Rolle ganz zu lesen.
       const cut = await page.locator(".channel-ownership, .channel-identity-name").evaluateAll((elements) =>
         elements.map((element) => element.scrollWidth - element.clientWidth));
@@ -123,7 +127,7 @@ for (const [label, options] of Object.entries({
       expect(await onTop(page), String(width)).toBe(true);
       expect(await sideways(page), String(width)).toBeLessThanOrEqual(0);
       const overlaps = await page.evaluate(() => {
-        const parts = [...document.querySelectorAll<HTMLElement>([".channel-header-brand", ".channel-ownership", ".channel-identity-name",
+        const parts = [...document.querySelectorAll<HTMLElement>([".live-block", ".channel-ownership", ".channel-identity-name",
           ".channel-back", ".global-status > *"].map((part) => `.channel-header ${part}`).join())].map((element) => {
           const box = element.getBoundingClientRect();
           return { name: element.className || element.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom };
@@ -152,18 +156,18 @@ for (const [width, height] of [[390, 844], [768, 900], [1024, 768], [1440, 900]]
     await (await loaded).finished();
     await page.route("**/api/c/4567/topfi", (route) => route.request().method() === "PUT"
       ? route.fulfill({ status: 409, json: { error: "revision_conflict" } }) : route.continue());
-    await page.getByRole("tab", { name: "Topfi" }).click();
+    await openView(page, "topfi");
     await page.getByLabel("Untertitel").click();
     await page.locator("[data-page-save]").click();
     const reload = page.locator("[data-toast]").getByRole("button", { name: "Neu laden" });
     await expect(reload).toBeVisible();
-    const [toast, nav, savebar, name] = await edges(page, "[data-toast]", ".side-nav", ".savebar", ".channel-identity-name");
-    if (width < 1280) expect(toast!.top).toBeGreaterThanOrEqual(nav!.bottom);
-    else expect(toast!.left).toBeGreaterThanOrEqual(name!.right);
-    expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
+    const [toast, nav, savebar, name] = await edges(page, "[data-toast]", ".rail", ".savebar", ".channel-identity-name");
+    const apart = (other: typeof toast) => toast!.left >= other!.right || toast!.right <= other!.left
+      || toast!.top >= other!.bottom || toast!.bottom <= other!.top;
+    expect([apart(nav), apart(savebar), apart(name)]).toEqual([true, true, true]);
     // Der Toast bleibt stehen, die Reiter darüber und sein eigener Knopf müssen trotzdem erreichbar sein.
-    await page.getByRole("tab", { name: "Stimme" }).click({ timeout: 2_000 });
-    await page.getByRole("tab", { name: "Topfi" }).click({ timeout: 2_000 });
+    await openView(page, "voice", { timeout: 2_000 });
+    await openView(page, "topfi", { timeout: 2_000 });
     await reload.click({ timeout: 2_000 });
     await expect(page.locator("[data-page-save-state]")).not.toHaveText("Ungespeicherte Änderungen");
   });
@@ -175,9 +179,9 @@ test("a toast does not cover the open overlay popover on a phone", async ({ page
   await page.locator("[data-overlay-warning]").click();
   await page.getByRole("button", { name: "Overlay-URL kopieren" }).click();
   await expect(page.locator("[data-toast]")).toContainText("Overlay-URL");
-  const [toast, popover, savebar] = await edges(page, "[data-toast]", "[data-overlay-popover]", ".savebar");
+  const [toast, popover, nav] = await edges(page, "[data-toast]", "[data-overlay-popover]", ".rail");
   expect(toast!.top).toBeGreaterThanOrEqual(popover!.bottom);
-  expect(toast!.bottom).toBeLessThanOrEqual(savebar!.top);
+  expect(toast!.bottom).toBeLessThanOrEqual(nav!.top);
 });
 
 async function expectHintClearOfToolbar(page: Page) {
@@ -220,7 +224,7 @@ for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739]
   test(`scene size hint covers no toolbar button in the alert editor at ${width} × ${height} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await open(page, { name: LONG_NAME });
-    await page.getByRole("tab", { name: "Szene" }).click();
+    await openView(page, "scene");
     await page.locator("[data-box-preset]").selectOption("9:16");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("[data-scene-open]").first().click();
@@ -237,21 +241,21 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
   test(`toast and scene size hint stay clear of the band in the alert editor at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await open(page, { foreign: true, name: LONG_NAME });
-    await page.getByRole("tab", { name: "Szene" }).click();
+    await openView(page, "scene");
     await page.locator("[data-box-preset]").selectOption("9:16");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("[data-scene-open]").first().click();
     await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
     await expect(page.locator("[data-scene-size-draft-hint]")).toBeVisible();
-    const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".side-nav");
-    expect(hint!.top).toBeGreaterThanOrEqual(nav!.bottom);
+    const [hint, nav] = await edges(page, "[data-scene-size-draft-hint]", ".rail");
+    expect(width < 900 ? hint!.bottom <= nav!.top : hint!.left >= nav!.right).toBe(true);
 
     await page.route("**/api/c/4567/test", (route) => route.fulfill({ json: {} }));
     await page.locator("[data-editor-test-send]").click();
     await expect(page.locator("[data-toast]")).toContainText("Test gesendet.");
     const [toast, header, undo] = await edges(page, "[data-toast]", ".channel-header", "[data-editor-undo]");
     expect(toast!.top).toBeGreaterThanOrEqual(header!.bottom);
-    expect(toast!.bottom).toBeLessThanOrEqual(undo!.top);
+    expect(toast!.top >= undo!.bottom || toast!.bottom <= undo!.top).toBe(true);
   });
 }
 
@@ -260,19 +264,18 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
     test(`the open alert editor keeps a band with the ${foreign ? "foreign" : "own"} channel at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await open(page, { foreign, name: LONG_NAME });
-      await page.getByRole("tab", { name: "Alerts" }).click();
+      await openView(page, "alerts");
       await page.locator("[data-panel=alerts] [data-alert-open]").first().click();
       await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
       await expect(page.getByText(foreign ? "Fremder Kanal" : "Dein Kanal", { exact: true })).toBeInViewport();
       expect(await onTop(page)).toBe(true);
       const edges = await page.evaluate(() => {
         const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-        return { header: box(".channel-header"), nav: box(".side-nav"), editor: box("[data-editor-workspace]"), savebar: box(".savebar") };
+        return { header: box(".channel-header"), nav: box(".rail"), editor: box("[data-editor-workspace]"), savebar: box(".savebar") };
       });
-      expect(edges.header.height).toBe(32);
-      expect(edges.nav.top).toBe(edges.header.bottom);
-      expect(edges.editor.top).toBe(edges.nav.bottom);
-      expect(edges.editor.bottom).toBeLessThanOrEqual(edges.savebar.top + 1);
+      expect(edges.editor.top).toBe(edges.header.bottom);
+      if (width < 900) expect(edges.editor.bottom).toBeLessThanOrEqual(edges.nav.top + 1);
+      else expect([edges.editor.left, edges.savebar.bottom <= edges.header.bottom]).toEqual([edges.nav.right, true]);
       expect(await sideways(page)).toBeLessThanOrEqual(0);
     });
   }
@@ -296,13 +299,14 @@ for (const width of [1440, 390]) {
 
 test("leaving for the own channel warns about unsaved changes", async ({ page }) => {
   await open(page, { foreign: true });
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await openView(page, "topfi");
   await page.getByLabel("Untertitel").click();
   await expect(page.locator("[data-page-save-state]")).toHaveText("Ungespeicherte Änderungen");
   const before = page.url();
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(dialog.type()); void dialog.dismiss(); });
-  for (const [index, name] of ["Zu deinem Kanal", "Kanäle"].entries()) {
+  for (const [index, name] of ["Zurück zu deinem Kanal", "Alle Kanäle"].entries()) {
+    if (index) await page.locator("[data-channel-identity]").click();
     await page.getByRole("link", { name }).click({ noWaitAfter: true });
     await expect.poll(() => dialogs.length).toBe(index + 1);
     expect(page.url()).toBe(before);
@@ -314,7 +318,8 @@ test("logging out on a phone goes through the channel list", async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);
   await expect(page.getByRole("button", { name: "Abmelden" })).toBeHidden();
-  await page.getByRole("link", { name: "Kanäle" }).click();
+  await page.locator("[data-channel-identity]").click();
+  await page.getByRole("link", { name: "Alle Kanäle" }).click();
   await page.waitForURL(/\/channels$/u);
   const logout = page.getByRole("button", { name: "Abmelden" });
   await expect(logout).toBeInViewport();

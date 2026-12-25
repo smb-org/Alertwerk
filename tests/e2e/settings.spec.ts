@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import { Buffer } from "node:buffer";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -131,24 +132,12 @@ test.afterEach(async ({ page }) => {
 });
 
 test("settings navigation, media, lists, alert-box sizing, and fixed save controls", async ({ page }) => {
-  const sectionTabs = page.getByRole("tablist", { name: "Einstellungsbereiche" }).getByRole("tab");
-  await expect(sectionTabs).toHaveText([
-    "Regeln", "Alerts", "Szene", "Listen", "Zähler", "Medien", "Stimme", "Topfi",
-    "Verbindung und Status", "Event-Log"
-  ]);
+  await expect(page.getByRole("navigation", { name: "Einstellungsbereiche" }).locator("[data-place]"))
+    .toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
   const savebar = page.locator(".savebar");
   const saveBefore = await savebar.boundingBox();
 
-  const alertsTab = page.getByRole("tab", { name: "Alerts" });
-  await alertsTab.click();
-  await alertsTab.press("ArrowRight");
-  const nextTab = sectionTabs.nth((await sectionTabs.evaluateAll((tabs) =>
-    tabs.findIndex((tab) => tab.getAttribute("data-section") === "alerts"))) + 1);
-  await expect(nextTab).toHaveAttribute("aria-selected", "true");
-  await nextTab.press("ArrowLeft");
-  await expect(alertsTab).toHaveAttribute("aria-selected", "true");
-
-  await page.getByRole("tab", { name: "Medien" }).click();
+  await openView(page, "media");
   await expect(page.locator("[data-panel=media]")).toBeVisible();
   const saveAfter = await savebar.boundingBox();
   expect(saveAfter?.x).toBe(saveBefore?.x);
@@ -164,7 +153,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await expect(page.locator("[data-media-status]")).toHaveText("Medium hochgeladen.");
   await expect(page.locator("[data-upload-progress]")).toBeHidden();
 
-  await page.getByRole("tab", { name: "Listen" }).click();
+  await openView(page, "lists");
   const listName = `E2E Crew ${Math.random().toString(36).slice(2, 8)}`;
   await page.locator("[data-list-name]").fill(listName);
   await page.locator("[data-list-create]").click();
@@ -174,9 +163,9 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   const saveAfterList = await savebar.boundingBox();
   expect(saveAfterList?.y).toBe(saveBefore?.y);
 
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await expect(page.locator("[data-alert-list] .alert-tile").first()).toBeVisible();
-  await page.getByRole("tab", { name: "Szene" }).click();
+  await openView(page, "scene");
   const pageScrollBeforePreset = await page.evaluate(() => window.scrollY);
   await expect(page.locator('[data-add-layer="image"]')).toBeEnabled();
   const initialWidth = Number(await page.locator("[data-box-width]").inputValue());
@@ -208,7 +197,7 @@ test("settings navigation, media, lists, alert-box sizing, and fixed save contro
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
 
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await openView(page, "topfi");
   const delegation = page.getByRole("checkbox", { name: "Delegation aktiv" });
   await expect(delegation).toBeDisabled();
   await expect(page.locator("[data-panel=topfi]")).toContainText("Zugangsdaten werden für die Delegation benötigt.");
@@ -235,7 +224,7 @@ test("keeps the event details heading clear of header, tabs and save bar after t
       budget: { available: false }, last: null, warning: null,
       last_delegation: { seq, at: Date.now(), type: "channel.follow", outcome: "delegated" } } });
   });
-  await page.getByRole("tab", { name: "Topfi" }).click();
+  await openView(page, "topfi");
   await page.locator("[data-settings-aside] summary").click();
   const link = page.getByRole("link", { name: "Im Event-Log ansehen" });
   await expect(link).toBeVisible();
@@ -245,10 +234,9 @@ test("keeps the event details heading clear of header, tabs and save bar after t
   const heading = page.locator("[data-event-log-detail-heading]");
   await expect(heading).toBeFocused();
   const box = await heading.boundingBox();
-  const tabs = await page.locator(".side-nav").boundingBox();
-  const saveBar = await page.locator(".savebar").boundingBox();
-  expect(box!.y).toBeGreaterThanOrEqual(tabs!.y + tabs!.height);
-  expect(box!.y + box!.height).toBeLessThanOrEqual(saveBar!.y);
+  const header = await page.locator(".global-header").boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
 });
 
 test("settings sections and composition editor do not cause horizontal page overflow", async ({ page }) => {
@@ -256,12 +244,11 @@ test("settings sections and composition editor do not cause horizontal page over
     { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 800 },
     { width: 1024, height: 768 }, { width: 800, height: 900 }, { width: 320, height: 568 }
   ];
-  const sections = await page.locator("[role=tab][data-section]").evaluateAll((tabs) =>
-    tabs.map((tab) => tab.getAttribute("data-section")).filter((section): section is string => section !== null));
+  const sections = ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"] as const;
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     for (const section of sections) {
-      await page.locator(`[role=tab][data-section="${section}"]`).click();
+      await openView(page, section);
       await expect(page.locator(`[data-panel="${section}"]`)).toBeVisible();
       const pageWidth = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
       expect(pageWidth.scroll, `${section} at ${viewport.width}px`).toBeLessThanOrEqual(pageWidth.viewport);
@@ -365,7 +352,7 @@ test("SPA shell serves a strict CSP and keeps growing lists below their controls
   expect(policy).not.toContain("unsafe-inline");
   expect(policy).not.toContain("nonce-");
 
-  await page.getByRole("tab", { name: "Listen" }).click();
+  await openView(page, "lists");
   const controlsInOrder = await page.evaluate(() => {
     const order = [".member-add-row", "[data-block-terms]", "[data-member-search]", "[data-member-items]"]
       .map((selector) => document.querySelector(selector)!);
@@ -404,12 +391,11 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
   const releaseFonts = await holdFonts(page);
   await page.reload({ waitUntil: "commit" });
   const header = page.locator(".global-header");
-  const channels = page.getByRole("link", { name: "Kanäle" });
+  const channels = page.locator("[data-channel-identity]");
   await expect(channels).toBeVisible();
-  await expect(channels).toHaveAttribute("href", "/channels");
   const geometry = () => page.evaluate(() => {
     const headerBox = document.querySelector(".global-header")!.getBoundingClientRect();
-    const channelsBox = document.querySelector('.global-header a[href="/channels"]')!.getBoundingClientRect();
+    const channelsBox = document.querySelector("[data-channel-identity]")!.getBoundingClientRect();
     return {
       pageWidth: document.documentElement.scrollWidth,
       viewport: window.innerWidth,
@@ -431,14 +417,16 @@ test("settings header links to Kanäle and fits 360 px without a layout jump", a
   expect(afterFonts.channelsLeft).toBe(beforeFonts.channelsLeft);
   expect(afterFonts.channelsRight).toBeLessThanOrEqual(afterFonts.viewport);
   expect(await header.isVisible()).toBe(true);
+  await channels.click();
+  await expect(page.getByRole("link", { name: "Alle Kanäle" })).toHaveAttribute("href", "/channels");
 });
 
 test("the saved default voice is used for newly created alerts", async ({ page }) => {
-  await page.getByRole("tab", { name: "Stimme" }).click();
+  await openView(page, "voice");
   await page.locator("[data-default-voice]").selectOption("de-DE-Neural2-C");
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("Änderungen gespeichert.");
-  await page.getByRole("tab", { name: "Alerts" }).click();
+  await openView(page, "alerts");
   await page.locator("[data-alert-create]").first().click();
   const menu = page.locator(".layer-add-menu details");
   await menu.locator("summary").click();
@@ -505,7 +493,7 @@ test("event log filters a test event, opens its trace, and replays its stored sc
     return list.events.find((entry) => entry.seq === seq)?.status;
   }, source!.seq), { timeout: 15_000 }).toBe("done");
 
-  await page.getByRole("tab", { name: "Event-Log" }).click();
+  await openView(page, "event-log");
   await page.locator("[data-log-type]").selectOption("alertwerk.test");
   await page.locator("[data-log-status]").selectOption("done");
   await page.locator("[data-log-origin]").selectOption("test");
@@ -537,7 +525,7 @@ test("event log filters a test event, opens its trace, and replays its stored sc
 });
 
 async function openMedia(page: Page): Promise<void> {
-  await page.getByRole("tab", { name: "Medien" }).click();
+  await openView(page, "media");
   await expect(page.locator("[data-panel=media]")).toBeVisible();
 }
 
@@ -571,7 +559,7 @@ test("a media name is saved only with the button or Enter", async ({ page }) => 
   expect((await card.boundingBox())!.height, "Die Karte springt nicht").toBe(height);
   await page.locator("[data-panel-heading=media]").click();
   await expect(field).not.toBeFocused();
-  await page.getByRole("tab", { name: "Listen" }).click();
+  await openView(page, "lists");
   await openMedia(page);
   await expect(field).toHaveValue("verlassen.png");
   expect(await storedName()).toBe("umbenennen.png");

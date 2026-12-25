@@ -1,3 +1,5 @@
+import { openView } from "./navigation";
+import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
@@ -19,62 +21,55 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
 });
 
-test("SPA shell keeps its frame and fixed save bar in place while tabs change", async ({ page }) => {
+test("SPA shell keeps its frame and head in place while views change", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const channelLink = page.getByRole("link", { name: "Kanäle" });
-  await expect(channelLink).toHaveAttribute("href", "/channels");
   const sections = [
-    { id: "rules", name: "Regeln" },
-    { id: "alerts", name: "Alerts" },
-    { id: "scene", name: "Szene" },
-    { id: "lists", name: "Listen" },
-    { id: "counters", name: "Zähler" },
-    { id: "media", name: "Medien" },
-    { id: "voice", name: "Stimme" },
-    { id: "topfi", name: "Topfi" },
-    { id: "connection", name: "Verbindung und Status" },
+    { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
+    { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
+    { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
     { id: "event-log", name: "Event-Log" }
-  ];
-  const tabs = page.getByRole("tablist", { name: "Einstellungsbereiche" }).getByRole("tab");
-  await expect(tabs).toHaveCount(sections.length);
-  await expect(tabs).toHaveText(sections.map(({ name }) => name));
+  ] as const;
+  const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
+  await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
   await expect(page.locator("[data-panel]")).toHaveCount(sections.length);
-  const sideNav = page.locator(".side-nav");
-  const sideNavBefore = await sideNav.boundingBox();
-  const savebar = page.locator(".savebar");
-  const before = await savebar.boundingBox();
-  expect(await savebar.evaluate((element) => getComputedStyle(element).position)).toBe("fixed");
+  const frame = async () => ({ rail: await rail.boundingBox(), header: await page.locator(".channel-header").boundingBox(),
+    live: await page.locator("[data-live-status]").boundingBox(), overlay: await page.locator("[data-shell-status]").boundingBox() });
+  await expect(page.locator("[data-shell-status]")).not.toContainText("wird geprüft");
+  const before = await frame();
 
   for (const { id, name } of sections) {
-    const tab = page.getByRole("tab", { name });
-    await tab.click();
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await openView(page, id);
+    await expect(page.locator(`[data-section="${id}"]`)).toHaveAttribute("aria-current", "page");
     await expect(page.locator(`[data-panel="${id}"]`)).toBeVisible();
     await expect(page.locator("[data-current-section]")).toHaveText(name);
-    await expect(channelLink).toHaveAttribute("href", "/channels");
-
-    const sideNavAfter = await sideNav.boundingBox();
-    expect(sideNavAfter?.x).toBe(sideNavBefore?.x);
-    expect(sideNavAfter?.y).toBe(sideNavBefore?.y);
-    expect(sideNavAfter?.width).toBe(sideNavBefore?.width);
-    expect(sideNavAfter?.height).toBe(sideNavBefore?.height);
-    const after = await savebar.boundingBox();
-    expect(after?.x).toBe(before?.x);
-    expect(after?.y).toBe(before?.y);
-    expect(after?.width).toBe(before?.width);
-    expect(after?.height).toBe(before?.height);
+    expect(await frame(), id).toEqual(before);
   }
+  await page.locator("[data-channel-identity]").click();
+  await expect(page.getByRole("link", { name: "Alle Kanäle" })).toHaveAttribute("href", "/channels");
+  await page.keyboard.press("Escape");
 
   await page.setViewportSize({ width: 360, height: 800 });
-  await expect(page.getByRole("link", { name: "Kanäle" })).toBeVisible();
   const mobile = await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     viewport: innerWidth,
-    savebarY: document.querySelector(".savebar")!.getBoundingClientRect().y,
-    savebarHeight: document.querySelector(".savebar")!.getBoundingClientRect().height
+    railBottom: document.querySelector(".rail")!.getBoundingClientRect().bottom
   }));
   expect(mobile.width).toBeLessThanOrEqual(mobile.viewport);
-  expect(mobile.savebarY + mobile.savebarHeight).toBe(800);
+  expect(mobile.railBottom).toBe(800);
+});
+
+test("every view has an address that survives reload, back and forward", async ({ page }) => {
+  await openView(page, "counters");
+  await expect(page).toHaveURL(/#material\/zaehler$/u);
+  await openView(page, "topfi");
+  await page.goBack();
+  await expect(page.locator('[data-panel="counters"]')).toBeVisible();
+  await page.goForward();
+  await expect(page.locator('[data-panel="topfi"]')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('[data-panel="topfi"]')).toBeVisible();
+  await page.goto(page.url().replace(/#.*$/u, "#nirgends"));
+  await expect(page.locator('[data-panel="rules"]')).toBeVisible();
 });
 
 test.describe("overlay warning", () => {
@@ -109,11 +104,10 @@ test.describe("overlay warning", () => {
           const box = element?.getBoundingClientRect();
           return box ? { left: box.left, right: box.right, top: box.top, bottom: box.bottom } : null;
         };
-        const links = [...document.querySelectorAll(".global-status a, .global-status button")];
         return {
           popover: rect(document.querySelector("[data-overlay-popover]")),
           chip: rect(document.querySelector("[data-overlay-warning]")),
-          channels: rect(links.find((element) => element.textContent === "Kanäle") ?? null),
+          channels: rect(document.querySelector("[data-channel-identity]")),
           scrollWidth: document.documentElement.scrollWidth,
           viewport: innerWidth
         };
@@ -125,8 +119,8 @@ test.describe("overlay warning", () => {
         expect(box.right, `${key} right at ${String(width)}`).toBeLessThanOrEqual(width);
       }
       expect(boxes.scrollWidth).toBeLessThanOrEqual(boxes.viewport);
-      // Keine Überlappung im Kopf: Chip und "Kanäle" nebeneinander. "Abmelden" steht am Handy nur in der Kanalliste.
-      expect(boxes.chip!.right).toBeLessThanOrEqual(boxes.channels!.left);
+      // Keine Überlappung im Kopf: Kanalumschalter und Chip nebeneinander. "Abmelden" steht am Handy nur in der Kanalliste.
+      expect(boxes.chip!.left).toBeGreaterThanOrEqual(boxes.channels!.right);
       await expect(page.getByRole("button", { name: "Abmelden" })).toBeHidden();
       await page.keyboard.press("Escape");
     }
@@ -148,9 +142,9 @@ test.describe("overlay warning", () => {
     }
   });
 
-  test("shrinking the window below 1280 px with an open editor closes the popover", async ({ page }) => {
+  test("Escape closes the popover in an open editor, shrinking the window keeps it reachable", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("tab", { name: "Alerts" }).click();
+    await openView(page, "alerts");
     await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
     await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
     await chip(page).click();
@@ -164,14 +158,13 @@ test.describe("overlay warning", () => {
     expect(await page.evaluate(() => (window as unknown as { escapes: number }).escapes)).toBe(0);
     await chip(page).click();
     await popover(page).focus();
+    // Der Kopf bleibt auch im schmalen Editor stehen, Chip und Popover bleiben also erreichbar.
     await page.setViewportSize({ width: 1200, height: 900 });
-    await expect(popover(page)).toHaveCount(0);
-    await expect(page.locator("[data-alert-back]")).toBeFocused();
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await expect(popover(page)).toHaveCount(0);
+    await expect(chip(page)).toBeInViewport();
+    await expect(popover(page)).toBeInViewport();
   });
 
-  test("connected chip stays hidden on a phone", async ({ page, context }) => {
+  test("connected chip shows only its sign on a phone", async ({ page, context }) => {
     const url = await overlayUrl(page);
     expect(url).toBeTruthy();
     await page.setViewportSize({ width: 360, height: 740 });
@@ -179,7 +172,7 @@ test.describe("overlay warning", () => {
     try {
       await overlay.goto(url!);
       await expect(page.locator("[data-shell-status]")).toContainText("Overlay verbunden", { timeout: 20_000 });
-      await expect(page.locator("[data-shell-status]")).toBeHidden();
+      await expect.poll(async () => (await page.locator("[data-shell-status] .status-text").boundingBox())!.width).toBeLessThanOrEqual(2);
     } finally {
       await overlay.close();
     }
@@ -253,15 +246,15 @@ test.describe("rule card header on phones", () => {
     const inView = async () => {
       const item = await box(target);
       const menuNow = await box(menu);
-      const savebar = await box(page.locator(".savebar"));
-      const nav = await box(page.locator(".side-nav"));
+      const rail = await box(page.locator(".rail"));
+      const nav = await box(page.locator(".global-header"));
       return item.y >= Math.max(menuNow.y, nav.y + nav.height) && item.y + item.height <= menuNow.y + menuNow.height &&
-        item.y + item.height <= savebar.y;
+        item.y + item.height <= rail.y;
     };
     // Wheel over the part of the menu that is visible between navigation and save bar: first the menu scrolls, then the page.
     const visibleBand = async () => page.evaluate(() => {
-      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
-      const bar = document.querySelector(".savebar")!.getBoundingClientRect();
+      const nav = document.querySelector(".global-header")!.getBoundingClientRect();
+      const bar = document.querySelector(".rail")!.getBoundingClientRect();
       const menuRect = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
       const top = Math.max(nav.bottom, menuRect.top);
       const bottom = Math.min(bar.top, menuRect.bottom);
@@ -283,7 +276,7 @@ test.describe("rule card header on phones", () => {
     await expect(page.locator("[data-rule-editor-event]")).toBeVisible();
   });
 
-  test("open template menu stays below the sticky navigation", async ({ page }) => {
+  test("open template menu stays below the sticky header", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("[data-rule-template]").click();
     const menu = page.locator("[data-rule-template-menu]");
@@ -292,21 +285,18 @@ test.describe("rule card header on phones", () => {
     await page.evaluate((top) => scrollTo(0, top - 10), menuTop);
     const result = await page.evaluate(() => {
       const header = document.querySelector(".global-header")!.getBoundingClientRect();
-      const nav = document.querySelector(".side-nav")!.getBoundingClientRect();
       const menu = document.querySelector("[data-rule-template-menu]")!.getBoundingClientRect();
       const x = menu.left + 20;
       const hit = (y: number, selector: string) => !!document.elementFromPoint(x, y)?.closest(selector);
       return {
-        menuTop: menu.top, menuBottom: menu.bottom, navBottom: nav.bottom,
+        menuTop: menu.top, menuBottom: menu.bottom, headerBottom: header.bottom,
         headerHit: hit(header.top + header.height / 2, ".global-header"),
-        navHit: hit(nav.top + nav.height / 2, ".side-nav"),
-        menuHit: hit(nav.bottom + 8, "[data-rule-template-menu]")
+        menuHit: hit(header.bottom + 8, "[data-rule-template-menu]")
       };
     });
-    expect(result.menuTop).toBeLessThan(result.navBottom);
-    expect(result.menuBottom).toBeGreaterThan(result.navBottom + 8);
+    expect(result.menuTop).toBeLessThan(result.headerBottom);
+    expect(result.menuBottom).toBeGreaterThan(result.headerBottom + 8);
     expect(result.headerHit).toBe(true);
-    expect(result.navHit).toBe(true);
     expect(result.menuHit).toBe(true);
   });
 });
@@ -321,8 +311,8 @@ test.describe("save bar on phones", () => {
     return rect !== null && rect.width > 2 && rect.height > 2;
   };
   const openSection = async (page: PageT, section: string) => {
-    await page.locator(`[role="tab"][data-section="${section}"]`).click();
-    await expect(page.locator(`[role="tab"][data-section="${section}"]`)).toHaveAttribute("aria-selected", "true");
+    await openView(page, section as ViewId);
+    await expect(page.locator(`[data-section="${section}"]`)).toHaveAttribute("aria-current", "page");
   };
   // A changed scene format makes a draft that is unsaved, but belongs to another section once Listen is open.
   const sceneDraft = async (page: PageT) => {
@@ -355,7 +345,8 @@ test.describe("save bar on phones", () => {
       await openSection(page, "lists");
       const bar = await box(page.locator(".savebar"));
       expect(bar.height).toBe(56);
-      expect(bar.y + bar.height).toBe(740);
+      // Der Speicherblock schwebt 8 px über der unteren Leiste.
+      expect(bar.y + bar.height).toBe((await box(page.locator(".rail"))).y - 8);
       const discard = await box(page.locator("[data-page-discard]"));
       const save = await box(page.locator("[data-page-save]"));
       expect(discard.height).toBe(44);
@@ -378,12 +369,12 @@ test.describe("save bar on phones", () => {
     await sceneDraft(page);
     await openSection(page, "lists");
     const bar = await box(page.locator(".savebar"));
-    expect(bar.height).toBe(69);
+    expect(bar.height).toBe(56);
     const state = page.locator("[data-page-save-state]");
     await expect(state).toHaveText(longText);
     const rect = await box(state);
     const discard = await box(page.locator("[data-page-discard]"));
-    // At 601 px the sentence may need a second line; it must stay whole and inside the 69 px bar.
+    // At 601 px the sentence may need a second line; it must stay whole and inside the bar.
     expect(rect.height).toBeLessThanOrEqual(40);
     expect(rect.y).toBeGreaterThanOrEqual(bar.y);
     expect(rect.y + rect.height).toBeLessThanOrEqual(bar.y + bar.height);
@@ -488,7 +479,8 @@ test.describe("save bar on phones", () => {
       window.scrollTo(0, document.documentElement.scrollHeight);
       if (main) main.scrollTop = main.scrollHeight;
       await new Promise((resolve) => requestAnimationFrame(resolve));
-      const top = document.querySelector(".savebar")!.getBoundingClientRect().top;
+      const bar = document.querySelector(".savebar")!.getBoundingClientRect();
+      const top = bar.height > 0 ? bar.top : document.querySelector(".rail")!.getBoundingClientRect().top;
       const last = [...document.querySelectorAll(".workspace-main *")].filter((element) => element.checkVisibility() &&
         getComputedStyle(element).position !== "fixed").reduce((max, element) => Math.max(max, element.getBoundingClientRect().bottom), 0);
       return top - last;
@@ -518,18 +510,19 @@ test.describe("save bar on phones", () => {
     await page.locator("[data-alert-list] .alert-tile [data-alert-open]").first().click();
     await expect(page.locator(".editor-layout")).toBeVisible();
     const edges = await page.evaluate(() => ({
-      bar: document.querySelector(".savebar")!.getBoundingClientRect().top,
-      shell: document.querySelector(".app-shell")!.getBoundingClientRect().bottom,
+      bar: document.querySelector(".rail")!.getBoundingClientRect().top,
+      main: document.querySelector(".workspace-main")!.getBoundingClientRect().bottom,
       layout: document.querySelector(".editor-layout")!.getBoundingClientRect().bottom
     }));
-    expect(Math.abs(edges.shell - edges.bar)).toBeLessThanOrEqual(1);
+    // Der Editor reicht bis an die untere Leiste und nicht darunter.
+    expect(Math.abs(edges.main - edges.bar)).toBeLessThanOrEqual(1);
     expect(edges.layout).toBeLessThanOrEqual(edges.bar + 1);
   });
 });
 
 test.describe("tab strips on narrow windows", () => {
   type PageT = import("@playwright/test").Page;
-  const strips = { nav: ".side-nav-scroll", events: ".event-tabs" } as const;
+  const strips = { events: ".event-tabs" } as const;
   const tabsOf = (page: PageT, strip: keyof typeof strips) => page.locator(`${strips[strip]} [role=tab]`);
   const state = (page: PageT, strip: keyof typeof strips) => page.locator(strips[strip]).evaluate((element) => ({
     fade: element.getAttribute("data-scroll-fade"),
@@ -557,7 +550,7 @@ test.describe("tab strips on narrow windows", () => {
   for (const width of [360, 700]) {
     test(`tab strips fade only where they continue at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
-      for (const strip of ["nav", "events"] as const) {
+      for (const strip of ["events"] as const) {
         await scrollStrip(page, strip, "start");
         await expect.poll(() => state(page, strip).then((s) => s.fade), strip).toBe("end");
         await scrollStrip(page, strip, "middle");
@@ -571,9 +564,7 @@ test.describe("tab strips on narrow windows", () => {
 
   test("tab strips fade only where they continue at 800 and 1440 px", async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 740 });
-    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
     await page.setViewportSize({ width: 1440, height: 900 });
-    await expect.poll(() => state(page, "nav").then((s) => s.fade)).toBeNull();
     await expect.poll(() => state(page, "events").then((s) => s.fade)).toBeNull();
   });
 
@@ -635,7 +626,7 @@ test.describe("tab strips on narrow windows", () => {
     }
   });
 
-  test("keyboard focus moving to another tab row is not hidden behind the navigation", async ({ page }) => {
+  test("keyboard focus moving to another tab row is not hidden behind the header", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 740 });
     await settled(page);
     const events = tabsOf(page, "events");
@@ -645,14 +636,14 @@ test.describe("tab strips on narrow windows", () => {
     await page.evaluate(() => {
       const tabs = [...document.querySelectorAll<HTMLElement>(".event-tabs [role=tab]")];
       const last = tabs.at(-1)!.getBoundingClientRect();
-      const edge = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      const edge = document.querySelector(".channel-header")!.getBoundingClientRect().bottom;
       scrollTo({ top: scrollY + last.top - edge - 4, behavior: "instant" });
     });
     await page.keyboard.press("ArrowRight");
     await expect(events.first()).toBeFocused();
     await expect(events.first()).toHaveAttribute("aria-selected", "true");
     await expect.poll(() => page.evaluate(() => {
-      const nav = document.querySelector(".side-nav")!.getBoundingClientRect().bottom;
+      const nav = document.querySelector(".channel-header")!.getBoundingClientRect().bottom;
       return document.querySelector(".event-tabs [role=tab]")!.getBoundingClientRect().top >= nav;
     })).toBe(true);
   });
@@ -701,40 +692,11 @@ test.describe("tab strips on narrow windows", () => {
       await expect.poll(() => visibleActive(page, "events")).toBe(true);
       expect(await page.evaluate(() => window.scrollY)).toBe(before);
 
-      await page.evaluate(() => window.scrollTo(0, 0));
-      const nav = tabsOf(page, "nav");
-      const sections = await nav.count();
-      await focusTab(page, "nav", 0);
-      await page.keyboard.press("ArrowLeft");
-      await expect(nav.nth(sections - 1)).toHaveAttribute("aria-selected", "true");
-      await expect(nav.nth(sections - 1)).toBeFocused();
-      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
-      await page.keyboard.press("ArrowRight");
-      await expect(nav.nth(0)).toHaveAttribute("aria-selected", "true");
-      await expect(nav.nth(0)).toBeFocused();
-      await expect.poll(() => visibleActive(page, "nav")).toBe(true);
     });
   }
 
-  test("the last section tab stays visible when the fonts arrive late", async ({ page }) => {
-    await page.setViewportSize({ width: 700, height: 740 });
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    await page.route("**/fonts/**", async (route) => { await held; await route.continue(); });
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await focusTab(page, "nav", 0);
-    await page.keyboard.press("ArrowLeft");
-    await expect(tabsOf(page, "nav").last()).toBeFocused();
-    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
-    const before = await state(page, "nav");
-    release();
-    // Mit der richtigen Schrift werden die Reiter breiter, die Leiste muss nachziehen.
-    await expect.poll(() => state(page, "nav").then((s) => s.max)).not.toBe(before.max);
-    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
-  });
-
-  for (const strip of ["nav", "events"] as const) {
-    test(`the ${strip === "nav" ? "section" : "event"} tab stays visible while the window shrinks step by step`, async ({ page }) => {
+  for (const strip of ["events"] as const) {
+    test(`the event tab stays visible while the window shrinks step by step`, async ({ page }) => {
       await page.setViewportSize({ width: 700, height: 740 });
       await scrollStrip(page, strip, "start");
       // Der letzte Reiter, der am rechten Rand noch ganz sichtbar ist, wird aktiv und liegt dann nahe der Kante.
@@ -764,18 +726,13 @@ test.describe("tab strips on narrow windows", () => {
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const before = await page.evaluate(() => window.scrollY);
     expect(before).toBeGreaterThan(200);
-    await focusTab(page, "nav", 0);
-    await page.keyboard.press("ArrowLeft");
-    const last = tabsOf(page, "nav").last();
-    await expect(last).toHaveAttribute("aria-selected", "true");
+    await openView(page, "event-log");
     const after = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }));
     expect(after.y).toBe(Math.min(before, Math.max(0, after.max)));
-    await expect(last).toBeFocused();
-    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
   });
 
-  for (const strip of ["nav", "events"] as const) {
-    test(`tapping a partly visible ${strip === "nav" ? "section" : "event"} tab selects and reveals it`, async ({ page }) => {
+  for (const strip of ["events"] as const) {
+    test(`tapping a partly visible event tab selects and reveals it`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
       await scrollStrip(page, strip, "start");
       const cut = await page.locator(strips[strip]).evaluate((element) => {
@@ -798,18 +755,18 @@ test.describe("tab strips on narrow windows", () => {
     await focusTab(page, "events", 0);
     await page.keyboard.press("ArrowLeft");
     await expect(events.last()).toHaveAttribute("aria-selected", "true");
-    await page.locator('[role=tab][data-section="lists"]').click();
-    await expect(page.locator('[role=tab][data-section="lists"]')).toHaveAttribute("aria-selected", "true");
-    await page.locator('[role=tab][data-section="rules"]').click();
-    await expect(page.locator('[role=tab][data-section="rules"]')).toHaveAttribute("aria-selected", "true");
+    await openView(page, "lists");
+    await expect(page.locator('[data-section="lists"]')).toHaveAttribute("aria-current", "page");
+    await openView(page, "rules");
+    await expect(page.locator('[data-section="rules"]')).toHaveAttribute("aria-current", "page");
     await expect(events.last()).toHaveAttribute("aria-selected", "true");
     await expect.poll(() => visibleActive(page, "events")).toBe(true);
   });
 
-  test("section tabs stay opaque above scrolled content", async ({ page }) => {
+  test("the bottom rail stays opaque above scrolled content", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.evaluate(() => window.scrollTo(0, 300));
-    const look = await page.locator(".side-nav").evaluate((element) => {
+    const look = await page.locator(".rail").evaluate((element) => {
       const style = getComputedStyle(element);
       return { mask: style.maskImage, background: style.backgroundColor };
     });
@@ -817,7 +774,7 @@ test.describe("tab strips on narrow windows", () => {
     expect(look.background).not.toMatch(/rgba\(.*, ?0\)$|transparent/);
   });
 
-  for (const strip of ["nav", "events"] as const) {
+  for (const strip of ["events"] as const) {
     test(`focus ring of the first and last ${strip} tab is not clipped by its strip`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 740 });
       const tabs = tabsOf(page, strip);
@@ -849,19 +806,18 @@ test.describe("tab strips on narrow windows", () => {
     });
   }
 
-  test("the connection link of the overlay warning reveals its tab", async ({ page }) => {
+  test("the connection link of the overlay warning opens and focuses its view", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("[data-overlay-warning]").click();
     await page.locator("[data-overlay-popover]").getByRole("link", { name: "Verbindung und Status" }).click();
-    const tab = page.locator('[role=tab][data-section="connection"]');
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const tab = page.locator('[data-section="connection"]');
+    await expect(tab).toHaveAttribute("aria-current", "page");
     await expect(tab).toBeFocused();
-    await expect.poll(() => visibleActive(page, "nav")).toBe(true);
   });
 });
 
 test("Topfi hint under the switch reserves room only where its text wraps", async ({ page }) => {
-  await page.locator('[role=tab][data-section="topfi"]').click();
+  await openView(page, "topfi");
   const measure = () => page.evaluate(() => ({
     box: document.querySelector(".topfi-stable-hint")!.getBoundingClientRect().height,
     text: document.querySelector("[data-topfi-hint]")!.getBoundingClientRect().height
@@ -878,7 +834,7 @@ test("Topfi hint under the switch reserves room only where its text wraps", asyn
 for (const width of [320, 360, 430]) {
   test(`Topfi page does not scroll sideways on a phone at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 740 });
-    await page.locator('[role=tab][data-section="topfi"]').click();
+    await openView(page, "topfi");
     const panel = page.locator("[data-panel=topfi]");
     await expect(panel).toBeVisible();
     // .workspace-main can scroll on its own, so the document alone would not show the overflow.
@@ -910,7 +866,7 @@ for (const width of [320, 360, 430]) {
 for (const width of [900, 1024, 1280, 1440]) {
   test(`list names stay inside their buttons at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await page.getByRole("tab", { name: "Listen" }).click();
+    await openView(page, "lists");
     const row = page.locator("[data-list-items] .list-row", { hasText: "Sperrliste" });
     await expect(row).toBeVisible();
     const fit = await row.evaluate((element) => {
@@ -939,7 +895,7 @@ test.describe("side column and full-width sections", () => {
   }));
 
   async function openSection(page: Page, id: string): Promise<void> {
-    await page.locator(`[role=tab][data-section="${id}"]`).click();
+    await openView(page, id as ViewId);
     await expect(page.locator(`[data-panel=${id}]`)).toBeVisible();
   }
 
@@ -1069,7 +1025,8 @@ test.describe("side column and full-width sections", () => {
       content: visible(document.querySelector("[data-panel]:not([hidden])")!, ".card")[0]?.getBoundingClientRect().top ?? null,
       column: visible(aside, ".aside-card")[0]!.getBoundingClientRect().top,
       lastBottom: visible(aside, "button,a[href]").at(-1)!.getBoundingClientRect().bottom,
-      savebar: document.querySelector(".savebar")!.getBoundingClientRect().top,
+      // Unterer Rand des freien Bereichs: das Fenster, denn der Speicherblock steht am Rechner im Kopf.
+      savebar: innerHeight,
       overflowY: getComputedStyle(aside).overflowY, inner: aside.scrollHeight - aside.clientHeight
     };
   });
@@ -1162,7 +1119,7 @@ test.describe("side column and full-width sections", () => {
         const element = document.activeElement as HTMLElement;
         const { top, bottom } = element.getBoundingClientRect();
         return element.closest("[data-settings-aside]") !== null && top >= document.querySelector(".global-header")!.getBoundingClientRect().bottom &&
-          bottom <= document.querySelector(".savebar")!.getBoundingClientRect().top;
+          bottom <= innerHeight;
       }), `${key} ${String(step)}`).toBe(true);
     }
   });
@@ -1190,11 +1147,14 @@ async function mockManyEntries(page: Page, count: number): Promise<void> {
     login: `manager_${String(index)}`, role: "manager" })) }));
 }
 
-/** Der Bereich, den weder Kopf und Reiterleiste noch die Speichern-Leiste verdecken. */
+/** Der Bereich, den weder Kopf noch Speicherblock oder untere Leiste verdecken. */
 const freeArea = (page: Page) => page.evaluate(() => {
   const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-  const nav = box(".side-nav");
-  return { top: nav.right > box(".workspace-main").left ? nav.bottom : box(".global-header").bottom, bottom: document.querySelector(".savebar")!.getBoundingClientRect().top };
+  const rail = box(".rail");
+  const savebar = box(".savebar");
+  // Unten liegen auf dem Telefon die Leiste und, mit Entwurf, der schwebende Speicherblock darüber.
+  const floating = savebar.height > 0 && savebar.top > innerHeight / 2 ? savebar.top : innerHeight;
+  return { top: box(".global-header").bottom, bottom: Math.min(floating, rail.top > 0 ? rail.top : innerHeight) };
 });
 
 test.describe("long lists", () => {
@@ -1211,7 +1171,7 @@ test.describe("long lists", () => {
         { section: "lists", list: ".member-table-scroll", last: ".member-row" },
         { section: "connection", list: "[data-manager-list]", last: ".member-row" }
       ]) {
-        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        await openView(page, section as ViewId);
         await expect.poll(() => page.locator(`${list} ${last}`).count(), list).toBeGreaterThanOrEqual(30);
         const layout = await page.locator(list).evaluate((element, rows) => ({
           inner: element.scrollHeight - element.clientHeight, sideways: element.scrollWidth - element.clientWidth,
@@ -1238,7 +1198,7 @@ test.describe("long lists", () => {
       for (const { section, root } of [{ section: "rules", root: "#rules" }, { section: "rules", root: "#rule-form" },
         { section: "scene", root: ".scene-list" }, { section: "lists", root: ".member-table-scroll" },
         { section: "connection", root: "[data-manager-list]" }]) {
-        await page.locator(`[role=tab][data-section="${section}"]`).click();
+        await openView(page, section as ViewId);
         const controls = page.locator(root).locator(
           "button:visible:enabled, a[href]:visible, input:visible:enabled, select:visible:enabled, summary:visible");
         await expect.poll(() => controls.count(), root).toBeGreaterThan(7);
@@ -1256,7 +1216,8 @@ test.describe("long lists", () => {
               return { inside: element.closest(selector) !== null, top, bottom, main: element.closest(".workspace-main") !== null,
                 name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? element.tagName };
             }, root);
-            if (focus.main && (focus.top < area.top || focus.bottom > area.bottom)) {
+            // Innere Scrollbereiche landen auf Bruchteilen eines Pixels genau an der Kante.
+            if (focus.main && (focus.top < area.top - 0.5 || focus.bottom > area.bottom + 0.5)) {
               hidden.push(`${key} ${focus.name}: ${String(Math.round(focus.top))} bis ${String(Math.round(focus.bottom))}`);
             }
             inside = focus.inside;
@@ -1295,7 +1256,7 @@ test.describe("long lists", () => {
     });
   }
 
-  for (const { width, height, padding } of [{ width: 1519, height: 739, padding: "92px" }, { width: 1024, height: 768, padding: "144px" }]) {
+  for (const { width, height, padding } of [{ width: 1519, height: 739, padding: "84px" }, { width: 1024, height: 768, padding: "84px" }]) {
     test(`focusing the sticky header and navigation does not move the page at ${String(width)} x ${String(height)}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 12);
@@ -1303,20 +1264,22 @@ test.describe("long lists", () => {
       await expect.poll(() => page.locator("#rules [data-rule-id]").count()).toBeGreaterThan(12);
       const scrollY = () => page.evaluate(() => window.scrollY);
       await page.evaluate(() => { window.scrollTo(0, 400); });
-      for (const control of [".side-nav [aria-selected=true]", ".global-header a:visible", "[data-page-discard]"]) {
+      for (const control of [".rail [aria-current=page]", "[data-channel-identity]", ".global-header button:visible"]) {
         await page.locator(control).first().evaluate((element) => { (element as HTMLElement).focus(); });
         expect(await scrollY(), control).toBe(400);
       }
       // Mit Maus und Tastatur ebenso. Danach gilt der Abstand für Sprünge im Inhalt weiter.
-      await page.locator(".side-nav [aria-selected=true]").click();
+      await page.locator(".rail [aria-current=page]").click();
       expect(await scrollY(), "Klick auf den Reiter").toBe(400);
       expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(padding);
+      // In der Reihenfolge kommt der Kopf direkt nach dem letzten Eintrag der Leiste.
+      await page.locator(".rail a[data-place]").last().evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
       await page.keyboard.press("Tab");
       await expect(page.locator(".global-header :focus")).toHaveCount(1);
       expect(await scrollY(), "Tab in den Kopf").toBe(400);
 
       // Weiter vom Kopf in den Inhalt: Das erste Bedienelement liegt oben und darf nicht hinter dem Kopf landen.
-      await page.locator("[data-logout]").focus();
+      await page.locator(".global-header button:visible").last().focus();
       await page.keyboard.press("Tab");
       const focused = page.locator(".workspace-main :focus");
       await expect(focused).toHaveCount(1);
@@ -1403,7 +1366,7 @@ test.describe("long lists", () => {
       await page.setViewportSize({ width, height });
       await mockManyEntries(page, 30);
       await page.reload();
-      await page.locator("[role=tab][data-section=lists]").click();
+      await openView(page, "lists");
       await expect(page.locator("[data-member-items] .member-row")).toHaveCount(30);
       // Bis die Konfiguration da ist, sind die Blockbegriffe gesperrt und fehlen in der Tab-Reihenfolge.
       await expect(page.locator("[data-block-term-input]")).toBeEnabled();
@@ -1439,7 +1402,7 @@ test("without subgrid the column stands beside the content and covers nothing", 
   await page.setViewportSize({ width: 1519, height: 739 });
   await page.reload();
   for (const id of ["rules", "topfi", "voice", "connection"]) {
-    await page.locator(`[role=tab][data-section="${id}"]`).click();
+    await openView(page, id as ViewId);
     await expect(page.locator("[data-settings-aside] .aside-card").locator("visible=true").first()).toBeVisible();
     const { panel, aside } = await page.evaluate((section) => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();

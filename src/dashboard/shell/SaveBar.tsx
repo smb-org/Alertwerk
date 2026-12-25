@@ -13,9 +13,9 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
   const editorDirty = drafts.get("alerts")?.dirty ?? false;
   const hasOtherDraft = [...drafts.entries()].some(([section, draft]) => draft.dirty && section !== activeSection);
   const readonly = readonlySections.has(activeSection);
-  const bar = useRef<HTMLElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
 
-  // The bar may grow with larger text; everything that sits above or below it follows the measured height.
+  // The floating bar may grow with larger text; on narrow screens the content follows the measured height.
   useEffect(() => {
     const element = bar.current;
     if (!element || typeof ResizeObserver === "undefined") return;
@@ -39,9 +39,11 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
   else if (!sceneSection && activeSection !== "alerts" && editorDirty) { label = "Ungespeicherte Änderungen in Alerts"; shortLabel = "Ungespeichert"; }
   else if (!sceneSection && hasOtherDraft) { label = "Ungespeicherte Änderungen in einem anderen Bereich"; shortLabel = "Ungespeichert"; }
   const dirty = sceneSection ? activeDirty || pending : activeDirty || editorDirty || rulesDirty || pending || hasOtherDraft;
+
   const hideSceneActions = sceneSection && !activeDirty;
 
-  return <footer ref={bar} className="savebar" data-readonly={String(readonly)}>
+  return <div ref={bar} className="savebar" role="group" aria-label="Speicherstand" data-readonly={String(readonly)}
+    data-clean={String(!dirty)}>
     <span className="savebar-state" data-dirty={String(dirty)}>
       {shortLabel !== null && <span data-page-save-short aria-hidden="true">{shortLabel}</span>}
       <span data-page-save-state>{label}</span>
@@ -52,5 +54,5 @@ export function SaveBar({ activeSection }: { activeSection: string }) {
       data-settings-dirty={String(activeDirty)} data-rules-dirty={String(rulesDirty)}
       data-editor-dirty={String(editorDirty)} data-active-section={activeSection} data-save-ready={String(active !== undefined)}
       onClick={() => { void active?.save().catch(() => undefined); }}>Speichern</button>
-  </footer>;
+  </div>;
 }

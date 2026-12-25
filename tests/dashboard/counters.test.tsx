@@ -1,3 +1,4 @@
+import { openView, openViewWhenReady } from "./navigation";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
@@ -111,7 +112,7 @@ function installSettingsApi(initialCounters: CounterFixture[] = seedCounters,
 
 async function openCounters(): Promise<void> {
   renderDashboard(<SettingsPage channelId="1234" />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Zähler" }));
+  await openViewWhenReady("Zähler");
 }
 
 afterEach(() => {
@@ -194,8 +195,8 @@ describe("Zähler section", () => {
     expect(await screen.findByText("25")).toBeInTheDocument();
 
     api.setCounters([{ name: "subs", label: "Subs", value: 26, goal: 50 }]);
-    fireEvent.click(screen.getByRole("tab", { name: "Listen" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Zähler" }));
+    openView("Listen");
+    openView("Zähler");
 
     expect(await screen.findByText("26")).toBeInTheDocument();
   });

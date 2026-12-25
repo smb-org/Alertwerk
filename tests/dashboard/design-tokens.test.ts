@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 const ROOT = "src/dashboard";
 const THEME_FILE = "styles/app.css";
 
-const RADII = new Set(["0", "0px", "4px", "8px", "999px", "50%", "inherit", "unset"]);
-const FONT_SIZES = new Set(["11px", "12px", "13px", "14px", "16px", "20px", "28px", "inherit", "unset"]);
+const RADII = new Set(["0", "0px", "4px", "8px", "12px", "var(--r-ctl)", "var(--r-panel)", "999px", "50%", "inherit", "unset"]);
+const FONT_SIZES = new Set(["11px", "12px", "13px", "14px", "15px", "16px", "18px", "19px", "20px", "26px", "28px", "32px", "inherit", "unset"]);
 
 // Datei, Selektor (leer in TS/TSX), Eigenschaft, Wert, Anzahl.
 type Exception = readonly [file: string, selector: string, prop: string, value: string, count: number];
@@ -135,11 +135,11 @@ function problems(d: Declaration, defined: ReadonlySet<string>): string[] {
   if (colors.length > 0) out.push(`direkte Farbe ${colors.join(", ")}, stattdessen ein --color-*-Token`);
 
   const radii = /^border-(?:[a-z]+-)*radius$/u.test(d.prop) ? splitTop(value).filter((part) => !RADII.has(part)) : [];
-  if (radii.length > 0) out.push(`Radius ${radii.join(", ")} nicht in 0, 4px, 8px, 999px, 50%`);
+  if (radii.length > 0) out.push(`Radius ${radii.join(", ")} nicht in 0, 4px, 8px, 12px, 999px, 50%`);
 
   // Die Kurzform `font` zählt nur mit Größe, bei Alert-Ebenen nennt `font` bloß eine Schriftfamilie.
   const size = d.prop === "font-size" ? value : d.prop === "font" ? splitTop(value).find((part) => FONT_SIZE_TOKEN_RE.test(part)) : "";
-  if (size && !FONT_SIZES.has(size)) out.push(`Schriftgröße ${size} nicht in 11, 12, 13, 14, 16, 20, 28 px`);
+  if (size && !FONT_SIZES.has(size)) out.push(`Schriftgröße ${size} nicht in der Skala aus DESIGN.md`);
 
   // Das bloße `rounded` ist auch ein Auswahlwert der Formebene, es zählt nur als Klasse.
   const classes = d.classes ? d.value.split(/\s+/u).filter((c) => CLASS_RE.test(c) || (CLASS_PROPS.has(d.prop) && /^(?:\S+:)?!?rounded!?$/u.test(c))) : [];
@@ -204,7 +204,7 @@ describe("Selbstprobe des Wächters", () => {
       ".a{--x:#1a2b3c4d}", ".a{color:hsl(10 20% 30%)}", "@media (max-width:600px){.a{background:#fff}}", ".a{border:1px solid red}",
     ]],
     ["Radius", [".a{border-radius:5px 0 0 5px}", ".a{border-top-left-radius:3px}", ".a{border-radius:calc(4px + 1px)}"]],
-    ["Schriftgröße", [".a{font:10px \"Commit Mono\",monospace}", ".a{font:italic 600 15px/1.2 Arial}", ".a{font-size:.9rem}", ".a{font-size:var(--x)}"]],
+    ["Schriftgröße", [".a{font:10px \"Commit Mono\",monospace}", ".a{font:italic 600 17px/1.2 Arial}", ".a{font-size:.9rem}", ".a{font-size:var(--x)}"]],
     ["Tailwind-Klasse", [".a{@apply rounded}", ".a{@apply flex !rounded-md}", ".a{@apply bg-surface-2}"]],
     ["nicht definiert", [".a{color:var(--color-typo)}", ".a{color:var(--color-Amber)}", ".a{color:var(--color-amber_x)}"]],
     ["nur im @theme-Block", [".a{--color-bg:var(--color-amber)}", ":root{--color-neu:inherit}"]],
@@ -220,8 +220,8 @@ describe("Selbstprobe des Wächters", () => {
     ]],
     ["Radius", ["x={borderRadius: r ? 6 : 8}", "x={borderRadius: r ? 8 : 6}", "x={\"borderRadius\":\"6px\"}", "x={borderTopLeftRadius:3}"]],
     ["Schriftgröße", [
-      "x={fontSize: big ? 15 : 12}", "x=<text fontSize={15}/>", "x=<text fontSize=\"15\"/>", "el.style.fontSize=\"15px\"", "el.style[\"fontSize\"]=\"15px\"",
-      "el.style.setProperty(\"font-size\",\"15px\")", "x={font:\"600 15px Arial\"}",
+      "x={fontSize: big ? 17 : 12}", "x=<text fontSize={17}/>", "x=<text fontSize=\"17\"/>", "el.style.fontSize=\"17px\"", "el.style[\"fontSize\"]=\"17px\"",
+      "el.style.setProperty(\"font-size\",\"17px\")", "x={font:\"600 17px Arial\"}",
     ]],
     ["Tailwind-Klasse", [
       "x=\"bg-red-500\"", "x=\"flex !rounded-md\"", "x=\"border-t-red-500\"", "x=\"bg-(--x)\"", "x=\"bg-surface-2\"", "x=\"text-[10px]\"", "x=\"hover:text-xs\"", "x=`a ${on ? \"rounded-md\" : \"\"}`", "x=<b className=\"a rounded\"/>",
@@ -281,6 +281,6 @@ describe("Selbstprobe des Wächters", () => {
 
   it("nennt Datei, Zeile, Eigenschaft und Wert", () => {
     expect(css("\n.a{\n  border-radius:3px}")).toEqual([expect.stringMatching(/^styles\/app\.css:4 border-radius: 3px/u)]);
-    expect(tsx("\nx={fontSize:15}")).toEqual([expect.stringMatching(/^sections\/X\.tsx:2 font-size: 15px/u)]);
+    expect(tsx("\nx={fontSize:17}")).toEqual([expect.stringMatching(/^sections\/X\.tsx:2 font-size: 17px/u)]);
   });
 });

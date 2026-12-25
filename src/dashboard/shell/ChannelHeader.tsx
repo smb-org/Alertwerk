@@ -1,6 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { roleLabels } from "../labels";
-import { ChannelAvatar } from "./ChannelAvatar";
+import { ChannelMenu } from "./ChannelMenu";
 
 export interface ChannelSummary {
   channelId: string;
@@ -61,26 +60,20 @@ export function useChannelTitle(identity: ChannelIdentity | null): void {
   }, [title]);
 }
 
-export function ChannelHeader({ identity, currentSection, children }: {
+export function ChannelHeader({ identity, channelId, channels, currentSection, live, children }: {
   identity: ChannelIdentity;
+  channelId: string;
+  channels: ChannelSummary[];
   currentSection: string | undefined;
+  live: ReactNode;
   children: ReactNode;
 }) {
-  const { name, ownership, ownHref } = identity;
+  const { ownHref } = identity;
   return <header className="global-header channel-header" tabIndex={-1}>
-    <strong className="channel-header-brand">Alertwerk</strong>
-    <div className="channel-identity" data-channel-identity>
-      <ChannelAvatar name={name} src={identity.profileImageUrl} />
-      <div className="channel-identity-text">
-        {ownership === "own" && <span className="channel-ownership">Dein Kanal</span>}
-        {ownership === "foreign" && <span className="channel-ownership"><b>Fremder Kanal</b>
-          <span className="channel-role"> · du bist {roleLabels[identity.role] ?? identity.role}</span></span>}
-        <strong className="channel-identity-name" title={name}>{name}</strong>
-      </div>
-    </div>
+    <ChannelMenu identity={identity} channelId={channelId} channels={channels} />
+    {live}
     {/* Sichtbar ist je nach Breite nur ein Teil des Namens, deshalb enthält er beide Fassungen. */}
-    {ownHref && <a className="btn-small channel-back" href={ownHref} aria-label="Zurück zu deinem Kanal">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3.5 2.5 8 7 12.5M2.5 8h11" /></svg>
+    {ownHref && <a className="channel-back" href={ownHref} aria-label="Zurück zu deinem Kanal">
       <span className="channel-back-long">Zu deinem Kanal</span><span className="channel-back-short">Zurück</span>
     </a>}
     <span className="sr-only" data-current-section>{currentSection}</span>

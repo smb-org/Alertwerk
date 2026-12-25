@@ -1,0 +1,188 @@
+/* Rahmen des Dashboards nach DESIGN.md: Leiste, Kopf, Speicherblock und Meldung. */
+:root{--r-ctl:8px;--r-panel:12px;--rail:92px;--bottom:0px;--header-height:64px;--shell-top:var(--header-height);--savebar-min:0px;--savebar-space:0px}
+:root:has(.app-shell){scroll-padding-block:calc(var(--shell-top) + 28px) calc(var(--bottom) + var(--savebar-space) + 24px)}
+/* Kopf und Leiste kleben selbst im verdeckten Streifen, ihr Fokus darf die Seite nicht verschieben. */
+:root:has(>body[data-editor-open=true]),:root:has(:is(.channel-header,.rail) :focus-visible){scroll-padding-block:0}
+@media(max-height:800px){:root{--header-height:56px}}
+@media(max-width:1099px){:root:has(.app-shell[data-foreign]){--header-height:108px}}
+@media(max-width:899px){
+  /* Schwebt der Speicherblock über der Leiste, hält der Inhalt seine gemessene Höhe frei. */
+  :root,:root:has(.app-shell[data-foreign]){--savebar-space:var(--savebar-height,0px);--rail:0px;--bottom:68px;--header-height:100px}
+}
+
+.app-shell{display:block;min-height:100dvh;padding-left:var(--rail)}
+.workspace{display:contents}
+body[data-editor-open=true] .app-shell{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);height:100dvh;min-height:0}
+body:not([data-editor-open=true]) .app-shell .workspace-main{overflow:visible}
+.app-shell .workspace-main{grid-row:3;padding:20px 28px calc(var(--bottom) + var(--savebar-space) + 24px)}
+body[data-editor-open=true] .app-shell .workspace-main{height:auto;padding:0;margin-bottom:var(--bottom)}
+@media(max-width:899px){.app-shell .workspace-main{padding:12px 10px calc(var(--bottom) + var(--savebar-space) + 32px)}}
+.invited-banner{grid-row:2;margin:0;padding:8px 28px;border-bottom:1px solid var(--color-line);color:var(--color-ink);font-size:13px;font-weight:600}
+
+/* Leiste */
+.rail{position:fixed;inset:0 auto 0 0;z-index:30;width:var(--rail);display:flex;flex-direction:column;padding:0 8px 12px;background:var(--color-deck);border-right:1px solid var(--color-line)}
+.rail-brand{display:grid;place-content:center;justify-items:center;height:var(--header-height);margin-bottom:8px;color:var(--color-signal);font-size:12px;font-weight:800}
+.rail-brand span{color:var(--color-ink)}
+.rail ul{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.rail li{position:relative}
+.rail-link{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:66px;border-radius:var(--r-ctl);color:var(--color-muted);font-size:12px;font-weight:600;text-decoration:none}
+.rail-link:hover{background:var(--color-raised);color:var(--color-ink)}
+.rail-link[aria-current=page]{background:var(--color-signal);color:var(--color-ground);font-weight:800}
+.rail-link[aria-current=page] .tone{opacity:.25}
+.rail-link[aria-current=page]:focus-visible{outline-color:var(--color-ink)}
+@media(max-height:800px){.rail-brand{margin-bottom:0}.rail ul{gap:4px}.rail-link{min-height:58px}}
+.rail-menu{position:absolute;left:calc(100% + 12px);top:0;display:grid;gap:2px;min-width:176px;padding:6px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:var(--r-panel);box-shadow:0 18px 40px -12px var(--color-shadow-popover),0 2px 8px var(--color-shadow-toast)}
+.rail-menu a{display:flex;align-items:center;min-height:36px;padding:0 10px;border-radius:var(--r-ctl);color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none}
+.rail-menu a:hover{background:var(--color-raised)}
+.rail-menu a[aria-current=page]{background:var(--color-picked);color:var(--color-picked-ink)}
+@media(max-width:899px){
+  .rail{inset:auto 0 0 0;width:auto;height:var(--bottom);padding:4px 6px;border-right:0;border-top:1px solid var(--color-line)}
+  .rail-brand,.rail-menu{display:none}
+  .rail ul{flex-direction:row;gap:2px;height:100%}
+  .rail li{flex:1;display:grid}
+  .rail-link{min-height:0}
+}
+[data-foreign] .rail{border-top-color:var(--color-foreign)}
+@media(max-width:899px){[data-foreign] .rail{border-top-width:3px}}
+
+/* Ortskopf mit Umschalter */
+.place-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;min-height:48px;margin-bottom:16px}
+.place-name{font-size:32px;font-weight:800;line-height:1.1;letter-spacing:-.015em}
+.place-switch{display:flex;flex-wrap:wrap;gap:4px}
+.place-switch a{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:var(--r-ctl);color:var(--color-muted);font-size:13px;font-weight:600;text-decoration:none}
+.place-switch a:hover{background:var(--color-raised);color:var(--color-ink)}
+.place-switch a[aria-current=page]{background:var(--color-picked);color:var(--color-picked-ink);font-weight:700}
+body[data-editor-open=true] .place-head{display:none}
+/* Der Umschalter nennt die Ansicht schon, die Überschrift bleibt für Vorleser. */
+.app-shell[data-switcher] .panel-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.app-shell .panel-title{font-size:32px;font-weight:800;line-height:1.1;letter-spacing:-.015em}
+@media(max-height:800px),(max-width:899px){.place-name,.app-shell .panel-title{font-size:28px}.place-head{margin-bottom:12px}}
+@media(max-width:899px){.place-switch a{height:44px}}
+
+/* Kopf */
+.channel-header{grid-row:1;position:sticky;top:0;z-index:22;box-sizing:border-box;min-height:0;justify-content:flex-start;display:flex;align-items:center;gap:16px;height:var(--header-height);min-width:0;padding:0 28px;background:var(--color-ground);border-bottom:1px solid var(--color-line)}
+.channel-header:focus{outline:none}
+.channel-header:has(.overlay-popover,.channel-menu){z-index:31}
+.channel-switch{position:relative;min-width:0}
+.channel-header button.channel-identity{display:flex;align-items:center;gap:10px;min-width:0;min-height:44px;padding:0 8px 0 4px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
+.channel-header button.channel-identity:hover{background:var(--color-raised)}
+.channel-identity-text{display:grid;min-width:0;line-height:1.2}
+.channel-ownership{overflow:hidden;color:var(--color-muted);font-size:13px;font-weight:400;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.channel-identity-name{overflow:hidden;max-width:220px;font-size:15px;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+.channel-initial{display:grid;flex:none;place-items:center;position:relative;width:34px;height:34px;border-radius:50%;background:var(--color-ink);color:var(--color-ground);font-size:13px;font-weight:800;line-height:1}
+.channel-initial img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;background:var(--color-raised);object-fit:cover}
+.channel-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:5;display:grid;gap:2px;width:min(300px,calc(100vw - 24px));padding:6px;background:var(--color-deck);border:1px solid var(--color-line);border-radius:var(--r-panel);box-shadow:0 18px 40px -12px var(--color-shadow-popover),0 2px 8px var(--color-shadow-toast)}
+.channel-menu ul{margin:0;padding:0 0 4px;list-style:none;max-height:min(372px,calc(100dvh - 250px));min-height:56px;overflow:auto;border-bottom:1px solid var(--color-line)}
+.channel-menu li a{display:flex;align-items:center;gap:10px;min-height:52px;padding:0 8px;border-radius:var(--r-ctl);color:var(--color-ink);text-decoration:none}
+.channel-menu li a span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.channel-menu li a:hover{background:var(--color-raised)}
+.channel-menu li a[aria-current]{background:var(--color-picked);color:var(--color-picked-ink)}
+.channel-menu>a,.channel-menu>button{display:flex;align-items:center;justify-content:flex-start;height:36px;padding:0 8px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-ink);font-size:14px;font-weight:600;text-decoration:none}
+.channel-menu>a:hover,.channel-menu>button:hover{background:var(--color-raised)}
+
+.channel-header .channel-back{display:inline-flex;flex:none;align-items:center;height:36px;padding:0 12px;border:1px solid var(--color-foreign);border-radius:var(--r-ctl);color:var(--color-ink);font-weight:700;text-decoration:none;white-space:nowrap}
+.channel-back-short{display:none}
+.channel-header .global-status{display:flex;flex:1 0 auto;align-items:center;justify-content:flex-end;gap:12px;min-width:0}
+
+/* Stream läuft: feste Maße, damit ein Wechsel nichts verschiebt. */
+.live-block{display:flex;flex:none;align-items:center;gap:10px;box-sizing:border-box;width:236px;height:44px;padding:0 12px;border-radius:var(--r-ctl);line-height:1.2;white-space:nowrap}
+.live-block .icon{flex:none}
+.live-text{display:flex;flex-direction:column;min-width:0}
+.live-text strong{overflow:hidden;font-size:15px;font-weight:800;text-overflow:ellipsis}
+.live-detail{overflow:hidden;font-size:12px;text-overflow:ellipsis}
+.live-block[data-state=live]{background:var(--color-live);color:var(--color-picked-ink)}
+.live-block:not([data-state=live]){color:var(--color-muted)}
+
+/* Overlay-Stand in Worten */
+.channel-header .status-chip{display:inline-flex;flex:none;align-items:center;gap:7px;min-height:36px;padding:0 8px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;white-space:nowrap}
+.channel-header .status-chip::before{content:none}
+.channel-header .status-chip .icon{color:var(--color-ev-points)}
+.channel-header .status-chip[data-state=muted] .icon{color:var(--color-muted)}
+.channel-header .status-chip[data-state=error] .icon{color:var(--color-danger)}
+.channel-header .status-chip[data-state=warning] .icon{color:var(--color-signal)}
+.channel-header button.status-chip:hover:not(:disabled){background:var(--color-raised);color:var(--color-ink)}
+
+/* Speicherblock: ohne Änderungen nur leiser Text. */
+.savebar{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.savebar-state{overflow:hidden;color:var(--color-muted);font-size:13px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.savebar-state[data-dirty=true]{color:var(--color-ink);font-weight:700}
+.savebar [data-page-save-short]{display:none}
+.savebar button{height:36px;min-height:36px;padding:0 14px;border-radius:var(--r-ctl);font-size:14px;font-weight:600}
+.savebar [data-page-discard]{border-color:transparent;background:transparent}
+.savebar button:disabled{opacity:.45}
+/* Ohne Änderungen nur leiser Text. */
+.savebar button[hidden],.savebar[data-clean=true] button{display:none}
+@media(max-width:1439px) and (min-width:900px),(max-width:600px){
+  .savebar-state:has([data-page-save-short]) [data-page-save-short]{display:inline}
+  .savebar-state:has([data-page-save-short]) [data-page-save-state]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* Schmalere Fenster: ein gesundes Overlay zeigt nur sein Zeichen, Störungen bleiben in Worten. */
+@media(max-width:1199px){
+  .channel-header{gap:12px;padding:0 16px}
+  .channel-header span.status-chip:is([data-state=ok],[data-state=muted]) .status-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .channel-ownership,.channel-identity-name{max-width:160px}
+}
+
+/* Fremder Kanal: der ganze Kopf ist blau. */
+[data-foreign] .channel-header{background:var(--color-foreign-bg);border-bottom:3px solid var(--color-foreign)}
+[data-foreign] .channel-header :is(.channel-ownership,.savebar-state,.live-block:not([data-state=live])){color:var(--color-ink)}
+[data-foreign] .channel-identity-name{font-size:19px;font-weight:800}
+[data-foreign] .channel-ownership,[data-foreign] .channel-identity-name{max-width:none}
+[data-foreign] .channel-header .channel-initial{width:38px;height:38px;background:var(--color-foreign)}
+[data-foreign] .channel-header button.channel-identity:hover{background:color-mix(in srgb,var(--color-foreign) 18%,transparent)}
+@media(max-width:1099px) and (min-width:900px){
+  /* Ein fremder Kanal bekommt eine eigene Zeile, sonst verdrängen die Knöpfe seinen Namen. */
+  [data-foreign] .channel-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-content:center;gap:6px 12px}
+  [data-foreign] .channel-switch{grid-column:1/3;grid-row:1}
+  [data-foreign] .channel-back{grid-column:3;grid-row:1;justify-self:end}
+  [data-foreign] .live-block{grid-column:1;grid-row:2}
+  [data-foreign] .global-status{grid-column:2/-1;grid-row:2}
+  [data-foreign] .channel-ownership,[data-foreign] .channel-identity-name{max-width:none}
+}
+@media(max-width:899px){
+  .channel-header{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:56px 40px;align-content:start;gap:0 8px;padding:0 12px}
+  .channel-switch{grid-column:1;grid-row:1}
+  .channel-back{grid-column:2;grid-row:1}
+  .channel-header .global-status{grid-column:3;grid-row:1}
+  .channel-header .channel-back{height:44px}
+  .channel-back-long{display:none}
+  .channel-back-short{display:inline}
+  .channel-header .live-block{grid-column:1/-1;grid-row:2;justify-content:center;width:auto;height:40px;margin:0 -12px;border-radius:0}
+  .live-text{flex-direction:row;align-items:baseline;gap:10px}
+  .channel-header .status-chip{min-height:44px}
+  .channel-ownership,.channel-identity-name{max-width:none}
+  /* Der fremde Name bleibt ganz zu lesen und bricht notfalls um. */
+  [data-foreign] .channel-identity-name{font-size:15px;line-height:1.15;white-space:normal;overflow-wrap:anywhere}
+  .channel-header button.channel-identity{min-width:44px}
+  /* Der Speicherblock schwebt über der unteren Leiste. */
+  .savebar{position:fixed;left:8px;right:8px;bottom:calc(var(--bottom) + 8px);z-index:25;box-sizing:border-box;min-height:56px;padding:5px 6px 5px 6px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:var(--r-panel);box-shadow:0 18px 40px -12px var(--color-shadow-popover),0 2px 8px var(--color-shadow-toast)}
+  .savebar[data-clean=true]{display:none}
+  :root:has(.savebar[data-clean=true]){--savebar-space:0px}
+  .savebar-state{min-width:0;margin-right:auto;white-space:normal;overflow-wrap:anywhere}
+  .savebar [data-page-save-short]{white-space:nowrap}
+  .savebar{gap:6px;flex-wrap:wrap}
+  .savebar button{padding-inline:10px}
+  .savebar button{height:auto;min-height:44px;padding-block:10px}
+}
+
+@media(max-width:600px){
+  .channel-header .channel-role{display:none}
+  /* Auf dem Telefon gehört die Breite dem Kanalnamen; die Meldung steht im Popover. */
+  .channel-header button.status-chip{min-width:44px;justify-content:center}
+  .channel-header button.status-chip .status-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+
+/* Meldung unten rechts, hell. */
+.toast-region{position:fixed;right:20px;bottom:calc(var(--bottom) + var(--savebar-space) + 16px);z-index:80;box-sizing:border-box;width:min(380px,calc(100vw - 32px));min-height:48px;padding:12px 16px;background:var(--color-ink);color:var(--color-ground);border-radius:var(--r-ctl);box-shadow:0 18px 40px -12px var(--color-shadow-popover),0 2px 8px var(--color-shadow-toast);font-size:14px;font-weight:600;transition:opacity .15s ease}
+.toast-region button{pointer-events:auto;color:var(--color-ground);background:transparent;border-color:var(--color-ground)}
+.toast-region button:hover:not(:disabled){color:var(--color-ground)}
+.toast-region[data-kind=error]{box-shadow:inset 0 0 0 2px var(--color-toast-error),0 18px 40px -12px var(--color-shadow-popover)}
+.toast-region[hidden]{display:block;visibility:hidden;opacity:0;pointer-events:none}
+.toast-region:not([hidden]){opacity:1}
+
+/* Die versteckte Überschrift der Szene belegt keine Rasterzeile mehr. */
+.app-shell[data-switcher] .scene-overview{grid-template-rows:auto 20px minmax(0,1fr)}
+@media(max-width:899px),(max-height:559px){.app-shell[data-switcher] .scene-overview{grid-template-rows:auto 20px auto}}
+
+/* Ohne sichtbare Überschrift bleiben die Kopfaktionen rechts stehen. */
+.app-shell[data-switcher] .overview-actions{margin-left:auto}

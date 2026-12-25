@@ -1,3 +1,5 @@
+import type { ViewId } from "../../src/dashboard/shell/views";
+import { openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -608,7 +610,7 @@ test("captures the three-variant rule editor at desktop and phone sizes", async 
     await page.setViewportSize(viewport);
     await page.locator("[data-choices]").evaluate((element, width) => {
       if (width === 360) {
-        const navBottom = document.querySelector(".side-nav")?.getBoundingClientRect().bottom ?? 0;
+        const navBottom = document.querySelector(".rail")?.getBoundingClientRect().bottom ?? 0;
         const targetTop = navBottom + 32;
         const currentTop = element.getBoundingClientRect().top + window.scrollY;
         window.scrollTo({ top: Math.max(0, currentTop - targetTop), behavior: "instant" });
@@ -770,7 +772,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await capturePage.setViewportSize(viewport);
     await capturePage.goto(settingsUrl);
     await expect(capturePage.locator("[data-current-section]")).toHaveText("Regeln");
-    await capturePage.locator('[role="tab"][data-section="connection"]').click();
+    await openView(capturePage, "connection");
     const browserSourceUrl = capturePage.locator('[data-panel="connection"] [data-connection-overlay-url]');
     await expect(browserSourceUrl).toHaveValue(/\/o\//u);
     await expect(capturePage.locator("[data-shell-status]")).toHaveText("Overlay getrennt");
@@ -782,17 +784,16 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await browserSourceUrl.evaluate((input) => {
       (input as HTMLInputElement).value = "https://overlay.example/o/demo";
     });
-    await capturePage.locator('[role="tab"][data-section="rules"]').click();
+    await openView(capturePage, "rules");
     await capturePage.evaluate(async () => { await document.fonts.ready; });
-    const sections = await capturePage.locator("[role=tab][data-section]").evaluateAll((tabs) =>
-      tabs.map((tab) => ({ key: tab.getAttribute("data-section"), label: tab.textContent?.trim() ?? "" }))
-        .filter((item): item is { key: string; label: string } => item.key !== null));
-
+    const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["media", "Medien"], ["counters", "Zähler"],
+      ["lists", "Listen"], ["voice", "Stimme"], ["connection", "Verbindung"], ["topfi", "Topfi"], ["event-log", "Event-Log"]]
+      .map(([key, label]) => ({ key: key!, label: label! }));
     for (const section of sections.filter((item) =>
       item.key !== "alerts" && item.key !== "scene" && item.key !== "event-log")) {
-      await capturePage.locator(`[role=tab][data-section="${section.key}"]`).click();
-      await expect(capturePage.locator(`[role=tab][data-section="${section.key}"]`)).toHaveAttribute("aria-selected", "true");
-      await expect(capturePage.locator('[role=tab][data-section][aria-selected="true"]')).toHaveCount(1);
+      await openView(capturePage, section.key as ViewId);
+      await expect(capturePage.locator(`[data-section="${section.key}"]`)).toHaveAttribute("aria-current", "page");
+      await expect(capturePage.locator('[data-section][aria-current="page"]')).toHaveCount(1);
       await capturePage.waitForTimeout(200);
       await expect(capturePage.locator(`[data-panel="${section.key}"]`)).toBeVisible();
       const dimensions = await capturePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
@@ -816,8 +817,8 @@ test("captures every settings section, Event-Log list and detail, alert overview
       await captureAndCompare(capturePage, output, `settings-${section.key}-${viewport.width}x${viewport.height}.png`);
     }
 
-    await capturePage.locator('[role=tab][data-section="event-log"]').click();
-    await expect(capturePage.locator('[role=tab][data-section="event-log"]')).toHaveAttribute("aria-selected", "true");
+    await openView(capturePage, "event-log");
+    await expect(capturePage.locator('[data-section="event-log"]')).toHaveAttribute("aria-current", "page");
     await expect(capturePage.locator('[data-panel="event-log"]')).toBeVisible();
     await expect(capturePage.locator("[data-log-period]")).toHaveValue("today");
     await capturePage.locator("[data-log-type]").selectOption("channel.raid");
@@ -862,9 +863,9 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await capturePage.mouse.move(0, 0);
     await captureAndCompare(capturePage, output, `settings-event-log-detail-${viewport.width}x${viewport.height}.png`);
 
-    await capturePage.locator('[role=tab][data-section="alerts"]').click();
-    await expect(capturePage.locator('[role=tab][data-section="alerts"]')).toHaveAttribute("aria-selected", "true");
-    await expect(capturePage.locator('[role=tab][data-section][aria-selected="true"]')).toHaveCount(1);
+    await openView(capturePage, "alerts");
+    await expect(capturePage.locator('[data-section="alerts"]')).toHaveAttribute("aria-current", "page");
+    await expect(capturePage.locator('[data-section][aria-current="page"]')).toHaveCount(1);
     await capturePage.waitForTimeout(200);
     const raidTile = capturePage.locator("[data-alert-list] .alert-tile").filter({
       has: capturePage.getByRole("button", { name: "Raid öffnen" })
@@ -895,9 +896,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await capturePage.mouse.move(0, 0);
     await captureAndCompare(capturePage, output, `settings-alerts-overview-${viewport.width}x${viewport.height}.png`);
 
-    const sceneView = capturePage.locator('[role="tab"][data-section="scene"]');
-    await expect(sceneView).toHaveCount(1);
-    await sceneView.click();
+    await openView(capturePage, "scene");
     await expect(capturePage.locator("[data-scene-stage]")).toBeVisible();
     await capturePage.waitForTimeout(200);
     await expect(capturePage.locator("[data-scene-alert]").first()).toBeVisible();
@@ -913,7 +912,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     if (viewport.width === 1440) {
       await captureFocusedHiddenScene(capturePage, output, "settings-scene-focus-hidden-1440x900.png");
     }
-    await capturePage.locator('[role="tab"][data-section="alerts"]').click();
+    await openView(capturePage, "alerts");
 
     await capturePage.getByRole("button", { name: "Raid öffnen" }).click();
     await expect(capturePage.locator("[data-editor-workspace]")).toBeVisible();
@@ -1001,14 +1000,14 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-rules-360x740.png");
 
-  await phonePage.locator('[role=tab][data-section="connection"]').click();
+  await openView(phonePage, "connection");
   await expect(phonePage.locator('[data-panel="connection"]')).toBeVisible();
   const connectionWidth = await phonePage.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(connectionWidth.scroll).toBeLessThanOrEqual(connectionWidth.viewport);
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-connection-360x740.png");
 
-  await phonePage.locator('[role=tab][data-section="event-log"]').click();
+  await openView(phonePage, "event-log");
   await expect(phonePage.locator('[data-panel="event-log"]')).toBeVisible();
   await phonePage.locator("[data-log-type]").selectOption("channel.raid");
   await phonePage.locator("[data-log-origin]").selectOption("test");
@@ -1021,12 +1020,12 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-event-log-list-360x740.png");
 
-  await phonePage.locator('[role=tab][data-section="topfi"]').click();
+  await openView(phonePage, "topfi");
   await expect(phonePage.locator('[data-panel="topfi"]')).toBeVisible();
   await configureTopfiPreview(phonePage);
 
-  await phonePage.locator('[role=tab][data-section="alerts"]').click();
-  await expect(phonePage.locator('[role=tab][data-section="alerts"]')).toHaveAttribute("aria-selected", "true");
+  await openView(phonePage, "alerts");
+  await expect(phonePage.locator('[data-section="alerts"]')).toHaveAttribute("aria-current", "page");
   const phoneTopfiTile = phonePage.locator("[data-topfi-tile]");
   await expect(phoneTopfiTile).toBeVisible();
   await expect(phoneTopfiTile.locator(".alert-tile-name")).toHaveText("Topfi");
@@ -1038,9 +1037,7 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-alerts-overview-360x740.png");
-  const phoneSceneView = phonePage.locator('[role="tab"][data-section="scene"]');
-  await expect(phoneSceneView).toHaveCount(1);
-  await phoneSceneView.click();
+  await openView(phonePage, "scene");
   await expect(phonePage.locator("[data-scene-stage]")).toBeVisible();
   await expect(phonePage.locator("[data-scene-alert]").first()).toBeVisible();
   await expect(phonePage.locator("[data-scene-topfi]")).toBeVisible();
@@ -1054,7 +1051,7 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-scene-360x740.png");
   await captureFocusedHiddenScene(phonePage, output, "settings-scene-focus-hidden-360x740.png");
-  await phonePage.locator('[role="tab"][data-section="alerts"]').click();
+  await openView(phonePage, "alerts");
   await phonePage.getByRole("button", { name: "Raid öffnen" }).click();
   await expect(phonePage.locator("[data-editor-workspace]")).toBeVisible();
   await expect(phonePage.locator('[data-canvas] [data-layer-id="panel"]')).toBeVisible();

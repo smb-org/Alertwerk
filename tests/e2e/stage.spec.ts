@@ -1,3 +1,4 @@
+import { openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page, Route, WebSocketRoute } from "@playwright/test";
@@ -1135,14 +1136,19 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     const rulePath = resolve(output, `topfi-rule-editor-${viewport.width}x${viewport.height}.png`);
     if (process.env.CAPTURE_SETTINGS_SHOTS) await page.screenshot({ path: rulePath });
 
-    await page.locator('[role="tab"][data-section="topfi"]').click();
-    const topfiTab = page.locator('[role="tab"][data-section="topfi"]');
-    const rulesTab = page.locator('[role="tab"][data-section="rules"]');
-    await expect(topfiTab).toHaveAttribute("aria-selected", "true");
-    await expect(rulesTab).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator('.side-nav [role="tab"][aria-selected="true"]')).toHaveCount(1);
-    await expect(rulesTab).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(topfiTab).toHaveCSS("background-color", "rgb(41, 44, 49)");
+    await openView(page, "topfi");
+    await expect(page.locator('[data-section="topfi"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('.rail a[aria-current="page"]')).toHaveCount(1);
+    await expect(page.locator('.place-switch a[aria-current="page"]')).toHaveCount(1);
+    const picked = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--color-picked)";
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    await expect(page.locator('[data-section="connection"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(page.locator('[data-section="topfi"]')).toHaveCSS("background-color", picked);
     await expect(page.locator("[data-current-section]")).toHaveText("Topfi");
     const secrets = page.locator("[data-topfi-secrets]");
     await expect(secrets).toBeVisible();
