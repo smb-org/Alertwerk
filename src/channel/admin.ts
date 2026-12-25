@@ -39,7 +39,9 @@ import {
 import { EVENT_VERSIONS, ALERT_LIMIT } from "./constants";
 import { hasStoredTopfiSecret, recordTopfiSwitch } from "./topfi-credentials";
 import { listedMediaIds, playedMedia, summaryWithMedia } from "./media-choice";
-import { recordUpload, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
+import { purgeRecordedMedia, recordUpload, restoreRecordedMedia, trashRecordedMedia, updateRecordedMedia } from "./changes/media";
+import { AuthorizationError, confirmActor } from "./changes/authorize";
+import { listTrash, trashedMediaKey } from "./changes/trash";
 import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import {
@@ -52,7 +54,7 @@ import { raiseRevisionHighWater } from "./changes/revision";
 import { changeElement, changeSettings, recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
-import { isRollbackRequest } from "../channel-request";
+import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
@@ -204,6 +206,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
     }
     if (path === "/media" && request.method === "GET") return this.readMedia();
     if (path === "/media" && request.method === "POST") return this.createMedia(request, actor!);
+    if (path === "/media/trash" && request.method === "GET") return apiJson({ media: listTrash(this.changeContext(), Date.now()) });
+    const trashMatch = path.match(/^\/media\/([1-9][0-9]*)\/(restore|purge)$/u);
+    if (trashMatch && request.method === "POST") {
+      return this.changeTrash(request, Number(trashMatch[1]), trashMatch[2] as "restore" | "purge", actor!);
+    }
     const mediaMatch = path.match(/^\/media\/([1-9][0-9]*)$/u);
     if (mediaMatch && request.method === "PATCH") {
       const parsed = await readApiJson(request, 4 * 1024);
@@ -1296,6 +1303,38 @@ export abstract class ChannelAdmin extends ChannelIngest {
     trashRecordedMedia(this.changeContext(), id, actor, Date.now());
     await this.nextWake();
     return new Response(null, { status: 204, headers: noStoreHeaders() });
+  }
+
+  private async changeTrash(request: Request, id: number, action: "restore" | "purge", actor: ChangeActor): Promise<Response> {
+    const parsed = await readApiJson(request, 1_024);
+    if (!parsed.ok) return apiError(parsed.error, parsed.status);
+    if (Object.keys(parsed.value).length > 0) return apiValidation([{ field: Object.keys(parsed.value)[0]!, code: "unknown_key" }]);
+    // Only the later version deletes files, so an emptied medium would be neither restorable nor gone.
+    if (action === "purge" && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
+    let confirmed: ChangeActor;
+    try {
+      // The last `await` before the transaction: the body has been read, nothing can take the role away unnoticed.
+      confirmed = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor, sessionEpochOf(request),
+        action === "purge" ? ["owner", "admin"] : ["owner", "manager", "admin"]);
+    } catch (error) {
+      if (error instanceof AuthorizationError) return apiError(error.code, error.status);
+      throw error;
+    }
+    const change = action === "purge" ? purgeRecordedMedia : restoreRecordedMedia;
+    if (!change(this.changeContext(), id, confirmed, Date.now())) return apiError("media_not_in_trash", 409);
+    await this.nextWake();
+    if (action === "purge") return new Response(null, { status: 204, headers: noStoreHeaders() });
+    const references = this.mediaReferences();
+    const { r2_key, ...row } = this.ctx.storage.sql.exec<{ id: number; r2_key: string; kind: string; mime: string; bytes: number;
+      duration_ms: number | null; width: number | null; height: number | null; name: string; created_at: number;
+      trim_start_ms: number | null; trim_end_ms: number | null }>(
+      `SELECT id, r2_key, kind, mime, bytes, duration_ms, width, height, name, created_at, trim_start_ms, trim_end_ms
+       FROM media WHERE id = ?`, id).one();
+    return apiJson({ ...row, url: `/media/${encodeURIComponent(r2_key)}`, used_by: references.get(id) ?? [] });
+  }
+
+  async trashedMediaKey(mediaId: number): Promise<string | null> {
+    return trashedMediaKey(this.changeContext(), mediaId, Date.now());
   }
 
   private mediaReferences(): Map<number, Array<{ kind: "alert" | "topfi" | "scene"; id: number; name: string; layer?: string }>> {

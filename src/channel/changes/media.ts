@@ -1,10 +1,11 @@
 import type { ChangeAction, ChangeActor } from "../../shared/changes";
 import { updateMediaRecord, type MediaUpdateResult } from "../media-update";
 import { forgetMediaDue, type ChangeContext } from "./context";
-import { elementChange } from "./element";
+import { purgeOperationId } from "./cleanup";
+import { elementChange, recordNamed } from "./element";
 import { recordChange, recording } from "./record";
 import { readElementState, type ElementState } from "./state";
-import { trashMedia, trashOperationId } from "./trash";
+import { restoreMedia, trashMedia, trashOperationId } from "./trash";
 
 /** The entry for an uploaded medium. Call it inside the transaction that inserts its row. */
 export function recordUpload(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): void {
@@ -27,11 +28,49 @@ export function updateRecordedMedia(ctx: ChangeContext, id: number, body: Record
 export function trashRecordedMedia(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): void {
   ctx.transaction(() => {
     const before = readMedia(ctx, id);
-    trashMedia(ctx, id, now);
+    // Deleted, restored and deleted again within one millisecond: the time is what tells the two deletions apart.
+    let at = now;
+    while (isRecorded(ctx, trashOperationId(id, at))) at += 1;
+    trashMedia(ctx, id, at);
     // The row stays, but for the history the medium is gone: no state afterwards.
-    record(ctx, id, "delete", before, null, actor, now, trashOperationId(id, now));
+    record(ctx, id, "delete", before, null, actor, now, trashOperationId(id, at));
   });
   forgetMediaDue(ctx);
+}
+
+/** Takes a medium out of the trash, with its entry in one transaction; false if it is not there. */
+export function restoreRecordedMedia(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): boolean {
+  let restored = false;
+  ctx.transaction(() => {
+    restored = restoreMedia(ctx, id, now);
+    if (!restored) return;
+    const element = recording(() => elementChange("media", String(id), null, readElementState(ctx, "media", String(id))));
+    recordChange(ctx, { actor, now, action: "restore", origin: "restore", elements: [element] });
+  });
+  if (restored) forgetMediaDue(ctx);
+  return restored;
+}
+
+/**
+ * Empties one medium out of the trash before its time: from now on it cannot be restored, and the next alarm deletes its
+ * file. Without the entry nothing changes. False if it is not in the trash.
+ */
+export function purgeRecordedMedia(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): boolean {
+  let purged = false;
+  ctx.transaction(() => {
+    const row = ctx.sql.exec<{ name: string }>(
+      "UPDATE media SET trashed_at = NULL WHERE id = ? AND trashed_at IS NOT NULL RETURNING name", id).toArray()[0];
+    purged = row !== undefined;
+    // With this identifier the cleanup writes no second entry.
+    if (row) recordNamed(ctx, { kind: "media", key: String(id), name: row.name, action: "purge", actor, now,
+      operationId: purgeOperationId(id) });
+  });
+  if (purged) forgetMediaDue(ctx);
+  return purged;
+}
+
+function isRecorded(ctx: ChangeContext, operationId: string): boolean {
+  return recording(() => ctx.sql.exec("SELECT 1 FROM change_entry WHERE operation_id = ?", operationId).toArray().length > 0);
 }
 
 function readMedia(ctx: ChangeContext, id: number): ElementState | null {

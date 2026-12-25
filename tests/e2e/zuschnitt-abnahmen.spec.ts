@@ -53,7 +53,12 @@ test.afterEach(async ({ page }) => {
     for (const alert of alerts.filter((item) => created.alerts.includes(item.id))) {
       await remove(`/alerts/${String(alert.id)}`, { expected_revision: alert.revision, expected_record_id: alert.record_id });
     }
-    for (const id of created.media) await remove(`/media/${String(id)}`, {});
+    for (const id of created.media) {
+      await remove(`/media/${String(id)}`, {});
+      // Im Papierkorb zählte es weiter zur Grenze von 100 Medien.
+      await fetch(`${base}/media/${String(id)}/purge`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({}) });
+    }
   }, { base: api, created });
 });
 

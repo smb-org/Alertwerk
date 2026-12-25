@@ -15,6 +15,10 @@ interface DirectoryRpc {
   addChannel(input: { broadcasterId: string; login: string; displayName: string; createdBy: string }): Promise<{ ok: boolean }>;
   setStatus(channelId: string, status: "suspended"): Promise<{ ok: boolean }>;
   allChannels(): Promise<Array<{ channelId: string; status: string }>>;
+  addMember(channelId: string, userId: string, login: string, role: "manager", addedBy: string): Promise<unknown>;
+  bumpEpoch(userId: string): Promise<number>;
+  removeMember(channelId: string, userId: string): Promise<boolean>;
+  membersFor(channelId: string): Promise<Array<{ userId: string; login: string }>>;
 }
 
 interface Channel { id: string; login: string; cookie: string }
@@ -37,11 +41,13 @@ async function addChannel(): Promise<Channel> {
   const stub = env.CHANNEL.getByName(id) as unknown as ChannelAlarmStub & Rpc;
   stubs.add(stub);
   await stub.suppressAlarmsForTest!(true);
-  await directory().storeIdentityToken(id, "fixture-identity-token", Date.now());
+  return { id, login, cookie: await sessionCookie(id, login, epoch) };
+}
+
+async function sessionCookie(uid: string, login: string, epoch: number): Promise<string> {
+  await directory().storeIdentityToken(uid, "fixture-identity-token", Date.now());
   const now = Math.floor(Date.now() / 1_000);
-  const cookie = (await createSessionCookie(testEnv.SESSION_KEY!, { uid: id, login, epoch, exp: now + 86_400 }, now))
-    .split(";")[0]!;
-  return { id, login, cookie };
+  return (await createSessionCookie(testEnv.SESSION_KEY!, { uid, login, epoch, exp: now + 86_400 }, now)).split(";")[0]!;
 }
 
 function send(channel: Channel, method: string, path: string, body: Json = {}): Promise<Response> {
@@ -310,4 +316,349 @@ describe("Nacherfassen nach einem Rückfall", () => {
     await restart(channel);
     expect(await sql(channel, "SELECT actor_kind FROM change_entry")).toEqual([{ actor_kind: "unknown" }]);
   });
+});
+
+/** Another account with a role in the channel. */
+async function addMember(channel: Channel, role: "manager"): Promise<Channel> {
+  const id = uniqueTwitchId();
+  sequence += 1;
+  const login = `mod_${String(sequence)}`;
+  const { epoch } = await directory().touchUser(id, login);
+  await directory().addMember(channel.id, id, login, role, channel.id);
+  return { id: channel.id, login, cookie: await sessionCookie(id, login, epoch) };
+}
+
+async function superAdmin(channel: Channel): Promise<Channel> {
+  const { epoch } = await directory().touchUser("9001", "chefin");
+  return { id: channel.id, login: "chefin", cookie: await sessionCookie("9001", "chefin", epoch) };
+}
+
+async function invitedChannel(): Promise<Channel> {
+  const id = uniqueTwitchId();
+  sequence += 1;
+  const login = `eingeladen_${String(sequence)}`;
+  const { epoch } = await directory().touchUser(id, login);
+  await directory().addChannel({ broadcasterId: id, login, displayName: login, createdBy: id });
+  stubs.add(env.CHANNEL.getByName(id) as unknown as ChannelAlarmStub);
+  return { id, login, cookie: await sessionCookie(id, login, epoch) };
+}
+
+const trashList = async (channel: Channel): Promise<Json[]> => (await call(channel, "GET", "/media/trash")).media as Json[];
+const mediaRow = (channel: Channel, id: number): Promise<Json[]> =>
+  sql(channel, "SELECT name, pending_deletion, trashed_at, trim_start_ms, trim_end_ms FROM media WHERE id = ?", id);
+const get = (channel: Channel, path: string, headers: Record<string, string> = {}): Promise<Response> =>
+  handleRequest(new Request(`https://alertwerk.test${path}`, { headers: { cookie: channel.cookie, ...headers } }), testEnv);
+const preview = (channel: Channel, id: number, headers?: Record<string, string>): Promise<Response> =>
+  get(channel, `/api/c/${channel.id}/changes/media/${String(id)}`, headers);
+
+async function trashed(channel: Channel, name?: string): Promise<Json> {
+  const media = await uploaded(channel, name);
+  expect((await send(channel, "DELETE", `/media/${String(media.id)}`)).status).toBe(204);
+  return media;
+}
+
+/** One alarm with everything it starts. Alarms are suppressed otherwise. */
+async function tick(channel: Channel): Promise<void> {
+  const stub = env.CHANNEL.getByName(channel.id) as unknown as Rpc;
+  await stub.suppressAlarmsForTest!(false);
+  await inChannel(channel, async (_state, instance) => {
+    await (instance.alarm as () => Promise<void>).call(instance);
+    await instance.mediaPurgeTask;
+  });
+  await stub.suppressAlarmsForTest!(true);
+}
+
+describe("Papierkorb", () => {
+  it("nennt Name, Größe, Löschzeit, Frist und Person, ohne R2-Schlüssel", async () => {
+    const channel = await addChannel();
+    const manager = await addMember(channel, "manager");
+    const media = await uploaded(channel);
+    await uploaded(channel, "bleibt.png");
+    expect(await trashList(channel)).toEqual([]);
+    await call(manager, "DELETE", `/media/${String(media.id)}`);
+    const fallback = await trashedDuringFallback(channel, "rueckfall.png", Date.now() - 2 * DAY);
+    // Past its 30 days: it waits only for the cleanup.
+    await trashedDuringFallback(channel, "abgelaufen.png", Date.now() - 31 * DAY);
+
+    const list = await trashList(channel);
+    const [row] = await mediaRow(channel, media.id as number);
+    expect(list).toEqual([
+      { id: media.id, name: "bild.png", kind: "image", bytes: PNG.byteLength, duration_ms: null, trashed_at: row!.trashed_at,
+        expires_at: (row!.trashed_at as number) + 30 * DAY,
+        actor: { kind: "user", id: expect.any(String), login: manager.login, role: "manager" } },
+      expect.objectContaining({ id: fallback, name: "rueckfall.png",
+        actor: { kind: "unknown", id: null, login: null, role: null } })]);
+    expect(JSON.stringify(list)).not.toContain(`c/${channel.id}`);
+  });
+
+  it("Zurückholen: Name und Zuschnitt gleich, /media wieder 200, ein Eintrag restore", async () => {
+    const channel = await addChannel();
+    const media = await uploaded(channel, "clip.png");
+    const url = media.url as string;
+    await sql(channel, "UPDATE media SET trim_start_ms = 100, trim_end_ms = 2000 WHERE id = ?", media.id);
+    await call(channel, "DELETE", `/media/${String(media.id)}`);
+    expect((await get(channel, url)).status).toBe(404);
+    await clearHistory(channel);
+
+    const restored = await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 200);
+    expect(restored).toMatchObject({ id: media.id, name: "clip.png", url, trim_start_ms: 100, trim_end_ms: 2000, used_by: [] });
+    expect(await mediaRow(channel, media.id as number)).toEqual([
+      { name: "clip.png", pending_deletion: 0, trashed_at: null, trim_start_ms: 100, trim_end_ms: 2000 }]);
+    expect((await get(channel, url)).status).toBe(200);
+    expect((await call(channel, "GET", "/media")).media.map((item: Json) => item.id)).toContain(media.id);
+    expect(await trashList(channel)).toEqual([]);
+    const entries = await history(channel);
+    expect(entries).toMatchObject([{ ...person(channel), action: "restore", origin: "restore", element_kind: "media",
+      element_key: String(media.id), element_name: "clip.png", before: null, guarded: 0 }]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.after_print).toBeTruthy();
+  });
+
+  it("holt auch ein nacherfasstes Medium zurück, dessen Person unbekannt ist", async () => {
+    const channel = await addChannel();
+    const media = await uploaded(channel);
+    await sql(channel, "UPDATE media SET pending_deletion = 1, trashed_at = ? WHERE id = ?", Date.now() - DAY, media.id);
+    await restart(channel);
+    await clearHistory(channel);
+    // Also without any entry left, as after a rollback longer ago than the history reaches.
+    expect(await trashList(channel)).toMatchObject([{ id: media.id, actor: { kind: "unknown" } }]);
+    await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 200);
+    expect((await get(channel, media.url as string)).status).toBe(200);
+    expect(await history(channel)).toMatchObject([{ ...person(channel), action: "restore" }]);
+  });
+
+  it("nach Zurückholen und erneutem Löschen und Leeren steht keine alte Kennung im Weg", async () => {
+    const channel = await addChannel();
+    const media = await uploaded(channel);
+    await clearHistory(channel);
+    const path = `/media/${String(media.id)}`;
+    // All in the same millisecond, the worst case for identifiers built from the time.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    for (let round = 0; round < 3; round += 1) {
+      await call(channel, "DELETE", path);
+      await call(channel, "POST", `${path}/restore`, {}, 200);
+    }
+    await call(channel, "DELETE", path);
+    expect((await send(channel, "POST", `${path}/purge`)).status).toBe(204);
+    vi.restoreAllMocks();
+    expect((await history(channel)).map((entry) => entry.action))
+      .toEqual(["delete", "restore", "delete", "restore", "delete", "restore", "delete", "purge"]);
+  });
+
+  it("Manager darf zurückholen, nicht leeren; Besitzer und Super-Admin dürfen", async () => {
+    const channel = await addChannel();
+    const manager = await addMember(channel, "manager");
+    const admin = await superAdmin(channel);
+    const first = await trashed(channel, "eins.png");
+    const second = await trashed(channel, "zwei.png");
+    expect(await call(manager, "POST", `/media/${String(first.id)}/purge`, {}, 403)).toEqual({ error: "forbidden" });
+    expect(await mediaRow(channel, first.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
+    await call(manager, "POST", `/media/${String(first.id)}/restore`, {}, 200);
+    await call(admin, "DELETE", `/media/${String(first.id)}`);
+    expect((await send(admin, "POST", `/media/${String(first.id)}/purge`)).status).toBe(204);
+    expect((await send(channel, "POST", `/media/${String(second.id)}/purge`)).status).toBe(204);
+    expect(await sql(channel, "SELECT actor_role FROM change_entry WHERE action = 'purge' ORDER BY seq"))
+      .toEqual([{ actor_role: "admin" }, { actor_role: "owner" }]);
+  });
+
+  it("die Rolle zählt aus der zweiten Prüfung, nie aus dem, was der Client schickt", async () => {
+    const channel = await addChannel();
+    const manager = await addMember(channel, "manager");
+    const media = await trashed(channel);
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/media/${String(media.id)}/purge`, {
+      method: "POST", body: "{}", headers: { cookie: manager.cookie, origin: "https://alertwerk.test",
+        "content-type": "application/json", "x-alertwerk-actor-role": "owner", "x-alertwerk-session-epoch": "0" } }), testEnv);
+    expect(response.status).toBe(403);
+    // Even past the check of the Worker: the object asks the directory itself.
+    const direct = await inChannel(channel, async (_state, instance) => {
+      const answer = await (instance.fetch as (request: Request) => Promise<Response>).call(instance,
+        new Request(`https://channel.internal/media/${String(media.id)}/purge`, { method: "POST", body: "{}", headers: {
+          "content-type": "application/json", "x-alertwerk-actor-kind": "user", "x-alertwerk-actor-id": channel.id,
+          "x-alertwerk-actor-login": channel.login, "x-alertwerk-actor-role": "owner" } }));
+      return { status: answer.status, body: await answer.json() };
+    });
+    expect(direct).toEqual({ status: 403, body: { error: "forbidden" } });
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
+  });
+
+  for (const action of ["restore", "purge"] as const) {
+    // A manager loses the role; the owner, who alone may also empty, loses the session.
+    it(`Berechtigung entzogen, während der Body gelesen wird (${action}): 403, nichts geändert`, async () => {
+      const channel = await addChannel();
+      const manager = action === "restore" ? await addMember(channel, "manager") : null;
+      const caller = manager ?? channel;
+      const media = await trashed(channel);
+      await clearHistory(channel);
+      let revoked = false;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (manager) {
+            const userId = (await directory().membersFor(channel.id)).find((entry) => entry.login === manager.login)!.userId;
+            revoked = await directory().removeMember(channel.id, userId);
+          } else revoked = await directory().bumpEpoch(channel.id) > 0;
+          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.close();
+        }
+      }, { highWaterMark: 0 });
+      const response = await handleRequest(new Request(
+        `https://alertwerk.test/api/c/${channel.id}/media/${String(media.id)}/${action}`, { method: "POST", body,
+          headers: { cookie: caller.cookie, origin: "https://alertwerk.test", "content-type": "application/json" },
+          duplex: "half" } as RequestInit), testEnv);
+      expect(revoked).toBe(true);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "forbidden" });
+      expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
+      expect(await history(channel)).toEqual([]);
+    });
+
+    it(`Directory nicht erreichbar (${action}): 503, nichts geändert`, async () => {
+      const channel = await addChannel();
+      const media = await trashed(channel);
+      await clearHistory(channel);
+      await inChannel(channel, (_state, instance) => {
+        instance.env = { ...(instance.env as Json), DIRECTORY: { getByName: () => ({
+          authorize: async () => { throw new Error("unreachable"); } }) } };
+      });
+      expect(await call(channel, "POST", `/media/${String(media.id)}/${action}`, {}, 503))
+        .toEqual({ error: "authorization_unavailable" });
+      expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
+      expect(await history(channel)).toEqual([]);
+      await restart(channel);
+    });
+  }
+
+  it("nach dem Leeren sofort nicht mehr zurückholbar, nach dem Tick ist die Datei weg, ein Eintrag purge", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    await clearHistory(channel);
+    const path = `/media/${String(media.id)}`;
+    const response = await send(channel, "POST", `${path}/purge`);
+    expect(response.status).toBe(204);
+    expect(await call(channel, "POST", `${path}/restore`, {}, 409)).toEqual({ error: "media_not_in_trash" });
+    expect(await call(channel, "POST", `${path}/purge`, {}, 409)).toEqual({ error: "media_not_in_trash" });
+    expect(await trashList(channel)).toEqual([]);
+    expect((await preview(channel, media.id as number)).status).toBe(404);
+    expect((await call(channel, "GET", "/media")).usage).toMatchObject({ count: 1, deleting: 1 });
+    await tick(channel);
+    expect(await files(channel)).toEqual([]);
+    expect(await mediaRow(channel, media.id as number)).toEqual([]);
+    const entries = await history(channel);
+    expect(entries).toMatchObject([{ ...person(channel), action: "purge", element_kind: "media",
+      element_key: String(media.id), element_name: "bild.png", before: null, operation_id: `media-purge:${String(media.id)}` }]);
+    expect(entries).toHaveLength(1);
+  });
+
+  it("Leeren plant den Alarm, der die Datei löscht", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    await (env.CHANNEL.getByName(channel.id) as unknown as Rpc).suppressAlarmsForTest!(false);
+    const before = Date.now();
+    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+    await vi.waitFor(async () => {
+      const alarm = await inChannel(channel, (state) => state.storage.getAlarm());
+      // Either the alarm is due now, or it has already run.
+      expect((await files(channel)).length === 0 || alarm !== null && alarm <= before + 5_000).toBe(true);
+    });
+  });
+
+  it("ohne Eintrag wird nichts endgültig gelöscht", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    await breakTable(channel, "change_element");
+    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, {}, 500)).toEqual({ error: "change_log_failed" });
+    expect(await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 500)).toEqual({ error: "change_log_failed" });
+    await repair(channel);
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
+    expect(await files(channel)).toHaveLength(1);
+  });
+
+  it("auf einem späteren Schema wird nichts geleert, weil dort niemand aufräumt", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    await sql(channel, "UPDATE kv SET value = '99' WHERE key = 'schema_version'");
+    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, {}, 503)).toEqual({ error: "delete_locked" });
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
+    await sql(channel, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
+  });
+
+  it("Zurückholen und Leeren gleichzeitig: genau eines gewinnt", async () => {
+    const channel = await addChannel();
+    for (let round = 0; round < 4; round += 1) {
+      const media = await trashed(channel, `rennen-${String(round)}.png`);
+      await clearHistory(channel);
+      const actions = round % 2 === 0 ? ["restore", "purge"] : ["purge", "restore"];
+      const answers = await Promise.all(actions.map((action) => send(channel, "POST", `/media/${String(media.id)}/${action}`)));
+      expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+      expect(answers.find((answer) => !answer.ok)!.status).toBe(409);
+      expect(await history(channel)).toHaveLength(1);
+      const won = answers[actions.indexOf("restore")]!.ok ? "restore" : "purge";
+      expect(await mediaRow(channel, media.id as number)).toMatchObject([
+        { pending_deletion: won === "restore" ? 0 : 1, trashed_at: null }]);
+    }
+  });
+
+  it("Vorschau verlangt Session und Rolle, ein Overlay-Token genügt nicht", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    const response = await preview(channel, media.id as number);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(PNG);
+    const part = await preview(channel, media.id as number, { range: "bytes=1-3" });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe(`bytes 1-3/${String(PNG.byteLength)}`);
+    expect(part.headers.get("cache-control")).toBe("no-store");
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(PNG.slice(1, 4));
+
+    const { links } = await call(channel, "GET", "/links");
+    const token = (links.overlay as string).split("/").at(-1)!;
+    const anonymous = await handleRequest(new Request(
+      `https://alertwerk.test/api/c/${channel.id}/changes/media/${String(media.id)}?t=${token}`), testEnv);
+    expect(anonymous.status).toBe(401);
+    expect((await get(channel, `${media.url as string}?t=${token}`)).status).toBe(404);
+    const stranger = await addChannel();
+    expect((await preview({ ...channel, cookie: stranger.cookie }, media.id as number)).status).toBe(404);
+    // Only what is in the trash of this channel.
+    const listed = await uploaded(channel, "da.png");
+    expect((await preview(channel, listed.id as number)).status).toBe(404);
+    expect((await preview(stranger, media.id as number)).status).toBe(404);
+  });
+
+  it("alles auch im eingeladenen, noch nicht autorisierten Kanal", async () => {
+    const channel = await invitedChannel();
+    const media = await trashed(channel);
+    expect(await trashList(channel)).toMatchObject([{ id: media.id, actor: { login: channel.login, role: "owner" } }]);
+    expect((await preview(channel, media.id as number)).status).toBe(200);
+    await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 200);
+    expect((await get(channel, media.url as string)).status).toBe(200);
+    await call(channel, "DELETE", `/media/${String(media.id)}`);
+    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+    await tick(channel);
+    expect(await files(channel)).toEqual([]);
+  });
+
+  for (const [limit, count, bytes] of [["100 Dateien", 100, 1], ["500 MB", 10, 50 * 1024 * 1024]] as const) {
+    it(`volles Kontingent (${limit}): löschen, endgültig löschen, Tick, Upload gelingt`, async () => {
+      const channel = await addChannel();
+      const media = await uploaded(channel);
+      await sql(channel, "UPDATE media SET bytes = ? WHERE id = ?", bytes, media.id);
+      for (let index = 1; index < count; index += 1) {
+        await sql(channel, `INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+          VALUES (?, 'image', 'image/png', ?, ?, 1)`, `c/${channel.id}/media/voll-${String(index)}`, bytes, `voll-${String(index)}`);
+      }
+      const refused = async (): Promise<void> => {
+        const response = await upload(channel, "neu.png");
+        expect(response.status).toBe(413);
+        expect(await response.json()).toEqual({ error: "media_limit" });
+      };
+      await refused();
+      await call(channel, "DELETE", `/media/${String(media.id)}`);
+      await refused();
+      expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+      await tick(channel);
+      await uploaded(channel, "neu.png");
+    });
+  }
 });

@@ -98,6 +98,10 @@ test.afterEach(async ({ page }) => {
         method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({})
       });
       await checked(response);
+      // Im Papierkorb zählte es weiter zur Grenze von 100 Medien, und der Lauf dauert keine 30 Tage.
+      await checked(await fetch(`/api/c/4567/media/${String(item.id)}/purge`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+      }));
     }
 
     const baselineBackground = baseline.config.config.scene_bg ?? { kind: "checker" };
@@ -668,6 +672,59 @@ test("Mediathek: ein Video zuschneiden und zurücksetzen", async ({ page }) => {
   await expect(dialog).toHaveCount(0);
   await expect(label).toHaveCount(0);
   expect(await stored()).toEqual([{ trim_start_ms: null, trim_end_ms: null }]);
+});
+
+test("Mediathek: der Papierkorb steht im Seitenfluss, holt zurück und leert", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openMedia(page);
+  const names = ["korb-eins.png", "korb-zwei.png"];
+  await page.locator("[data-media-upload]").setInputFiles(names.map((name) => ({
+    name, mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  })));
+  const card = page.getByRole("region", { name: "Papierkorb" });
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
+  for (const name of names) {
+    await page.getByRole("button", { name: `Medium ${name} löschen` }).click();
+    await expect(card.getByRole("heading", { name })).toBeVisible();
+  }
+  expect(dialogs[0]).toContain("In den Papierkorb legen? 30 Tage zurückholbar");
+  const item = card.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "korb-eins.png" }) });
+  await expect(item).toContainText("Gelöscht von: e2e_channel · Besitzer");
+  await expect(item).toContainText("Noch 30 Tage");
+  await item.scrollIntoViewIfNeeded();
+  // Die Vorschau kommt über die eigene Route und lädt wirklich.
+  await expect.poll(() => item.locator("img").evaluate((image: HTMLImageElement) => image.complete)).toBe(true);
+
+  const layout = () => page.evaluate(() => {
+    const panel = document.querySelector("[data-panel=media]")!;
+    const trash = panel.querySelector("[data-media-trash]")!;
+    const library = panel.querySelector(".media-content")!;
+    const inner = [panel.closest(".workspace-main")!, panel, ...panel.querySelectorAll("*")].filter((element) =>
+      /auto|scroll/u.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1);
+    const sticky = [trash, ...trash.querySelectorAll("*")].filter((element) =>
+      /sticky|fixed/u.test(getComputedStyle(element).position));
+    return { inner: inner.length, sticky: sticky.length,
+      flush: [trash.getBoundingClientRect().left - library.getBoundingClientRect().left,
+        trash.getBoundingClientRect().width - library.getBoundingClientRect().width],
+      sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  expect(await layout()).toEqual({ inner: 0, sticky: 0, flush: [0, 0], sideways: 0 });
+  await page.setViewportSize({ width: 320, height: 568 });
+  expect(await layout()).toEqual({ inner: 0, sticky: 0, flush: [0, 0], sideways: 0 });
+  await page.setViewportSize({ width: 1519, height: 739 });
+
+  await page.getByRole("button", { name: "Zum Papierkorb" }).click();
+  await expect(page.getByRole("heading", { name: "Papierkorb" })).toBeFocused();
+  await card.getByRole("button", { name: "Zurückholen: korb-eins.png" }).click();
+  await expect(page.getByRole("button", { name: "Medium korb-eins.png löschen" })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "korb-eins.png" })).toHaveCount(0);
+
+  await card.getByRole("button", { name: "Endgültig löschen: korb-zwei.png" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Der Platz wird gleich frei");
+  await expect(card.getByRole("heading", { name: "korb-zwei.png" })).toHaveCount(0);
+  // Der nächste Alarm löscht die Datei, die Belegung folgt ohne Neuladen.
+  await expect(page.locator("[data-media-usage]")).not.toContainText("noch gelöscht", { timeout: 20_000 });
 });
 
 test.describe("media library length", () => {

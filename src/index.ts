@@ -16,6 +16,7 @@ import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./st
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
 import { channelRequest } from "./channel-request";
+import { handleChangesApi } from "./changes-api";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
@@ -92,6 +93,7 @@ interface DirectoryRpc {
 }
 
 interface ChannelRpc {
+  trashedMediaKey(mediaId: number): Promise<string | null>;
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   prepare(channelId: string): Promise<boolean>;
@@ -1246,6 +1248,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
   if (request.method !== "GET" && (!validOrigin(request, env) || !isJsonContent(request))) {
     return errorResponse("invalid_request", 403);
   }
+  const changes = await handleChangesApi(request, env, env.CHANNEL.getByName(channelId), channelPath,
+    { role, actor, epoch: session.epoch });
+  if (changes) return changes;
   const ruleWrite = request.method === "POST" && channelPath === "/rules" ||
     request.method === "PUT" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath) ||
     request.method === "DELETE" && /^\/rules\/[1-9][0-9]*$/u.test(channelPath);

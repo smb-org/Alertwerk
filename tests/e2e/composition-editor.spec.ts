@@ -184,6 +184,10 @@ test.afterEach(async ({ page }) => {
         if (response.ok || response.status !== 409) break;
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
+      // Im Papierkorb zählte es weiter zur Grenze von 100 Medien.
+      await fetch(`/api/c/4567/media/${String(id)}/purge`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+      });
     }
   }, ids);
 });

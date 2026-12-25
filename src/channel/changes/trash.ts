@@ -1,4 +1,4 @@
-import { CHANGE_RETENTION_MS, type ChangeActor } from "../../shared/changes";
+import { CHANGE_RETENTION_MS, MEDIA_TRASH_RETENTION_MS, type ChangeActor, type TrashedMedia } from "../../shared/changes";
 import { forgetMediaDue, type ChangeContext } from "./context";
 import { recordNamed } from "./element";
 import { recording } from "./record";
@@ -9,6 +9,34 @@ const UNKNOWN_ACTOR: ChangeActor = { kind: "unknown", id: null, login: null, rol
 /** Hides a medium everywhere and keeps its file; a medium already marked stays as it is. Needs `forgetMediaDue` afterwards. */
 export function trashMedia(ctx: ChangeContext, id: number, now: number): void {
   ctx.sql.exec("UPDATE media SET pending_deletion = 1, trashed_at = ? WHERE id = ? AND pending_deletion = 0", now, id);
+}
+
+/**
+ * Takes a medium out of the trash and returns whether it was there. One whose time there is over cannot be taken out any
+ * more: it is no longer listed and only waits for the cleanup. Needs `forgetMediaDue` afterwards.
+ */
+export function restoreMedia(ctx: Pick<ChangeContext, "sql">, id: number, now: number): boolean {
+  return ctx.sql.exec(`UPDATE media SET pending_deletion = 0, trashed_at = NULL WHERE id = ? AND trashed_at > ? RETURNING id`,
+    id, now - MEDIA_TRASH_RETENTION_MS).toArray().length > 0;
+}
+
+/** What is in the trash, the last deleted first, each with the person of its entry. */
+export function listTrash(ctx: Pick<ChangeContext, "sql">, now: number): TrashedMedia[] {
+  return ctx.sql.exec<{ id: number; name: string; kind: string; bytes: number; duration_ms: number | null; trashed_at: number }>(
+    `SELECT id, name, kind, bytes, duration_ms, trashed_at FROM media WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC`,
+    now - MEDIA_TRASH_RETENTION_MS).toArray().map((medium) => ({
+    ...medium,
+    expires_at: medium.trashed_at + MEDIA_TRASH_RETENTION_MS,
+    actor: ctx.sql.exec<{ kind: ChangeActor["kind"]; id: string | null; login: string | null; role: ChangeActor["role"] }>(
+      `SELECT actor_kind AS kind, actor_id AS id, actor_login AS login, actor_role AS role FROM change_entry
+       WHERE operation_id = ?`, trashOperationId(medium.id, medium.trashed_at)).toArray()[0] ?? UNKNOWN_ACTOR
+  }));
+}
+
+/** The file of a medium that is listed in the trash, or null. Only the preview of the trash may deliver it. */
+export function trashedMediaKey(ctx: Pick<ChangeContext, "sql">, id: number, now: number): string | null {
+  return ctx.sql.exec<{ r2_key: string }>("SELECT r2_key FROM media WHERE id = ? AND trashed_at > ?",
+    id, now - MEDIA_TRASH_RETENTION_MS).toArray()[0]?.r2_key ?? null;
 }
 
 /** One deletion of one medium has one entry, whoever writes it. */

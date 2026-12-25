@@ -25,3 +25,17 @@ export type ChangeElementKind = "alert" | "rule" | "rule_order" | "list" | "list
 
 /** Why an entry exists besides a normal change: a write the Worker took back, or a restore. */
 export type ChangeOrigin = "rollback" | "restore";
+
+/** A medium in the trash, as `GET /media/trash` lists it. */
+export interface TrashedMedia {
+  id: number;
+  name: string;
+  kind: string;
+  bytes: number;
+  duration_ms: number | null;
+  trashed_at: number;
+  /** When it is deleted for good. */
+  expires_at: number;
+  /** Who deleted it; `unknown` if a version that ran after a rollback did. */
+  actor: ChangeActor;
+}

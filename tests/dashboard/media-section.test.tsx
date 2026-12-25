@@ -11,6 +11,7 @@ import { renderDashboard } from "./test-utils";
 
 const KB = 1024;
 const MB = 1024 * KB;
+const MINUTE = 60 * 1000;
 
 function usage(values: Partial<MediaUsage> = {}): MediaUsage {
   return { count: 12, bytes: 184 * MB, deleting: 0, trashed: { count: 0, bytes: 0 }, max_count: 100, max_bytes: 500 * MB, ...values };
@@ -628,5 +629,178 @@ describe("Medien names in the save bar", () => {
     const { field } = await open("rules");
     type(field, "Jubel.mp4");
     expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Ungespeicherte Änderungen in einem anderen Bereich");
+  });
+});
+
+describe("Papierkorb", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const person = (values: Record<string, unknown> = {}) =>
+    ({ kind: "user", id: "person-1", login: "beispiel_mod", role: "manager", ...values });
+  const nobody = (kind: string) => ({ kind, id: null, login: null, role: null });
+  const inTrash = (id: number, values: Record<string, unknown> = {}) => ({ id, name: `weg-${String(id)}.mp4`, kind: "video",
+    bytes: 3 * MB, duration_ms: 4_000, trashed_at: Date.now() - DAY, expires_at: Date.now() + 29 * DAY, actor: person(), ...values });
+
+  /** The trash as the server keeps it; `media` follows what is restored. */
+  function stubTrash(items: Array<ReturnType<typeof inTrash>>, answer?: (action: string) => Response | undefined) {
+    let trash = [...items];
+    const writes: string[] = [];
+    let loads = 0;
+    let deleting = 0;
+    stubApi((method, path) => {
+      if (path === "/media/trash") return Response.json({ media: trash });
+      const action = path.match(/^\/media\/([0-9]+)\/(restore|purge)$/u);
+      if (method === "POST" && action) {
+        writes.push(path);
+        const refused = answer?.(action[2]!);
+        if (refused) return refused;
+        trash = trash.filter((item) => item.id !== Number(action[1]));
+        if (action[2] === "restore") return Response.json(clip({ id: Number(action[1]) }));
+        deleting += 1;
+        return new Response(null, { status: 204 });
+      }
+      loads += 1;
+      return Response.json({ media: [], usage: usage({ deleting,
+        trashed: { count: trash.length, bytes: trash.length * 3 * MB } }) });
+    });
+    return { writes, loads: () => loads };
+  }
+
+  const card = () => screen.queryByRole("region", { name: "Papierkorb" });
+  const open = (canPurge: boolean) =>
+    renderDashboard(<><MediaSection channelId="fixture" active canPurge={canPurge} /><Toasts /></>);
+  const row = async (name: string) => (await screen.findByRole("heading", { name })).closest("li")!;
+
+  it("shows no card and asks for nothing while the trash is empty", async () => {
+    const paths: string[] = [];
+    stubApi((_method, path) => { paths.push(path); return Response.json({ media: [clip()], usage: usage() }); });
+    open(true);
+    await screen.findByRole("meter");
+    expect(card()).toBeNull();
+    expect(paths).not.toContain("/media/trash");
+  });
+
+  it("names every medium with size, person, time left and preview", async () => {
+    // Without an observer a video gets its source at once.
+    vi.stubGlobal("IntersectionObserver", undefined);
+    stubTrash([inTrash(1), inTrash(2, { kind: "image", bytes: 2 * KB, duration_ms: null, actor: nobody("unknown"),
+      expires_at: Date.now() + 60 * MINUTE }), inTrash(3, { kind: "audio", actor: person({ login: "chefin", role: "admin" }) })]);
+    open(true);
+    const first = await row("weg-1.mp4");
+    expect(first).toHaveTextContent("Video3,0 MB · 4,0 s");
+    expect(first).toHaveTextContent("Gelöscht von: beispiel_mod · Manager");
+    expect(first).toHaveTextContent("Noch 29 Tage");
+    expect(first.querySelector("video")).toHaveAttribute("src", "/api/c/fixture/changes/media/1");
+    const second = await row("weg-2.mp4");
+    expect(second).toHaveTextContent("Gelöscht von: Unbekannt (während eines Rückfalls)");
+    expect(second).toHaveTextContent("Noch weniger als 1 Tag");
+    expect(second.querySelector("img")).toHaveAttribute("src", "/api/c/fixture/changes/media/2");
+    const third = await row("weg-3.mp4");
+    expect(third).toHaveTextContent("Gelöscht von: chefin · Super-Admin");
+    expect(third.querySelector("audio")).toHaveAttribute("src", "/api/c/fixture/changes/media/3");
+    expect(card()).toHaveTextContent("30 Tage");
+  });
+
+  it("restores a medium; the card goes with the last one", async () => {
+    const server = stubTrash([inTrash(1)]);
+    open(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Zurückholen: weg-1.mp4" }));
+    await waitFor(() => expect(card()).toBeNull());
+    expect(server.writes).toEqual(["/media/1/restore"]);
+    expect(await screen.findByText("Medium zurückgeholt.")).toBeVisible();
+  });
+
+  it("offers „Endgültig löschen“ only to who may, and asks first", async () => {
+    const server = stubTrash([inTrash(1), inTrash(2)]);
+    const view = open(false);
+    await row("weg-1.mp4");
+    expect(screen.queryByRole("button", { name: /^Endgültig löschen/u })).toBeNull();
+    view.unmount();
+
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    open(true);
+    const button = await screen.findByRole("button", { name: "Endgültig löschen: weg-1.mp4" });
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/weg-1\.mp4.*endgültig löschen.*nicht rückgängig/su));
+    expect(server.writes).toEqual([]);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(button);
+    expect(await screen.findByText(/Der Platz wird gleich frei/u, { selector: "[data-toast] *, [data-toast]" })).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "weg-1.mp4" })).toBeNull());
+    expect(server.writes).toEqual(["/media/1/purge"]);
+  });
+
+  it("loads the usage again after emptying, until the file is gone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal("confirm", () => true);
+    const server = stubTrash([inTrash(1), inTrash(2)]);
+    open(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Endgültig löschen: weg-1.mp4" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "weg-1.mp4" })).toBeNull());
+    const before = server.loads();
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(server.loads()).toBeGreaterThanOrEqual(before + 2);
+  });
+
+  it.each([
+    ["restore", 409, "media_not_in_trash", "Das Medium liegt nicht mehr im Papierkorb."],
+    ["restore", 503, "authorization_unavailable", "Die Berechtigung ließ sich gerade nicht prüfen. Bitte erneut versuchen."],
+    ["purge", 403, "forbidden", "Du darfst diese Änderung nicht vornehmen."]
+  ])("explains a refused %s (%s %s)", async (action, status, error, text) => {
+    vi.stubGlobal("confirm", () => true);
+    stubTrash([inTrash(1)], () => Response.json({ error }, { status }));
+    open(true);
+    fireEvent.click(await screen.findByRole("button",
+      { name: `${action === "restore" ? "Zurückholen" : "Endgültig löschen"}: weg-1.mp4` }));
+    expect(await screen.findByText(text)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "weg-1.mp4" })).toBeVisible();
+  });
+
+  it("asks to move a medium to the trash instead of deleting it", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    stubApi(() => Response.json({ media: [clip()], usage: usage() }));
+    open(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Medium Clip.mp4 löschen" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("In den Papierkorb legen? 30 Tage zurückholbar"));
+  });
+
+  it("jumps from the usage to the card", async () => {
+    stubTrash([inTrash(1)]);
+    open(true);
+    await row("weg-1.mp4");
+    fireEvent.click(screen.getByRole("button", { name: "Zum Papierkorb" }));
+    expect(screen.getByRole("heading", { name: "Papierkorb" })).toHaveFocus();
+  });
+
+  it("says so if the trash cannot be loaded", async () => {
+    stubApi((_method, path) => path === "/media/trash" ? Response.json({ error: "unavailable" }, { status: 503 })
+      : Response.json({ media: [], usage: usage({ trashed: { count: 1, bytes: MB } }) }));
+    open(true);
+    expect(await screen.findByText(/Der Papierkorb konnte nicht geladen werden/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Erneut laden" })).toBeVisible();
+  });
+
+  it("hides the card with the worker of the fallback version, and advises only to delete", async () => {
+    let old = false;
+    const paths: string[] = [];
+    stubApi((_method, path) => {
+      paths.push(path);
+      if (path === "/media/trash") {
+        return old ? Response.json({ error: "not_found" }, { status: 404 }) : Response.json({ media: [inTrash(1)] });
+      }
+      const values: Partial<MediaUsage> = usage({ count: 100, trashed: { count: 1, bytes: MB } });
+      if (old) delete values.trashed;
+      return Response.json({ media: [], usage: values });
+    });
+    const { client } = open(true);
+    await row("weg-1.mp4");
+    old = true;
+    await act(() => client.refetchQueries({ queryKey: keys.media("fixture") }));
+    await waitFor(() => expect(card()).toBeNull());
+    expect(screen.queryByRole("button", { name: "Zum Papierkorb" })).toBeNull();
+    expect(usageBox()).toHaveTextContent("Lösche Medien, die du nicht brauchst.");
+    expect(usageBox()).not.toHaveTextContent(/Endgültig löschen|Papierkorb/u);
   });
 });

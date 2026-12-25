@@ -7,6 +7,7 @@ import type { ChangeActor } from "./shared/changes";
  */
 const INTERNAL_PREFIX = "x-alertwerk-";
 const ORIGIN_HEADER = `${INTERNAL_PREFIX}origin`;
+const EPOCH_HEADER = `${INTERNAL_PREFIX}session-epoch`;
 
 export interface ChannelRequestOptions {
   /** Overrides the method of `source`. */
@@ -17,6 +18,8 @@ export interface ChannelRequestOptions {
   actor?: ChangeActor;
   /** The Worker takes back its own write; see `isRollbackRequest`. */
   origin?: "rollback";
+  /** Epoch of the checked session of `actor`, for writes that ask the directory a second time. */
+  sessionEpoch?: number;
 }
 
 /** `source` is the client request whose method, headers, body and signal are passed on, or null. */
@@ -32,6 +35,7 @@ export function channelRequest(path: string, source: Request | null, options: Ch
   }
   if (options.actor !== undefined) writeActorHeaders(headers, options.actor);
   if (options.origin !== undefined) headers.set(ORIGIN_HEADER, options.origin);
+  if (options.sessionEpoch !== undefined) headers.set(EPOCH_HEADER, String(options.sessionEpoch));
   if (base) return new Request(base, { headers, method: options.method ?? base.method });
   return new Request(url, {
     method: options.method ?? source?.method ?? "GET",
@@ -44,4 +48,9 @@ export function channelRequest(path: string, source: Request | null, options: Ch
 /** Whether the Worker is taking back a write it refuses, which every lock on the configuration must let through. */
 export function isRollbackRequest(request: Request): boolean {
   return request.headers.get(ORIGIN_HEADER) === "rollback";
+}
+
+export function sessionEpochOf(request: Request): number | null {
+  const value = request.headers.get(EPOCH_HEADER);
+  return value !== null && /^[0-9]+$/u.test(value) ? Number(value) : null;
 }
