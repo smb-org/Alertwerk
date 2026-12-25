@@ -1324,7 +1324,7 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
               <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions}
                 label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang."
                 value={draft.text_override ?? ""} onChange={(value) => updateField("text_override", value || null)} /></div>
-              <p className="satz-tts-note">Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.</p>
+              <p className="satz-tts-note">Ob der Alert spricht, stellst du im Alert-Editor im Reiter „Alert“ ein.</p>
             </div>
           </section>
           <div className="satz-save-row">

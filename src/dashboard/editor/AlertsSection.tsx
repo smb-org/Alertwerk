@@ -6,7 +6,7 @@ import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "..
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { linksQueryOptions } from "../sections/connection-data";
+import { linksQueryOptions, refreshConnectionStatus } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { readSceneSize } from "../data/scene-size";
@@ -463,6 +463,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
       if (abandonIfStale()) return;
       if (!saved) throw new Error("Der Alert wird gerade gespeichert.");
+      // The saved alert may be the first to need a newer overlay page.
+      void refreshConnectionStatus(queryClient, channelId);
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => {
         const list = current?.alerts ?? [];
         const index = list.findIndex((item) => item.id === saved.id);

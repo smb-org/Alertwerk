@@ -2663,7 +2663,8 @@ describe("rules page editor", () => {
       "Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang.");
     expect(advanced.getByText("Eigener Text für diese Regel")).toBeVisible();
     expect(section.querySelector(".satz-text-preview")?.textContent).toMatch(/^Vorschau: Mara /u);
-    expect(section).toHaveTextContent("Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.");
+    expect(section).toHaveTextContent("Ob der Alert spricht, stellst du im Alert-Editor im Reiter „Alert“ ein.");
+    expect(section.textContent).not.toContain("Alert-Einstellungen");
 
     fireEvent.change(queue, { target: { value: "1" } });
     fireEvent.change(viewer, { target: { value: "false" } });

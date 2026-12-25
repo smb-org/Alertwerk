@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import type { CanvasSize } from "../../shared/types";
 import { EXACT_MAX_MS, EXACT_MIN_MS } from "../../shared/media-list";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
@@ -7,7 +7,8 @@ import type { EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
-import { hasAudibleVideo, setDurationMode } from "./media-selection";
+import { setDurationMode, speaksOverVideo } from "./media-selection";
+import { isAnchored } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { PropertyInput } from "./PropertyInput";
 
@@ -23,9 +24,12 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
   const rootRef = useRef<HTMLDivElement>(null);
+  const lateHintId = useId();
   if (!doc) return null;
 
   const documentValue = doc;
+  // A fixed duration counts anew for the layers that start after the voice.
+  const countsFromVoiceEnd = doc.duration.mode === "fixed" && doc.layers.some((layer) => isAnchored(layer, "start"));
   const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
   const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
   const mainTextValue = mainText?.type === "text" ? mainText.text : "";
@@ -115,8 +119,12 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
       <PropertyInput label="Sound" name="sound_media_id" value={doc.sound_media_id === null ? "" : String(doc.sound_media_id)}
         options={[["", "Kein Sound"], ...media.filter((item) => item.kind === "audio").map((item) => [String(item.id), item.name] as [string, string])]}
         onCommit={(value) => update("sound_media_id", value)} />
-      <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode}
-        options={[["media", "Wie Medium"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
+      {/* The wrapper stays, so the select keeps its focus when the hint comes and goes. */}
+      <div>
+        <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode} describedBy={countsFromVoiceEnd ? lateHintId : undefined}
+          options={[["media", "Wie Medium"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
+        {countsFromVoiceEnd && <p className="spoken-text-help" id={lateHintId}>Zählt ab dem Ende der Sprachausgabe.</p>}
+      </div>
       {exactMedia ? <StillSecondsField store={store} /> : <>
         <PropertyInput label="Mindestdauer ms" name="duration.min_ms" value={doc.duration.min_ms} type="number" step="50" min={500} max={60000}
           onCommit={(value) => update("duration.min_ms", value)} />
@@ -125,7 +133,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
       </>}
       <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
         onCommit={(value) => update("tts.enabled", value)} />
-      {doc.tts.enabled && hasAudibleVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
+      {doc.tts.enabled && speaksOverVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
         Die Stimme spricht über den Ton des Videos.</p>}
       {doc.tts.enabled && <>
         <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}

@@ -159,6 +159,15 @@ describe("MediaChecklist", () => {
     expect(document.querySelector('[data-property="duration.min_ms"]')).not.toBeNull();
   });
 
+  it("keeps every alert setting, also the display time of pictures, under „Alert“ only", () => {
+    setup([video("a", 3)], { exact: true });
+    for (const name of ["duration.still_s", "duration.mode", "volume", "sound_media_id", "tts.enabled", "ai.enabled"]) {
+      const fields = document.querySelectorAll(`[data-property="${name}"]`);
+      expect(fields).toHaveLength(1);
+      expect(fields[0]!.closest("[data-editor-panel]")!.getAttribute("data-editor-panel")).toBe("alert");
+    }
+  });
+
   it("leaves the old duration fields alone for documents without exact", () => {
     setup([video("a", 3)]);
     expect(document.querySelector('[data-property="duration.still_s"]')).toBeNull();

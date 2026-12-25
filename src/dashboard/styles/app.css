@@ -253,7 +253,17 @@ body {
 .alert-text-preview span[hidden]{visibility:hidden;display:block}
 .alert-text-help,.spoken-text-help{min-height:16px;margin:4px 0;color:var(--color-muted);font-size:11px;line-height:14px}
 .editor-alert-settings .placeholder-chips{margin:4px 0}
+/* „Ablauf“: die Zeile unter den Feldern bleibt reserviert, auch ohne Text. */
+.property-order-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.property-order-grid .property-field{min-width:0}
+.property-order-grid select{padding-inline:8px;font-size:12px}
+.property-order-help{min-height:28px;margin:0}
 .editor-properties-panel:focus-visible{outline:2px solid var(--color-amber);outline-offset:-2px}
+/* Ab dem 360 px breiten Panel passt „Größe im Rahmen“ neben die zwei Zahlenfelder; so bleibt „Ablauf“ im Bild. */
+@media(min-width:1440px){
+  body[data-editor-open=true] [data-editor-panel=layer]>.property-secondary-grid:has(>:nth-child(3)){grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.35fr)}
+  body[data-editor-open=true] [data-editor-panel=layer]>.property-secondary-grid>label:nth-child(3){grid-column:auto}
+}
 .timeline-track-column{position:relative}
 .timeline-markers{position:absolute;inset:0;z-index:4;height:auto;pointer-events:none}
 .timeline-playhead{top:0;bottom:0;will-change:left}

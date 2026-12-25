@@ -10,6 +10,7 @@ import type { EditorMedia } from "./preview";
 import type { EditorStore, PanelTab } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
 import { AlertSettings } from "./AlertSettings";
+import { anchorLocked, setLayerAnchor, type LayerEdge } from "./layer-order";
 import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
@@ -135,6 +136,13 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     }, history);
   }
 
+  function updateAnchor(edge: LayerEdge, value: string): void {
+    store.actions.mutate((next) => {
+      const layer = next.layers.find((item) => item.id === selectedLayerId);
+      if (layer) setLayerAnchor(layer, edge, value !== "");
+    });
+  }
+
   function updateFxType(value: string): void {
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
@@ -179,6 +187,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
 
   const tabId = (tab: PanelTab): string => `${ids}-tab-${tab}`;
   const panelId = (tab: PanelTab): string => `${ids}-panel-${tab}`;
+  const orderHintId = `${ids}-order-help`;
 
   return <section ref={rootRef} className="editor-column editor-properties"
     {...(selected && (selected.type === "image" || selected.type === "video") ? { "data-has-checklist": "" } : {})}>
@@ -218,6 +227,21 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <PropertyInput label="Neutral" name="state-neutral" type="checkbox" value={selected.states.includes("neutral")}
             onCommit={(value) => update("state-neutral", value)} />
         </div>
+        {selected.type !== "speaking" && <div data-layer-order>
+          <h4 className="property-group-title">Ablauf</h4>
+          <div className="property-order-grid">
+            <PropertyInput label="Start" name="start" value={selected.start ?? ""} describedBy={orderHintId}
+              options={[["", "Sofort"], ["after_voice", "Nach der Sprachausgabe"]]}
+              disabledOptions={anchorLocked(selected, "start") ? ["after_voice"] : undefined}
+              onCommit={(value) => updateAnchor("start", String(value))} />
+            <PropertyInput label="Ende" name="end" value={selected.end ?? ""} describedBy={orderHintId}
+              options={[["", "Am Schluss"], ["with_voice", "Mit der Sprachausgabe"]]}
+              disabledOptions={anchorLocked(selected, "end") ? ["with_voice"] : undefined}
+              onCommit={(value) => updateAnchor("end", String(value))} />
+          </div>
+          <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>
+            {doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."}</p>
+        </div>}
         <h4 className="property-group-title">Animation</h4>
         <div className="property-animation-grid">
           {([["Eingang", "enter", selected.enter], ["Ausgang", "exit", selected.exit]] as const).map(([label, path, animation]) => <div className="property-animation-group" key={path}>

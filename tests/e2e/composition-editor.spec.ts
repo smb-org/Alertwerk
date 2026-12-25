@@ -1600,3 +1600,18 @@ test("each panel tab keeps its own scroll position", async ({ page }) => {
   await openPanelTab(page, "Alert");
   await expect.poll(scrollTop).toBe(60);
 });
+
+test("„Ablauf“ is in view without scrolling at 1519 x 739, also with the extra field of a picture", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await createAlert(page);
+  for (const type of ["text", "avatar"]) {
+    await addLayer(page, type);
+    await openPanelTab(page, "Ebene");
+    const hidden = await page.locator("[data-properties]").evaluate((scroller) => {
+      const view = scroller.getBoundingClientRect();
+      return Math.max(...[...scroller.querySelectorAll("[data-layer-order] select")]
+        .map((select) => select.getBoundingClientRect().bottom - view.bottom));
+    });
+    expect(hidden, type).toBeLessThanOrEqual(0);
+  }
+});

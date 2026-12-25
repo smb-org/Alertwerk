@@ -3,6 +3,7 @@ import {
   type ListMediaKind, type MediaKind
 } from "../../shared/media-list";
 import type { AlertDocument, CompositionLayer, ImageLayer, VideoLayer } from "../../shared/types";
+import { isAnchored } from "./layer-order";
 import type { EditorMedia } from "./preview";
 
 type MediaLayer = VideoLayer | ImageLayer;
@@ -25,6 +26,11 @@ export function otherListLayer(doc: AlertDocument, layerId: string): Composition
 
 export function hasAudibleVideo(doc: AlertDocument, exceptLayerId?: string): boolean {
   return doc.layers.some((layer) => layer.type === "video" && layer.id !== exceptLayerId && layer.audio);
+}
+
+/** A video with sound that starts with the alert plays under the voice. */
+export function speaksOverVideo(doc: AlertDocument): boolean {
+  return doc.layers.some((layer) => layer.type === "video" && layer.audio && !isAnchored(layer, "start"));
 }
 
 function setType(doc: AlertDocument, layer: MediaLayer, type: ListMediaKind): void {

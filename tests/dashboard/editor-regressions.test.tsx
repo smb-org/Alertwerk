@@ -1869,6 +1869,20 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("asks for the connection status again after a save", async () => {
+    const { window, client } = await initializeEditor((path, method, body) => {
+      if (method !== "PUT") return Response.json({});
+      const sent = JSON.parse(body ?? "{}") as { name: string; doc: AlertDocument };
+      return Response.json({ id: 1, record_id: "fixture-record", revision: 2, ...sent });
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: keys.status("1234") });
+    save(window);
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status("1234") }));
+    await window.happyDOM.abort();
+  });
+
   it("keeps the tab on the first save of a new alert, on network errors and on conflicts", async () => {
     let answer = 0;
     const { window } = await initializeEditor((path, method, body) => {

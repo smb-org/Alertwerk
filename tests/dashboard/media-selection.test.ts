@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  hasAudibleVideo, otherListLayer, prepareLayerCopy, selectedMediaIds, setDurationMode, setLayerMedia
+  hasAudibleVideo, otherListLayer, prepareLayerCopy, selectedMediaIds, setDurationMode, setLayerMedia,
+  speaksOverVideo
 } from "../../src/dashboard/editor/media-selection";
 import { resolveEditorScene, type EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
@@ -367,5 +368,16 @@ describe("resolveEditorScene with a preview choice", () => {
     doc.sound_media_id = 5;
     const scene = resolveEditorScene(doc, library, size, "channel.raid", "normal", undefined, { layerId: "a", mediaId: 3 });
     expect(scene.sound).toMatchObject({ url: "/m/5", ms: 12_000 });
+  });
+});
+
+describe("speaksOverVideo", () => {
+  it("counts an audible video only while it starts at once", () => {
+    expect(speaksOverVideo(makeDoc(video("a", 3)))).toBe(true);
+    expect(speaksOverVideo(makeDoc({ ...video("a", 3), end: "with_voice" }))).toBe(true);
+    expect(speaksOverVideo(makeDoc({ ...video("a", 3), start: "after_voice" }))).toBe(false);
+    expect(speaksOverVideo(makeDoc(video("a", 3, false), image("b", 2)))).toBe(false);
+    // The rule "only one audible video" keeps counting late videos.
+    expect(hasAudibleVideo(makeDoc({ ...video("a", 3), start: "after_voice" }))).toBe(true);
   });
 });
