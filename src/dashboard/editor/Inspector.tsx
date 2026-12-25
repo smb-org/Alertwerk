@@ -9,7 +9,8 @@ import { useEditor } from "./hooks";
 import type { EditorMedia } from "./preview";
 import type { EditorStore, PanelTab } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
-import { AlertSettings, insertAtCursor, PlaceholderChips } from "./AlertSettings";
+import { AlertSettings } from "./AlertSettings";
+import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
 
@@ -42,15 +43,21 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const rootRef = useRef<HTMLElement>(null);
   const ids = useId();
+  const openCount = useEditor(store, (snapshot) => snapshot.openCount);
   const tabStrip = useTabStrip(panelTab);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Both panels share one scroll area, so each tab's position is kept here and put back after the change.
   const scrollTops = useRef<Record<PanelTab, number>>({ layer: 0, alert: 0 });
   const shownTab = useRef(panelTab);
+  const shownAlert = useRef(openCount);
   useLayoutEffect(() => {
+    if (shownAlert.current !== openCount) {
+      shownAlert.current = openCount;
+      scrollTops.current = { layer: 0, alert: 0 };
+    }
     shownTab.current = panelTab;
     if (scrollRef.current) scrollRef.current.scrollTop = scrollTops.current[panelTab];
-  }, [panelTab, editorOpen]);
+  }, [panelTab, editorOpen, openCount]);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
   const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
@@ -188,7 +195,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     <div className="editor-column-scroll" data-properties ref={scrollRef}
       onScroll={(event) => { scrollTops.current[shownTab.current] = event.currentTarget.scrollTop; }}>
       <div className="editor-properties-panel" data-editor-panel="layer" role="tabpanel" id={panelId("layer")} hidden={panelTab !== "layer"}
-        {...(selected ? { "aria-label": selected.name } : { "aria-labelledby": tabId("layer") })}>
+        {...(selected ? { "aria-label": selected.name } : { "aria-labelledby": tabId("layer"), tabIndex: 0 })}>
       {doc && !selected && <p className="muted">Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.</p>}
       {selected && <>
         <PropertyInput label="Ebenenname" name="name" value={selected.name} onCommit={(value) => update("name", value)} />

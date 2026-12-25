@@ -2,12 +2,13 @@ import { useRef } from "react";
 import type { CanvasSize } from "../../shared/types";
 import { EXACT_MAX_MS, EXACT_MIN_MS } from "../../shared/media-list";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
-import { placeholderNames, resolveEditorScene, sampleTextForTemplate } from "./preview";
+import { resolveEditorScene, sampleTextForTemplate } from "./preview";
 import type { EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorStore } from "./store";
 import { toast } from "../shell/toast";
 import { hasAudibleVideo, setDurationMode } from "./media-selection";
+import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
 import { PropertyInput } from "./PropertyInput";
 
 interface AlertSettingsProps {
@@ -157,22 +158,3 @@ const voiceLabels: Record<string, string> = {
   "de-DE-Neural2-B": "Deutsch · Neural2 B", "de-DE-Neural2-A": "Deutsch · Neural2 A",
   "de-DE-Neural2-C": "Deutsch · Neural2 C", "de-DE-Neural2-D": "Deutsch · Neural2 D"
 };
-
-export function PlaceholderChips({ type, onInsert, dataAttribute }: { type: string; onInsert: (text: string) => void; dataAttribute?: string }) {
-  return <div className="placeholder-chips" aria-label="Platzhalter" {...(dataAttribute ? { [dataAttribute]: "true" } : {})}>
-    {placeholderNames(type).map((name) => <button type="button" key={name} aria-label={`{${name}}`} onClick={() => onInsert(`{${name}}`)}>{`{${name}}`}</button>)}
-  </div>;
-}
-
-/** Puts `token` into the field at its cursor, or appends it, and places the cursor behind it. */
-export function insertAtCursor(root: HTMLElement | null, selector: string, value: string, token: string,
-  onValue: (next: string) => void): void {
-  const field = root?.querySelector<HTMLTextAreaElement>(selector);
-  const start = field?.selectionStart ?? value.length;
-  const end = field?.selectionEnd ?? start;
-  if (field) field.setRangeText(token, start, end, "end");
-  onValue(field?.value ?? `${value}${token}`);
-  if (field) requestAnimationFrame(() => {
-    if (field.isConnected) field.setSelectionRange(start + token.length, start + token.length);
-  });
-}

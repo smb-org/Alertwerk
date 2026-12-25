@@ -27,6 +27,8 @@ export interface EditorSnapshot {
   selectedLayerId: string | null;
   panelTab: PanelTab;
   alert: EditorAlertIdentity;
+  /** Counts up whenever another alert or a new one is loaded; saving and reloading the same alert keep it. */
+  openCount: number;
   savedSnapshot: string;
   dirty: boolean;
   box: EditorBoxState;
@@ -256,6 +258,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
         panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
+        openCount: alert.id == null || alert.id !== state.alert.id ? state.openCount + 1 : state.openCount,
         hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
         savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
@@ -396,6 +399,7 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   const state: EditorSnapshot = {
     doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
     panelTab: "layer",
+    openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
     savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
     box, boxDirty: false, zoom: "100",

@@ -1857,10 +1857,15 @@ describe("composition editor regression behavior", () => {
 
   it("returns to the layer tab on a click on the canvas, also on the chosen layer", async () => {
     const { window } = await initializeEditor();
+    expect(selectedRow(window)).toBe("clip");
     openTab(window, "alert");
+    const outside = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
+    outside.focus();
+    expect(window.document.activeElement).toBe(outside);
     const layer = query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!;
     act(() => { fireEvent.pointerDown(layer, { pointerId: 1, button: 0 }); });
     expect(activeTab(window)).toBe("Ebene");
+    expect(window.document.activeElement).toBe(outside);
     await window.happyDOM.abort();
   });
 

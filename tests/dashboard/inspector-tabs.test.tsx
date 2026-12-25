@@ -215,3 +215,48 @@ describe("Reiter „Ebene“ und „Alert“", () => {
       "Jede Regel kann einen eigenen Text haben: Regel → „Erweitert“ → „Eigener Text“. Er ersetzt den angezeigten und den gesprochenen Text.");
   });
 });
+
+describe("Scrollposition und leerer Reiter", () => {
+  const scrollBoth = (): void => {
+    for (const [name, top] of [["Ebene", 40], ["Alert", 90]] as const) {
+      click(tab(name));
+      act(() => { scroller().scrollTop = top; fireEvent.scroll(scroller()); });
+    }
+  };
+  const positions = (): number[] => (["Ebene", "Alert"] as const).map((name) => { click(tab(name)); return scroller().scrollTop; });
+
+  it.each([
+    ["another alert is opened", { id: 2, recordId: "s", revision: 1 }],
+    ["a new alert is created", {}]
+  ])("forgets the positions when %s", (_name, identity) => {
+    const store = setup();
+    scrollBoth();
+    act(() => { store.actions.setDocument(makeDoc(), "Zweiter", identity); });
+    expect(positions()).toEqual([0, 0]);
+  });
+
+  it("forgets the positions when a second new alert follows a new one", () => {
+    const store = setup(makeDoc(), null);
+    scrollBoth();
+    act(() => { store.actions.setDocument(makeDoc(), "Noch einer", {}); });
+    expect(positions()).toEqual([0, 0]);
+  });
+
+  it("keeps them on the first save and when the same alert is loaded again", () => {
+    const store = setup(makeDoc(), null);
+    scrollBoth();
+    const saved = { id: 7, recordId: "n", revision: 1 };
+    act(() => { store.actions.acknowledgeSaved(makeDoc(), "Alert", "Alert", saved); });
+    expect(positions()).toEqual([40, 90]);
+    act(() => { store.actions.setDocument(makeDoc(), "Alert", { ...saved, revision: 2 }); });
+    expect(positions()).toEqual([40, 90]);
+  });
+
+  it("puts the empty layer panel into the tab order, and only the empty one", () => {
+    const store = setup();
+    expect(panel("layer").hasAttribute("tabindex")).toBe(false);
+    act(() => { store.actions.setSelectedLayer(null); });
+    expect(panel("layer").tabIndex).toBe(0);
+    expect(panel("layer").textContent).toContain("Keine Ebene gewählt.");
+  });
+});

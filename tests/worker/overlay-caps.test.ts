@@ -12,6 +12,7 @@ interface CapsChannel {
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   ownerHelloAtForTest(role: "overlay" | "goal"): Promise<number | null>;
   insertMediaForTest(kind: "video" | "image", name: string, durationMs?: number | null): Promise<number>;
+  setAlertDocRawForTest(alertId: number, doc: string): Promise<void>;
   actionStatus(): Promise<{ overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean } }>;
 }
 
@@ -187,6 +188,19 @@ describe("overlay capability after_voice", () => {
     expect(await orderOutdated()).toBe(false);
   });
 
+  it("answers the status with an unreadable stored alert", async () => {
+    const { hello, instance } = await setup();
+    await hello("overlay");
+    const created = await instance.fetch(new Request("https://channel.internal/alerts", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Kaputt", doc: createStandardAlertDocument(), expected_revision: 0 })
+    }));
+    expect(created.status, await created.clone().text()).toBe(201);
+    await instance.setAlertDocRawForTest((await created.json<{ id: number }>()).id, '{"layers":[{"start":"after_voice"');
+    const status = (await instance.actionStatus()).overlay_socket;
+    expect(status).toMatchObject({ ready: true, order_outdated: false });
+  });
+
   it("is the only notice for a page that can trim", async () => {
     const { hello, trimVideo, addAlert, outdated, orderOutdated } = await setup();
     await trimVideo();
@@ -197,10 +211,12 @@ describe("overlay capability after_voice", () => {
   });
 
   it("keeps the capability across hibernation", async () => {
-    const { stub, hello, addAlert, orderOutdated } = await setup();
+    const { stub, instance, hello, addAlert, orderOutdated } = await setup();
     await addAlert({ start: "after_voice" });
     await hello("overlay", { caps: ["after_voice"] });
     await evictDurableObject(stub);
+    // The owner is still there; without it the notice would be off for the wrong reason.
+    expect((await instance.actionStatus()).overlay_socket.ready).toBe(true);
     expect(await orderOutdated()).toBe(false);
   });
 });

@@ -235,6 +235,9 @@ export interface ShapeLayer extends LayerBase {
 
 export interface SpeakingLayer extends LayerBase {
   type: "speaking";
+  /** It only shows during the voice, so it has no order. */
+  start?: never;
+  end?: never;
   style: "bars" | "pulse" | "ring";
   color: string;
 }

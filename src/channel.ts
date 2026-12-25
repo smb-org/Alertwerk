@@ -370,6 +370,7 @@ export class ChannelObject extends ChannelTestHooks {
     const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
     ).one().n;
+    const overlayOwner = this.findOwner("overlay");
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
@@ -377,9 +378,9 @@ export class ChannelObject extends ChannelTestHooks {
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
       overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
-        ready: this.findOwner("overlay") !== null,
-        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, this.findOwner("overlay")),
-        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, this.findOwner("overlay")) },
+        ready: overlayOwner !== null,
+        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, overlayOwner),
+        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, overlayOwner) },
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };

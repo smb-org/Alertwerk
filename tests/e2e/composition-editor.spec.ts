@@ -1581,3 +1581,22 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
     await expect(popover).toBeHidden();
   });
 }
+
+test("each panel tab keeps its own scroll position", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await createAlert(page);
+  await addLayer(page, "text");
+  const scroller = page.locator("[data-properties]");
+  const scrollTop = () => scroller.evaluate((element) => Math.round(element.scrollTop));
+  const scrollTo = (top: number) => scroller.evaluate((element, value) => { element.scrollTop = value; }, top);
+  await openPanelTab(page, "Ebene");
+  await scrollTo(120);
+  expect(await scrollTop()).toBe(120);
+  await openPanelTab(page, "Alert");
+  await expect.poll(scrollTop).toBe(0);
+  await scrollTo(60);
+  await openPanelTab(page, "Ebene");
+  await expect.poll(scrollTop).toBe(120);
+  await openPanelTab(page, "Alert");
+  await expect.poll(scrollTop).toBe(60);
+});
