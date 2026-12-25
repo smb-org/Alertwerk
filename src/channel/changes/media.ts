@@ -42,9 +42,12 @@ export function trashRecordedMedia(ctx: ChangeContext, id: number, actor: Change
 export function restoreRecordedMedia(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): boolean {
   let restored = false;
   ctx.transaction(() => {
+    const deletion = recording(() => deletionSeq(ctx, id));
     restored = restoreMedia(ctx, id, now);
     if (!restored) return;
-    const element = recording(() => elementChange("media", String(id), null, readElementState(ctx, "media", String(id))));
+    const element = {
+      ...recording(() => elementChange("media", String(id), null, readElementState(ctx, "media", String(id)))),
+      ...(deletion === null ? {} : { sourceSeq: deletion }) };
     recordChange(ctx, { actor, now, action: "restore", origin: "restore", elements: [element] });
   });
   if (restored) forgetMediaDue(ctx);
@@ -53,13 +56,14 @@ export function restoreRecordedMedia(ctx: ChangeContext, id: number, actor: Chan
 
 /**
  * Empties one medium out of the trash before its time: from now on it cannot be restored, and the next alarm deletes its
- * file. Without the entry nothing changes. False if it is not in the trash.
+ * file. Without the entry nothing changes. False if it is not in the trash, also if it was restored and deleted again since
+ * `trashedAt`: the person confirmed another deletion.
  */
-export function purgeRecordedMedia(ctx: ChangeContext, id: number, actor: ChangeActor, now: number): boolean {
+export function purgeRecordedMedia(ctx: ChangeContext, id: number, trashedAt: number, actor: ChangeActor, now: number): boolean {
   let purged = false;
   ctx.transaction(() => {
     const row = ctx.sql.exec<{ name: string }>(
-      "UPDATE media SET trashed_at = NULL WHERE id = ? AND trashed_at IS NOT NULL RETURNING name", id).toArray()[0];
+      "UPDATE media SET trashed_at = NULL WHERE id = ? AND trashed_at = ? RETURNING name", id, trashedAt).toArray()[0];
     purged = row !== undefined;
     // With this identifier the cleanup writes no second entry.
     if (row) recordNamed(ctx, { kind: "media", key: String(id), name: row.name, action: "purge", actor, now,
@@ -71,6 +75,14 @@ export function purgeRecordedMedia(ctx: ChangeContext, id: number, actor: Change
 
 function isRecorded(ctx: ChangeContext, operationId: string): boolean {
   return recording(() => ctx.sql.exec("SELECT 1 FROM change_entry WHERE operation_id = ?", operationId).toArray().length > 0);
+}
+
+/** The entry of the deletion that put the medium into the trash; null if there is none any more. */
+function deletionSeq(ctx: ChangeContext, id: number): number | null {
+  const medium = ctx.sql.exec<{ trashed_at: number | null }>("SELECT trashed_at FROM media WHERE id = ?", id).toArray()[0];
+  if (medium?.trashed_at == null) return null;
+  return ctx.sql.exec<{ seq: number }>("SELECT seq FROM change_entry WHERE operation_id = ?",
+    trashOperationId(id, medium.trashed_at)).toArray()[0]?.seq ?? null;
 }
 
 function readMedia(ctx: ChangeContext, id: number): ElementState | null {

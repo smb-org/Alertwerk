@@ -185,8 +185,11 @@ test.afterEach(async ({ page }) => {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
       // Im Papierkorb zählte es weiter zur Grenze von 100 Medien.
-      await fetch(`/api/c/4567/media/${String(id)}/purge`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+      const { media } = await (await fetch("/api/c/4567/media/trash")).json() as
+        { media: Array<{ id: number; trashed_at: number }> };
+      const trashed = media.find((item) => item.id === id);
+      if (trashed) await fetch(`/api/c/4567/media/${String(id)}/purge`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ trashed_at: trashed.trashed_at })
       });
     }
   }, ids);

@@ -280,6 +280,8 @@ const trashedMedium = async (channel: Channel): Promise<string> => {
   await call(channel, "DELETE", path);
   return path;
 };
+const trashedAt = async (channel: Channel, path: string): Promise<number> =>
+  (await sql(channel, "SELECT trashed_at FROM media WHERE id = ?", Number(path.split("/").at(-1))))[0]!.trashed_at as number;
 const newCounter = async (channel: Channel): Promise<string> =>
   `/counters/${String((await call(channel, "POST", "/counters", { label: "Tode" })).name)}`;
 const WEBHOOK = { name: "Discord", url: "https://discord.com/api/webhooks/1/fake-token" };
@@ -411,8 +413,10 @@ const CALLS: Record<string, Call> = {
     ({ method: "DELETE", path: await newMedium(channel) }) },
   "Medium zurückholen": { action: "restore", kinds: ["media"], origin: "restore", write: async (channel) =>
     ({ method: "POST", path: `${await trashedMedium(channel)}/restore` }) },
-  "Medium endgültig löschen": { action: "purge", kinds: ["media"], ownerOnly: true, write: async (channel) =>
-    ({ method: "POST", path: `${await trashedMedium(channel)}/purge` }) },
+  "Medium endgültig löschen": { action: "purge", kinds: ["media"], ownerOnly: true, write: async (channel) => {
+    const path = await trashedMedium(channel);
+    return { method: "POST", path: `${path}/purge`, body: { trashed_at: await trashedAt(channel, path) } };
+  } },
   "Webhook-Ziel anlegen": { action: "create", kinds: ["webhook_target"], write: async () =>
     ({ method: "POST", path: "/webhook-targets", body: WEBHOOK }) },
   "Webhook-Ziel löschen": { action: "delete", kinds: ["webhook_target"], write: async (channel) =>

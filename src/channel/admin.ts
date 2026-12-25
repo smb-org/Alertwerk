@@ -1307,7 +1307,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
   private async changeTrash(request: Request, id: number, action: "restore" | "purge", actor: ChangeActor): Promise<Response> {
     const parsed = await readApiJson(request, 1_024);
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
-    if (Object.keys(parsed.value).length > 0) return apiValidation([{ field: Object.keys(parsed.value)[0]!, code: "unknown_key" }]);
+    const unknown = Object.keys(parsed.value).find((key) => action !== "purge" || key !== "trashed_at");
+    if (unknown) return apiValidation([{ field: unknown, code: "unknown_key" }]);
+    const { trashed_at: trashedAt } = parsed.value;
+    if (action === "purge" && !(Number.isSafeInteger(trashedAt) && (trashedAt as number) > 0)) {
+      return apiValidation([{ field: "trashed_at", code: trashedAt === undefined ? "required" : "range" }]);
+    }
     // Only the later version deletes files, so an emptied medium would be neither restorable nor gone.
     if (action === "purge" && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     let confirmed: ChangeActor;
@@ -1319,8 +1324,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
       if (error instanceof AuthorizationError) return apiError(error.code, error.status);
       throw error;
     }
-    const change = action === "purge" ? purgeRecordedMedia : restoreRecordedMedia;
-    if (!change(this.changeContext(), id, confirmed, Date.now())) return apiError("media_not_in_trash", 409);
+    const changes = this.changeContext();
+    const isChanged = action === "purge" ? purgeRecordedMedia(changes, id, trashedAt as number, confirmed, Date.now())
+      : restoreRecordedMedia(changes, id, confirmed, Date.now());
+    if (!isChanged) return apiError("media_not_in_trash", 409);
     await this.nextWake();
     if (action === "purge") return new Response(null, { status: 204, headers: noStoreHeaders() });
     const references = this.mediaReferences();

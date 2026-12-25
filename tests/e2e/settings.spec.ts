@@ -99,8 +99,13 @@ test.afterEach(async ({ page }) => {
       });
       await checked(response);
       // Im Papierkorb zählte es weiter zur Grenze von 100 Medien, und der Lauf dauert keine 30 Tage.
+      const trashResponse = await fetch("/api/c/4567/media/trash");
+      await checked(trashResponse);
+      const trash = await trashResponse.json() as
+        { media: Array<{ id: number; trashed_at: number }> };
       await checked(await fetch(`/api/c/4567/media/${String(item.id)}/purge`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ trashed_at: trash.media.find((entry) => entry.id === item.id)?.trashed_at })
       }));
     }
 

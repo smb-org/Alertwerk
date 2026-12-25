@@ -71,7 +71,9 @@ function TrashItem({ item, loadedAt, channelId, canPurge, onGone, onPurged }: { 
     // A refusal means the list is out of date, so it is reloaded after a failure too.
     fn: async (action) => {
       try {
-        await request(`${channelApi(channelId)}/media/${String(item.id)}/${action}`, { method: "POST", body: {} });
+        await request(`${channelApi(channelId)}/media/${String(item.id)}/${action}`, { method: "POST",
+          // The deletion that is shown: a medium deleted again since then needs a new confirmation.
+          body: action === "purge" ? { trashed_at: item.trashed_at } : {} });
         return {};
       } catch (error) {
         return { error };

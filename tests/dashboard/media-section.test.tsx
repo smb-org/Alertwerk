@@ -644,13 +644,15 @@ describe("Papierkorb", () => {
   function stubTrash(items: Array<ReturnType<typeof inTrash>>, answer?: (action: string) => Response | undefined) {
     let trash = [...items];
     const writes: string[] = [];
+    const bodies: unknown[] = [];
     let loads = 0;
     let deleting = 0;
-    stubApi((method, path) => {
+    stubApi((method, path, body) => {
       if (path === "/media/trash") return Response.json({ media: trash });
       const action = path.match(/^\/media\/([0-9]+)\/(restore|purge)$/u);
       if (method === "POST" && action) {
         writes.push(path);
+        bodies.push(body);
         const refused = answer?.(action[2]!);
         if (refused) return refused;
         trash = trash.filter((item) => item.id !== Number(action[1]));
@@ -662,7 +664,7 @@ describe("Papierkorb", () => {
       return Response.json({ media: [], usage: usage({ deleting,
         trashed: { count: trash.length, bytes: trash.length * 3 * MB } }) });
     });
-    return { writes, loads: () => loads };
+    return { writes, bodies, loads: () => loads };
   }
 
   const card = () => screen.queryByRole("region", { name: "Papierkorb" });
@@ -706,6 +708,7 @@ describe("Papierkorb", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Zurückholen: weg-1.mp4" }));
     await waitFor(() => expect(card()).toBeNull());
     expect(server.writes).toEqual(["/media/1/restore"]);
+    expect(server.bodies).toEqual([{}]);
     expect(await screen.findByText("Medium zurückgeholt.")).toBeVisible();
   });
 
@@ -753,7 +756,8 @@ describe("Papierkorb", () => {
   });
 
   it("offers „Endgültig löschen“ only to who may, and asks first", async () => {
-    const server = stubTrash([inTrash(1), inTrash(2)]);
+    const items = [inTrash(1), inTrash(2)];
+    const server = stubTrash(items);
     const view = open(false);
     await row("weg-1.mp4");
     expect(screen.queryByRole("button", { name: /^Endgültig löschen/u })).toBeNull();
@@ -772,6 +776,8 @@ describe("Papierkorb", () => {
     expect(await screen.findByText(/Der Platz wird gleich frei/u, { selector: "[data-toast] *, [data-toast]" })).toBeVisible();
     await waitFor(() => expect(screen.queryByRole("heading", { name: "weg-1.mp4" })).toBeNull());
     expect(server.writes).toEqual(["/media/1/purge"]);
+    // The deletion the person saw, so that a later one is not confirmed by accident.
+    expect(server.bodies).toEqual([{ trashed_at: items[0]!.trashed_at }]);
   });
 
   it("loads the usage again after emptying, until the file is gone", async () => {

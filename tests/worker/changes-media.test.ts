@@ -354,8 +354,12 @@ const preview = (channel: Channel, id: number, headers?: Record<string, string>)
 async function trashed(channel: Channel, name?: string): Promise<Json> {
   const media = await uploaded(channel, name);
   expect((await send(channel, "DELETE", `/media/${String(media.id)}`)).status).toBe(204);
-  return media;
+  return { ...media, ...await purgeBody(channel, media.id as number) };
 }
+
+/** What emptying has to name: the deletion the person saw. */
+const purgeBody = async (channel: Channel, id: number): Promise<{ trashed_at: number }> =>
+  ({ trashed_at: (await mediaRow(channel, id))[0]!.trashed_at as number });
 
 /** One alarm with everything it starts. Alarms are suppressed otherwise. */
 async function tick(channel: Channel): Promise<void> {
@@ -436,7 +440,7 @@ describe("Papierkorb", () => {
     expect(await trashList(channel)).toMatchObject([{ id: media.id, actor: { kind: "unknown" } }]);
     await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 200);
     expect((await get(channel, media.url as string)).status).toBe(200);
-    expect(await history(channel)).toMatchObject([{ ...person(channel), action: "restore" }]);
+    expect(await history(channel)).toMatchObject([{ ...person(channel), action: "restore", source_seq: null }]);
   });
 
   it("nach Zurückholen und erneutem Löschen und Leeren steht keine alte Kennung im Weg", async () => {
@@ -452,10 +456,56 @@ describe("Papierkorb", () => {
       await call(channel, "POST", `${path}/restore`, {}, 200);
     }
     await call(channel, "DELETE", path);
-    expect((await send(channel, "POST", `${path}/purge`)).status).toBe(204);
+    expect((await send(channel, "POST", `${path}/purge`, await purgeBody(channel, media.id as number))).status).toBe(204);
     vi.restoreAllMocks();
     expect((await history(channel)).map((entry) => entry.action))
       .toEqual(["delete", "restore", "delete", "restore", "delete", "restore", "delete", "purge"]);
+  });
+
+  it("Zurückholen nennt die Löschung, die es aufhebt, auch nach mehrfachem Löschen", async () => {
+    const channel = await addChannel();
+    const media = await uploaded(channel);
+    await clearHistory(channel);
+    const path = `/media/${String(media.id)}`;
+    for (let round = 0; round < 3; round += 1) {
+      await call(channel, "DELETE", path);
+      await call(channel, "POST", `${path}/restore`, {}, 200);
+    }
+    const entries = await history(channel);
+    expect(entries.map((entry) => entry.action)).toEqual(["delete", "restore", "delete", "restore", "delete", "restore"]);
+    for (const index of [1, 3, 5]) expect(entries[index]!.source_seq).toBe(entries[index - 1]!.seq);
+    for (const index of [0, 2, 4]) expect(entries[index]!.source_seq).toBeNull();
+  });
+
+  it("eine veraltete Bestätigung leert kein zurückgeholtes und erneut gelöschtes Medium", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    const path = `/media/${String(media.id)}`;
+    await call(channel, "POST", `${path}/restore`, {}, 200);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(media.trashed_at as number));
+    await call(channel, "DELETE", path);
+    const { trashed_at: current } = await purgeBody(channel, media.id as number);
+    expect(current).not.toBe(media.trashed_at);
+    await clearHistory(channel);
+    expect(await call(channel, "POST", `${path}/purge`, { trashed_at: media.trashed_at }, 409)).toEqual({ error: "media_not_in_trash" });
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: current }]);
+    expect(await history(channel)).toEqual([]);
+    expect((await send(channel, "POST", `${path}/purge`, { trashed_at: current })).status).toBe(204);
+  });
+
+  it("Leeren verlangt `trashed_at`, Zurückholen nimmt es nicht an", async () => {
+    const channel = await addChannel();
+    const media = await trashed(channel);
+    const path = `/media/${String(media.id)}`;
+    for (const body of [{}, ...[null, "1", 1.5, -1].map((trashed_at) => ({ trashed_at }))]) {
+      expect(await call(channel, "POST", `${path}/purge`, body, 400), JSON.stringify(body))
+        .toEqual({ error: "validation_failed", fields: [{ field: "trashed_at", code: "trashed_at" in body ? "range" : "required" }] });
+    }
+    expect(await call(channel, "POST", `${path}/purge`, { trashed_at: media.trashed_at, mehr: 1 }, 400))
+      .toEqual({ error: "validation_failed", fields: [{ field: "mehr", code: "unknown_key" }] });
+    expect(await call(channel, "POST", `${path}/restore`, { trashed_at: media.trashed_at }, 400))
+      .toEqual({ error: "validation_failed", fields: [{ field: "trashed_at", code: "unknown_key" }] });
+    expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: media.trashed_at }]);
   });
 
   it("Manager darf zurückholen, nicht leeren; Besitzer und Super-Admin dürfen", async () => {
@@ -464,12 +514,12 @@ describe("Papierkorb", () => {
     const admin = await superAdmin(channel);
     const first = await trashed(channel, "eins.png");
     const second = await trashed(channel, "zwei.png");
-    expect(await call(manager, "POST", `/media/${String(first.id)}/purge`, {}, 403)).toEqual({ error: "forbidden" });
+    expect(await call(manager, "POST", `/media/${String(first.id)}/purge`, { trashed_at: first.trashed_at }, 403)).toEqual({ error: "forbidden" });
     expect(await mediaRow(channel, first.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
     await call(manager, "POST", `/media/${String(first.id)}/restore`, {}, 200);
     await call(admin, "DELETE", `/media/${String(first.id)}`);
-    expect((await send(admin, "POST", `/media/${String(first.id)}/purge`)).status).toBe(204);
-    expect((await send(channel, "POST", `/media/${String(second.id)}/purge`)).status).toBe(204);
+    expect((await send(admin, "POST", `/media/${String(first.id)}/purge`, await purgeBody(channel, first.id as number))).status).toBe(204);
+    expect((await send(channel, "POST", `/media/${String(second.id)}/purge`, { trashed_at: second.trashed_at })).status).toBe(204);
     expect(await sql(channel, "SELECT actor_role FROM change_entry WHERE action = 'purge' ORDER BY seq"))
       .toEqual([{ actor_role: "admin" }, { actor_role: "owner" }]);
   });
@@ -478,14 +528,15 @@ describe("Papierkorb", () => {
     const channel = await addChannel();
     const manager = await addMember(channel, "manager");
     const media = await trashed(channel);
+    const body = JSON.stringify({ trashed_at: media.trashed_at });
     const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/media/${String(media.id)}/purge`, {
-      method: "POST", body: "{}", headers: { cookie: manager.cookie, origin: "https://alertwerk.test",
+      method: "POST", body, headers: { cookie: manager.cookie, origin: "https://alertwerk.test",
         "content-type": "application/json", "x-alertwerk-actor-role": "owner", "x-alertwerk-session-epoch": "0" } }), testEnv);
     expect(response.status).toBe(403);
     // Even past the check of the Worker: the object asks the directory itself.
     const direct = await inChannel(channel, async (_state, instance) => {
       const answer = await (instance.fetch as (request: Request) => Promise<Response>).call(instance,
-        new Request(`https://channel.internal/media/${String(media.id)}/purge`, { method: "POST", body: "{}", headers: {
+        new Request(`https://channel.internal/media/${String(media.id)}/purge`, { method: "POST", body, headers: {
           "content-type": "application/json", "x-alertwerk-actor-kind": "user", "x-alertwerk-actor-id": channel.id,
           "x-alertwerk-actor-login": channel.login, "x-alertwerk-actor-role": "owner" } }));
       return { status: answer.status, body: await answer.json() };
@@ -495,6 +546,7 @@ describe("Papierkorb", () => {
   });
 
   for (const action of ["restore", "purge"] as const) {
+    const bodyFor = (media: Json): Json => action === "purge" ? { trashed_at: media.trashed_at } : {};
     // A manager loses the role; the owner, who alone may also empty, loses the session.
     it(`Berechtigung entzogen, während der Body gelesen wird (${action}): 403, nichts geändert`, async () => {
       const channel = await addChannel();
@@ -509,7 +561,7 @@ describe("Papierkorb", () => {
             const userId = (await directory().membersFor(channel.id)).find((entry) => entry.login === manager.login)!.userId;
             revoked = await directory().removeMember(channel.id, userId);
           } else revoked = await directory().bumpEpoch(channel.id) > 0;
-          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(bodyFor(media))));
           controller.close();
         }
       }, { highWaterMark: 0 });
@@ -532,7 +584,7 @@ describe("Papierkorb", () => {
         instance.env = { ...(instance.env as Json), DIRECTORY: { getByName: () => ({
           authorize: async () => { throw new Error("unreachable"); } }) } };
       });
-      expect(await call(channel, "POST", `/media/${String(media.id)}/${action}`, {}, 503))
+      expect(await call(channel, "POST", `/media/${String(media.id)}/${action}`, bodyFor(media), 503))
         .toEqual({ error: "authorization_unavailable" });
       expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
       expect(await history(channel)).toEqual([]);
@@ -545,10 +597,10 @@ describe("Papierkorb", () => {
     const media = await trashed(channel);
     await clearHistory(channel);
     const path = `/media/${String(media.id)}`;
-    const response = await send(channel, "POST", `${path}/purge`);
+    const response = await send(channel, "POST", `${path}/purge`, { trashed_at: media.trashed_at });
     expect(response.status).toBe(204);
     expect(await call(channel, "POST", `${path}/restore`, {}, 409)).toEqual({ error: "media_not_in_trash" });
-    expect(await call(channel, "POST", `${path}/purge`, {}, 409)).toEqual({ error: "media_not_in_trash" });
+    expect(await call(channel, "POST", `${path}/purge`, { trashed_at: media.trashed_at }, 409)).toEqual({ error: "media_not_in_trash" });
     expect(await trashList(channel)).toEqual([]);
     expect((await preview(channel, media.id as number)).status).toBe(404);
     expect((await call(channel, "GET", "/media")).usage).toMatchObject({ count: 1, deleting: 1 });
@@ -566,7 +618,7 @@ describe("Papierkorb", () => {
     const media = await trashed(channel);
     await (env.CHANNEL.getByName(channel.id) as unknown as Rpc).suppressAlarmsForTest!(false);
     const before = Date.now();
-    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`, { trashed_at: media.trashed_at })).status).toBe(204);
     await vi.waitFor(async () => {
       const alarm = await inChannel(channel, (state) => state.storage.getAlarm());
       // Either the alarm is due now, or it has already run.
@@ -578,7 +630,7 @@ describe("Papierkorb", () => {
     const channel = await addChannel();
     const media = await trashed(channel);
     await breakTable(channel, "change_element");
-    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, {}, 500)).toEqual({ error: "change_log_failed" });
+    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, { trashed_at: media.trashed_at }, 500)).toEqual({ error: "change_log_failed" });
     expect(await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 500)).toEqual({ error: "change_log_failed" });
     await repair(channel);
     expect(await mediaRow(channel, media.id as number)).toMatchObject([{ pending_deletion: 1, trashed_at: expect.any(Number) }]);
@@ -589,7 +641,7 @@ describe("Papierkorb", () => {
     const channel = await addChannel();
     const media = await trashed(channel);
     await sql(channel, "UPDATE kv SET value = '99' WHERE key = 'schema_version'");
-    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, {}, 503)).toEqual({ error: "delete_locked" });
+    expect(await call(channel, "POST", `/media/${String(media.id)}/purge`, { trashed_at: media.trashed_at }, 503)).toEqual({ error: "delete_locked" });
     expect(await mediaRow(channel, media.id as number)).toMatchObject([{ trashed_at: expect.any(Number) }]);
     await sql(channel, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
   });
@@ -600,7 +652,8 @@ describe("Papierkorb", () => {
       const media = await trashed(channel, `rennen-${String(round)}.png`);
       await clearHistory(channel);
       const actions = round % 2 === 0 ? ["restore", "purge"] : ["purge", "restore"];
-      const answers = await Promise.all(actions.map((action) => send(channel, "POST", `/media/${String(media.id)}/${action}`)));
+      const answers = await Promise.all(actions.map((action) => send(channel, "POST", `/media/${String(media.id)}/${action}`,
+        action === "purge" ? { trashed_at: media.trashed_at } : {})));
       expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
       expect(answers.find((answer) => !answer.ok)!.status).toBe(409);
       expect(await history(channel)).toHaveLength(1);
@@ -655,7 +708,7 @@ describe("Papierkorb", () => {
     await call(channel, "POST", `/media/${String(media.id)}/restore`, {}, 200);
     expect((await get(channel, media.url as string)).status).toBe(200);
     await call(channel, "DELETE", `/media/${String(media.id)}`);
-    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+    expect((await send(channel, "POST", `/media/${String(media.id)}/purge`, await purgeBody(channel, media.id as number))).status).toBe(204);
     await tick(channel);
     expect(await files(channel)).toEqual([]);
   });
@@ -677,7 +730,7 @@ describe("Papierkorb", () => {
       await refused();
       await call(channel, "DELETE", `/media/${String(media.id)}`);
       await refused();
-      expect((await send(channel, "POST", `/media/${String(media.id)}/purge`)).status).toBe(204);
+      expect((await send(channel, "POST", `/media/${String(media.id)}/purge`, await purgeBody(channel, media.id as number))).status).toBe(204);
       await tick(channel);
       await uploaded(channel, "neu.png");
     });
