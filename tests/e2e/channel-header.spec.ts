@@ -1,4 +1,5 @@
 import { openView } from "./navigation";
+import { pickFormat } from "./scene-controls";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { E2ESession } from "./session";
@@ -225,7 +226,7 @@ for (const [width, height] of [[390, 844], [1024, 768], [1440, 900], [1519, 739]
     await page.setViewportSize({ width, height });
     await open(page, { name: LONG_NAME });
     await openView(page, "scene");
-    await page.locator("[data-box-preset]").selectOption("9:16");
+    await pickFormat(page, "9:16");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("[data-scene-open]").first().click();
     await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");
@@ -242,7 +243,7 @@ for (const [width, height] of [[390, 844], [1024, 768]] as const) {
     await page.setViewportSize({ width, height });
     await open(page, { foreign: true, name: LONG_NAME });
     await openView(page, "scene");
-    await page.locator("[data-box-preset]").selectOption("9:16");
+    await pickFormat(page, "9:16");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("[data-scene-open]").first().click();
     await expect(page.locator("body")).toHaveAttribute("data-editor-open", "true");

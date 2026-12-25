@@ -1,0 +1,118 @@
+/* Szene: Leinwand in der Mitte, Platzierungen daneben. */
+.scene-overview{--scene-height:calc(100dvh - 232px);position:relative;display:grid;grid-template-rows:auto 20px auto;align-content:start;gap:8px;min-width:0}
+.scene-toolbar{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
+.scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{display:flex;align-items:center;gap:8px;min-width:0}
+.scene-toolbar-actions-row{margin-left:auto}
+.scene-box-settings{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:auto;padding:0;border:0;background:transparent}
+.scene-box-settings>label:first-child{display:flex;align-items:center;gap:8px;height:36px;color:var(--color-muted);white-space:nowrap}
+.scene-box-settings>label:first-child select{width:100px;height:32px}
+.scene-box-settings .box-obs-size{display:flex;align-items:center;height:36px;white-space:nowrap}
+.scene-box-settings .box-obs-size [data-obs-size]{min-height:0;font:13px var(--font-mono);color:var(--color-muted)}
+.scene-box-settings [data-custom-size]:not([hidden]){display:flex;align-items:center;gap:6px}
+.scene-box-settings [data-custom-size] label{display:flex;align-items:center;gap:5px;font-size:12px}
+.scene-box-settings [data-custom-size] input{width:76px;height:32px}
+/* Der Konflikthinweis liegt über der Leinwand, statt sie zu verschieben. */
+.scene-box-settings .box-conflict-slot{position:absolute;top:calc(100% + 4px);left:0;z-index:25;width:min(560px,100%);height:auto;min-height:0;background:var(--color-raised);border-radius:8px}
+.scene-toolbar .scene-box-settings>[data-copy-size],.scene-toolbar [data-copy-overlay-url]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
+/* Format und Hintergrund als Segmente; reicht die Breite nicht, übernimmt die Auswahlliste. */
+.scene-toolbar{container-type:inline-size}
+.seg{display:none;align-items:center;gap:2px}
+.seg button{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
+@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}}
+.scene-help{position:relative;flex:0 0 32px;width:32px;height:32px}
+.scene-help>summary{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;color:var(--color-muted);cursor:pointer;font-size:14px;font-weight:700;list-style:none}
+.scene-help>summary::-webkit-details-marker{display:none}
+.scene-help-popover{position:absolute;top:calc(100% + 8px);right:0;z-index:30;display:none;width:min(310px,calc(100vw - 32px));padding:10px 12px;background:var(--color-deck);border-radius:12px;box-shadow:0 12px 28px var(--color-shadow-popover);color:var(--color-ink);font-size:12px;line-height:1.45}
+.scene-help[open] .scene-help-popover{display:grid;gap:7px}
+.scene-help-popover p{margin:0}
+.scene-placement-status{display:flex;align-items:center;gap:8px;height:20px;overflow:hidden;color:var(--color-muted);font-size:12px}
+.scene-placement-status:empty{visibility:hidden}
+
+.scene-view{min-width:0}
+.scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
+.scene-stage-wrap{display:grid;place-items:start center;min-width:0;height:var(--scene-height);min-height:280px;container-type:size}
+.scene-stage{position:relative;width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px;outline:1px solid var(--color-signal);isolation:isolate}
+.scene-stage[data-bg=image]{background-repeat:no-repeat;background-size:100% 100%}
+.scene-frame,.scene-topfi{position:absolute;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none}
+.scene-frame{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:var(--color-scrim-soft);cursor:move}
+.scene-frame.is-outline{background:transparent}
+.scene-frame.is-selected,.scene-topfi.is-selected{outline:2px solid var(--color-signal);outline-offset:-2px}
+.scene-frame-preview{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;background:transparent}
+.scene-frame-preview .alert-preview-canvas{position:absolute;transform-origin:top left;pointer-events:none}
+.scene-frame-name{position:absolute;z-index:10;top:3px;left:4px;max-width:calc(100% - 8px);padding:2px 5px;overflow:hidden;border-radius:8px;background:var(--color-scrim);color:var(--color-ink);font-size:11px;line-height:14px;font-weight:700;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+/* Bei vielen Platzierungen trägt nur das gewählte Ziel seinen Namen, sonst verdecken sie die Leinwand. */
+.scene-stage[data-crowded] .scene-frame-name[data-scene-label]:not([data-scene-label=topfi],.is-selected){display:none}
+.scene-topfi{z-index:3;border:2px solid var(--color-ev-points);border-radius:12px;background:linear-gradient(145deg,var(--color-topfi-from),var(--color-topfi-to));color:var(--color-ink);cursor:move;container-type:inline-size}
+.scene-topfi.is-outline{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:transparent}
+.scene-topfi .scene-frame-name{color:var(--color-topfi-mint)}
+/* Helle Quadrate innen in den Ecken; außen würde der Rahmen sie abschneiden. */
+.scene-resize-handle{position:absolute;z-index:12;width:14px;height:14px;min-height:0;padding:0;border:1px solid var(--color-ground);border-radius:4px;background:var(--color-ink);touch-action:none}
+.scene-resize-handle:hover:not(:disabled){background:var(--color-ink)}
+.scene-resize-handle.resize-nw{top:4px;left:4px;cursor:nwse-resize}
+.scene-resize-handle.resize-ne{top:4px;right:4px;cursor:nesw-resize}
+.scene-resize-handle.resize-se{right:4px;bottom:4px;cursor:nwse-resize}
+.scene-resize-handle.resize-sw{bottom:4px;left:4px;cursor:nesw-resize}
+.scene-guides{position:absolute;inset:0;z-index:20;pointer-events:none}
+.scene-guides .snap-guide{position:absolute;z-index:2;border-color:var(--color-signal)}
+
+/* Die Höhe der Bühne folgt dem Fenster, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
+.scene-list{--row-bleed:8px;display:flex;flex-direction:column;min-width:0;padding:12px;background:var(--color-deck);border-radius:12px}
+.scene-values{display:grid;flex:none;grid-template-rows:20px 50px 30px;gap:6px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--color-line)}
+.scene-values h2{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
+.scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
+.scene-values-fields[aria-disabled=true]{opacity:.55}
+.scene-values .scene-crop{justify-self:start;height:30px;min-height:30px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
+.scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
+.scene-number{display:grid;gap:3px;min-width:0;color:var(--color-muted);font-size:12px}
+.scene-number input{box-sizing:border-box;width:100%;min-width:0;height:32px;min-height:32px;padding:4px 8px;font:13px var(--font-mono)}
+.scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
+.scene-list-head h2{margin:0;font-size:13px;font-weight:600}
+.scene-show-all{min-height:28px;padding:0 8px;border-color:transparent;background:transparent;font-size:12px}
+.scene-show-all.is-empty{visibility:hidden}
+.scene-list-rows{margin-inline:calc(-1*var(--row-bleed))}
+.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer}
+.scene-list-row:focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
+.scene-list-row.is-disabled{cursor:wait}
+.scene-list-row.is-selected,.scene-list-row.is-selected *{color:var(--color-picked-ink)}
+.scene-list-row.is-selected{background:var(--color-picked)}
+.scene-list-row.is-hidden .scene-list-title{opacity:.6}
+.scene-list-title{display:grid;flex:1;min-width:0}
+.scene-list-title strong,.scene-list-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-list-title strong{font-size:13px}
+.scene-list-sub{color:var(--color-muted);font-size:12px}
+.scene-list-title-actions{display:flex;flex:none;align-items:center;gap:4px}
+.scene-list-title-actions .btn-small{height:32px;min-height:32px;border-color:transparent;background:transparent;font-size:12px}
+.scene-list-title-actions .scene-visibility-toggle{display:inline-flex;align-items:center;justify-content:center;width:32px;padding:0}
+.scene-visibility-toggle svg{display:block;width:16px;height:16px}
+.scene-open{display:inline-flex;flex:0 0 32px;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0;border-color:transparent;background:transparent}
+.scene-open svg{display:block;width:16px;height:16px}
+/* Der Stift erscheint beim gewählten Ziel, unter dem Zeiger und bei Fokus; sein Platz bleibt frei. */
+.scene-list-row button.scene-open{opacity:0}
+.scene-list-row:is(.is-selected,:hover,:focus-within) button.scene-open{opacity:1}
+@media(hover:none){.scene-list-row button.scene-open{opacity:1}}
+.scene-list-row>.ev-icon{width:16px}
+.scene-list-tools{display:flex;flex:none;align-items:center;gap:8px;min-width:0;padding-bottom:6px}
+.scene-list-tools input{box-sizing:border-box;flex:1;min-width:0;height:32px;padding:0 10px}
+.scene-list-tools button{flex:none;height:32px;min-height:32px;padding:0 8px;border-color:transparent;background:transparent;font-size:12px}
+
+.scene-crop-warning{position:fixed;z-index:60;width:min(300px,calc(100vw - 32px));max-height:min(220px,calc(100dvh - 24px));overflow:auto;padding:12px;background:var(--color-deck);border:1px solid var(--color-signal);border-radius:12px;box-shadow:0 12px 28px var(--color-shadow-dialog);color:var(--color-ink);font-size:12px;line-height:1.4}
+.scene-crop-warning>strong{display:block;margin-bottom:6px}
+.scene-crop-warning ul{display:grid;gap:3px;margin:0 0 10px;padding-left:18px;color:var(--color-muted)}
+.scene-crop-warning-actions{display:flex;flex-wrap:wrap;gap:6px}
+.scene-crop-warning-actions .btn-primary{height:32px;min-height:32px;padding:0 9px;font-size:11px}
+
+@media(max-width:1279px){
+  .scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{width:100%}
+  .scene-toolbar-actions-row{margin-left:0}
+}
+@media(min-width:1800px){.scene-view-layout{grid-template-columns:minmax(0,1fr) 380px}}
+@media(max-width:899px),(max-height:559px){
+  .scene-view-layout{grid-template-columns:minmax(0,1fr);gap:8px}
+  .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0}
+  .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
+  .scene-stage,.scene-frame,.scene-topfi{pointer-events:auto;touch-action:pan-y}
+}
+@media(max-width:600px){
+  .scene-toolbar-background-row .scene-bg-control{display:flex;flex-wrap:wrap;width:100%;padding:0}
+}
