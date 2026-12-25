@@ -441,6 +441,40 @@ describe("stage text effects", () => {
     }
   });
 
+  it("measures a failed text effect again only after the layout has changed", async () => {
+    const window = new Window();
+    let glyphLeft = 120;
+    let measurements = 0;
+    enableTextMeasurements(window, () => {
+      measurements += 1;
+      return box(glyphLeft, 65, 5, 10);
+    });
+    const canvas = browserDocument(window).createElement("div");
+    const rendered = renderScene(canvas as unknown as HTMLElement,
+      textScene("A", { type: "split", duration_ms: 400, direction: "forward" }),
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+
+    try {
+      const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]');
+      glyphLeft = 158;
+      window.dispatchEvent(new window.Event("resize"));
+      expect(layer?.dataset.fxFallback).toBe("unsupported");
+      measurements = 0;
+      for (const elapsedMs of [10, 50, 90]) rendered.seekEffects(elapsedMs);
+      expect(measurements).toBe(0);
+      expect(layer?.querySelector('[data-fx-type="split"]')).toBeNull();
+
+      glyphLeft = 120;
+      window.dispatchEvent(new window.Event("resize"));
+      rendered.seekEffects(130);
+      expect(layer?.dataset.fxFallback).toBeUndefined();
+      expect(layer?.querySelector('[data-fx-type="split"]')).not.toBeNull();
+    } finally {
+      rendered.disposeEffects();
+      await window.happyDOM.abort();
+    }
+  });
+
   it("does not remeasure an unchanged Decrypt symbol on every seek", async () => {
     const window = new Window();
     let replacementMeasurements = 0;

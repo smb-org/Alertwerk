@@ -29,6 +29,11 @@ const overlayBundleResult = spawnSync(process.execPath, [resolve("scripts/test-o
   stdio: "inherit"
 });
 if (overlayBundleResult.status !== 0) process.exit(overlayBundleResult.status ?? 1);
+const overlayOrderResult = spawnSync(process.execPath, [resolve("scripts/test-overlay-after-voice.mjs")], {
+  env,
+  stdio: "inherit"
+});
+if (overlayOrderResult.status !== 0) process.exit(overlayOrderResult.status ?? 1);
 const deployResult = spawnSync(process.execPath, [resolve("scripts/test-deploy.mjs")], {
   env,
   stdio: "inherit"

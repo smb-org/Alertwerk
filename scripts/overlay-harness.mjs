@@ -16,7 +16,15 @@ const esbuild = requireFromWrangler("esbuild");
 /** Media states a test may set; everything else keeps the happy-dom default. */
 const MEDIA_STATE_KEYS = ["readyState", "seeking", "duration", "error", "ended"];
 
-async function overlayClientScript(entry) {
+/** Bundled script by entry: every harness runs its own copy of the page, but the text is built only once. */
+const clientScripts = new Map();
+
+function overlayClientScript(entry) {
+  if (!clientScripts.has(entry)) clientScripts.set(entry, bundleClientScript(entry));
+  return clientScripts.get(entry);
+}
+
+async function bundleClientScript(entry) {
   const bundle = await esbuild.build({
     entryPoints: [entry],
     bundle: true,
@@ -38,13 +46,15 @@ async function overlayClientScript(entry) {
 /**
  * Returns the harness:
  * - `send(message)` delivers a server message on the channel socket (opening it first),
- * - `advanceTo(ms)` runs the timers up to that time and then the pending animation frames once, `now()` is the clock,
+ * - `await advanceTo(ms)` runs the timers up to that time, each with the promises it settles, and then the pending
+ *   animation frames once; `now()` is the clock,
  * - `sent` lists the messages the page sent on the channel socket, each with its time `at`,
  * - `video(layerId)` / `audio(url)` control a media fake: `set(state)`, `emit(type)`, `rejectPlay()`, `entries`,
  * - `rejectPlay(url)` makes `play()` reject for that source, also for an element that does not exist yet,
- * - `log` is the time protocol: media calls, sent messages and visibility changes of the layers,
+ * - `log` is the time protocol: media calls, sent messages and visibility changes of the layers; assignments to
+ *   `autoplay` stand only in the `entries` of the medium, so recorded protocols stay as they are,
  * - `script` is the text of the bundled browser script.
- * A rejected `play()` reaches the page in a microtask: await one turn before asserting on it.
+ * A rejected `play()` reaches the page in a microtask: `advanceTo` to the current time delivers it.
  */
 export async function createOverlayHarness({ entry = fileURLToPath(new URL("../src/stage.ts", import.meta.url)) } = {}) {
   const script = await overlayClientScript(entry);
@@ -126,6 +136,12 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     }
   };
 
+  /** Lets every settled promise reach the page, then logs what that changed. */
+  const settlePromises = async () => {
+    await new Promise((resolve) => { setImmediate(resolve); });
+    observeStage();
+  };
+
   const emit = (element, type) => { element.dispatchEvent(new browserWindow.Event(type)); };
   const mediaPrototype = browserWindow.HTMLMediaElement.prototype;
   const nativeSrc = Object.getOwnPropertyDescriptor(mediaPrototype, "src");
@@ -162,6 +178,12 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
     Object.defineProperty(element, "muted", { configurable: true,
       get: () => nativeMuted.get.call(element),
       set: (value) => { nativeMuted.set.call(element, value); noteCall("muted", Boolean(value)); } });
+    let autoplay = false;
+    Object.defineProperty(element, "autoplay", { configurable: true, get: () => autoplay,
+      set: (value) => {
+        autoplay = Boolean(value);
+        record.entries.push({ at: currentTime, type: "autoplay", value: autoplay });
+      } });
     Object.defineProperty(element, "paused", { configurable: true, get: () => paused });
     element.play = () => {
       if (rejectedUrls.has(record.url)) {
@@ -268,7 +290,8 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
       link.dispatch("message", { data: JSON.stringify(message) });
       observeStage();
     },
-    advanceTo(targetTime) {
+    async advanceTo(targetTime) {
+      await settlePromises();
       while (true) {
         const timer = timers.filter((entry) => !entry.cancelled && entry.at <= targetTime)
           .sort((left, right) => left.at - right.at)[0];
@@ -276,12 +299,12 @@ export async function createOverlayHarness({ entry = fileURLToPath(new URL("../s
         timer.cancelled = true;
         currentTime = Math.max(currentTime, timer.at);
         timer.callback();
-        observeStage();
+        await settlePromises();
       }
       currentTime = targetTime;
       const pendingFrames = frames.splice(0);
       for (const frame of pendingFrames) if (!frame.cancelled) frame.callback(currentTime);
-      observeStage();
+      await settlePromises();
     },
     /** Runs only the oldest pending animation frame, `ms` later, without running timers. */
     runFrame(ms) {

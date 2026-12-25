@@ -56,8 +56,8 @@ linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "animati
   deadline_ms: 6000, scene: animationRaceScene }) });
 const raceLayer = canvas.querySelector('[data-layer-id="animation-race"]');
 assert.ok(raceLayer, "delayed entrance and exit regression fixture renders its layer");
-advanceTo(2000);
-advanceTo(2500);
+await advanceTo(2000);
+await advanceTo(2500);
 assert.equal(raceLayer.style.opacity, "0",
   "cancels a delayed entrance when the 1000 ms fade-out exit begins at 2000 ms of a 3000 ms alert");
 assert.match(raceLayer.style.transition, /1000ms ease/u, "runs the configured fade-out after canceling the entrance");
@@ -76,11 +76,11 @@ linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "delayed
   deadline_ms: 6000, scene: delayedExitScene }) });
 const delayedExitLayer = canvas.querySelector('[data-layer-id="delayed-exit"]');
 assert.ok(delayedExitLayer, "delayed-exit regression fixture renders its layer");
-advanceTo(4500);
+await advanceTo(4500);
 assert.equal(delayedExitLayer.style.opacity, "0", "does not start a layer exit at the shared exit-window boundary");
-advanceTo(4700);
+await advanceTo(4700);
 assert.equal(delayedExitLayer.style.opacity, "1", "allows an entrance before that layer's delayed exit starts");
-advanceTo(5200);
+await advanceTo(5200);
 assert.equal(delayedExitLayer.style.opacity, "0", "starts the layer's fade-out at its own exit time");
 assert.match(delayedExitLayer.style.transition, /300ms ease/u, "uses the delayed layer's configured exit duration");
 const trimScene = {
@@ -174,13 +174,13 @@ const fileEnds = ({ video, media }, seconds) => {
     sound: null, tts: null, start_wait_ms: 2000, end_uncertain: true, early_end: { layers: ["held", "short"], min_ms: 0 },
     layers: [clipLayer("held", 0, { start_ms: 0, end_ms: 5000 }), clipLayer("short", 50, { start_ms: 0, end_ms: 25000 })] };
   const { videos, startedAt } = playEarly("early-edge", scene, 27000);
-  advanceTo(startedAt + 5000);
+  await advanceTo(startedAt + 5000);
   videos.held.video.currentTime = 5;
   videos.held.video.dispatchEvent(new browserWindow.Event("timeupdate"));
   assert.equal(videos.held.video.paused, true, "a clip without repetition holds at the end of its trim");
-  advanceTo(startedAt + 8000);
+  await advanceTo(startedAt + 8000);
   fileEnds(videos.short, 8);
-  advanceTo(startedAt + 8000);
+  await advanceTo(startedAt + 8000);
   assert.deepEqual(doneOf("early-edge").map((packet) => packet.reason), ["ok"],
     "a clip held at the end of its trim counts as ended: the visible phase ends with the longest clip");
 }
@@ -192,26 +192,26 @@ const fileEnds = ({ video, media }, seconds) => {
     layers: [clipLayer("fading", 0, { start_ms: 0, end_ms: 10000 }, fade)] };
   const { videos, startedAt } = playEarly("early-exit", scene, 12000);
   const layer = canvas.querySelector('[data-layer-id="fading"]');
-  advanceTo(startedAt + 3000);
+  await advanceTo(startedAt + 3000);
   fileEnds(videos.fading, 3);
-  advanceTo(startedAt + 3000);
+  await advanceTo(startedAt + 3000);
   assert.equal(layer.isConnected, true, "the layer stays on the stage for its exit");
   assert.match(layer.style.transition, /opacity 500ms ease/u, "the exit runs with its configured length");
   assert.equal(layer.style.opacity, "0", "the exit fades the layer out");
   assert.deepEqual(doneOf("early-exit"), [], "done waits for the exit");
-  advanceTo(startedAt + 3499);
+  await advanceTo(startedAt + 3499);
   assert.deepEqual(doneOf("early-exit"), [], "done waits for the whole exit");
-  advanceTo(startedAt + 3500);
+  await advanceTo(startedAt + 3500);
   assert.deepEqual(doneOf("early-exit").map((packet) => packet.reason), ["ok"], "done follows right after the exit");
   assert.equal(layer.isConnected, false, "the stage is empty after the exit");
 
   // An end inside the regular exit window changes nothing: the exit already runs and ends at the visible end.
   const late = playEarly("early-late", { ...scene }, 12000);
-  advanceTo(late.startedAt + 9700);
+  await advanceTo(late.startedAt + 9700);
   fileEnds(late.videos.fading, 9.7);
-  advanceTo(late.startedAt + 9999);
+  await advanceTo(late.startedAt + 9999);
   assert.deepEqual(doneOf("early-late"), [], "an end in the exit window keeps the regular end");
-  advanceTo(late.startedAt + 10000);
+  await advanceTo(late.startedAt + 10000);
   assert.deepEqual(doneOf("early-late").map((packet) => packet.reason), ["ok"], "the regular end follows");
 }
 {
@@ -220,26 +220,26 @@ const fileEnds = ({ video, media }, seconds) => {
     sound: null, tts: null, start_wait_ms: 2000, end_uncertain: true, early_end: { layers: ["held", id], min_ms: 0 },
     layers: [clipLayer("held", 0, { start_ms: 0, end_ms: 2000 }), clipLayer(id, 50, { start_ms: 3000, end_ms: 20000 })] });
   const failing = playEarly("early-error", scene("broken"), 22000);
-  advanceTo(failing.startedAt + 2000);
+  await advanceTo(failing.startedAt + 2000);
   failing.videos.held.video.currentTime = 2;
   failing.videos.held.video.dispatchEvent(new browserWindow.Event("timeupdate"));
-  advanceTo(failing.startedAt + 4000);
+  await advanceTo(failing.startedAt + 4000);
   Object.defineProperty(failing.videos.broken.video, "error", { configurable: true, get: () => ({ code: 4 }) });
   failing.videos.broken.video.dispatchEvent(new browserWindow.Event("error"));
-  advanceTo(failing.startedAt + 4000);
+  await advanceTo(failing.startedAt + 4000);
   assert.deepEqual(doneOf("early-error").map((packet) => packet.reason), ["ok"],
     "a load error of the last running named video ends the visible phase early");
 
   const empty = playEarly("early-empty", scene("short-file"), 22000);
-  advanceTo(empty.startedAt + 2000);
+  await advanceTo(empty.startedAt + 2000);
   empty.videos.held.video.currentTime = 2;
   empty.videos.held.video.dispatchEvent(new browserWindow.Event("timeupdate"));
-  advanceTo(empty.startedAt + 4000);
+  await advanceTo(empty.startedAt + 4000);
   // The file turns out to end before the start of its clip.
   empty.videos["short-file"].media.duration = 2.5;
   empty.videos["short-file"].video.dispatchEvent(new browserWindow.Event("durationchange"));
   assert.equal(empty.videos["short-file"].video.getAttribute("data-trim-error"), "empty", "the guard marks the clip empty");
-  advanceTo(empty.startedAt + 4000);
+  await advanceTo(empty.startedAt + 4000);
   assert.deepEqual(doneOf("early-empty").map((packet) => packet.reason), ["ok"],
     "an empty clip of the last running named video ends the visible phase early");
 
@@ -247,7 +247,7 @@ const fileEnds = ({ video, media }, seconds) => {
   const failed = playEarly("early-failed", scene("broken"), 22000, (videos) => {
     for (const { video } of Object.values(videos)) Object.defineProperty(video, "error", { configurable: true, get: () => ({ code: 4 }) });
   });
-  advanceTo(failed.startedAt);
+  await advanceTo(failed.startedAt);
   assert.deepEqual(doneOf("early-failed").map((packet) => packet.reason), ["ok"],
     "named videos that failed before the start end the visible phase at once");
 }
@@ -267,10 +267,10 @@ const fileEnds = ({ video, media }, seconds) => {
   linkSocket.dispatch("message", { data: JSON.stringify({ t: "alert", id: "full-reserve", delivery_id: "full-reserve-delivery",
     deadline_ms: deadline, scene }) });
   // The video does not reach its start within the reserve: the clock starts after 2 s.
-  advanceTo(sentAt + 2000);
+  await advanceTo(sentAt + 2000);
   assert.ok(linkSocket.sent.some((value) => JSON.parse(value).t === "started" && JSON.parse(value).id === "full-reserve"),
     "the clock starts when the reserve runs out");
-  advanceTo(sentAt + 2000 + 9000);
+  await advanceTo(sentAt + 2000 + 9000);
   assert.deepEqual(doneOf("full-reserve").map((packet) => packet.reason), ["ok"],
     "after a full start reserve the alert ends regularly, not with timeout");
 }
@@ -279,8 +279,8 @@ const fileEnds = ({ video, media }, seconds) => {
   // up to the first one after `renderScene`, without the page around it.
   const end = harness.script.indexOf("const obsAuthentication=");
   assert.ok(end > 0, "the bundled script defines its functions before the page starts");
-  const { renderScene, effectOptions, overlayTiming, lateWaitUntil, voiceTransition, sceneSpans } = runInNewContext(
-    `${harness.script.slice(0, end)}return {renderScene,effectOptions,overlayTiming,lateWaitUntil,voiceTransition,sceneSpans};})()`, {});
+  const { renderScene, effectOptions, overlayTiming, lateWaitUntil, voiceTransition } = runInNewContext(
+    `${harness.script.slice(0, end)}return {renderScene,effectOptions,overlayTiming,lateWaitUntil,voiceTransition};})()`, {});
   const order = { voice_end_ms: 5000, wait_ms: 2000, min_visible_ms: 0, rest_ms: 12000 };
   const panel = { ...effectScene.layers[1], fx: { ...effectScene.layers[1].fx } };
   const scene = { ...effectScene, visual_ms: 12000, visible_ms: 17000, after_voice: order, layers: [
@@ -289,8 +289,9 @@ const fileEnds = ({ video, media }, seconds) => {
   assert.equal(lateWaitUntil({ order, completedMs: 5000, limitMs: 58000 }), 7000, "bundled wait for late videos");
   assert.deepEqual({ ...voiceTransition({ order, visualMs: 12000, result: "spoken", transitionMs: 6000, limitMs: 58000,
     hasLate: true, exitMs: 0 }) }, { endMs: 18000, playLate: true }, "bundled end of the scene");
-  const spans = sceneSpans(scene, overlayTiming);
-  assert.deepEqual({ ...spans.get("late") }, { startMs: 5000, exitStartMs: 17000, endMs: 17000 }, "bundled window of a late layer");
+  const { exitStartMs } = overlayTiming(17000, [], 5000);
+  assert.equal(exitStartMs, 17000, "bundled exit window");
+  const windowOf = (id) => ({ startMs: id === "late" ? 5000 : 0, exitStartMs, endMs: 17000 });
   const stage = browserWindow.document.createElement("div");
   const rendered = renderScene(stage, scene, { holdLate: true, reducedMotion: false }, effectOptions);
   const layerOf = (id) => stage.querySelector(`[data-layer-id="${id}"]`);
@@ -298,10 +299,10 @@ const fileEnds = ({ video, media }, seconds) => {
     "bundled renderer hides the late layers");
   assert.equal(layerOf("late-clip").querySelector("video").muted, true, "bundled renderer mutes the late video");
   const phaseOf = (id) => layerOf(id).querySelector("[data-fx-sheet]").dataset.fxPhase;
-  assert.equal(rendered.seekEffects(1000, (id) => spans.get(id)), false);
+  assert.equal(rendered.seekEffects(1000, windowOf), false);
   const expected = phaseOf("now");
   assert.equal(phaseOf("late"), "0", "bundled effect of a late layer waits for its start");
-  rendered.seekEffects(6000, (id) => spans.get(id));
+  rendered.seekEffects(6000, windowOf);
   assert.equal(phaseOf("late"), expected, "bundled effect of a late layer counts from its start");
   rendered.disposeEffects();
 }
@@ -316,7 +317,7 @@ const baseScene = { canvas: { w: 1000, h: 500 }, state: "normal", volume: 0.5, s
 const protocolOf = async (scene, deadline, drive) => {
   const page = await createOverlayHarness();
   page.send({ t: "alert", id: "a", delivery_id: "a-delivery", deadline_ms: deadline, scene });
-  drive(page);
+  await drive(page);
   const log = [...page.log];
   await page.close();
   return log;
@@ -326,13 +327,13 @@ const protocolOf = async (scene, deadline, drive) => {
 assert.deepEqual(await protocolOf({ ...baseScene, visual_ms: 4000, visible_ms: 6500,
   sound: { url: "/m/sound.mp3" }, tts: { url: "/m/speech.mp3", start_ms: 1500, ms: 3000 },
   layers: [boxLayer("title", "text", { text: "Hallo" }),
-    boxLayer("voice", "speaking", { speaking: { style: "bars", color: "#ffffff" } })] }, 9000, (page) => {
-  page.advanceTo(1500);
+    boxLayer("voice", "speaking", { speaking: { style: "bars", color: "#ffffff" } })] }, 9000, async (page) => {
+  await page.advanceTo(1500);
   page.audio("/m/sound.mp3").emit("ended");
-  page.advanceTo(4500);
+  await page.advanceTo(4500);
   page.audio("/m/speech.mp3").emit("ended");
-  page.advanceTo(6499);
-  page.advanceTo(9000);
+  await page.advanceTo(6499);
+  await page.advanceTo(9000);
 }), [
   "0 sent hello",
   "0 src /m/sound.mp3",
@@ -356,16 +357,16 @@ assert.deepEqual(await protocolOf({ ...baseScene, visual_ms: 5000, visible_ms: 5
   audio_end_ms: 5500, sound: { url: "/m/sound.mp3" }, tts: { url: "/m/speech.mp3", start_ms: 1500, ms: 2000 },
   layers: [boxLayer("clip", "video", { media: { url: "/m/clip.webm", kind: "video",
     trim: { start_ms: 1500, end_ms: 6500 } }, fit: "contain", audio: true, loop: false }),
-  boxLayer("voice", "speaking", { speaking: { style: "pulse", color: "#ffffff" } })] }, 9500, (page) => {
-  page.advanceTo(400);
+  boxLayer("voice", "speaking", { speaking: { style: "pulse", color: "#ffffff" } })] }, 9500, async (page) => {
+  await page.advanceTo(400);
   const clip = page.video("clip");
   clip.set({ readyState: 4 });
   clip.emit("canplay");
-  page.advanceTo(1900);
-  page.advanceTo(3900);
+  await page.advanceTo(1900);
+  await page.advanceTo(3900);
   page.audio("/m/speech.mp3").emit("ended");
-  page.advanceTo(5899);
-  page.advanceTo(9500);
+  await page.advanceTo(5899);
+  await page.advanceTo(9500);
 }), [
   "0 sent hello",
   "0 src /m/clip.webm",
@@ -397,18 +398,18 @@ assert.deepEqual(await protocolOf({ ...baseScene, visual_ms: 10000, visible_ms: 
   end_uncertain: true, early_end: { layers: ["clip"], min_ms: 0 }, sound: { url: "/m/sound.mp3", ms: 10000 },
   layers: [boxLayer("clip", "video", { exit: { type: "fade", delay_ms: 0, duration_ms: 500 },
     media: { url: "/m/clip.webm", kind: "video", trim: { start_ms: 0, end_ms: 10000 } },
-    fit: "contain", audio: false, loop: false })] }, 14000, (page) => {
+    fit: "contain", audio: false, loop: false })] }, 14000, async (page) => {
   const clip = page.video("clip");
   clip.set({ readyState: 4 });
   clip.emit("canplay");
-  page.advanceTo(3000);
+  await page.advanceTo(3000);
   clip.set({ ended: true, currentTime: 3 });
   clip.element.pause();
   clip.emit("ended");
-  page.advanceTo(3000);
-  page.advanceTo(3499);
-  page.advanceTo(3500);
-  page.advanceTo(14000);
+  await page.advanceTo(3000);
+  await page.advanceTo(3499);
+  await page.advanceTo(3500);
+  await page.advanceTo(14000);
 }), [
   "0 sent hello",
   "0 src /m/clip.webm",

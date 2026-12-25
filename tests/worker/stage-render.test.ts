@@ -8,7 +8,7 @@ import {
   renderGoalHtml, renderOverlayHtml, videoStartReady
 } from "../../src/stage";
 import { obsAuthentication } from "../../src/actions/obs_scene";
-import { lateWaitUntil, sceneSpans, voiceTransition } from "../../src/shared/voice-order";
+import { lateWaitUntil, voiceTransition } from "../../src/shared/voice-order";
 
 describe("overlay rendering helpers", () => {
   it("renders a transparent responsive canvas with scene playback and reconnect support", () => {
@@ -26,7 +26,7 @@ describe("overlay rendering helpers", () => {
     expect(rendered.body).toContain("element.style.visibility='hidden'");
     expect(rendered.body).toContain("scene.visible_ms");
     expect(rendered.body).toContain("active===playing");
-    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim']})");
+    expect(rendered.body).toContain("sendSocket({t:'hello',v:1,w:canvasSize.w,h:canvasSize.h,caps:['trim','after_voice']})");
     expect(rendered.body).toContain("t:'started'");
     expect(rendered.body).toContain("t:'done'");
     expect(rendered.body).toContain("Math.min(30000,750*Math.pow(2,retry++))+Math.floor(Math.random()*400)");
@@ -438,7 +438,6 @@ describe("overlay rendering helpers", () => {
     expect(body).toContain("const overlayTiming=" + overlayTiming.toString());
     expect(body).toContain("const lateWaitUntil=" + lateWaitUntil.toString());
     expect(body).toContain("const voiceTransition=" + voiceTransition.toString());
-    expect(body).toContain("const sceneSpans=" + sceneSpans.toString());
   });
 
   it("ends sound and speech at audio_end_ms and finishes early on an uncertain end", () => {
