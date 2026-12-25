@@ -1,5 +1,5 @@
 import type { ClipLength } from "./media-trim";
-import type { AlertDocument, ImageLayer, RenderState, ResolvedScene, SceneEarlyEnd, VideoLayer } from "./types";
+import type { AlertDocument, ImageLayer, LayerAnimation, RenderState, ResolvedScene, SceneAfterVoice, SceneEarlyEnd, VideoLayer } from "./types";
 
 export const MEDIA_LIST_MAX = 100;
 export const EXACT_MIN_MS = 1_000;
@@ -71,6 +71,16 @@ export function applyMediaChoice(doc: AlertDocument, choice: MediaChoice | null)
   return { ...doc, layers };
 }
 
+/** Visible length in ms without `exact`: fixed, or the longest video between the shortest and the longest duration. */
+export function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number, number>): number {
+  if (doc.duration.mode === "fixed") return doc.duration.min_ms;
+  const longestVideo = doc.layers
+    .filter((layer) => layer.type === "video")
+    .map((layer) => mediaDurations?.get(layer.media_id) ?? doc.duration.min_ms)
+    .reduce((longest, duration) => Math.max(longest, duration), doc.duration.min_ms);
+  return Math.min(doc.duration.max_ms, Math.max(doc.duration.min_ms, longestVideo));
+}
+
 /** Visible length in ms for `exact` durations, or undefined when the document does not use them. */
 export function exactVisualMs(
   doc: AlertDocument,
@@ -78,9 +88,14 @@ export function exactVisualMs(
   state: RenderState,
   durations: ReadonlyMap<number, number>
 ): number | undefined {
+  return exactVisual(doc, choice, state, certainLengths(durations))?.ms;
+}
+
+/** Stored lengths as clip lengths that are certain. */
+export function certainLengths(durations: ReadonlyMap<number, number>): Map<number, ClipLength> {
   const lengths = new Map<number, ClipLength>();
   for (const [id, ms] of durations) if (ms > 0) lengths.set(id, { state: "exact", ms });
-  return exactVisual(doc, choice, state, lengths)?.ms;
+  return lengths;
 }
 
 /**
@@ -130,6 +145,11 @@ export function exactVisual(
   return { ms: Math.min(EXACT_MAX_MS, Math.max(stillMs, soundMs)), uncertain: false };
 }
 
+/** Longest exit animation of the layers with its delay. */
+export function longestExitMs(layers: ReadonlyArray<{ exit: Pick<LayerAnimation, "delay_ms" | "duration_ms"> }>): number {
+  return Math.max(0, ...layers.map((layer) => layer.exit.delay_ms + layer.exit.duration_ms));
+}
+
 export function exactDeadlineMs(visibleMs: number): number {
   return Math.min(60_000, visibleMs + 4_000);
 }
@@ -139,12 +159,25 @@ export function exactDeadlineMs(visibleMs: number): number {
  * stored file lengths (`fileMs`, the longest of the alert's media) as before trimming existed, plus the start
  * reserve; a trim never shortens it. A scene with a start reserve gets at least what an exact duration gets
  * (`visible_ms` + reserve + 2 s): the overlay counts the deadline from receipt, the regular end from the start of
- * the clock. At most 60 s.
+ * the clock. At most 60 s. A scene with an order after the voice has a rule of its own (`voiceOrderDeadlineMs`).
  */
-export function sceneDeadlineMs(scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms">,
+export function sceneDeadlineMs(
+  scene: Pick<ResolvedScene, "visual_ms" | "visible_ms" | "tts" | "start_wait_ms" | "after_voice" | "layers">,
   exact: boolean, fileMs: number): number {
+  if (scene.after_voice) return voiceOrderDeadlineMs(scene, scene.after_voice);
   if (exact) return exactDeadlineMs(scene.visible_ms);
   const wait = scene.start_wait_ms ?? 0;
   const files = Math.max(scene.visual_ms, fileMs, 0) + (scene.tts?.ms ?? 0) + 2_000 + wait;
   return Math.min(60_000, scene.start_wait_ms === undefined ? files : Math.max(files, scene.visible_ms + wait + 2_000));
+}
+
+/**
+ * Start reserve + latest regular end + 2 s, at most 60 s. The latest end covers a voice that hangs, a late video that
+ * loads for long and, without late layers, a voice that fails: then every exit animation still plays.
+ */
+function voiceOrderDeadlineMs(scene: Pick<ResolvedScene, "visual_ms" | "tts" | "start_wait_ms" | "layers">, order: SceneAfterVoice): number {
+  const late = scene.layers.some((layer) => layer.start === "after_voice");
+  const latestEndMs = Math.max(order.min_visible_ms, scene.visual_ms, order.voice_end_ms + order.wait_ms + order.rest_ms,
+    late ? 0 : (scene.tts?.start_ms ?? 0) + order.wait_ms + longestExitMs(scene.layers));
+  return Math.min(60_000, (scene.start_wait_ms ?? 0) + latestEndMs + 2_000);
 }

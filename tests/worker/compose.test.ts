@@ -461,7 +461,7 @@ describe("alert composition", () => {
       mediaUrls: new Map([[4, { url: "/media/image.png", kind: "image" }]]),
       soundUrl: "/media/chime.mp3",
       ttsUrl: "/media/voice.mp3",
-      ttsAt: 250,
+      mediaDurations: new Map([[9, 250]]),
       ttsMs: 4_000
     });
     const wireScene = scene as unknown as Record<string, unknown>;
@@ -673,7 +673,7 @@ describe("trimmed videos in the scene", () => {
       const options: ResolveSceneOptions = { mediaUrls: urls, mediaDurations: durations, mediaTrims: trims,
         soundUrl: "/media/sound.mp3",
         ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {}),
-        ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts, ttsAt: 0 } : {}) };
+        ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts } : {}) };
       const scene = resolveScene(applyMediaChoice(test.doc, choice), "normal", { type: "channel.follow" }, options);
       const files = Math.max(0, ...Object.values(test.media).map((media) => media.duration_ms ?? 0));
       return { scene, deadlineMs: sceneDeadlineMs(scene, visual !== undefined, files) };

@@ -91,11 +91,12 @@ export function examplePlaceholdersForType(type: string, onlyLive = false): Reco
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
+ * `sampleVoiceMs` above 0 gives a document that speaks an example voice of this length.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoiceMs = 0): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const placeholders = examplePlaceholdersForType(type, onlyLivePlaceholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
@@ -137,7 +138,7 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   return resolveScene(visibleDoc, state, event, {
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, soundUrl: sound?.url ?? null,
     availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
-    mediaDurations: clipDurations, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
+    mediaDurations: clipDurations, clipLengths: clips, choice: listChoice, sampleVoiceMs, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
     ...(visual === undefined ? {} : {
       visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}), ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {})
     })

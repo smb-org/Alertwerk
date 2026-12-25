@@ -232,7 +232,7 @@ describe("resolveScene with exact", () => {
   it("adds sound.ms, start_wait_ms and caps at 56 s with TTS", () => {
     const doc = { ...makeDoc([video("main", 1)], {}, 7), tts: { enabled: true, provider: "google" as const, voice: "v", read_user_text: false } };
     const scene = resolveScene(doc, "normal", event, {
-      visualMs: 4_000, mediaUrls: urls, soundUrl: "/m/s", ttsUrl: "/t", ttsAt: 0, ttsMs: 70_000
+      visualMs: 4_000, mediaUrls: urls, soundUrl: "/m/s", ttsUrl: "/t", ttsMs: 70_000
     });
     expect(scene.visible_ms).toBe(56_000);
     expect(scene.sound).toEqual({ url: "/m/s", ms: 56_000 });
@@ -254,7 +254,7 @@ describe("resolveScene with exact", () => {
     expect(plain.visible_ms).toBe(4_000);
     expect(plain.sound).toEqual({ url: "/m/s" });
     expect(plain).not.toHaveProperty("start_wait_ms");
-    const spoken = resolveScene(doc, "normal", event, { mediaUrls: urls, soundUrl: "/m/s", ttsUrl: "/t", ttsAt: 0, ttsMs: 70_000 });
+    const spoken = resolveScene(doc, "normal", event, { mediaUrls: urls, soundUrl: "/m/s", ttsUrl: "/t", ttsMs: 70_000 });
     expect(spoken.visible_ms).toBe(60_000);
     expect(spoken.sound).toEqual({ url: "/m/s" });
     expect(spoken).not.toHaveProperty("start_wait_ms");

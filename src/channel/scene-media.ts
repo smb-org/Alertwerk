@@ -86,7 +86,7 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
     mediaUrls: media.urls,
     availableMediaIds: media.available,
     soundUrl: media.soundUrl,
-    ttsAt: Math.min(doc.sound_media_id === null ? 0 : media.fileDurations.get(doc.sound_media_id) ?? 0, 4_000),
+    choice,
     ttsUrl: input.ttsUrl,
     ttsMs: input.ttsMs,
     textOverride: input.textOverride,
@@ -115,7 +115,7 @@ export function composeAlertScene(input: AlertSceneInput, media: SceneMedia): Al
 
   const visual = exactVisual(storedDoc, choice, lengthState, clips);
   const trimmed = resolveScene(doc, "normal", input.event, {
-    ...base, mediaDurations: clipDurations, mediaTrims: trims,
+    ...base, mediaDurations: clipDurations, clipLengths: clips, mediaTrims: trims,
     ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {})
   });
   const trimmedDeadlineMs = sceneDeadlineMs(trimmed, visual !== undefined, fileMs);

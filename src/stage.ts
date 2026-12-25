@@ -1,8 +1,11 @@
 import type { CanvasSize, LayerAnimation, ResolvedLayer, ResolvedScene, ScenePlace } from "./shared/types";
 import type { MediaTrim } from "./shared/media-trim";
 import { EFFECT_RENDERER_CATALOGUE, MAX_CSS_EFFECT_SURFACE_PIXELS, MAX_PARTICLE_CANVAS_PIXELS, validateLayerFx } from "./shared/effects";
+import { overlayTiming } from "./shared/voice-order";
 import { obsAuthentication } from "./actions/obs_scene";
 import { isCounterName } from "./actions/counter";
+
+export { overlayTiming };
 
 export interface TopfiEmbed {
   x: number;
@@ -460,17 +463,6 @@ export function renderScene(canvasEl: HTMLElement, scene: ResolvedScene, clock: 
       for (const controller of effectControllers) controller.dispose();
       effectControllers.length = 0;
     }
-  };
-}
-
-export function overlayTiming(visibleMs: number, exits: Array<Pick<LayerAnimation, "delay_ms" | "duration_ms">>): {
-  visibleMs: number; exitWindowMs: number; exitStartMs: number;
-} {
-  const exitWindowMs = exits.reduce((maximum, exit) => Math.max(maximum, exit.delay_ms + exit.duration_ms), 0);
-  return {
-    visibleMs,
-    exitWindowMs,
-    exitStartMs: Math.max(0, visibleMs - exitWindowMs)
   };
 }
 

@@ -5,12 +5,16 @@ import type {
   RenderState,
   ResolvedLayer,
   ResolvedScene,
+  SceneAfterVoice,
   SceneEarlyEnd,
   TextLayer
 } from "./types";
-import { EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId } from "./media-list";
-import type { MediaKind } from "./media-list";
-import type { MediaTrim } from "./media-trim";
+import {
+  certainLengths, EXACT_MAX_MS, EXACT_MIN_MS, EXACT_START_WAIT_MS, EXACT_VISIBLE_MAX_MS, MEDIA_LIST_MAX, primaryMediaId, resolveDuration
+} from "./media-list";
+import type { MediaChoice, MediaKind } from "./media-list";
+import type { ClipLength, MediaTrim } from "./media-trim";
+import { voiceOrderLengths, voiceTransition, type VoiceOrderLengths } from "./voice-order";
 import { EFFECT_CATALOGUE, validateLayerFx } from "./effects";
 
 export interface CompositionIssue {
@@ -26,9 +30,14 @@ export interface CompositionValidation {
 export interface ResolveSceneOptions {
   canvas?: CanvasSize;
   visualMs?: number;
-  ttsAt?: number;
   ttsMs?: number;
+  /** Editor only: length of an example voice, used when the document speaks and no real voice is given. */
+  sampleVoiceMs?: number;
   mediaDurations?: ReadonlyMap<number, number>;
+  /** Clip lengths for the order after the voice; without them `mediaDurations` count as certain. */
+  clipLengths?: ReadonlyMap<number, ClipLength>;
+  /** The media choice already applied to the document. */
+  choice?: MediaChoice | null;
   mediaUrls?: ReadonlyMap<number, { url: string; kind: "image" | "video" }>;
   /** Trims by media id; only video layers showing a video carry them. */
   mediaTrims?: ReadonlyMap<number, MediaTrim>;
@@ -230,10 +239,7 @@ export function resolveScene(
   placeholders.event = renderTemplate(eventTemplate, placeholders);
 
   const visualMs = options.visualMs ?? resolveDuration(doc, options.mediaDurations);
-  const ttsAt = options.ttsAt ?? 0;
-  const tts = doc.tts.enabled && options.ttsUrl && (options.ttsMs ?? 0) > 0
-    ? { url: options.ttsUrl, start_ms: ttsAt, ms: options.ttsMs! }
-    : null;
+  const voice = resolveVoice(doc, options);
   const exact = doc.duration.exact === true && doc.duration.mode === "media";
   const hasViewerText = state === "neutral";
   const layers: Array<{ layer: ResolvedLayer; arrayIndex: number }> = [];
@@ -300,11 +306,22 @@ export function resolveScene(
   }
   layers.sort((a, b) => a.layer.z - b.layer.z || a.arrayIndex - b.arrayIndex);
 
-  const resolvedLayers = layers.map(({ layer }) => layer);
+  const order = voice ? voiceOrderLengths({
+    doc, choice: options.choice ?? null, state, visualMs,
+    layerIds: new Set(layers.map(({ layer }) => layer.id)),
+    lengths: options.clipLengths ?? certainLengths(options.mediaDurations ?? new Map())
+  }) : null;
+  const resolvedLayers = layers.map(({ layer, arrayIndex }): ResolvedLayer => {
+    const { start, end } = doc.layers[arrayIndex]!;
+    return order ? { ...layer, ...(start ? { start } : {}), ...(end ? { end } : {}) } : layer;
+  });
+  const immediate = resolvedLayers.filter((layer) => layer.start === undefined);
   const timing = sceneTiming({
-    exact, visualMs, tts,
-    hasVideo: resolvedLayers.some((layer) => layer.type === "video"),
-    trimmedStart: resolvedLayers.some((layer) => (layer.media?.trim?.start_ms ?? 0) > 0),
+    exact, visualMs, order,
+    voiceMs: voice?.ms ?? null,
+    soundMs: doc.sound_media_id === null ? 0 : options.mediaDurations?.get(doc.sound_media_id) ?? 0,
+    hasVideo: immediate.some((layer) => layer.type === "video"),
+    trimmedStart: immediate.some((layer) => (layer.media?.trim?.start_ms ?? 0) > 0),
     endUncertain: options.endUncertain === true
   });
   return {
@@ -317,21 +334,42 @@ export function resolveScene(
     sound: doc.sound_media_id !== null && options.soundUrl
       ? { url: options.soundUrl, ...(exact ? { ms: timing.visible_ms } : {}) }
       : null,
-    tts,
+    tts: voice ? { url: voice.url, start_ms: timing.voice_start_ms, ms: voice.ms } : null,
     layers: resolvedLayers,
     ...(timing.start_wait_ms !== undefined ? { start_wait_ms: timing.start_wait_ms } : {}),
     ...(timing.audio_end_ms !== undefined ? { audio_end_ms: timing.audio_end_ms } : {}),
     ...(timing.end_uncertain ? { end_uncertain: true as const } : {}),
     ...(timing.end_uncertain && options.earlyEnd
-      ? { early_end: { layers: [...options.earlyEnd.layers], min_ms: options.earlyEnd.min_ms } } : {})
+      ? { early_end: { layers: [...options.earlyEnd.layers], min_ms: options.earlyEnd.min_ms } } : {}),
+    ...(timing.after_voice ? { after_voice: timing.after_voice } : {})
   };
 }
+
+function resolveVoice(doc: AlertDocument, options: ResolveSceneOptions): { url: string; ms: number } | null {
+  if (!doc.tts.enabled) return null;
+  if (options.ttsUrl && (options.ttsMs ?? 0) > 0) return { url: options.ttsUrl, ms: options.ttsMs! };
+  // An empty URL: the example voice has times, but there is nothing to hear.
+  return (options.sampleVoiceMs ?? 0) > 0 ? { url: "", ms: options.sampleVoiceMs! } : null;
+}
+
+/** The voice waits for the fixed sound, but not longer than this. */
+const VOICE_START_MAX_MS = 4_000;
+/** Latest end of a scene with an order and no start reserve: 2 s before the deadline of 60 s. */
+const VOICE_ORDER_VISIBLE_MAX_MS = 58_000;
+/** How long the overlay waits for a hanging voice or a late video. */
+const VOICE_ORDER_WAIT_MS = 2_000;
 
 export interface SceneTimingInput {
   /** Exact duration ("genaue Dauer"), only with `duration.mode = "media"`. */
   exact: boolean;
   visualMs: number;
-  tts: { start_ms: number; ms: number } | null;
+  /** Length of the voice, `null` without one. */
+  voiceMs: number | null;
+  /** Length of the fixed sound, 0 without one. */
+  soundMs: number;
+  /** Result of `voiceOrderLengths`; only with a voice. */
+  order: VoiceOrderLengths | null;
+  /** Here and in `trimmedStart` only videos that start with the scene count; the overlay waits for no others. */
   hasVideo: boolean;
   /** A video layer of the scene starts later than at 0. */
   trimmedStart: boolean;
@@ -341,6 +379,9 @@ export interface SceneTimingInput {
 export interface SceneTiming {
   visual_ms: number;
   visible_ms: number;
+  /** Start of the voice, if there is one: after the fixed sound. */
+  voice_start_ms: number;
+  after_voice?: SceneAfterVoice;
   start_wait_ms?: number;
   audio_end_ms?: number;
   end_uncertain?: true;
@@ -351,20 +392,47 @@ export interface SceneTiming {
  * receipt: a scene with a start reserve (exact duration with a video, or a video with a trimmed start) shows
  * at most `EXACT_VISIBLE_MAX_MS`, so the reserve comes out of that budget. Outside the exact duration such a
  * scene also gets `audio_end_ms`, where sound and speech end at the latest; in the exact duration the sound
- * already ends with `sound.ms`.
+ * already ends with `sound.ms`. A scene with layers that start after the voice or end with it has times of its own
+ * (`voiceOrderTiming`).
  */
 export function sceneTiming(input: SceneTimingInput): SceneTiming {
   const reserve = (input.exact && input.hasVideo) || input.trimmedStart;
+  const voiceStartMs = Math.min(input.soundMs, VOICE_START_MAX_MS);
+  if (input.order && input.voiceMs !== null) {
+    return voiceOrderTiming(input, input.order, voiceStartMs, voiceStartMs + input.voiceMs, reserve);
+  }
   const limit = input.exact || reserve ? EXACT_VISIBLE_MAX_MS : 60_000;
-  const visibleMs = Math.min(limit, input.tts
-    ? Math.max(input.visualMs, input.tts.start_ms + input.tts.ms + 2_000)
+  const visibleMs = Math.min(limit, input.voiceMs !== null
+    ? Math.max(input.visualMs, voiceStartMs + input.voiceMs + 2_000)
     : input.visualMs);
   return {
     visual_ms: input.visualMs,
     visible_ms: visibleMs,
+    voice_start_ms: voiceStartMs,
     ...(reserve ? { start_wait_ms: EXACT_START_WAIT_MS } : {}),
     ...(reserve && !input.exact ? { audio_end_ms: visibleMs } : {}),
     ...(input.exact && input.endUncertain ? { end_uncertain: true as const } : {})
+  };
+}
+
+/**
+ * Times of a scene with an order: the transition is planned at the end of the voice and ends the scene by the same
+ * rule as in the overlay. Such a scene never ends early. Outside the exact duration it always carries
+ * `audio_end_ms`; only overlay pages that do not know the order read it.
+ */
+function voiceOrderTiming(input: SceneTimingInput, order: VoiceOrderLengths, voiceStartMs: number, voiceEndMs: number,
+  reserve: boolean): SceneTiming {
+  const block: SceneAfterVoice = { voice_end_ms: voiceEndMs, wait_ms: VOICE_ORDER_WAIT_MS,
+    min_visible_ms: order.min_visible_ms, rest_ms: order.rest_ms };
+  const { endMs } = voiceTransition({ order: block, visualMs: input.visualMs, result: "spoken", transitionMs: voiceEndMs,
+    limitMs: reserve ? EXACT_VISIBLE_MAX_MS : VOICE_ORDER_VISIBLE_MAX_MS, hasLate: order.late, exitMs: 0 });
+  return {
+    visual_ms: input.visualMs,
+    visible_ms: endMs,
+    voice_start_ms: voiceStartMs,
+    after_voice: block,
+    ...(reserve ? { start_wait_ms: EXACT_START_WAIT_MS } : {}),
+    ...(input.exact ? {} : { audio_end_ms: endMs })
   };
 }
 
@@ -394,15 +462,6 @@ export function textStyle(layer: TextLayer): NonNullable<ResolvedLayer["style"]>
 export function renderTemplate(template: string, values: Record<string, string>): string {
   return template.replace(/\{([a-z_]+)\}/giu, (_match, name: string) => values[name] ?? "")
     .replace(/\s+/gu, " ").trim();
-}
-
-export function resolveDuration(doc: AlertDocument, mediaDurations?: ReadonlyMap<number, number>): number {
-  if (doc.duration.mode === "fixed") return doc.duration.min_ms;
-  const longestVideo = doc.layers
-    .filter((layer) => layer.type === "video")
-    .map((layer) => mediaDurations?.get(layer.media_id) ?? doc.duration.min_ms)
-    .reduce((longest, duration) => Math.max(longest, duration), doc.duration.min_ms);
-  return Math.min(doc.duration.max_ms, Math.max(doc.duration.min_ms, longestVideo));
 }
 
 export function eventPhrase(type: string, values: Record<string, string>): string {
