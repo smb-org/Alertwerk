@@ -17,10 +17,11 @@ interface AlertSettingsProps {
   media: readonly EditorMedia[];
   voices?: readonly string[];
   savedSceneSize: CanvasSize;
+  usedBy?: readonly { name: string }[];
 }
 
 /** Everything that belongs to the alert as a whole, not to one layer: the content of the "Alert" tab. */
-export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize }: AlertSettingsProps) {
+export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, usedBy }: AlertSettingsProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -113,6 +114,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
       {doc.ai.enabled && <PropertyInput label="KI-Prompt" name="ai.prompt" value={doc.ai.prompt} multiline immediate
         onCommit={(value) => update("ai.prompt", value, "debounced")} />}
     </section>
+    <h4 className="property-group-title">Ton und Dauer</h4>
     <div className="property-secondary-grid alert-property-grid">
       <PropertyInput label="Lautstärke" name="volume" value={doc.volume} type="number" step="0.01" min={0} max={1}
         onCommit={(value) => update("volume", value)} />
@@ -131,14 +133,20 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
         <PropertyInput label="Höchstdauer ms" name="duration.max_ms" value={doc.duration.max_ms} type="number" step="50" min={500} max={60000}
           onCommit={(value) => update("duration.max_ms", value)} />
       </>}
+    </div>
+    <h4 className="property-group-title">Sprachausgabe</h4>
+    <div className="alert-voice-settings">
       <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
         onCommit={(value) => update("tts.enabled", value)} />
       {doc.tts.enabled && speaksOverVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
         Die Stimme spricht über den Ton des Videos.</p>}
       {doc.tts.enabled && <>
+        {/* Die rechte Zelle ist für den Start der Sprachausgabe frei (#208). */}
+        <div className="alert-voice-row">
         <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}
           options={voices.map((voice) => [voice, voiceLabels[voice] ?? voice] as [string, string])}
           onCommit={(value) => update("tts.voice", value)} />
+        </div>
         <PropertyInput label="Nachricht des Zuschauers vorlesen" name="tts.read_user_text" type="checkbox" value={doc.tts.read_user_text}
           onCommit={(value) => update("tts.read_user_text", value)} />
         <PropertyInput label="Gesprochener Text (optional)" name="tts.text" value={doc.tts.text ?? ""} multiline maxLength={200}
@@ -150,6 +158,11 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
         }} />
         <p className="spoken-text-help">KI-Text und Regel-Text haben Vorrang.</p>
       </>}
+    </div>
+    <h4 className="property-group-title">Verwendet in</h4>
+    <div className="alert-used-in" data-alert-used-in>
+      {usedBy === undefined ? <p>—</p> : usedBy.length === 0 ? <p>In keiner Regel.</p>
+        : <ul>{usedBy.map((entry, index) => <li key={index}>{entry.name}</li>)}</ul>}
     </div>
   </div>;
 }

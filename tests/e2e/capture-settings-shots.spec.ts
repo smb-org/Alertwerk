@@ -219,7 +219,7 @@ async function expectEditorContentUnclipped(page: Page, width: number, checkEdit
     }).map((button) => button.className || button.getAttribute("aria-label") || "button");
     const selectedRow = document.querySelector<HTMLElement>("[data-layer-list] .layer-row.is-selected");
     const layerOrder = selectedRow ? {
-      row: selectedRow.querySelector<HTMLElement>("[data-layer-drag-handle]")?.textContent?.trim(),
+      row: selectedRow.querySelector<HTMLElement>(".layer-z")?.textContent?.trim(),
       property: document.querySelector<HTMLInputElement>('[data-properties] [data-property="z"]')?.value
     } : null;
     const tools = document.querySelector<HTMLElement>(".canvas-tools");

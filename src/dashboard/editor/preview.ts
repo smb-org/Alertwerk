@@ -52,6 +52,16 @@ const examples: Record<string, string> = {
   ai: "Ihr kommt direkt aus Elden Ring? Dann sind die Bosse hier ein Klacks."
 };
 
+/** „Extremwerte“: so lang und groß, wie es im Stream werden kann. Nur für die Vorschau, nie gespeichert oder gesendet. */
+const extremeExamples: Record<string, string> = {
+  name: "Superlanger_Anzeigename_X", channel: "Ein_sehr_langer_Kanalname", viewers: "99999", amount: "99999", count: "99999",
+  total_gifted: "99999", cost: "99999", total: "99999", goal: "99999", months: "999", streak: "999", duration_months: "999", level: "999",
+  category: "Software and Game Development", reward: "Eine Belohnung mit sehr langem Titel",
+  message: "Eine sehr lange Nachricht, die über mehrere Zeilen läuft und zeigt, wo der Text abgeschnitten wird.",
+  args: "mit einem sehr langen Zusatz hinter dem Befehl",
+  ai: "Ihr kommt direkt aus einer sehr langen Runde Elden Ring? Dann sind die Bosse hier wirklich nur noch ein Klacks."
+};
+
 export interface PreviewRuleAction {
   type?: string;
   alert_id?: number;
@@ -97,9 +107,10 @@ export function examplePlaceholdersForType(type: string, onlyLive = false): Reco
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false, sampleVoiceMs = 0): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoiceMs = 0, extreme = false): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
-  const placeholders = examplePlaceholdersForType(type, onlyLivePlaceholders);
+  const examplesForType = examplePlaceholdersForType(type, onlyLivePlaceholders);
+  const placeholders = extreme ? { ...examplesForType, ...extremeExamples } : examplesForType;
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
   const mediaUrls = new Map(media.filter((item) => item.kind === "image" || item.kind === "video")
     .map((item) => [item.id, { url: item.url, kind: item.kind as "image" | "video" }]));
@@ -168,9 +179,9 @@ export function editorSampleVoiceMs(doc: AlertDocument,
 
 /** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
 export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
-  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media">, blockTerms: readonly string[]): ResolvedScene {
+  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media" | "extreme">, blockTerms: readonly string[]): ResolvedScene {
   return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
-    editorSampleVoiceMs(doc, { type: preview.type, state: preview.state, blockTerms }));
+    editorSampleVoiceMs(doc, { type: preview.type, state: preview.state, blockTerms }), preview.extreme);
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,
