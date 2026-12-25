@@ -45,6 +45,8 @@ import { ChannelIngest } from "./ingest";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { hasMediaTrash, trashMedia } from "./changes/trash";
+import { raiseRevisionHighWater } from "./changes/revision";
+import { isRollbackRequest, replayActorId } from "../channel-request";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
@@ -84,7 +86,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         if (!parsed.ok) return apiError(parsed.error, parsed.status);
         if (Object.keys(parsed.value).length > 0) return apiError("invalid_replay_request", 400);
       }
-      return this.replayEvent(Number(replayMatch[1]), request.headers.get("x-alertwerk-actor-id"));
+      return this.replayEvent(Number(replayMatch[1]), replayActorId(request));
     }
     if (path === "/catalog" && request.method === "GET") {
       const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
@@ -160,7 +162,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (ruleMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.deleteRule(Number(ruleMatch[1]), parsed.value);
+      return this.deleteRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
     }
     if (path === "/alerts" && request.method === "GET") {
       return apiJson({ alerts: this.ctx.storage.sql.exec<{ id: number; record_id: string; name: string; doc: string; revision: number }>(
@@ -596,8 +598,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson(this.readRule(id));
   }
 
-  private deleteRule(id: number, value: Record<string, unknown>): Response {
-    if (runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
+  private deleteRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
+    // A rejected new rule must not stay behind, so the Worker may take back its own write.
+    if (!rollback && runsOnNewerSchema(this.changeContext())) return apiError("delete_locked", 503);
     const row = this.ctx.storage.sql.exec<{ id: number; record_id: string; event_type: string; position: number; is_fallback: number; revision: number }>(
       "SELECT id, record_id, event_type, position, is_fallback, revision FROM rule WHERE id = ?", id
     ).toArray()[0];
@@ -609,6 +612,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
       { revision: row.revision, record_id: row.record_id });
     const beforeTypes = this.eventSubTypes();
     this.applySubscriptionCoverageChange(Date.now(), () => {
+      raiseRevisionHighWater(this.changeContext(), row.revision);
       this.ctx.storage.sql.exec("DELETE FROM rule WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
       this.ctx.storage.sql.exec(
@@ -931,8 +935,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
       }
     }
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
-      id, row.revision, row.record_id);
+    this.ctx.storage.transactionSync(() => {
+      raiseRevisionHighWater(this.changeContext(), row.revision);
+      this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
+        id, row.revision, row.record_id);
+    });
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
@@ -1349,8 +1356,11 @@ export abstract class ChannelAdmin extends ChannelIngest {
           condition.value.list_id === id)) usedBy.push({ kind: "rule", id: rule.id, name: String(rule.name) });
     }
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
-    this.ctx.storage.sql.exec("DELETE FROM user_list WHERE id = ? AND revision = ? AND record_id = ?",
-      id, row.revision, row.record_id);
+    this.ctx.storage.transactionSync(() => {
+      raiseRevisionHighWater(this.changeContext(), row.revision);
+      this.ctx.storage.sql.exec("DELETE FROM user_list WHERE id = ? AND revision = ? AND record_id = ?",
+        id, row.revision, row.record_id);
+    });
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 

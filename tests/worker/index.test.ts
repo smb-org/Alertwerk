@@ -400,6 +400,40 @@ describe("multichannel Worker routes", () => {
     expect((await detail.json() as { event: { replayed_by: string | null } }).event.replayed_by).toBe(channelId);
   });
 
+  it("removes every internal header from requests it passes on to a channel", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const seen: Request[] = [];
+    const capturingEnv = { ...testEnv, CHANNEL: { getByName: () => ({
+      async fetch(forwarded: Request): Promise<Response> { seen.push(forwarded); return Response.json({ rules: [] }); },
+      async checkLink(): Promise<boolean> { return true; },
+      async chatRuleState(): Promise<{ enabled: boolean; revision: number }> { return { enabled: false, revision: 0 }; }
+    }) } } as unknown as WorkerEnvironment;
+    const forged = { "x-alertwerk-origin": "rollback", "x-alertwerk-actor-id": "forged", "x-alertwerk-new": "forged",
+      "x-other": "kept" };
+    const json = { ...forged, origin: "https://alertwerk.test", "content-type": "application/json" };
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/media`, cookie, { method: "POST",
+      headers: { ...forged, origin: "https://alertwerk.test", "content-type": "application/octet-stream" },
+      body: "file-bytes" }), capturingEnv);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/rules/2`, cookie,
+      { method: "DELETE", headers: json, body: "{}" }), capturingEnv);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/lists?x=1`, cookie, { headers: forged }), capturingEnv);
+    await handleRequest(request("/ws?r=overlay", {
+      headers: { ...forged, upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+    }), capturingEnv);
+
+    expect(seen.map((item) => [item.method, new URL(item.url).pathname + new URL(item.url).search])).toEqual(
+      [["POST", "/media"], ["DELETE", "/rules/2"], ["GET", "/lists?x=1"], ["GET", "/ws?r=overlay"]]);
+    for (const item of seen) {
+      expect([...item.headers.keys()].filter((name) => name.startsWith("x-alertwerk-"))).toEqual([]);
+      expect(item.headers.get("x-other")).toBe("kept");
+    }
+    expect(await seen[0]!.text()).toBe("file-bytes");
+    expect(seen[3]!.headers.get("upgrade")).toBe("websocket");
+    expect(seen[3]!.headers.get("sec-websocket-protocol")).toBe(`alertwerk.v1, tok.${token}`);
+  });
+
   it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 3_600_000));

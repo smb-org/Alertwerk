@@ -1,5 +1,6 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { raiseRevisionHighWater, nextRestoredRevision } from "../../src/channel/changes/revision";
 import { createSessionCookie } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
@@ -21,6 +22,8 @@ interface ChannelRpc {
   runMigrationsForTest(removeChatLockKey: boolean): Promise<void>;
   runAlarmForTest(): Promise<void>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
+  exportConfig(): Promise<{ status: number; json: string }>;
+  importConfig(body: Json, allowMissing: boolean): Promise<{ status: number; json: string }>;
 }
 
 interface Channel { id: string; cookie: string }
@@ -99,6 +102,33 @@ function createRule(channel: Channel, name: string, alertId: number): Promise<Js
 }
 
 const identity = (row: Json): Json => ({ expected_revision: row.revision, expected_record_id: row.record_id });
+
+async function highWater(channel: Channel): Promise<number | null> {
+  const [row] = await sql(channel, "SELECT value FROM kv WHERE key = 'revision_high_water'");
+  return row ? Number(row.value) : null;
+}
+
+/** Sends a request as the Worker would, but catches the error inside the object. */
+function deleteInObject(channel: Channel, path: string, body: Json): Promise<string> {
+  return runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: unknown) => {
+    try {
+      const response = await (instance as { fetch(request: Request): Promise<Response> }).fetch(
+        new Request(`https://channel.internal${path}`, { method: "DELETE", body: JSON.stringify(body),
+          headers: { "content-type": "application/json" } }));
+      return String(response.status);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  });
+}
+
+/** The environment of a Worker whose Directory loses the chat slot between reserving and committing it. */
+function environmentLosingChatSlot(): WorkerEnvironment {
+  const real = directory() as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const stub = new Proxy({}, { get: (_target, name: string) => name === "commitChatSlotReservation"
+    ? async () => false : (...args: unknown[]) => real[name]!(...args) });
+  return { ...testEnv, DIRECTORY: { getByName: () => stub } } as unknown as WorkerEnvironment;
+}
 
 async function suspendActiveChannels(): Promise<void> {
   for (const channel of await directory().allChannels()) {
@@ -242,4 +272,116 @@ describe("fallback state on schema 17", () => {
       expect(await snapshot()).toEqual(before);
     });
   }
+
+  const tables = { alerts: "alert", rules: "rule", lists: "user_list" } as const;
+
+  it("raises the revision high water to the deleted record on schema 16, never below", async () => {
+      const channel = await addChannel();
+      const used = await createAlert(channel, "Verwendet");
+      const create: Record<keyof typeof tables, () => Promise<Json>> = {
+        alerts: () => createAlert(channel, "Unbenutzt"),
+        rules: () => createRule(channel, "Löschbar", used.id),
+        lists: () => apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)
+      };
+      expect(await highWater(channel)).toBeNull();
+      let expected = 0;
+      for (const [path, table] of Object.entries(tables) as Array<[keyof typeof tables, string]>) {
+        const record = await create[path]();
+        const revision = expected + 5;
+        await sql(channel, `UPDATE ${table} SET revision = ? WHERE id = ?`, revision, record.id);
+        expect((await api(channel, `/${path}/${record.id}`, "DELETE", identity({ ...record, revision }))).status).toBe(204);
+        expected = revision;
+        expect(await highWater(channel), path).toBe(expected);
+      }
+      const low = await create.alerts();
+      expect((await api(channel, `/alerts/${low.id}`, "DELETE", identity(low))).status).toBe(204);
+      expect(await highWater(channel)).toBe(expected);
+  });
+
+  it("leaves the high water alone when deleting fails", async () => {
+    const channel = await addChannel();
+    const used = await createAlert(channel, "Verwendet");
+    const records: Array<[string, string, Json]> = [
+      ["alerts", "alert", await createAlert(channel, "Unbenutzt")],
+      ["rules", "rule", await createRule(channel, "Bleibt", used.id)],
+      ["lists", "user_list", await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201)]];
+    for (const [path, table, record] of records) {
+      await sql(channel, `CREATE TRIGGER block_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+      expect(await deleteInObject(channel, `/${path}/${record.id}`, identity(record))).toContain("blocked");
+      await sql(channel, "DROP TRIGGER block_delete");
+      expect(await highWater(channel), path).toBeNull();
+    }
+  });
+
+  it("raises the high water to the highest revision an import replaces", async () => {
+    const channel = await addChannel();
+    const stub = channelStub(channel.id);
+    const alert = await createAlert(channel, "Alt");
+    await createRule(channel, "Alte Regel", alert.id);
+    const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
+    const exported = JSON.parse((await stub.exportConfig()).json) as Json;
+    for (const [table, revision] of [["alert", 3], ["rule", 4], ["user_list", 2]] as const) {
+      await sql(channel, `UPDATE ${table} SET revision = ?`, revision);
+    }
+    await sql(channel, "UPDATE user_list SET revision = 9 WHERE id = ?", list.id);
+
+    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
+    expect(rejected.status).toBe(400);
+    // Fails inside the transaction: the rule points at an alert the file does not contain.
+    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true);
+    expect(aborted.status, aborted.json).toBe(400);
+    expect(await highWater(channel)).toBeNull();
+
+    const imported = await stub.importConfig(exported, true);
+    expect(imported.status, imported.json).toBe(200);
+    expect(await highWater(channel)).toBe(9);
+  });
+
+  it("numbers restored records above the high water", () => {
+    const kv = new Map<string, string>();
+    const ctx = { readKv: (key: string) => kv.get(key) ?? null,
+      writeKv: (key: string, value: string) => { kv.set(key, value); } };
+    raiseRevisionHighWater(ctx, 7);
+    raiseRevisionHighWater(ctx, 3);
+    expect(nextRestoredRevision(ctx)).toBe(8);
+    expect(nextRestoredRevision(ctx)).toBe(9);
+    expect(kv.get("revision_high_water")).toBe("9");
+  });
+
+  it("ignores an origin header sent by the client", async () => {
+    const channel = await addChannel();
+    const used = await createAlert(channel, "Verwendet");
+    const alert = await createAlert(channel, "Unbenutzt");
+    const rule = await createRule(channel, "Löschbar", used.id);
+    const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
+    const counter = await apiJson(channel, "/counters", "POST", { label: "Tode" }, 201);
+    await channelStub(channel.id).prepareSchema17ForTest();
+    for (const [path, body] of [[`/alerts/${alert.id}`, identity(alert)], [`/rules/${rule.id}`, identity(rule)],
+      [`/lists/${list.id}`, identity(list)], [`/counters/${counter.name}`, {}]] as Array<[string, Json]>) {
+      const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}${path}`, {
+        method: "DELETE", body: JSON.stringify(body), headers: { cookie: channel.cookie,
+          origin: "https://alertwerk.test", "content-type": "application/json", "x-alertwerk-origin": "rollback" }
+      }), testEnv);
+      expect(response.status, path).toBe(503);
+      expect(await response.json(), path).toEqual({ error: "delete_locked" });
+    }
+    expect(await sql(channel, "SELECT id FROM rule WHERE id = ?", rule.id)).toHaveLength(1);
+  });
+
+  it("still takes back a new chat rule without a chat slot on schema 17", async () => {
+    const channel = await addChannel();
+    await channelStub(channel.id).prepareSchema17ForTest();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const before = await sql(channel, "SELECT id FROM rule ORDER BY id");
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/rules`, {
+      method: "POST", headers: { cookie: channel.cookie, origin: "https://alertwerk.test",
+        "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.chat.message", name: "Ohne Platz", enabled: true, priority: 0,
+        conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5, cooldown_scope: "rule",
+        always_actions: [{ type: "chat_reply", mode: "fixed", text: "Danke" }], choices: [], expected_revision: 0 })
+    }), environmentLosingChatSlot());
+    expect(response.status, await response.clone().text()).toBe(409);
+    expect(await response.json()).toMatchObject({ fields: [{ code: "chat_capacity" }] });
+    expect(await sql(channel, "SELECT id FROM rule ORDER BY id")).toEqual(before);
+  });
 });

@@ -8,6 +8,7 @@ import {
 } from "./helpers";
 import { ALERT_LIMIT, USER_LIST_LIMIT, LIST_MEMBER_LIMIT } from "./constants";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
+import { raiseRevisionHighWater } from "./changes/revision";
 import {
   docMediaIds, EXPORT_FORMAT, EXPORT_KEYS, EXPORT_VERSION, mapRuleActions, remapDocMedia, type TransferResult
 } from "./config-transfer";
@@ -284,6 +285,9 @@ export function applyImport(ctx: ConfigTransferContext, body: Record<string, unk
     ctx.transaction(() => {
       const abort = (fields: Array<{ field: string; code: string }>): never => { throw new ImportAbort(fields); };
       const alertMap = new Map<number, number>();
+      raiseRevisionHighWater(ctx, sql.exec<{ revision: number }>(`SELECT MAX(revision) AS revision FROM (
+        SELECT revision FROM alert UNION ALL SELECT revision FROM rule UNION ALL SELECT revision FROM user_list)`)
+        .one().revision);
       sql.exec("DELETE FROM alert");
       for (const alert of alerts) {
         sql.exec("INSERT INTO alert (name, doc, updated_at, record_id) VALUES (?, ?, ?, ?)",

@@ -15,6 +15,7 @@ import {
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
 import { serveMedia } from "./media";
+import { channelRequest } from "./channel-request";
 import { safeAvatarUrl } from "./channel/helpers";
 import type { DirectoryChannelRow, DirectoryRole } from "./directory";
 import { isConfiguredSuperAdmin } from "./shared/auth";
@@ -452,7 +453,7 @@ export async function handleRequest(
     const resolved = await resolveLink(env, token, requestedRole.code);
     if (!resolved) return new Response(null, { status: 404, headers: noStoreHeaders() });
     if (resolved.verified.role !== requestedRole.code) return new Response(null, { status: 404 });
-    return resolved.stub.fetch(request);
+    return resolved.stub.fetch(channelRequest(url.pathname + url.search, request));
   }
 
   if (url.pathname.startsWith("/media/")) {
@@ -888,7 +889,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
     if (!validOrigin(request, env)) return errorResponse("invalid_request", 403);
     const channel = env.CHANNEL.getByName(channelId);
-    return channel.fetch(new Request(`https://channel.internal${channelPath}`, request));
+    return channel.fetch(channelRequest(channelPath, request));
   }
 
   if (channelPath === "/status" && request.method === "GET") {
@@ -1259,13 +1260,7 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
       return Response.json({ error: "validation_failed", fields: [{ field: chatOutputField(body), code: "chat_capacity" }] },
         { status: 409, headers: noStoreHeaders() });
     }
-    const headers = new Headers(request.headers);
-    headers.delete("content-length");
-    headers.set("content-type", "application/json");
-    const forwarded = new Request(`https://channel.internal${channelPath}${url.search}`, {
-      method: request.method, headers, body: JSON.stringify(parsed.value), signal: request.signal
-    });
-    const response = await channel.fetch(forwarded);
+    const response = await channel.fetch(channelRequest(`${channelPath}${url.search}`, request, { json: parsed.value }));
     const chatState = await channel.chatRuleState();
     if (reservationId) {
       if (!response.ok || !chatState.enabled) {
@@ -1293,13 +1288,9 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     }
     return response;
   }
-  const forwarded = new Request(`https://channel.internal${channelPath}${url.search}`, request);
-  const forwardedHeaders = new Headers(forwarded.headers);
-  forwardedHeaders.delete("x-alertwerk-actor-id");
-  if (request.method === "POST" && /^\/events\/[1-9][0-9]*\/replay$/u.test(channelPath)) {
-    forwardedHeaders.set("x-alertwerk-actor-id", session.uid);
-  }
-  return channel.fetch(new Request(forwarded, { headers: forwardedHeaders }));
+  const isReplay = request.method === "POST" && /^\/events\/[1-9][0-9]*\/replay$/u.test(channelPath);
+  return channel.fetch(channelRequest(`${channelPath}${url.search}`, request,
+    isReplay ? { actorId: session.uid } : {}));
 }
 
 function ruleCanHaveChatOutput(value: Record<string, unknown>): boolean {
@@ -1335,7 +1326,7 @@ function chatOutputField(value: Record<string, unknown>): string {
 async function readChatRule(channel: ChannelRpc, path: string): Promise<Record<string, unknown> | null> {
   const match = path.match(/^\/rules\/([1-9][0-9]*)$/u);
   if (!match) return null;
-  const response = await channel.fetch(new Request("https://channel.internal/rules?event_type=channel.chat.message"));
+  const response = await channel.fetch(channelRequest("/rules?event_type=channel.chat.message", null));
   if (!response.ok) return null;
   const value: unknown = await response.json();
   if (!isRecord(value) || !Array.isArray(value.rules)) return null;
@@ -1364,11 +1355,8 @@ async function rollbackChatRuleWrite(channel: ChannelRpc, path: string, method: 
       rollbackBody.expected_revision = written.revision;
       rollbackBody.expected_record_id = written.record_id;
     } else return false;
-    const result = await channel.fetch(new Request(`https://channel.internal${rollbackPath}`, {
-      method: rollbackMethod,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(rollbackBody)
-    }));
+    const result = await channel.fetch(channelRequest(rollbackPath, null,
+      { method: rollbackMethod, json: rollbackBody, origin: "rollback" }));
     return result.ok;
   } catch {
     return false;
@@ -1405,8 +1393,9 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   if (!channelId) return new Response(null, { status: 404 });
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
   const session = await currentSession(request, env);
+  // Only own files can be in the trash; TTS clips have no media row.
   if (!session || !await directory(env).authorize(session.uid, session.epoch, channelId) ||
-      !await env.CHANNEL.getByName(channelId).mediaIsServable(key)) {
+      segments[0] === "c" && !await env.CHANNEL.getByName(channelId).mediaIsServable(key)) {
     return new Response(null, { status: 404 });
   }
   return serveMedia(request, env, key);
