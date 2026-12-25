@@ -44,6 +44,7 @@ import { readMediaUsage } from "./media-usage";
 import { ChannelIngest } from "./ingest";
 import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
+import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { isRollbackRequest, replayActorId } from "../channel-request";
@@ -157,7 +158,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (ruleMatch && request.method === "PUT") {
       const parsed = await readApiJson(request, 64 * 1024);
       if (!parsed.ok) return apiError(parsed.error, parsed.status);
-      return this.updateRule(Number(ruleMatch[1]), parsed.value);
+      return this.updateRule(Number(ruleMatch[1]), parsed.value, isRollbackRequest(request));
     }
     if (ruleMatch && request.method === "DELETE") {
       const parsed = await readApiJson(request, 4 * 1024);
@@ -555,7 +556,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);
   }
 
-  private updateRule(id: number, value: Record<string, unknown>): Response {
+  private updateRule(id: number, value: Record<string, unknown>, rollback: boolean): Response {
     const row = this.ctx.storage.sql.exec<RuleSqlRow>("SELECT * FROM rule WHERE id = ?", id).toArray()[0];
     if (!row) return apiError("rule_not_found", 404);
     const conflict = checkRevision(value.expected_revision, row.revision);
@@ -573,6 +574,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     const conditions = draft.conditions as RuleConditions;
     const referenceError = this.validateRuleReferences(row.event_type as RuleEventType, conditions, value.always_actions, value.choices);
     if (referenceError) return apiValidation([referenceError]);
+    if (!rollback && runsOnNewerSchema(this.changeContext()) &&
+        losesReferences(ruleReferences(this.ruleFromRow(row)), ruleReferences(draft))) return apiError("delete_locked", 503);
     const beforeTypes = this.eventSubTypes();
     const nextRevision = row.revision + 1;
     const now = Date.now();
@@ -891,6 +894,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (nameIssue) return apiValidation([nameIssue]);
     const validation = this.validateAlertDocument(value.doc);
     if (!validation.valid) return apiValidation(validation.errors.map((issue) => ({ field: issue.path, code: issue.code })));
+    if (runsOnNewerSchema(this.changeContext()) &&
+        losesReferences(alertReferences(parseJson(row.doc)), alertReferences(value.doc))) {
+      const nameTaken = this.ctx.storage.sql.exec("SELECT 1 FROM alert WHERE name = ? AND id <> ?",
+        String(value.name).trim(), id).toArray().length > 0;
+      return nameTaken ? apiError("alert_name_exists", 409) : apiError("delete_locked", 503);
+    }
     try {
       this.ctx.storage.sql.exec(
         "UPDATE alert SET name = ?, doc = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND record_id = ?",

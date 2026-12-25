@@ -1,5 +1,6 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { alertReferences, losesReferences, ruleReferences } from "../../src/channel/changes/references";
 import { raiseRevisionHighWater, nextRestoredRevision } from "../../src/channel/changes/revision";
 import { channelRequest, isRollbackRequest } from "../../src/channel-request";
 import { createSessionCookie } from "../../src/crypto";
@@ -400,5 +401,296 @@ describe("fallback state on schema 17", () => {
     expect(response.status, await response.clone().text()).toBe(409);
     expect(await response.json()).toMatchObject({ fields: [{ code: "chat_capacity" }] });
     expect(await sql(channel, "SELECT id FROM rule ORDER BY id")).toEqual(before);
+  });
+});
+
+describe("references on schema 17", () => {
+  interface Setup { channel: Channel; a: Json; b: Json; list: Json; other: Json; rule: Json }
+
+  const alertAction = (alert: Json): Json => ({ type: "alert", alert_id: alert.id });
+  const listCondition = (list: Json, op = "in_list"): Json =>
+    ({ field: "twitch.user_id", op, value: { list_id: list.id } });
+  const cloneOf = (value: Json): Json => structuredClone(value);
+
+  /** A rule with every kind of reference. */
+  async function setup(version: 16 | 17 = 17): Promise<Setup> {
+    const channel = await addChannel();
+    const a = await createAlert(channel, "Alert A");
+    const b = await createAlert(channel, "Alert B");
+    const list = await apiJson(channel, "/lists", "POST", { name: "Gäste", expected_revision: 0 }, 201);
+    const other = await apiJson(channel, "/lists", "POST", { name: "Andere", expected_revision: 0 }, 201);
+    const target = await apiJson(channel, "/webhook-targets", "POST",
+      { name: "Ziel", url: "https://discord.com/api/webhooks/1234/abcdefghijklmnopqrstuvwxyz" }, 201);
+    const rule = await apiJson(channel, "/rules", "POST", {
+      event_type: "channel.cheer", name: "Alles", enabled: true, priority: 0, text_override: null, cooldown_s: 0,
+      cooldown_scope: "rule", tts_user_text: null,
+      conditions: { v: 1, all: [{ field: "twitch.bits", op: "gte", value: 5 }, listCondition(list)] },
+      always_actions: [{ type: "counter", counter: "tode", delta: 1 }, { type: "ignore", count_as: "still" },
+        { type: "webhook", target_id: target.target_id, template: "Hallo" },
+        { type: "chat_reply", mode: "fixed", text: "Danke" }],
+      choices: [
+        { weight_pct: 40, actions: [alertAction(a)] }, { weight_pct: 30, actions: [alertAction(a)] },
+        { weight_pct: 20, actions: [alertAction(b), { type: "counter", counter: "tode", delta: 1 }] },
+        { weight_pct: 10, actions: [{ type: "topfi", fallback_alert_id: a.id }] }
+      ], expected_revision: 0 }, 201);
+    if (version === 17) await channelStub(channel.id).prepareSchema17ForTest();
+    return { channel, a, b, list, other, rule };
+  }
+
+  const ruleBody = (rule: Json): Json => ({ ...Object.fromEntries(["event_type", "name", "enabled", "priority",
+    "conditions", "text_override", "cooldown_s", "cooldown_scope", "tts_user_text", "always_actions", "choices",
+    "include_gifts"].map((key) => [key, cloneOf(rule)[key]])), ...identity(rule) });
+  const readRow = async (channel: Channel, table: "rule" | "alert", id: number): Promise<Json> =>
+    (await sql(channel, `SELECT * FROM ${table} WHERE id = ?`, id))[0]!;
+
+  type RuleEdit = (body: Json, setup: Setup) => void;
+  const lockedRuleEdits: Record<string, RuleEdit> = {
+    "alert variant removed": (body) => { body.choices.splice(2, 1); body.choices[0].weight_pct = 60; },
+    "one of two variants of the same alert removed": (body) => { body.choices.splice(1, 1); body.choices[0].weight_pct = 70; },
+    "alert replaced in a variant": (body, { a }) => { body.choices[2].actions[0].alert_id = a.id; },
+    "topfi fallback changed": (body, { b }) => { body.choices[3].actions[0].fallback_alert_id = b.id; },
+    "topfi replaced by its fallback": (body, { a }) => { body.choices[3].actions = [alertAction(a)]; },
+    "list condition removed": (body) => { body.conditions.all.pop(); },
+    "list replaced": (body, { other }) => { body.conditions.all[1].value.list_id = other.id; },
+    "counter removed from the always actions": (body) => { body.always_actions.shift(); },
+    "counter removed from a variant": (body) => { body.choices[2].actions.pop(); },
+    "counter replaced": (body) => { body.always_actions[0].counter = "siege"; },
+    "counter of an ignore action removed": (body) => { body.always_actions[1].count_as = null; }
+  };
+  const allowedRuleEdits: Record<string, RuleEdit> = {
+    "variant added": (body, { b }) => { body.choices[0].weight_pct = 30; body.choices.push({ weight_pct: 10, actions: [alertAction(b)] }); },
+    weights: (body) => { body.choices[0].weight_pct = 0; body.choices[1].weight_pct = 70; },
+    "name, text and switches": (body) => {
+      Object.assign(body, { name: "Neu", text_override: "Text", enabled: false, priority: 1, cooldown_s: 9,
+        cooldown_scope: "user", tts_user_text: true });
+    },
+    "other conditions": (body) => { body.conditions.all.shift(); },
+    "operator of the list condition": (body, { list }) => { body.conditions.all[1] = listCondition(list, "not_in_list"); },
+    "webhook and chat actions removed": (body) => { body.always_actions.splice(2, 2); },
+    "counter step": (body) => { body.always_actions[0].delta = 5; },
+    "order of variants and actions": (body) => { body.choices.reverse(); body.always_actions.reverse(); }
+  };
+
+  it("keeps a rule whose edit would lose a reference", async () => {
+    const context = await setup();
+    const before = await readRow(context.channel, "rule", context.rule.id);
+    for (const [name, edit] of Object.entries(lockedRuleEdits)) {
+      const body = ruleBody(context.rule);
+      edit(body, context);
+      const response = await api(context.channel, `/rules/${context.rule.id}`, "PUT", body);
+      expect(await response.json(), name).toEqual({ error: "delete_locked" });
+      expect(response.status, name).toBe(503);
+      expect(await readRow(context.channel, "rule", context.rule.id), name).toEqual(before);
+    }
+  });
+
+  it("saves rule edits that keep every reference", async () => {
+    const context = await setup();
+    let rule = context.rule;
+    for (const [name, edit] of Object.entries(allowedRuleEdits)) {
+      const body = ruleBody(rule);
+      edit(body, context);
+      const response = await api(context.channel, `/rules/${rule.id}`, "PUT", body);
+      expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      // The next edit starts from the original content again.
+      await sql(context.channel, "UPDATE rule SET conditions = ?, always_actions = ?, choices = ? WHERE id = ?",
+        JSON.stringify(context.rule.conditions), JSON.stringify(context.rule.always_actions),
+        JSON.stringify(context.rule.choices), rule.id);
+      rule = { ...context.rule, revision: (await response.json() as Json).revision };
+    }
+    const { rules } = await apiJson(context.channel, "/rules?event_type=channel.cheer");
+    const second = await createRule(context.channel, "Zweite", context.a.id);
+    const all = [...rules.filter((item: Json) => !item.is_fallback && !item.is_legacy_fallback), second];
+    const current = (await apiJson(context.channel, "/rules?event_type=channel.cheer")).rules as Json[];
+    await apiJson(context.channel, "/rules/reorder", "POST", { event_type: "channel.cheer",
+      ids: all.map((item) => item.id).reverse(),
+      expected_revisions: Object.fromEntries(current.map((item) => [item.id, item.revision])),
+      expected_record_ids: Object.fromEntries(current.map((item) => [item.id, item.record_id])) });
+  });
+
+  const layer = (id: string, type: "image" | "video", mediaId: number, ids?: number[]): Json => ({
+    id, type, name: id, x: 0, y: 0, w: 10, h: 10, z: 0, opacity: 1, states: ["normal"],
+    enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 }, media_id: mediaId, fit: "contain", ...(type === "video" ? { audio: false, loop: false } : {}),
+    ...(ids ? { media_list: { ids } } : {}) });
+
+  /** An alert with a media list, a second layer and a sound; `extra` is not used yet. */
+  async function setupAlert(version: 16 | 17 = 17): Promise<{ channel: Channel; alert: Json; media: Record<string, number> }> {
+    const channel = await addChannel();
+    const media: Record<string, number> = {};
+    for (const name of ["one", "two", "single", "extra", "clip", "sound", "sound2"]) {
+      media[name] = (await addMedia(channel, name)).id;
+    }
+    await sql(channel, "UPDATE media SET kind = 'audio', mime = 'audio/mpeg' WHERE name IN ('sound', 'sound2')");
+    await sql(channel, "UPDATE media SET kind = 'video', mime = 'video/mp4' WHERE name = 'clip'");
+    const base = await createAlert(channel, "Medien");
+    const doc = { ...base.doc, sound_media_id: media.sound,
+      layers: [...base.doc.layers, layer("list", "image", media.one!, [media.one!, media.two!]), layer("single", "image", media.single!)] };
+    const alert = await apiJson(channel, `/alerts/${base.id}`, "PUT", { name: base.name, doc, ...identity(base) });
+    if (version === 17) await channelStub(channel.id).prepareSchema17ForTest();
+    return { channel, alert, media };
+  }
+
+  type AlertEdit = (body: Json, media: Record<string, number>) => void;
+  const layerOf = (body: Json, id: string): Json => body.doc.layers.find((item: Json) => item.id === id);
+  const lockedAlertEdits: Record<string, AlertEdit> = {
+    "medium removed from the list": (body, { one }) => { layerOf(body, "list").media_list.ids = [one]; },
+    "list turned into a single medium": (body) => { delete layerOf(body, "list").media_list; },
+    "layer removed": (body) => { body.doc.layers = body.doc.layers.filter((item: Json) => item.id !== "single"); },
+    "medium of a layer replaced": (body, { extra }) => { layerOf(body, "single").media_id = extra; },
+    "sound removed": (body) => { body.doc.sound_media_id = null; },
+    "sound replaced": (body, { sound2 }) => { body.doc.sound_media_id = sound2; }
+  };
+  const allowedAlertEdits: Record<string, AlertEdit> = {
+    name: (body) => { body.name = "Neuer Name"; },
+    "texts, duration and animation": (body) => {
+      body.doc.layers.find((item: Json) => item.type === "text").text = "Neu";
+      body.doc.duration = { mode: "fixed", min_ms: 5_000, max_ms: 5_000 };
+      layerOf(body, "single").enter = { type: "fade", delay_ms: 0, duration_ms: 300 };
+    },
+    "additional medium in the list": (body, { extra }) => { layerOf(body, "list").media_list.ids.push(extra); },
+    // The layer then shows the first entry or the first video, its old medium stays in the list.
+    "order of the list": (body, { one, two }) => {
+      Object.assign(layerOf(body, "list"), { media_id: two, media_list: { ids: [two, one] } });
+    },
+    "video added to a list of images": (body, { one, two, clip }) => {
+      body.doc.layers = body.doc.layers.map((item: Json) => item.id === "list"
+        ? layer("list", "video", clip!, [one!, two!, clip!]) : item);
+    },
+    "additional layer": (body, { extra }) => { body.doc.layers.push(layer("more", "image", extra!)); }
+  };
+
+  it("keeps an alert whose edit would lose a medium", async () => {
+    const { channel, alert, media } = await setupAlert();
+    const before = await readRow(channel, "alert", alert.id);
+    for (const [name, edit] of Object.entries(lockedAlertEdits)) {
+      const body = { name: alert.name, doc: cloneOf(alert.doc), ...identity(alert) };
+      edit(body, media);
+      const response = await api(channel, `/alerts/${alert.id}`, "PUT", body);
+      expect(await response.json(), name).toEqual({ error: "delete_locked" });
+      expect(response.status, name).toBe(503);
+      expect(await readRow(channel, "alert", alert.id), name).toEqual(before);
+    }
+  });
+
+  it("saves alert edits that keep every medium", async () => {
+    const { channel, alert, media } = await setupAlert();
+    let revision = alert.revision;
+    for (const [name, edit] of Object.entries(allowedAlertEdits)) {
+      await sql(channel, "UPDATE alert SET doc = ? WHERE id = ?", JSON.stringify(alert.doc), alert.id);
+      const body = { name: alert.name, doc: cloneOf(alert.doc), ...identity({ ...alert, revision }) };
+      edit(body, media);
+      const response = await api(channel, `/alerts/${alert.id}`, "PUT", body);
+      expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      revision = (await response.json() as Json).revision;
+    }
+  });
+
+  it("reports known errors before the lock", async () => {
+    const context = await setup();
+    const { channel, a, b, rule } = context;
+    const losing = (): Json => { const body = ruleBody(rule); body.choices = []; return body; };
+    const cases: Array<[string, Json, number, string]> = [
+      ["/rules/9999", losing(), 404, "rule_not_found"],
+      [`/rules/${rule.id}`, { ...losing(), expected_revision: 99 }, 409, "revision_conflict"],
+      [`/rules/${rule.id}`, { ...losing(), expected_record_id: "fremd" }, 409, "record_identity_conflict"],
+      [`/rules/${rule.id}`, { ...losing(), name: "" }, 400, "validation_failed"],
+      [`/rules/${rule.id}`, { ...losing(), choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 9999 }] }] },
+        400, "validation_failed"]
+    ];
+    const image = await addMedia(channel, "bild");
+    const doc = { ...a.doc, layers: [...a.doc.layers, layer("single", "image", image.id)] };
+    const saved = await apiJson(channel, `/alerts/${a.id}`, "PUT", { name: a.name, doc, ...identity(a) });
+    cases.push([`/alerts/${a.id}`, { name: b.name, doc: a.doc, ...identity(saved) }, 409, "alert_name_exists"],
+      [`/alerts/${a.id}`, { name: a.name, doc: a.doc, ...identity(a) }, 409, "revision_conflict"],
+      [`/alerts/${a.id}`, { name: a.name, doc: { ...a.doc, v: 1 }, ...identity(saved) }, 400, "validation_failed"]);
+    for (const [path, body, status, error] of cases) {
+      const response = await api(channel, path, "PUT", body);
+      expect(await response.json(), `${path} ${error}`).toMatchObject({ error });
+      expect(response.status, `${path} ${error}`).toBe(status);
+    }
+  });
+
+  it("locks nothing of this on schema 16", async () => {
+    const context = await setup(16);
+    let revision = context.rule.revision;
+    for (const [name, edit] of Object.entries(lockedRuleEdits)) {
+      await sql(context.channel, "UPDATE rule SET conditions = ?, always_actions = ?, choices = ? WHERE id = ?",
+        JSON.stringify(context.rule.conditions), JSON.stringify(context.rule.always_actions),
+        JSON.stringify(context.rule.choices), context.rule.id);
+      const body = ruleBody({ ...context.rule, revision });
+      edit(body, context);
+      const response = await api(context.channel, `/rules/${context.rule.id}`, "PUT", body);
+      expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      revision = (await response.json() as Json).revision;
+    }
+    const { channel, alert, media } = await setupAlert(16);
+    revision = alert.revision;
+    for (const [name, edit] of Object.entries(lockedAlertEdits)) {
+      const body = { name: alert.name, doc: cloneOf(alert.doc), ...identity({ ...alert, revision }) };
+      edit(body, media);
+      const response = await api(channel, `/alerts/${alert.id}`, "PUT", body);
+      expect(response.status, `${name}: ${await response.clone().text()}`).toBe(200);
+      revision = (await response.json() as Json).revision;
+    }
+  });
+
+  it("refuses to overwrite defective stored JSON on schema 17", async () => {
+    const context = await setup();
+    const { channel, rule, a } = context;
+    for (const column of ["conditions", "always_actions", "choices"]) {
+      const [stored] = await sql(channel, `SELECT ${column} AS value FROM rule WHERE id = ?`, rule.id);
+      await sql(channel, `UPDATE rule SET ${column} = '{defekt' WHERE id = ?`, rule.id);
+      const response = await api(channel, `/rules/${rule.id}`, "PUT", ruleBody(rule));
+      expect(response.status, column).toBe(503);
+      expect(await response.json(), column).toEqual({ error: "delete_locked" });
+      expect((await readRow(channel, "rule", rule.id))[column]).toBe("{defekt");
+      await sql(channel, `UPDATE rule SET ${column} = ? WHERE id = ?`, stored!.value, rule.id);
+    }
+    await sql(channel, "UPDATE alert SET doc = '{defekt' WHERE id = ?", a.id);
+    const response = await api(channel, `/alerts/${a.id}`, "PUT", { name: a.name, doc: a.doc, ...identity(a) });
+    expect(response.status).toBe(503);
+    expect((await readRow(channel, "alert", a.id)).doc).toBe("{defekt");
+  });
+
+  it("takes back an edited chat rule even if that removes a reference", async () => {
+    const channel = await addChannel();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const alert = await createAlert(channel, "Chat-Alert");
+    const rule = await apiJson(channel, "/rules", "POST", { event_type: "channel.chat.message", name: "Chat",
+      enabled: false, priority: 0, conditions: { v: 1, all: [] }, text_override: null, cooldown_s: 5,
+      cooldown_scope: "rule", always_actions: [{ type: "chat_reply", mode: "fixed", text: "Danke" }], choices: [],
+      expected_revision: 0 }, 201);
+    await channelStub(channel.id).prepareSchema17ForTest();
+    const body = { ...ruleBody(rule), enabled: true, choices: [{ weight_pct: 100, actions: [alertAction(alert)] }] };
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/rules/${rule.id}`, {
+      method: "PUT", body: JSON.stringify(body), headers: { cookie: channel.cookie, origin: "https://alertwerk.test",
+        "content-type": "application/json" } }), environmentLosingChatSlot());
+    expect(response.status, await response.clone().text()).toBe(409);
+    expect(await response.json()).toMatchObject({ fields: [{ code: "chat_capacity" }] });
+    // Written once and taken back once.
+    expect(await readRow(channel, "rule", rule.id)).toMatchObject({ enabled: 0, choices: "[]", revision: rule.revision + 2 });
+  });
+
+  it("does not let the client claim to be the rollback", async () => {
+    const { channel, rule } = await setup();
+    const response = await handleRequest(new Request(`https://alertwerk.test/api/c/${channel.id}/rules/${rule.id}`, {
+      method: "PUT", body: JSON.stringify({ ...ruleBody(rule), choices: [] }), headers: { cookie: channel.cookie,
+        origin: "https://alertwerk.test", "content-type": "application/json", "x-alertwerk-origin": "rollback" } }), testEnv);
+    expect(response.status).toBe(503);
+  });
+
+  it("counts references by kind and id", () => {
+    const rule = ruleReferences({ conditions: { v: 1, all: [listCondition({ id: 3 }), listCondition({ id: 3 }, "not_in_list")] },
+      always_actions: [{ type: "counter", counter: "tode", delta: 1 }, { type: "ignore", count_as: "tode" },
+        { type: "webhook", target_id: "ziel", template: "" }],
+      choices: [{ weight_pct: 50, actions: [{ type: "alert", alert_id: 1 }] },
+        { weight_pct: 50, actions: [{ type: "topfi", fallback_alert_id: 1 }] }] })!;
+    expect(Object.fromEntries([...rule].map(([kind, ids]) => [kind, [...ids]]))).toEqual({
+      alert: [[1, 1]], fallback_alert: [[1, 1]], list: [[3, 2]], counter: [["tode", 2]] });
+    const doc = alertReferences({ sound_media_id: 7, layers: [{ type: "text" },
+      { type: "image", media_id: 1, media_list: { ids: [1, 2] } }, { type: "image", media_id: 1 }] })!;
+    expect([...doc.get("media")!]).toEqual([[7, 1], [1, 2], [2, 1]]);
+    expect(losesReferences(doc, doc)).toBe(false);
+    expect(losesReferences(null, doc)).toBe(true);
   });
 });
