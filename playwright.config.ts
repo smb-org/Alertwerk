@@ -25,6 +25,8 @@ export default defineConfig({
     url: `http://localhost:${port}/health`,
     reuseExistingServer: false,
     timeout: 120_000,
+    // Ohne das beendet Playwright den Server mit SIGKILL, und der Testordner bleibt liegen.
+    gracefulShutdown: { signal: "SIGTERM", timeout: 20_000 },
     env: {
       E2E_PORT: String(port),
       TEST_MODE: "1",

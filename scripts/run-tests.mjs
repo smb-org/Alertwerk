@@ -34,6 +34,11 @@ const overlayOrderResult = spawnSync(process.execPath, [resolve("scripts/test-ov
   stdio: "inherit"
 });
 if (overlayOrderResult.status !== 0) process.exit(overlayOrderResult.status ?? 1);
+const e2eStateResult = spawnSync(process.execPath, [resolve("scripts/test-e2e-state.mjs")], {
+  env,
+  stdio: "inherit"
+});
+if (e2eStateResult.status !== 0) process.exit(e2eStateResult.status ?? 1);
 const deployResult = spawnSync(process.execPath, [resolve("scripts/test-deploy.mjs")], {
   env,
   stdio: "inherit"
