@@ -17,6 +17,7 @@ import {
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import { rulesForEvaluation } from "../shared/gift-rules";
+import { isServableMedia } from "./changes/trash";
 
 export interface StageHolderRow {
   [key: string]: string | number | null;
@@ -142,11 +143,17 @@ export abstract class ChannelBase extends DurableObject<Env> {
     return this.readStageHolder();
   }
 
-  checkLink(channelId: string, role: LinkRole, generation: number): boolean {
+  /** With a media key the link must also be allowed to read that file, so that one call answers a media request. */
+  checkLink(channelId: string, role: LinkRole, generation: number, mediaKey?: string): boolean {
     if (!isTwitchId(channelId) || channelId !== this.readKv("channel_id") || !this.isActivated() || this.isSuspended()) return false;
     if (!Number.isSafeInteger(generation) || generation < 0) return false;
     const generations = this.readLinkGenerations();
-    return generations[linkRoleName(role)] === generation;
+    return generations[linkRoleName(role)] === generation && (mediaKey === undefined || this.mediaIsServable(mediaKey));
+  }
+
+  /** Apart from `checkLink`, which refuses a channel that is not activated: its dashboard still shows its media. */
+  mediaIsServable(key: string): boolean {
+    return isServableMedia({ sql: this.ctx.storage.sql }, key);
   }
 
   getLinkGenerations(): LinkGenerations {

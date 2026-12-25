@@ -11,3 +11,12 @@ export function hasMediaTrash(ctx: ChangeContext): boolean {
 export function trashMedia(ctx: ChangeContext, id: number, now: number): void {
   ctx.sql.exec("UPDATE media SET pending_deletion = 1, trashed_at = ? WHERE id = ? AND pending_deletion = 0", now, id);
 }
+
+/**
+ * Whether a file may still be delivered. An own file needs a row that is not being deleted; starter assets and TTS clips
+ * have none. Reads `pending_deletion`, which exists on every schema version, unlike `trashed_at`.
+ */
+export function isServableMedia(ctx: Pick<ChangeContext, "sql">, key: string): boolean {
+  return !key.startsWith("c/") ||
+    ctx.sql.exec("SELECT 1 FROM media WHERE r2_key = ? AND pending_deletion = 0", key).toArray().length > 0;
+}

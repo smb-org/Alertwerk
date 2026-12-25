@@ -798,6 +798,71 @@ describe("multichannel Worker routes", () => {
     expect(first.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
   });
 
+  it("asks the channel object once for an overlay media request", async () => {
+    const channelId = nextNumericId();
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const calls: unknown[][] = [];
+    const stub = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      return true;
+    } });
+    const fakeEnv = {
+      LINK_KEY: testEnv.LINK_KEY,
+      CHANNEL: { getByName: () => stub },
+      MEDIA: { get: async () => ({
+        body: new Response("fixture media").body!, size: 13, httpMetadata: { contentType: "text/plain" },
+        httpEtag: "fixture-etag", uploaded: new Date()
+      }) }
+    } as unknown as WorkerEnvironment;
+    const key = `c/${channelId}/media/file.txt`;
+
+    const response = await handleRequest(request(`/media/${key}?t=${encodeURIComponent(token)}`), fakeEnv);
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([["checkLink", channelId, "o", 0, key]]);
+  });
+
+  it.each(["active", "invited"] as const)(
+    "serves media to a session only while they are not being deleted (%s channel)", async (status) => {
+      let channelId: string;
+      let login: string;
+      if (status === "active") ({ channelId, login } = await addActiveChannel());
+      else {
+        channelId = nextNumericId();
+        login = `invited_${fixtureSequence}`;
+        await directory().touchUser(channelId, login);
+        await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+        trackedWorkerChannel(channelId);
+      }
+      const cookie = await sessionCookie(channelId, login);
+      const bucket = testEnv.MEDIA;
+      const key = `c/${channelId}/media/session`;
+      const orphan = `c/${channelId}/media/orphan`;
+      const unrowed = [`tts/${channelId}/voice.mp3`, "default/without-row.png"];
+      for (const name of [key, orphan, ...unrowed]) await bucket.put(name, "abcdef");
+      const sql = (query: string) => runInDurableObject(env.CHANNEL.getByName(channelId),
+        (_instance: unknown, state: DurableObjectState) => { state.storage.sql.exec(query, key); });
+      await sql(`INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+        VALUES (?, 'image', 'image/png', 6, 'session', 1)`);
+      const get = async (name: string, headers: Record<string, string> = {}) => {
+        const response = await handleRequest(
+          sessionRequest(`/media/${encodeURIComponent(name)}`, cookie, { headers }), env);
+        await response.arrayBuffer();
+        return response.status;
+      };
+
+      for (const name of [key, ...unrowed]) expect(await get(name), name).toBe(200);
+      expect(await get(key, { Range: "bytes=1-3" })).toBe(206);
+      expect(await get(orphan)).toBe(404);
+
+      await sql("UPDATE media SET pending_deletion = 1 WHERE r2_key = ?");
+
+      expect(await get(key)).toBe(404);
+      expect(await get(key, { Range: "bytes=1-3" })).toBe(404);
+      for (const name of unrowed) expect(await get(name), name).toBe(200);
+      for (const name of [key, orphan, ...unrowed]) await bucket.delete(name);
+    });
+
   it("serves TTS clips only to the matching channel overlay", async () => {
     const channelId = nextNumericId();
     const otherChannelId = nextNumericId();

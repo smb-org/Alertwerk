@@ -93,7 +93,8 @@ interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   prepare(channelId: string): Promise<boolean>;
-  checkLink(channelId: string, role: LinkRole, generation: number): Promise<boolean>;
+  checkLink(channelId: string, role: LinkRole, generation: number, mediaKey?: string): Promise<boolean>;
+  mediaIsServable(key: string): Promise<boolean>;
   getLinkGenerations(): Promise<{ overlay: number; goal: number }>;
   oauthStatus(): Promise<{ status: "authorized" | "reauthorize" | "not_authorized"; scopes: string[];
     missingScopes: string[] }>;
@@ -1390,7 +1391,7 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
       return new Response(null, { status: 404 });
     }
     const stub = env.CHANNEL.getByName(verified.channelId);
-    if (!await stub.checkLink(verified.channelId, verified.role, verified.generation)) {
+    if (!await stub.checkLink(verified.channelId, verified.role, verified.generation, key)) {
       return new Response(null, { status: 404 });
     }
     return serveMedia(request, env, key);
@@ -1404,7 +1405,8 @@ async function handleMediaGate(request: Request, env: WorkerEnvironment, url: UR
   if (!channelId) return new Response(null, { status: 404 });
   if (!isStrongSecret(env.SESSION_KEY)) return errorResponse("session_signing_unavailable", 503);
   const session = await currentSession(request, env);
-  if (!session || !await directory(env).authorize(session.uid, session.epoch, channelId)) {
+  if (!session || !await directory(env).authorize(session.uid, session.epoch, channelId) ||
+      !await env.CHANNEL.getByName(channelId).mediaIsServable(key)) {
     return new Response(null, { status: 404 });
   }
   return serveMedia(request, env, key);
