@@ -3,7 +3,7 @@ import { hashOf, type ViewId } from "../../src/dashboard/shell/views";
 
 const ids: Record<string, ViewId> = {
   "Regeln": "rules", "Alerts": "alerts", "Szene": "scene", "Listen": "lists", "Zähler": "counters", "Medien": "media",
-  "Stimme": "voice", "Topfi": "topfi", "Verbindung und Status": "connection", "Event-Log": "event-log"
+  "Stimme": "voice", "Topfi": "topfi", "Verbindung und Status": "connection", "Ereignisse": "event-log"
 };
 
 /** Der Verweis auf eine Ansicht im Umschalter oder, bei Orten mit nur einer Ansicht, in der Leiste. */

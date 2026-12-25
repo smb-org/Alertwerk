@@ -519,7 +519,7 @@ test("event log filters a test event, opens its trace, and replays its stored sc
   const row = page.locator(`[data-event-log-list] .event-log-row[data-event-seq="${String(source!.seq)}"]`);
   await expect(row).toBeVisible();
   await row.click();
-  await expect(page.locator("[data-event-log-detail]")).toContainText("Routing");
+  await expect(page.locator("[data-event-log-detail]")).toContainText("So wurde entschieden");
   await expect(page.locator("[data-log-replay]")).toBeEnabled();
   await page.locator("[data-log-replay]").click();
   await expect(page.locator("[data-toast]")).toContainText("Wiedergabe wurde eingereiht.");

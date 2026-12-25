@@ -27,7 +27,7 @@ test("SPA shell keeps its frame and head in place while views change", async ({ 
     { id: "rules", name: "Regeln" }, { id: "alerts", name: "Galerie" }, { id: "scene", name: "Szene" },
     { id: "media", name: "Medien" }, { id: "counters", name: "Zähler" }, { id: "lists", name: "Listen" },
     { id: "voice", name: "Stimme" }, { id: "connection", name: "Verbindung" }, { id: "topfi", name: "Topfi" },
-    { id: "event-log", name: "Event-Log" }
+    { id: "event-log", name: "Ereignisse" }
   ] as const;
   const rail = page.getByRole("navigation", { name: "Einstellungsbereiche" });
   await expect(rail.locator("[data-place]")).toHaveText(["Live", "Regeln", "Alerts", "Material", "Kanal"]);

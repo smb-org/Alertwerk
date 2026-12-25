@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, keepPreviousData } from "@tanstack/react-query";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { EventLogSection } from "../../src/dashboard/event-log/EventLogSection";
+import { phaseTexts, reasonTexts } from "../../src/dashboard/event-log/codes";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { renderDashboard } from "./test-utils";
 
@@ -251,7 +253,7 @@ describe("Event-Log", () => {
 
     const detail = await screen.findByText("Lokaler Ersatz-Alert");
     expect(detail).toBeInTheDocument();
-    expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("unsupported_type");
+    expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("Topfi kennt diese Ereignisart nicht");
   });
 
   it("keeps event detail payloads collapsed and shows readable routing, IDs, and playback metadata", async () => {
@@ -260,7 +262,7 @@ describe("Event-Log", () => {
     eventLog((call) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [detailEvent], next_before: null });
       if (call.url.pathname.endsWith("/events/52")) return Response.json({ event: { ...detailEvent,
-        payload: { viewers: 24 }, blocked: false, rule_id: 7 }, trace: { reason: "matched", rules: [
+        payload: { viewers: 24 }, blocked: false, rule_id: 7 }, trace: { rules: [
         { id: 7, position: 0, name: "Mara willkommen heißen", outcome: "matched", conditions: [] }
       ] }, playback: { scene: { layers: [] }, delivery_id: "delivery-52" },
       history: [{ at: detailEvent.received_at, status: "done", state: "done" }],
@@ -290,7 +292,7 @@ describe("Event-Log", () => {
     eventLog((call) => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [giftEvent], next_before: null });
       if (call.url.pathname.endsWith("/events/53")) return Response.json({ event: giftEvent, playback: {}, history: [], actions: [],
-        trace: { reason: "matched", rules: [{ id: 7, position: 0, name: "Aus Subs", outcome: "skipped", conditions: [
+        trace: { rules: [{ id: 7, position: 0, name: "Aus Subs", outcome: "skipped", conditions: [
           { field: "ctx.duration_months", op: "gte", result: "false", actual: 1 },
           { field: "twitch.tier", op: "eq", result: "true", actual: "1000" },
           { field: "ctx.unknown_field", op: "eq", result: "false", actual: 1 }
@@ -327,14 +329,15 @@ describe("Event-Log", () => {
         if (call.url.pathname.endsWith(`/events/${seq}`)) return Response.json({ event: { ...row,
           version: "1", payload: { broadcaster_user_id: "fixture-channel", user_id: "fixture-viewer",
             tier: "3000", is_gift: false, alertwerk_sub: scenario.stamp }, blocked: false },
-        trace: { reason: "matched", rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+        trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
         return Response.json({});
       });
       await waitFor(() => expect(document.querySelector(`[data-event-seq="${seq}"]`)).toBeInTheDocument());
       fireEvent.click(document.querySelector<HTMLButtonElement>(`[data-event-seq="${seq}"]`)!);
       await waitFor(() => expect(document.querySelector("[data-event-log-detail]")?.textContent)
         .toContain(scenario.expected));
-      expect(document.querySelector("[data-event-log-detail] dt")).toHaveTextContent("Quelle / Version");
+      expect([...document.querySelectorAll("[data-event-log-detail] h3")].map((title) => title.textContent))
+        .toEqual(["So wurde entschieden", "Eingang", "Abspielen", "Aktionen"]);
       expect([...document.querySelectorAll("[data-event-log-detail] dt")].map((label) => label.textContent))
         .toContain("Abo-Wechsel");
       view.unmount();
@@ -350,7 +353,7 @@ describe("Event-Log", () => {
         version: "1", payload: { broadcaster_user_id: "fixture-channel", user_id: "fixture-viewer",
           tier: "3000", is_gift: false, alertwerk_sub: { v: 1, upgrade: true, kind: "prime",
             previous_tier: "1000", duration_months: 3, known: false, notice: "matched" } }, blocked: false },
-      trace: { reason: "matched", rules: [] }, playback: { scene: {} }, history: [], actions: [] });
+      trace: { rules: [] }, playback: { scene: {} }, history: [], actions: [] });
       return Response.json({});
     });
     await waitFor(() => expect(document.querySelector('[data-event-seq="128"]')).toBeInTheDocument());
@@ -427,7 +430,7 @@ describe("Event-Log", () => {
       if (call.url.pathname.endsWith("/events")) return Response.json({ events: [verbatimEvent], next_before: null });
       if (call.url.pathname.endsWith("/events/71")) return Response.json({ event: { ...verbatimEvent,
         payload: { type: "live", event_type: "channel.follow", status: "done", message: "done" }, blocked: false },
-        trace: { reason: "matched", rules: [{ id: 1, name: "Verbatim", outcome: "pending", conditions: [
+        trace: { rules: [{ id: 1, name: "Verbatim", outcome: "pending", conditions: [
           { field: "twitch.message", op: "eq", actual: "done", result: "pending" }
         ] }] }, playback: { scene: {} }, history: [], actions: [] });
       return Response.json({});
@@ -466,4 +469,86 @@ describe("Event-Log", () => {
     expect(detail).toContain("Nicht verfügbar");
     expect(detail).toContain("Weitere Information (safe_unmapped_reason)");
   });
+
+  it("draws the rule path with stations and keeps an unknown trace format readable", async () => {
+    let trace: unknown = { rules: [
+      { id: 1, position: 0, name: "Groß", outcome: "miss", conditions: [{ field: "twitch.viewers", op: "gte", result: "false", actual: 5 }] },
+      { id: 2, position: 1, name: "Alle", outcome: "matched", conditions: [], choice: { index: 0, weight_pct: 40, draw: 12.34 } }
+    ] };
+    eventLog((call) => call.url.pathname.endsWith("/events")
+      ? Response.json({ events: [{ ...event, type: "channel.raid" }], next_before: null })
+      : Response.json({ event: { ...event, type: "channel.raid", rule_id: 2, choice_index: 0 }, trace,
+        playback: {}, history: [], actions: [] }));
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByText("1 · Anteil 40 % · Zug 12,3");
+    expect([...document.querySelectorAll(".event-path h4")].map((step) => step.textContent)).toEqual(["Schritt 1 · Groß", "Schritt 2 · Alle"]);
+    expect(document.querySelector(".event-path")).toHaveAttribute("data-ev", "raid");
+    expect(document.querySelector(".event-path")?.textContent).toContain("Nicht erfüllt · 5");
+    expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain("Die Regel passte");
+
+    trace = { v: 9, steps: ["alt"] };
+    cleanup();
+    eventLog((call) => call.url.pathname.endsWith("/events") ? Response.json({ events: [event], next_before: null })
+      : Response.json({ event, trace, playback: {}, history: [], actions: [] }));
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-event-seq="41"]')!);
+    await screen.findByText("Die Spur dieses Ereignisses hat ein unbekanntes Format.");
+    expect(document.querySelector("[data-event-log-detail]")?.textContent).toContain('"alt"');
+    expect(screen.queryByText("Keine Regel geprüft.")).toBeNull();
+  });
+
+  it("keeps the read position when newer events arrive above it", async () => {
+    let rows = [event];
+    const { view } = eventLog((call) => call.url.pathname.endsWith("/events")
+      ? Response.json({ events: rows, next_before: null }) : Response.json({}));
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+    const box = document.querySelector<HTMLElement>("[data-event-log-list]")!;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const index = [...document.querySelectorAll("tbody tr")].indexOf(this);
+      return new DOMRect(0, this === box ? 0 : index * 44 - box.scrollTop, 100, 44);
+    });
+    box.scrollTop = 10;
+    fireEvent.scroll(box);
+
+    rows = [{ ...event, seq: 43 }, { ...event, seq: 42 }, event];
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active={false} /></>);
+    view.rerender(<><Toasts /><EventLogSection channelId="1234" active /></>);
+    await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(3));
+    expect(box.scrollTop).toBe(98); // zwei neue Zeilen darüber: 10 + 2 × 44
+  });
+
+
+  it("has a text for every reason, error and phase code the server writes", () => {
+    const source = (file: string) => readFileSync(`src/${file}`, "utf8");
+    const find = (file: string, pattern: RegExp) => [...source(file).matchAll(pattern)].map((match) => match[1]!);
+    const topfi = /TOPFI_KNOWN_REASONS = new Set\(\[([^\]]*)\]/u.exec(source("topfi.ts"))![1]!;
+    const codes = [
+      ...["rules.ts", "channel.ts", "channel/ingest.ts", "channel/admin.ts"].flatMap((file) =>
+        find(file, /\breason(?: =|:) "([a-z][a-z0-9_]*)"/gu)),
+      ...find("channel/ingest.ts", /failPendingEvaluation\([^;]*?"([a-z_]+)"/gu),
+      ...find("channel/evaluation.ts", /return "([a-z]+_[a-z_]+)";/gu),
+      ...find("channel/stage.ts", /(?:error:|ttsIssue =) "([a-z_]+)"/gu),
+      ...find("twitch.ts", /dropReason: "([a-z_]+)"/gu),
+      ...find("stage.ts", /(?:error:|fail\()'(obs_[a-z_]+)'/gu),
+      ...[...topfi.matchAll(/"([a-z_]+)"/gu)].map((match) => match[1]!)
+    ];
+    expect(codes.length).toBeGreaterThan(60);
+    expect([...new Set(codes)].filter((code) => !reasonTexts[code])).toEqual([]);
+    const phases = ["channel/topfi.ts", "channel/stage.ts"].flatMap((file) => find(file, /phase = '([a-z_]+)'/gu));
+    expect([...new Set(phases)].filter((phase) => !phaseTexts[phase])).toEqual([]);
+  });
+
+  it("says that loading failed, not saving, and offers to reload", async () => {
+    let broken = true;
+    eventLog((call) => call.url.pathname.endsWith("/events") && broken ? Response.json({ error: "internal" }, { status: 500 })
+      : Response.json({ events: [event], next_before: null }));
+    await screen.findByRole("button", { name: "Neu laden" });
+    expect(document.querySelector("[data-event-log-list]")?.textContent).toContain("Ereignisse konnten nicht geladen werden. Bitte erneut laden.");
+    expect(document.body.textContent).not.toContain("gespeichert werden");
+    broken = false;
+    fireEvent.click(screen.getByRole("button", { name: "Neu laden" }));
+    await waitFor(() => expect(document.querySelector('[data-event-seq="41"]')).toBeInTheDocument());
+  });
+
 });

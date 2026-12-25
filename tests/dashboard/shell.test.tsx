@@ -121,12 +121,12 @@ describe("settings shell", () => {
     expect(document.querySelector('[data-panel="scene"]')).toHaveAttribute("hidden");
     expect(channelMenuLink()).toHaveAttribute("href", "/channels");
 
-    openView("Event-Log");
+    openView("Ereignisse");
 
-    expect(viewLink("Event-Log")).toHaveAttribute("aria-current", "page");
+    expect(viewLink("Ereignisse")).toHaveAttribute("aria-current", "page");
     expect(document.querySelector('[data-panel="event-log"]')).not.toHaveAttribute("hidden");
     expect(document.querySelector('[data-panel="rules"]')).toHaveAttribute("hidden");
-    expect(screen.getByText("Event-Log", { selector: "[data-current-section]" })).toBeInTheDocument();
+    expect(screen.getByText("Ereignisse", { selector: "[data-current-section]" })).toBeInTheDocument();
 
     openView("Alerts");
     expect(document.querySelector('[data-panel="alerts"]')).not.toHaveAttribute("hidden");
@@ -310,7 +310,7 @@ describe("settings column", () => {
     for (const [section, shown] of [["rules", true], ["lists", false], ["counters", false], ["media", false],
       ["connection", true], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
       await openViewWhenReady({ rules: "Regeln", lists: "Listen", counters: "Zähler",
-        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Event-Log" }[section]);
+        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Ereignisse" }[section]);
       expect(column().hidden, section).toBe(!shown);
     }
   });

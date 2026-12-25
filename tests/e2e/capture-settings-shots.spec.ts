@@ -450,7 +450,7 @@ async function captureAndCompare(page: Page, output: string, name: string,
     path: resolve(output, name),
     mask: [
       page.locator('[data-connection-details] input[data-connection-overlay-url], [data-connection-details] input[data-goal-url]'),
-      page.locator("[data-event-log-list] .event-log-time .event-log-row"),
+      page.locator("[data-event-log-list] td.event-log-time"),
       page.locator("[data-event-log-detail] dt").filter({ hasText: /^(Empfangen|Ereigniszeit)$/u })
         .locator("xpath=following-sibling::dd[1]")
     ]
@@ -787,7 +787,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await openView(capturePage, "rules");
     await capturePage.evaluate(async () => { await document.fonts.ready; });
     const sections = [["rules", "Regeln"], ["alerts", "Alerts"], ["scene", "Szene"], ["media", "Medien"], ["counters", "Zähler"],
-      ["lists", "Listen"], ["voice", "Stimme"], ["connection", "Verbindung"], ["topfi", "Topfi"], ["event-log", "Event-Log"]]
+      ["lists", "Listen"], ["voice", "Stimme"], ["connection", "Verbindung"], ["topfi", "Topfi"], ["event-log", "Ereignisse"]]
       .map(([key, label]) => ({ key: key!, label: label! }));
     for (const section of sections.filter((item) =>
       item.key !== "alerts" && item.key !== "scene" && item.key !== "event-log")) {
@@ -837,7 +837,7 @@ test("captures every settings section, Event-Log list and detail, alert overview
     await captureAndCompare(capturePage, output, `settings-event-log-list-${viewport.width}x${viewport.height}.png`);
 
     await eventLogRow.click();
-    await expect(capturePage.locator("[data-event-log-detail]")).toContainText("Routing");
+    await expect(capturePage.locator("[data-event-log-detail]")).toContainText("So wurde entschieden");
     await expect(capturePage.locator("[data-event-log-detail]")).toContainText("Aktionen");
     await expect(capturePage.locator("[data-log-count]")).toHaveText("1 Ereignis");
     await expect(capturePage.locator("[data-page-discard]")).toBeHidden();
