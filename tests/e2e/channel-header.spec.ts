@@ -2,7 +2,7 @@ import { openView } from "./navigation";
 import { pickFormat } from "./scene-controls";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 // 25 Zeichen, so lang darf ein Twitch-Name höchstens sein.
 const LONG_NAME = "Beispielkanal_Langer_Name";
@@ -23,7 +23,7 @@ async function open(page: Page, options: { foreign?: boolean; name?: string; sta
         status: options.status ?? "active", role: options.role ?? (options.foreign ? "manager" : "owner") }
     ]
   } }));
-  await page.goto((JSON.parse(await response.text()) as E2ESession).settings);
+  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
 }
 

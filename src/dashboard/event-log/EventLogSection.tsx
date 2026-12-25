@@ -2,10 +2,10 @@ import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, use
 import type { ChangeEvent, ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES, type EventType } from "../../shared/types";
-import { ApiError, displayError, request } from "../data/api";
+import { request } from "../data/api";
 import { keys } from "../data/keys";
-import { actionLabels, actionStateLabels, catalog, eventLabels, operatorLabels, outcomeLabels, statusLabels } from "../labels";
-import { phaseTexts, reasonText } from "./codes";
+import { actionLabels, actionStateLabels, catalog, operatorLabels, outcomeLabels, statusLabels } from "../labels";
+import { eventClockTime, eventStatusLabel, eventTypeLabel, loadError, phaseTexts, reasonText, replayErrorMessage, summaryExtra } from "./codes";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph, type GlyphName } from "./icons";
@@ -330,7 +330,7 @@ function EventRowView({ entry, selected, buttonRef, onSelect }: {
 }) {
   const type = eventTypeLabel(entry.type);
   const user = entry.user_name ? String(entry.user_name) : "";
-  const summary = String(entry.summary ?? "–");
+  const summary = summaryExtra(entry.type, entry.summary);
   const rule = String(entry.rule_name ?? (entry.rule_id ? "Regel zugeordnet" : "–"));
   const status = `${eventStatusLabel(entry.status)}${entry.is_test ? " · Test" : ""}${entry.replay_of ? " · Wiederholung" : ""}`;
   const state = eventStatusState(entry.status);
@@ -342,7 +342,7 @@ function EventRowView({ entry, selected, buttonRef, onSelect }: {
       <button ref={buttonRef} type="button" className="event-log-row" data-event-seq={String(entry.seq)}
         aria-pressed={selected} title={[user, type, summary].filter(Boolean).join(" · ")}
         aria-label={`Details zu ${[type, user, summary, rule, status].filter(Boolean).join(", ")}`}>
-        {user && <strong>{user}</strong>}<span>{type} · {summary}</span>
+        {user && <strong>{user}</strong>}<span>{summary ? `${type} · ${summary}` : type}</span>
       </button>
     </td>
     <td className="event-log-rule" title={rule}>{rule}</td>
@@ -552,14 +552,6 @@ function sameParams(left: EventFilters, right: EventFilters): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function eventTypeLabel(value: unknown): string {
-  return typeof value === "string" ? eventLabels[value] ?? "Weiteres Ereignis" : "Weiteres Ereignis";
-}
-
-function eventStatusLabel(value: unknown): string {
-  return typeof value === "string" ? statusLabels[value] ?? "Unbekannt" : "Unbekannt";
-}
-
 function eventPhaseLabel(value: unknown): string {
   return typeof value === "string" ? phaseTexts[value] ?? "Bearbeitung" : "";
 }
@@ -571,11 +563,6 @@ function decisionText(trace: JsonRecord, rules: JsonRecord[]): string {
 }
 
 /** Lesefehler: displayError redet bei Unbekanntem vom Speichern, das passt hier nicht. */
-function loadError(error: unknown): string {
-  const code = error instanceof ApiError ? error.code : "";
-  if (code === "event_not_found") return "Dieses Ereignis ist nicht mehr verfügbar.";
-  return ["unauthorized", "forbidden", "channel_suspended"].includes(code) ? displayError(error) : "Bitte erneut laden.";
-}
 
 function eventActionStateLabel(value: unknown): string {
   return typeof value === "string" ? actionStateLabels[value] ?? "Unbekannt" : "Unbekannt";
@@ -609,11 +596,6 @@ function eventTime(value: unknown): string {
   return new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "medium" }).format(new Date(value));
 }
 
-function eventClockTime(value: unknown): string {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "–";
-  return new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(value));
-}
-
 function cooldownSummary(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
   const cooldown = value as JsonRecord;
@@ -626,18 +608,6 @@ function choiceSummary(value: unknown): string | null {
   const choice = value as JsonRecord;
   const draw = typeof choice.draw === "number" ? ` · Zug ${choice.draw.toLocaleString("de-DE", { maximumFractionDigits: 1 })}` : "";
   return `${String(variantNumber(choice.index) ?? "–")} · Anteil ${String(choice.weight_pct ?? "–")} %${draw}`;
-}
-
-function replayErrorMessage(error: unknown): string {
-  const code = error instanceof ApiError ? error.code : "";
-  const messages: Record<string, string> = {
-    replay_scene_unavailable: "Für dieses Ereignis ist keine gespeicherte Szene vorhanden.",
-    replay_blocked: "Dieses Ereignis ist inzwischen durch Sperrliste oder Sperrbegriffe blockiert.",
-    replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
-    replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.",
-    replay_event_not_found: "Dieses Ereignis ist nicht mehr verfügbar."
-  };
-  return messages[code] ?? "Wiedergabe fehlgeschlagen.";
 }
 
 function asRecord(value: unknown): JsonRecord {

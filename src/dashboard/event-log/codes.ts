@@ -1,6 +1,7 @@
+import { ApiError, displayError } from "../data/api";
 // Codes, die der Server in Spur, Verlauf und Aktionen eines Ereignisses ablegt, als Klartext.
 // tests/dashboard/event-log.test.tsx gleicht die Liste mit den Serverdateien ab.
-import { eventLabels, phaseLabels, reasonLabels } from "../labels";
+import { enumValueLabels, eventLabels, phaseLabels, reasonLabels, statusLabels } from "../labels";
 
 export const reasonTexts: Record<string, string> = {
   ...eventLabels, // Stream gestartet/beendet tragen die Ereignisart als Grund
@@ -88,4 +89,50 @@ export function reasonText(value: unknown): string {
   const http = /^http_(\d{3})$/u.exec(value);
   if (http) return `Twitch hat abgelehnt (HTTP ${http[1]})`;
   return /^[a-z][a-z0-9_]{0,63}$/u.test(value) ? `Weitere Information (${value})` : "Weitere Information";
+}
+
+export function eventTypeLabel(value: unknown): string {
+  return typeof value === "string" ? eventLabels[value] ?? "Weiteres Ereignis" : "Weiteres Ereignis";
+}
+
+export function eventClockTime(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "–";
+  return new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(value));
+}
+
+export function eventStatusLabel(value: unknown): string {
+  return typeof value === "string" ? statusLabels[value] ?? "Unbekannt" : "Unbekannt";
+}
+
+export function loadError(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : "";
+  if (code === "event_not_found") return "Dieses Ereignis ist nicht mehr verfügbar.";
+  return ["unauthorized", "forbidden", "channel_suspended"].includes(code) ? displayError(error) : "Bitte erneut laden.";
+}
+
+export function replayErrorMessage(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : "";
+  const messages: Record<string, string> = {
+    replay_scene_unavailable: "Für dieses Ereignis ist keine gespeicherte Szene vorhanden.",
+    replay_blocked: "Dieses Ereignis ist inzwischen durch Sperrliste oder Sperrbegriffe blockiert.",
+    replay_rate_limited: "Zu viele Wiedergaben. Bitte warte eine Minute.",
+    replay_queue_full: "Die Wiedergabe-Warteschlange ist voll.",
+    replay_event_not_found: "Dieses Ereignis ist nicht mehr verfügbar."
+  };
+  return messages[code] ?? "Wiedergabe fehlgeschlagen.";
+}
+
+/** Zusammenfassungen des Servers, die nur die Ereignisart wiederholen. */
+const restatingSummaries = new Set(["–", "folgt jetzt", "hat abonniert", "bekommt einen Shoutout", "gibt dir einen Shoutout",
+  "Verschenkte Abos", "Chatnachricht"]);
+
+/** Was die Zusammenfassung über die Ereignisart hinaus sagt, für die Zeile „Art · …“; sonst leer. */
+export function summaryExtra(type: unknown, summary: unknown): string {
+  const label = eventTypeLabel(type);
+  const text = typeof summary === "string" ? summary.trim() : "";
+  if (text === label || text === type || restatingSummaries.has(text)) return "";
+  const tier = /^hat abonniert \((\d+)\)$/u.exec(text)?.[1];
+  if (tier) return enumValueLabels[tier] ?? tier;
+  if (type === "channel.subscription.gift") return text.replace(/ Abos?$/u, "");
+  return text.endsWith(` ${label}`) ? text.slice(0, -label.length - 1) : text;
 }

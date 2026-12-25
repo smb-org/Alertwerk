@@ -2,7 +2,7 @@ import { openView } from "./navigation";
 import type { ViewId } from "../../src/dashboard/shell/views";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import type { E2ESession } from "./session";
+import { settingsPath, type E2ESession } from "./session";
 
 const origin = () => `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
     name: "__Host-aw_session", value: cookie!.slice(cookie!.indexOf("=") + 1),
     url: `https://localhost:${process.env.E2E_PORT ?? 22175}`, secure: true, httpOnly: true, sameSite: "Lax"
   }]);
-  await page.goto((JSON.parse(body) as E2ESession).settings);
+  await page.goto(settingsPath(JSON.parse(body) as E2ESession));
   await expect(page.locator("[data-current-section]")).toHaveText("Regeln");
   await page.evaluate(() => document.fonts.ready);
 });

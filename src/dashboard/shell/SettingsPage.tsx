@@ -25,6 +25,7 @@ import { Toasts } from "./Toasts";
 import { ListsSection } from "../sections/ListsSection";
 import { MediaSection } from "../sections/MediaSection";
 import { EventLogSection, type EventRequest } from "../event-log/EventLogSection";
+import { LiveDesk } from "../live/LiveDesk";
 import { CountersSection } from "../sections/CountersSection";
 import { useSessionChannels, useSubscriptions } from "../sections/connection-data";
 import type { SceneRequest, SceneTarget } from "../editor/SceneView";
@@ -96,6 +97,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   }
 
   const panelContent = {
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent}
+      onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
       foreignChannelName={foreign ? identity.name : null}

@@ -270,7 +270,7 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
   await expect(page.getByRole("heading", { name: "Deine Kanäle" })).toBeVisible();
   const settingsLink = page.getByRole("link", { name: "Einstellungen öffnen" });
   await expect(settingsLink).toBeVisible();
-  await expect(settingsLink).toHaveAttribute("href", settingsPath(e2eSession));
+  await expect(settingsLink).toHaveAttribute("href", e2eSession.settings);
   const geometry = async () => page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     viewport: window.innerWidth,
