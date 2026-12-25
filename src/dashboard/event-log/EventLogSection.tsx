@@ -1,12 +1,15 @@
-import { Fragment, startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES, type EventType } from "../../shared/types";
 import { ApiError, displayError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { actionLabels, actionStateLabels, catalog, eventLabels, operatorLabels, outcomeLabels, phaseLabels, reasonLabels, statusLabels } from "../labels";
+import { actionLabels, actionStateLabels, catalog, eventLabels, operatorLabels, outcomeLabels, statusLabels } from "../labels";
+import { phaseTexts, reasonText } from "./codes";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
+import { eventLine, Glyph, type GlyphName } from "./icons";
+import "../styles/events.css";
 
 type JsonRecord = Record<string, unknown>;
 type EventRow = JsonRecord & { seq: number };
@@ -79,6 +82,33 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   const playback = asRecord(detail.playback);
   const hasScene = !detailQuery.isPlaceholderData && Boolean(playback.scene);
 
+  /** Oberste sichtbare Zeile samt Abstand zur Listenkante; `null` heißt: Die Liste steht oben und darf wachsen. */
+  const anchor = useRef<{ seq: number; top: number } | null>(null);
+  const rowOffset = (box: HTMLElement, button: HTMLElement): DOMRect & { offset: number } => {
+    const rect = (button.closest("tr") ?? button).getBoundingClientRect();
+    return Object.assign(rect, { offset: rect.top - box.getBoundingClientRect().top });
+  };
+  const noteAnchor = (): void => {
+    const box = listRef.current;
+    anchor.current = null;
+    if (!box || (box.scrollTop === 0 && selectedSeq === null)) return;
+    for (const { seq } of entries) {
+      const button = rowButtons.current.get(seq);
+      if (!button) continue;
+      const row = rowOffset(box, button);
+      if (row.offset + row.height > 0) { anchor.current = { seq, top: row.offset }; return; }
+    }
+  };
+  const rowKey = entries.map((entry) => entry.seq).join();
+  useLayoutEffect(() => {
+    if (!active) return;
+    const box = listRef.current;
+    const button = anchor.current && rowButtons.current.get(anchor.current.seq);
+    if (box && button) box.scrollTop += rowOffset(box, button).offset - anchor.current!.top;
+    noteAnchor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- nur bei geänderten Zeilen oder neuer Auswahl
+  }, [active, rowKey, selectedSeq]);
+
   useEffect(() => {
     const activated = active && !previousActive.current;
     previousActive.current = active;
@@ -104,7 +134,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   }, [eventList.isFetching, eventList.isSuccess, entries.length]);
 
   useEffect(() => {
-    if (eventList.error) toast(`Event-Log konnte nicht geladen werden: ${displayError(eventList.error)}`, "error");
+    if (eventList.error) toast(`Ereignisse konnten nicht geladen werden. ${loadError(eventList.error)}`, "error");
   }, [eventList.error]);
 
   useEffect(() => {
@@ -134,6 +164,8 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     const unchanged = sameParams(next.params, applied.params);
     setApplied(next);
     setSelectedSeq(null);
+    anchor.current = null;
+    if (listRef.current) listRef.current.scrollTop = 0;
     if (unchanged) void queryClient.resetQueries({ queryKey: keys.events(channelId, next.params), exact: true });
   }
 
@@ -172,17 +204,16 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     applyFilters();
   };
 
+  const narrow = window.matchMedia?.("(max-width: 899px)").matches ?? false;
+
   return <section
     className="panel event-log-panel"
     id="panel-event-log"
     data-panel="event-log"
-    aria-label="Event-Log"
+    aria-label="Ereignisse"
     hidden={!active}
   >
-    <div>
-      <h1 className="panel-title" data-panel-heading="event-log">Event-Log</h1>
-      <p className="panel-intro">Gespeicherte Ereignisse mit Routing-Spur, Abspielverlauf und erneuter Wiedergabe.</p>
-    </div>
+    <h1 className="panel-title" data-panel-heading="event-log">Ereignisse</h1>
     <form
       ref={formRef}
       className="event-log-filters"
@@ -190,19 +221,19 @@ export function EventLogSection({ channelId, active = false, request: eventReque
       onChange={onFilterChange}
       onSubmit={(submitEvent) => { submitEvent.preventDefault(); applyFilters(); }}
     >
-      <label>Ereignistyp<select name="type" data-log-type defaultValue="">
+      <label><span className="sr-only">Ereignistyp</span><select name="type" data-log-type defaultValue="">
         <option value="">Alle Ereignistypen</option>
         {EVENT_TYPES.map((type) => <option key={type} value={type}>{eventTypeLabel(type)}</option>)}
       </select></label>
-      <label>Status<select name="status" data-log-status defaultValue="">
+      <label><span className="sr-only">Status</span><select name="status" data-log-status defaultValue="">
         <option value="">Alle Status</option>
         {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
-      <label>Quelle<select name="origin" data-log-origin defaultValue="all">
+      <label><span className="sr-only">Quelle</span><select name="origin" data-log-origin defaultValue="all">
         <option value="all">Echt und Test</option><option value="real">Echt</option><option value="test">Test</option>
       </select></label>
       <div className="event-log-period" data-log-period-wrap>
-        <label>Zeitraum<select name="period" data-log-period defaultValue="today">
+        <label><span className="sr-only">Zeitraum</span><select name="period" data-log-period defaultValue="today">
           <option value="today">Heute</option><option value="24h">24 Stunden</option><option value="7d">7 Tage</option>
           <option value="custom">Eigener Zeitraum</option>
         </select></label>
@@ -214,28 +245,33 @@ export function EventLogSection({ channelId, active = false, request: eventReque
           </div>
         </details>
       </div>
-      <label>Nutzer<input name="user" data-log-user maxLength={80} autoComplete="off" onBlur={applyFilters} /></label>
-      <div className="event-log-toolbar">
-        <button
-          type="button"
-          className="btn-small"
-          data-log-reset
-          onClick={() => {
-            formRef.current?.reset();
-            setCustomRangeOpen(false);
-            applyFilters();
-          }}
-        >Zurücksetzen</button>
-      </div>
+      <label className="event-log-user"><span className="sr-only">Nutzer</span><input name="user" data-log-user maxLength={80}
+        autoComplete="off" placeholder="Name, Login, ID" onBlur={applyFilters} /></label>
+      <button
+        type="button"
+        className="btn-small"
+        data-log-reset
+        onClick={() => {
+          formRef.current?.reset();
+          setCustomRangeOpen(false);
+          applyFilters();
+        }}
+      >Zurücksetzen</button>
+      <span className="event-log-count" data-log-count>{entries.length} {entries.length === 1 ? "Ereignis" : "Ereignisse"}</span>
     </form>
     <div className="event-log-layout" data-detail-open={String(selectedSeq !== null)}>
-      <section className="card event-log-column">
-        <div className="card-head"><h2 id="event-log-list-heading">Neueste Ereignisse</h2>
-          <span className="chip" data-log-count>{entries.length} {entries.length === 1 ? "Ereignis" : "Ereignisse"}</span></div>
-        <div ref={listRef} className="event-log-scroll" data-event-log-list role="region" aria-labelledby="event-log-list-heading" tabIndex={0}>
-          {entries.length === 0 ? <p className="muted">Keine passenden Ereignisse.</p> : <table className="event-log-table">
-            <thead><tr>{["Zeit", "Typ", "Nutzer · Inhalt", "Regel", "Status"].map((label) =>
-              <th key={label} scope="col">{label}</th>)}</tr></thead>
+      <section className="event-log-column">
+        <h2 className="sr-only" id="event-log-list-heading">Neueste Ereignisse</h2>
+        <div ref={listRef} className="event-log-scroll" data-event-log-list role="region" aria-labelledby="event-log-list-heading"
+          aria-busy={eventList.isFetching} tabIndex={0} onScroll={noteAnchor}>
+          {entries.length > 0 ? <table className="event-log-table">
+            <thead><tr>
+              <th scope="col"><span className="sr-only">Art</span></th>
+              <th scope="col">Nutzer · Typ · Inhalt</th>
+              <th scope="col" className="event-log-rule">Regel</th>
+              <th scope="col">Zeit</th>
+              <th scope="col">Status</th>
+            </tr></thead>
             <tbody>{entries.map((entry) => <EventRowView
               key={entry.seq}
               entry={entry}
@@ -246,9 +282,14 @@ export function EventLogSection({ channelId, active = false, request: eventReque
               }}
               onSelect={() => setSelectedSeq(entry.seq)}
             />)}</tbody>
-          </table>}
+          </table> : eventList.isFetching ? <div className="event-log-skeleton" aria-hidden="true">
+            {Array.from({ length: 6 }, (_, index) => <span key={index} />)}
+          </div> : eventList.error ? <div className="event-log-state">
+            <p>Ereignisse konnten nicht geladen werden. {loadError(eventList.error)}</p>
+            <button type="button" className="btn-small" onClick={() => { void eventList.refetch(); }}>Neu laden</button>
+          </div> : <p className="event-log-state">Keine passenden Ereignisse.</p>}
         </div>
-        <div className="event-log-toolbar">
+        <div className="event-log-more">
           <button
             type="button"
             className="btn-small"
@@ -259,24 +300,24 @@ export function EventLogSection({ channelId, active = false, request: eventReque
           >Ältere laden</button>
         </div>
       </section>
-      <aside className="card event-log-column" data-open={String(selectedSeq !== null)} aria-labelledby="event-log-detail-heading">
-        <div className="card-head">
+      <aside className="event-log-column" data-open={String(selectedSeq !== null)} aria-labelledby="event-log-detail-heading">
+        <div className="event-log-detail-head">
           <h2 id="event-log-detail-heading" data-event-log-detail-heading ref={detailHeadingRef} tabIndex={-1}>Ereignisdetails</h2>
-          <div className="event-log-toolbar">
-            <button type="button" className="btn-small event-log-close" data-log-close aria-label="Schließen" title="Schließen"
-              hidden={selectedSeq === null} onClick={() => closeDetail(true)}>×</button>
-            <button type="button" className="btn-small" data-log-replay disabled={!hasScene || replayWrite.isPending}
-              hidden={selectedSeq === null} onClick={() => { void replaySelected(); }}>
-              Erneut abspielen
-            </button>
-          </div>
+          <button type="button" className="btn-small event-log-close" data-log-close
+            hidden={selectedSeq === null} onClick={() => closeDetail(true)}>{narrow ? "Zurück" : "Schließen"}</button>
+          <button type="button" className="btn-small event-log-replay" data-log-replay disabled={!hasScene || replayWrite.isPending}
+            hidden={selectedSeq === null} onClick={() => { void replaySelected(); }}>
+            Erneut abspielen
+          </button>
         </div>
         <div className="event-log-detail" data-event-log-detail role="region" aria-live="polite"
           aria-busy={selectedSeq !== null && (detailQuery.isPending || detailQuery.isPlaceholderData)} aria-atomic="true">
           {selectedSeq === null ? <p className="event-log-empty">Wähle ein Ereignis aus der Liste.</p>
             : detailQuery.isPending || detailQuery.isPlaceholderData ? <p className="muted">Ereignisdetails werden geladen …</p>
-              : detailQuery.error ? <p className="muted">Ereignisdetails konnten nicht geladen werden: {displayError(detailQuery.error)}</p>
-                : <EventDetail data={detail} />}
+              : detailQuery.error ? <div className="event-log-state">
+                <p>Ereignisdetails konnten nicht geladen werden. {loadError(detailQuery.error)}</p>
+                <button type="button" className="btn-small" onClick={() => { void detailQuery.refetch(); }}>Neu laden</button>
+              </div> : <EventDetail key={selectedSeq} data={detail} />}
         </div>
       </aside>
     </div>
@@ -286,21 +327,28 @@ export function EventLogSection({ channelId, active = false, request: eventReque
 function EventRowView({ entry, selected, buttonRef, onSelect }: {
   entry: EventRow; selected: boolean; buttonRef: (node: HTMLButtonElement | null) => void; onSelect: () => void;
 }) {
-  const status = eventStatusLabel(entry.status);
-  const values = [eventClockTime(entry.received_at), eventTypeLabel(entry.type),
-    `${entry.user_name ? `${String(entry.user_name)} · ` : ""}${entry.summary ?? "–"}`,
-    entry.rule_name ?? (entry.rule_id ? "Regel zugeordnet" : "–"),
-    `${status}${entry.is_test ? " · Test" : ""}${entry.replay_of ? " · Wiederholung" : ""}`];
-  return <tr>
-    <td className="event-log-time mono">
+  const type = eventTypeLabel(entry.type);
+  const user = entry.user_name ? String(entry.user_name) : "";
+  const summary = String(entry.summary ?? "–");
+  const rule = String(entry.rule_name ?? (entry.rule_id ? "Regel zugeordnet" : "–"));
+  const status = `${eventStatusLabel(entry.status)}${entry.is_test ? " · Test" : ""}${entry.replay_of ? " · Wiederholung" : ""}`;
+  const state = eventStatusState(entry.status);
+  const line = eventLine(entry.type);
+  // Die ganze Zeile wählt aus; Tastatur und Vorleser nutzen den Knopf darin, dessen Klick hier mit ankommt.
+  return <tr data-selected={selected} onClick={onSelect}>
+    <td className="event-log-icon" data-ev={line}><Glyph name={line} /></td>
+    <td className="event-log-who">
       <button ref={buttonRef} type="button" className="event-log-row" data-event-seq={String(entry.seq)}
-        aria-pressed={selected} title={eventTime(entry.received_at)}
-        aria-label={`Details zu ${values.slice(1).join(", ")}`} onClick={onSelect}>{String(values[0])}</button>
+        aria-pressed={selected} title={[user, type, summary].filter(Boolean).join(" · ")}
+        aria-label={`Details zu ${[type, user, summary, rule, status].filter(Boolean).join(", ")}`}>
+        {user && <strong>{user}</strong>}<span>{type} · {summary}</span>
+      </button>
     </td>
-    {values.slice(1).map((value, index) => <td key={index} title={String(value)}>
-      {index === 3 ? <span className="status-chip" data-state={rowStatusState(entry.status)} title={String(value)}>{String(value)}</span>
-        : String(value)}
-    </td>)}
+    <td className="event-log-rule" title={rule}>{rule}</td>
+    <td className="event-log-time" title={eventTime(entry.received_at)}>{eventClockTime(entry.received_at)}</td>
+    <td className="event-log-status"><span className="status-chip" data-state={state} title={status}>
+      <Glyph name={statusGlyphs[state]} size={14} />{status}
+    </span></td>
   </tr>;
 }
 
@@ -322,7 +370,59 @@ function EventDetail({ data }: { data: JsonRecord }) {
   const fallbackFields = eventType === "channel.subscription.gift" ? catalog["alertwerk.sub"] : [];
   const subUpgrade = eventType === "channel.subscribe" ? subscriptionUpgradeSummary(event) : null;
 
+  const line = eventLine(event.type);
+  // Alte oder fremde Spuren: Was nicht in die Linie passt, bleibt als Rohdaten lesbar.
+  const unknownTrace = Object.keys(trace).length > 0 && !Array.isArray(trace.rules);
+
   return <>
+    <p className="event-log-who-head" data-ev={line}>
+      <Glyph name={line} size={24} />
+      <strong>{[event.user_name ?? event.user_login, eventTypeLabel(event.type)].filter(Boolean).join(" · ")}</strong>
+      <span>{eventTime(event.received_at)}, {event.is_test ? "Test" : "Echt"}</span>
+    </p>
+    <p className="replay-note">Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.</p>
+    <DetailSection title="So wurde entschieden">
+      <Pairs pairs={[["Weil", decisionText(trace, rules)], ...(trace.reason === "alert_test" ? [] : [["Ausgewählte Regel", ruleName] as [string, unknown]]),
+        ["Variante", variantNumber(event.choice_index)]]} />
+      {typeof trace.omitted === "number" && trace.omitted > 0 &&
+        <p className="muted">Die Spur wurde beim Speichern gekürzt, {trace.omitted} Angaben fehlen.</p>}
+      {unknownTrace ? <>
+        <p className="muted">Die Spur dieses Ereignisses hat ein unbekanntes Format.</p>
+        <EventJson value={trace} label="Spur anzeigen" />
+      </> : rules.length === 0 ? <p className="muted">Keine Regel geprüft.</p> : <ol className="event-path" data-ev={line}>
+        {rules.map((rule, index) => {
+          const position = Number.isSafeInteger(rule.position) ? Number(rule.position) + 1 : index + 1;
+          const conditions = asRecords(rule.conditions);
+          const outcome = String(rule.outcome);
+          return <li key={`${String(rule.id ?? "rule")}-${index}`}>
+            <span className="event-station"><Glyph name={outcomeGlyphs[outcome] ?? "unknown"} size={12} /></span>
+            <article>
+              <h4>Schritt {String(position)} · {String(rule.name ?? "Unbenannt")}</h4>
+              <Pairs pairs={([["Ergebnis", outcomeLabels[outcome] ?? "Nicht geprüft"],
+                ["Cooldown", cooldownSummary(rule.cooldown)], ["Variante", choiceSummary(rule.choice)]] as Array<[string, unknown]>)
+                .filter(([, value]) => value !== null)} />
+              {conditions.length > 0 && <div className="event-conditions">
+                <p className="muted">Bedingungen mit Ergebnis und Ist-Wert</p>
+                {conditions.map((condition, conditionIndex) => {
+                  const field = (fields.find((item) => item.field === condition.field) ??
+                    fallbackFields.find((item) => item.field === condition.field))?.label ?? "Bedingung";
+                  const result = condition.result === "true" ? "Erfüllt" : condition.result === "false" ? "Nicht erfüllt" :
+                    condition.result === "pending" ? "Ausstehend" : condition.result === "failed" ? "Fehlgeschlagen" : "Nicht geprüft";
+                  const actual = condition.actual === undefined || condition.actual === null ? "–" : typeof condition.actual === "string"
+                    ? condition.actual : JSON.stringify(condition.actual);
+                  return <Pairs key={conditionIndex} pairs={[[`${field} ${operatorLabels[String(condition.op)] ?? "ist"}`,
+                    `${result} · ${actual}`]]} />;
+                })}
+              </div>}
+            </article>
+          </li>;
+        })}
+        <li className="event-path-end">
+          <span className="event-station"><Glyph name={statusGlyphs[eventStatusState(event.status)]} size={12} /></span>
+          <strong>Ende: {eventStatusLabel(event.status)}</strong>
+        </li>
+      </ol>}
+    </DetailSection>
     <DetailSection title="Eingang">
       <Pairs pairs={[["Quelle / Version", `${event.is_test ? "Test" : "Echt"} · ${event.version ?? "–"}`],
         ["Nachrichten-ID", event.message_id], ["Empfangen", eventTime(event.received_at)], ["Ereigniszeit", eventTime(event.occurred_at)],
@@ -332,29 +432,6 @@ function EventDetail({ data }: { data: JsonRecord }) {
         ["Ausgelöst von", event.replayed_by ?? null]]} />
       <EventJson value={event.payload} />
     </DetailSection>
-    <DetailSection title="Routing">
-      <Pairs pairs={[["Grund", eventReasonLabel(trace.reason)], ...(trace.reason === "alert_test" ? [] : [["Ausgewählte Regel", ruleName] as [string, unknown]]),
-        ["Variante", event.choice_index ?? null]]} />
-      {rules.length === 0 ? <p className="muted">Keine Regel geprüft.</p> : rules.map((rule, index) => {
-        const position = Number.isSafeInteger(rule.position) ? Number(rule.position) + 1 : index + 1;
-        const conditions = asRecords(rule.conditions);
-        return <article key={`${String(rule.id ?? "rule")}-${index}`}>
-          <h4>Schritt {String(position)} · {String(rule.name ?? "Unbenannt")}</h4>
-          <Pairs pairs={[["Ergebnis", outcomeLabels[String(rule.outcome)] ?? "Nicht geprüft"],
-            ["Cooldown", cooldownSummary(rule.cooldown)], ["Variante / Gewicht", choiceSummary(rule.choice)]]} />
-          {conditions.map((condition, conditionIndex) => {
-            const field = (fields.find((item) => item.field === condition.field) ??
-              fallbackFields.find((item) => item.field === condition.field))?.label ?? "Bedingung";
-            const result = condition.result === "true" ? "Erfüllt" : condition.result === "false" ? "Nicht erfüllt" :
-              condition.result === "pending" ? "Ausstehend" : condition.result === "failed" ? "Fehlgeschlagen" : "Nicht geprüft";
-            const actual = condition.actual === undefined ? "–" : typeof condition.actual === "string"
-              ? condition.actual : JSON.stringify(condition.actual);
-            return <Pairs key={conditionIndex} pairs={[[`${field} ${operatorLabels[String(condition.op)] ?? "ist"}`,
-              `${result} · ${actual}`]]} />;
-          })}
-        </article>;
-      })}
-    </DetailSection>
     <DetailSection title="Abspielen">
       <Pairs pairs={[["Status", `${eventStatusLabel(event.status)}${event.phase ? ` · ${eventPhaseLabel(event.phase)}` : ""}`],
         ...(mediaChoice ? [["Medium", `${String(mediaChoice.name)} (${mediaChoice.kind === "video" ? "Video" : "Bild"})`] as [string, unknown]] : []),
@@ -363,15 +440,14 @@ function EventDetail({ data }: { data: JsonRecord }) {
         ["TTS-Text", playback.tts_text], ["Stimme", playback.tts_voice],
         ["Cache-Treffer", playback.cache_hit === null ? null : playback.cache_hit ? "Ja" : "Nein"]]} />
       <EventJson value={playback.scene} label="Szenen-Daten anzeigen" />
-      <p className="muted replay-note">Nur Overlay: Chat, Webhook, OBS und Zähler laufen nicht erneut.</p>
       {history.map((entry, index) => <p key={index}>{eventTime(entry.at)} · {eventHistoryLabel(entry.state ?? entry.status)}
-        {entry.reason ? ` · ${eventReasonLabel(entry.reason)}` : ""}</p>)}
+        {entry.reason ? ` · ${reasonText(entry.reason)}` : ""}</p>)}
     </DetailSection>
     <DetailSection title="Aktionen">
       {actions.length === 0 ? <p className="muted">Keine Aktionen gespeichert.</p> : actions.map((action, index) =>
         <Pairs key={index} pairs={[["Aktion", actionLabels[String(action.type)] ?? "Weitere Aktion"],
           ["Zustand", eventActionStateLabel(action.state)],
-          ["Grund", action.reason ? eventReasonLabel(action.reason) : null],
+          ["Grund", action.reason ? reasonText(action.reason) : null],
           ["Fallback", action.fallback === true ? "Lokaler Ersatz-Alert" : null],
           ["HTTP", action.http_status], ["Zeit", eventTime(action.at)]]} />)}
     </DetailSection>
@@ -483,15 +559,21 @@ function eventStatusLabel(value: unknown): string {
   return typeof value === "string" ? statusLabels[value] ?? "Unbekannt" : "Unbekannt";
 }
 
-function eventReasonLabel(value: unknown): string {
-  if (typeof value !== "string") return "–";
-  if (eventLabels[value]) return eventLabels[value]!;
-  if (reasonLabels[value]) return reasonLabels[value]!;
-  return /^[a-z][a-z0-9_]{0,63}$/u.test(value) ? `Weitere Information (${value})` : "Weitere Information";
+function eventPhaseLabel(value: unknown): string {
+  return typeof value === "string" ? phaseTexts[value] ?? "Bearbeitung" : "";
 }
 
-function eventPhaseLabel(value: unknown): string {
-  return typeof value === "string" ? phaseLabels[value] ?? "Bearbeitung" : "";
+/** Ein Treffer hinterlässt keinen Grund in der Spur, nur das Ergebnis der Regel. */
+function decisionText(trace: JsonRecord, rules: JsonRecord[]): string {
+  if (trace.reason === undefined && rules.some((rule) => rule.outcome === "matched")) return "Die Regel passte";
+  return reasonText(trace.reason);
+}
+
+/** Lesefehler: displayError redet bei Unbekanntem vom Speichern, das passt hier nicht. */
+function loadError(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : "";
+  if (code === "event_not_found") return "Dieses Ereignis ist nicht mehr verfügbar.";
+  return ["unauthorized", "forbidden", "channel_suspended"].includes(code) ? displayError(error) : "Bitte erneut laden.";
 }
 
 function eventActionStateLabel(value: unknown): string {
@@ -504,13 +586,21 @@ function eventHistoryLabel(value: unknown): string {
   return `${eventStatusLabel(status)}${phase ? ` · ${eventPhaseLabel(phase)}` : ""}`;
 }
 
-function eventStatusState(status: unknown): string {
+function eventStatusState(status: unknown): StatusState {
   return status === "done" || status === "delegated" ? "ok" :
-    status === "failed" || status === "expired" ? "error" : "warning";
+    status === "failed" || status === "expired" ? "error" :
+      status === "ignored" || status === "cooldown" ? "muted" : "warning";
 }
 
-function rowStatusState(status: unknown): string {
-  return eventStatusState(status);
+type StatusState = "ok" | "error" | "muted" | "warning";
+const statusGlyphs: Record<StatusState, GlyphName> = { ok: "check", error: "warning", muted: "none", warning: "clock" };
+const outcomeGlyphs: Record<string, GlyphName> = {
+  matched: "check", miss: "close", cooldown: "clock", pending: "clock", not_checked: "none"
+};
+
+/** Varianten zählen für Menschen ab 1. */
+function variantNumber(index: unknown): number | null {
+  return Number.isSafeInteger(index) ? Number(index) + 1 : null;
 }
 
 function eventTime(value: unknown): string {
@@ -533,7 +623,8 @@ function cooldownSummary(value: unknown): string | null {
 function choiceSummary(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
   const choice = value as JsonRecord;
-  return `${String(choice.index)} · ${String(choice.weight_pct)}%`;
+  const draw = typeof choice.draw === "number" ? ` · Zug ${choice.draw.toLocaleString("de-DE", { maximumFractionDigits: 1 })}` : "";
+  return `${String(variantNumber(choice.index) ?? "–")} · Anteil ${String(choice.weight_pct ?? "–")} %${draw}`;
 }
 
 function replayErrorMessage(error: unknown): string {

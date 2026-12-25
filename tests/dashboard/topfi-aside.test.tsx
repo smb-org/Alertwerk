@@ -670,7 +670,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
       openTopfi();
       await waitFor(() => expect(find("[data-topfi-delegation-outcome]")).not.toBeNull());
       fireEvent.click(within(card()).getByRole("link", { name: "Im Event-Log ansehen" }));
-      expect(viewLink("Event-Log")).toHaveAttribute("aria-current", "page");
+      expect(viewLink("Ereignisse")).toHaveAttribute("aria-current", "page");
       // Die Liste zeigt nur Ereignis 40, das gewählte steht trotzdem in den Details.
       expect(await screen.findByText("Raider 41")).toBeInTheDocument();
       await waitFor(() => expect(find('[data-event-seq="40"]')).toHaveAttribute("aria-pressed", "false"));
