@@ -2904,7 +2904,7 @@ describe("Topfi withdrawal", () => {
     await vi.waitFor(() => expect(owner.received("topfi_config").at(-1)?.src).toContain("fixture-widget-key"));
     await setDelegation(instance, true);
     await owner.hello();
-    expect(owner.received("topfi_config").filter((message) => message.src !== null)).toHaveLength(2);
+    await vi.waitFor(() => expect(owner.received("topfi_config").filter((message) => message.src !== null)).toHaveLength(2));
     expect(earlier.received("topfi_config").every((message) => message.src === null)).toBe(true);
   });
 
