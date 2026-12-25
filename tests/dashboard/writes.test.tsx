@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../src/dashboard/data/api";
+import { ApiError, displayError } from "../../src/dashboard/data/api";
 import { keys } from "../../src/dashboard/data/keys";
 import { useWrite } from "../../src/dashboard/data/writes";
 import { useDraft } from "../../src/dashboard/shell/drafts";
@@ -21,6 +21,13 @@ function WriteButton({ label, fn, channelId = "1234", resource = "config" }: {
   const write = useWrite({ channelId, resource, fn });
   return <button type="button" onClick={() => { void write.run({ value: label }).catch(() => undefined); }}>{label}</button>;
 }
+
+describe("displayError", () => {
+  it("explains the delete lock", () => {
+    expect(displayError(new ApiError(503, "delete_locked")))
+      .toBe("Löschen und Entfernen ist vorübergehend gesperrt. Bitte später erneut versuchen.");
+  });
+});
 
 describe("useWrite", () => {
   it("runs only one request when submitted twice while pending", async () => {
