@@ -938,8 +938,6 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 /* Zwischen 380 und 440 px bricht die Einleitung je nach Schrift in einer oder zwei Zeilen um. Platz für zwei Zeilen, damit die Karten beim Laden der Webschrift nicht springen. */
 @media(min-width:380px) and (max-width:440px){.channel-picker-main .panel-intro{min-height:calc(2 * 1.45em)}}
 .channel-list{display:grid;gap:12px}
-.channel-card{min-width:0;padding:16px}
-.channel-card-row{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}
 .channel-lead{min-width:0;display:flex;align-items:center;gap:12px}
 .channel-lead .channel-initial{width:40px;height:40px;font-size:16px}
 .channel-info{min-width:0}
@@ -961,7 +959,6 @@ body[data-editor-open=true] .property-animation-group .property-field select{hei
 .login-action{width:100%;white-space:normal}
 @media(max-width:520px){
   .channel-picker-main{padding:24px 16px 56px}
-  .channel-card-row{grid-template-columns:minmax(0,1fr);gap:14px}
   .channel-actions{display:grid}
   .channel-action{width:100%}
   .login-screen{padding:16px}

@@ -230,7 +230,8 @@ test("keeps the event details heading clear of header, tabs and save bar after t
   await openView(page, "topfi");
   const link = page.getByRole("link", { name: "Bei den Ereignissen ansehen" });
   await expect(link).toBeVisible();
-  await link.evaluate((element) => { element.scrollIntoView({ block: "end" }); });
+  // Die Seite ist kurz, der Link steht schon oben im Bild: Ein kleiner Scrollweg genügt als Ausgangslage.
+  await page.evaluate(() => { window.scrollTo(0, 60); });
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   await link.click();
   const heading = page.locator("[data-event-log-detail-heading]");
@@ -273,8 +274,8 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
   const geometry = async () => page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     viewport: window.innerWidth,
-    cardHeight: document.querySelector(".channel-card")?.getBoundingClientRect().height,
-    cardCount: document.querySelectorAll(".channel-card").length
+    cardHeight: document.querySelector(".ch-row")?.getBoundingClientRect().height,
+    cardCount: document.querySelectorAll(".ch-row").length
   }));
   const beforeFonts = await geometry();
   releaseFonts();
@@ -283,6 +284,7 @@ test("channel picker fits 360 px without horizontal overflow or post-load jumps"
 
   expect(beforeFonts.width).toBeLessThanOrEqual(beforeFonts.viewport);
   expect(after.width).toBeLessThanOrEqual(after.viewport);
+  expect(beforeFonts.cardCount).toBeGreaterThan(0);
   expect(after.cardCount).toBe(beforeFonts.cardCount);
   expect(after.cardHeight).toBe(beforeFonts.cardHeight);
 });
@@ -293,9 +295,9 @@ test("channel picker keeps the cards in place at 407 px when the fonts arrive", 
     await page.setViewportSize({ width, height: 800 });
     const releaseFonts = await holdFonts(page);
     await page.goto(channelPickerPath(), { waitUntil: "commit" });
-    await expect(page.locator(".channel-card").first()).toBeVisible();
+    await expect(page.locator(".ch-row").first()).toBeVisible();
     const geometry = () => page.evaluate(() => {
-      const box = document.querySelector(".channel-card")!.getBoundingClientRect();
+      const box = document.querySelector(".ch-row")!.getBoundingClientRect();
       return { top: box.top, height: box.height, width: document.documentElement.scrollWidth, viewport: window.innerWidth };
     });
     const before = await geometry();
