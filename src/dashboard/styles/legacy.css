@@ -136,6 +136,16 @@ a{color:var(--color-amber);text-decoration:none}
 .rule-row{min-height:56px;display:grid;grid-template-columns:32px 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--color-line)}
 .rule-row.is-selected{background:var(--color-surface-raised);box-shadow:inset 3px 0 var(--color-amber)}
 .rule-info{min-width:0}
+/* Text und Aktionen teilen sich eine Zeile, solange dem Text 200 px bleiben, sonst rutschen die Aktionen darunter.
+   Das richtet sich nach der Breite der Liste, nicht des Fensters. */
+.rule-body{grid-column:3/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.rule-body>.rule-info{flex:1 1 200px}
+.rule-body>.rule-tags{flex:0 1 auto;justify-content:flex-start;max-width:100%}
+/* Griff und Schalter stehen auch in einer umgebrochenen Zeile neben Name und Satz. */
+@media(min-width:601px){
+  .rule-row>.rule-edit:first-child{align-self:start;margin-top:2px}
+  .rule-row>.rule-toggle{align-self:start;margin-top:8px}
+}
 .rule-row:has([data-rule-warning])>.rule-edit:first-child{align-self:start;margin-top:-7px}
 .rule-row:has([data-rule-warning])>.rule-toggle{align-self:start;margin-top:-1px}
 .rule-hint{display:block;margin-top:3px;color:var(--color-ink);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
@@ -143,12 +153,11 @@ a{color:var(--color-amber);text-decoration:none}
 .rule-title strong{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-title .chip{flex:none}
 .inherited-row .rule-gutter{grid-column:1/3}
-.inherited-row .rule-info{grid-column:3;display:grid;text-align:left;color:var(--color-muted)}
-.inherited-row .rule-tags{grid-column:4}
+.inherited-row .rule-info{display:grid;text-align:left;color:var(--color-muted)}
 @media(max-width:600px){
   .inherited-row .rule-gutter{display:none}
-  .inherited-row .rule-info,.inherited-row .rule-tags{grid-column:1/-1}
-  .inherited-row .rule-tags{justify-content:flex-end}
+  .inherited-row .rule-body{grid-column:1/-1}
+  .inherited-row .rule-body>.rule-tags{justify-content:flex-end}
 }
 .rule-info strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-sentence{margin-top:3px;color:var(--color-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -612,6 +621,7 @@ body[data-editor-open=true] #composition-editor{height:100%;min-height:0}
   .rules-skeleton-actions{display:block;grid-column:1/-1;justify-self:end;width:min(220px,72%);height:24px;border-radius:4px;
     background:repeating-linear-gradient(to right,var(--color-surface-raised) 0 36px,transparent 36px 42px)}
   .rule-tags{grid-column:3;justify-content:flex-start}
+  .rule-body>.rule-tags{flex-basis:100%}
   .condition{grid-template-columns:minmax(0,1fr) 32px}
   .condition select:first-child{grid-column:1}
   .condition select:nth-child(2){grid-column:1}

@@ -98,13 +98,33 @@ describe("DirectoryObject", () => {
     expect((await byId())["3414"]).toBe(good);
   });
 
-  it("still rejects a stored schema above 7", async () => {
+  it("starts on schema 8 with the unread change_outbox table without rewriting the version", async () => {
+    const stub = env.DIRECTORY.getByName(`directory-test-${nextDirectoryName++}`);
+    const store = stub as unknown as DirectoryRpc;
+    await store.addChannel({ broadcasterId: "3501", login: "outbox", displayName: "Outbox", createdBy: "9001", createdAt: 1 });
+    await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec("CREATE TABLE change_outbox (operation_id TEXT PRIMARY KEY, payload TEXT NOT NULL)");
+      state.storage.sql.exec("INSERT INTO change_outbox (operation_id, payload) VALUES ('pending', '{}')");
+      state.storage.sql.exec("UPDATE directory_meta SET value = '8' WHERE key = 'schema_version'");
+    });
+    await evictDurableObject(stub);
+
+    expect(await store.schemaVersionForTest()).toBe(8);
+    expect(await store.setStatus("3501", "active")).toEqual({ ok: true });
+    expect((await store.allChannels()).find((row) => row.channelId === "3501")?.status).toBe("active");
+    expect(await store.schemaVersionForTest()).toBe(8);
+    expect(await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) =>
+      state.storage.sql.exec("SELECT operation_id, payload FROM change_outbox").toArray()))
+      .toEqual([{ operation_id: "pending", payload: "{}" }]);
+  });
+
+  it("still rejects a stored schema above 8", async () => {
     const name = `directory-test-${nextDirectoryName++}`;
     const stub = env.DIRECTORY.getByName(name);
     const store = stub as unknown as DirectoryRpc;
     await store.schemaVersionForTest();
     await runInDurableObject(stub, (_object: unknown, state: DurableObjectState) =>
-      state.storage.sql.exec("UPDATE directory_meta SET value = '8' WHERE key = 'schema_version'"));
+      state.storage.sql.exec("UPDATE directory_meta SET value = '9' WHERE key = 'schema_version'"));
     // Caught inside the object: a rejected RPC call would also surface as an unhandled error.
     const outcome = await runInDurableObject(stub, (object: { runMigrations(): void }) => {
       try {

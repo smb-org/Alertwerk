@@ -182,8 +182,8 @@ export function ConnectionSection({ channelId }: { channelId: string }) {
             onChange={(event) => limits.setDraft({ ...limits.draft, queueMax: event.currentTarget.value })} />
         </label>
         <p id="queue-max-help" className="section-state" data-kind={queueOk(limits.draft) ? "ok" : "error"}>
-          Ist die Warteschlange voll, verfällt der älteste wartende Alert mit normaler Priorität. Warten nur noch
-          priorisierte Alerts, wird der neue verworfen. {queueOk(limits.draft) ? "Erlaubt: 1 bis 100." : "Nur ganze Zahlen von 1 bis 100."}
+          Ist die Warteschlange voll, verfällt der älteste wartende normale Alert. Warten nur noch Alerts, die vor
+          den normalen kommen, wird der neue verworfen. {queueOk(limits.draft) ? "Erlaubt: 1 bis 100." : "Nur ganze Zahlen von 1 bis 100."}
         </p>
         <label>Chat-Regeln: höchstens (Auslösungen pro Minute)
           <input type="number" min={1} max={1000} step={1} data-chat-cap disabled={!configReady}

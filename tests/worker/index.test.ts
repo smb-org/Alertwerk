@@ -400,6 +400,78 @@ describe("multichannel Worker routes", () => {
     expect((await detail.json() as { event: { replayed_by: string | null } }).event.replayed_by).toBe(channelId);
   });
 
+  it("removes every internal header from requests it passes on to a channel", async () => {
+    const { channelId, login } = await addActiveChannel();
+    const cookie = await sessionCookie(channelId, login);
+    const seen: Request[] = [];
+    const capturingEnv = { ...testEnv, CHANNEL: { getByName: () => ({
+      async fetch(forwarded: Request): Promise<Response> { seen.push(forwarded); return Response.json({ rules: [] }); },
+      async checkLink(): Promise<boolean> { return true; },
+      async chatRuleState(): Promise<{ enabled: boolean; revision: number }> { return { enabled: false, revision: 0 }; }
+    }) } } as unknown as WorkerEnvironment;
+    const forged = { "x-alertwerk-origin": "rollback", "x-alertwerk-actor-id": "forged", "x-alertwerk-new": "forged",
+      "x-other": "kept" };
+    const json = { ...forged, origin: "https://alertwerk.test", "content-type": "application/json" };
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/media`, cookie, { method: "POST",
+      headers: { ...forged, origin: "https://alertwerk.test", "content-type": "application/octet-stream" },
+      body: "file-bytes" }), capturingEnv);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/rules/2`, cookie,
+      { method: "DELETE", headers: json, body: "{}" }), capturingEnv);
+    await handleRequest(sessionRequest(`/api/c/${channelId}/lists?x=1`, cookie, { headers: forged }), capturingEnv);
+    await handleRequest(request("/ws?r=overlay", {
+      headers: { ...forged, upgrade: "websocket", "sec-websocket-protocol": `alertwerk.v1, tok.${token}` }
+    }), capturingEnv);
+
+    expect(seen.map((item) => [item.method, new URL(item.url).pathname + new URL(item.url).search])).toEqual(
+      [["POST", "/media"], ["DELETE", "/rules/2"], ["GET", "/lists?x=1"], ["GET", "/ws?r=overlay"]]);
+    for (const item of seen) {
+      expect([...item.headers.keys()].filter((name) => name.startsWith("x-alertwerk-"))).toEqual([]);
+      expect(item.headers.get("x-other")).toBe("kept");
+    }
+    expect(await seen[0]!.text()).toBe("file-bytes");
+    expect(seen[3]!.headers.get("upgrade")).toBe("websocket");
+    expect(seen[3]!.headers.get("sec-websocket-protocol")).toBe(`alertwerk.v1, tok.${token}`);
+  });
+
+  it("does not let a media rejection be cached while a deletion is pending", async () => {
+    const { channelId, login } = await addActiveChannel();
+    await (trackedWorkerChannel(channelId) as unknown as ChannelFixtureRpc).suppressAlarmsForTest(true);
+    const cookie = await sessionCookie(channelId, login);
+    const key = `c/${channelId}/media/loeschen.png`;
+    await env.MEDIA.put(key, "bild");
+    const setPending = (pending: number): Promise<void> => runInDurableObject(env.CHANNEL.getByName(channelId),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.sql.exec("UPDATE media SET pending_deletion = ? WHERE r2_key = ?", pending, key);
+      });
+    await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec(`INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+        VALUES (?, 'image', 'image/png', 4, 'loeschen.png', ?)`, key, Date.now());
+    });
+    const path = `/media/${encodeURIComponent(key)}`;
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const requests = {
+      session: () => sessionRequest(path, cookie),
+      overlay: () => request(`${path}?t=${encodeURIComponent(token)}`)
+    };
+
+    await setPending(1);
+    const rejected = { ...requests, "invalid link": () => request(`${path}?t=invalid`),
+      "unknown prefix": () => request("/media/unknown%2Ffile.png") };
+    for (const [name, build] of Object.entries(rejected)) {
+      const response = await handleRequest(build(), testEnv);
+      expect(response.status, name).toBe(404);
+      expect(response.headers.get("cache-control"), name).toBe("no-store");
+    }
+
+    await setPending(0);
+    for (const [name, build] of Object.entries(requests)) {
+      const response = await handleRequest(build(), testEnv);
+      expect(response.status, name).toBe(200);
+      await response.arrayBuffer();
+    }
+  });
+
   it("reaches Helix during OAuth reconciliation and reports an independently failed subscription", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.now() + 3_600_000));
@@ -797,6 +869,71 @@ describe("multichannel Worker routes", () => {
     expect(mediaGet).toHaveBeenCalledTimes(1);
     expect(first.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
   });
+
+  it("asks the channel object once for an overlay media request", async () => {
+    const channelId = nextNumericId();
+    const token = await signLink(testEnv.LINK_KEY!, channelId, "o", 0);
+    const calls: unknown[][] = [];
+    const stub = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      return true;
+    } });
+    const fakeEnv = {
+      LINK_KEY: testEnv.LINK_KEY,
+      CHANNEL: { getByName: () => stub },
+      MEDIA: { get: async () => ({
+        body: new Response("fixture media").body!, size: 13, httpMetadata: { contentType: "text/plain" },
+        httpEtag: "fixture-etag", uploaded: new Date()
+      }) }
+    } as unknown as WorkerEnvironment;
+    const key = `c/${channelId}/media/file.txt`;
+
+    const response = await handleRequest(request(`/media/${key}?t=${encodeURIComponent(token)}`), fakeEnv);
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([["checkLink", channelId, "o", 0, key]]);
+  });
+
+  it.each(["active", "invited"] as const)(
+    "serves media to a session only while they are not being deleted (%s channel)", async (status) => {
+      let channelId: string;
+      let login: string;
+      if (status === "active") ({ channelId, login } = await addActiveChannel());
+      else {
+        channelId = nextNumericId();
+        login = `invited_${fixtureSequence}`;
+        await directory().touchUser(channelId, login);
+        await directory().addChannel({ broadcasterId: channelId, login, displayName: login, createdBy: channelId });
+        trackedWorkerChannel(channelId);
+      }
+      const cookie = await sessionCookie(channelId, login);
+      const bucket = testEnv.MEDIA;
+      const key = `c/${channelId}/media/session`;
+      const orphan = `c/${channelId}/media/orphan`;
+      const unrowed = [`tts/${channelId}/voice.mp3`, "default/without-row.png"];
+      for (const name of [key, orphan, ...unrowed]) await bucket.put(name, "abcdef");
+      const sql = (query: string) => runInDurableObject(env.CHANNEL.getByName(channelId),
+        (_instance: unknown, state: DurableObjectState) => { state.storage.sql.exec(query, key); });
+      await sql(`INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+        VALUES (?, 'image', 'image/png', 6, 'session', 1)`);
+      const get = async (name: string, headers: Record<string, string> = {}) => {
+        const response = await handleRequest(
+          sessionRequest(`/media/${encodeURIComponent(name)}`, cookie, { headers }), env);
+        await response.arrayBuffer();
+        return response.status;
+      };
+
+      for (const name of [key, ...unrowed]) expect(await get(name), name).toBe(200);
+      expect(await get(key, { Range: "bytes=1-3" })).toBe(206);
+      expect(await get(orphan)).toBe(404);
+
+      await sql("UPDATE media SET pending_deletion = 1 WHERE r2_key = ?");
+
+      expect(await get(key)).toBe(404);
+      expect(await get(key, { Range: "bytes=1-3" })).toBe(404);
+      for (const name of unrowed) expect(await get(name), name).toBe(200);
+      for (const name of [key, orphan, ...unrowed]) await bucket.delete(name);
+    });
 
   it("serves TTS clips only to the matching channel overlay", async () => {
     const channelId = nextNumericId();

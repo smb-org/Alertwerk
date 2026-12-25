@@ -262,7 +262,7 @@ test("rule preview follows selection and variant", async ({ page }) => {
   await alertSelect.selectOption({ label: seeded.first });
   await expect(caption).toHaveText(`${seeded.first} · Vorschau mit Beispielwerten`);
   await page.locator("[data-advanced-toggle]").click();
-  await page.getByLabel("Eigener Text").fill("Eigener Vorschautext");
+  await page.getByLabel("Eigener Text für diese Regel").fill("Eigener Vorschautext");
   await expect(preview.locator("[data-sidebar-preview-canvas]")).toContainText("Eigener Vorschautext");
   await page.locator("[data-editor-discard]").click();
   await expect(caption).toHaveText(`${seeded.second} · Vorschau mit Beispielwerten`);
@@ -474,5 +474,67 @@ test("the controls of an extra action share one line above their placeholders", 
       expect(middles.length).toBeGreaterThan(2);
       for (const middle of middles) expect(Math.abs(middle - middles[0]!), `${type} bei ${String(width)} px`).toBeLessThanOrEqual(1);
     }
+  }
+});
+
+test("the advanced toggle shows its state without moving the editor head", async ({ page }) => {
+  for (const width of [1519, 360]) {
+    await page.setViewportSize({ width, height: 739 });
+    await page.reload();
+    await page.locator("#rules .rule-info").first().click();
+    await page.evaluate(() => document.fonts.ready);
+    const toggle = page.locator("[data-advanced-toggle]");
+    const head = page.locator(".satz-head");
+    // Relative to the head, because opening the section may scroll the page.
+    const geometry = async () => {
+      const [outer, inner] = [(await head.boundingBox())!, (await toggle.boundingBox())!];
+      return { head: outer.height, x: inner.x - outer.x, y: inner.y - outer.y, width: inner.width, height: inner.height };
+    };
+    const closed = await geometry();
+    await expect(toggle).toHaveAccessibleName("Erweitert");
+
+    await toggle.click();
+    const amber = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--color-amber)";
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    await expect(toggle).toHaveCSS("color", amber);
+    await expect(toggle).toHaveCSS("border-top-color", amber);
+    expect(await geometry()).toEqual(closed);
+
+    await page.getByRole("combobox", { name: "Wenn mehrere Alerts warten" }).selectOption("1");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Erweitert (Einstellungen angepasst)");
+    await expect(toggle.locator("[data-advanced-changed]")).toBeVisible();
+    // Forced colors drop author backgrounds; the dot must still stand out from the page.
+    await page.emulateMedia({ forcedColors: "active" });
+    const [dot, canvas] = await toggle.locator("[data-advanced-changed]").evaluate((element) =>
+      [getComputedStyle(element).backgroundColor, getComputedStyle(document.body).backgroundColor]);
+    expect(dot).not.toBe(canvas);
+    await page.emulateMedia({ forcedColors: "none" });
+    expect(await geometry()).toEqual(closed);
+    // Head stays on one line: name and toggle share a row.
+    const [row, button] = [(await page.locator(".satz-rule-name").boundingBox())!, (await toggle.boundingBox())!];
+    expect(Math.abs(row.y + row.height / 2 - (button.y + button.height / 2))).toBeLessThan(2);
+  }
+});
+
+test("a long own text without a break stays inside the rule editor", async ({ page }) => {
+  for (const width of [1519, 700, 390]) {
+    await page.setViewportSize({ width, height: 739 });
+    await page.reload();
+    await page.locator("#rules .rule-info").first().click();
+    await page.locator("[data-advanced-toggle]").click();
+    const field = page.getByLabel("Eigener Text für diese Regel");
+    await field.fill("x".repeat(200));
+    const section = (await page.locator("#erweitert").boundingBox())!;
+    for (const part of [field, page.locator("#erweitert [data-text-preview]")]) {
+      const box = (await part.boundingBox())!;
+      expect(box.x + box.width, `${String(width)} px`).toBeLessThanOrEqual(section.x + section.width + 0.5);
+    }
+    await page.locator("[data-editor-discard]").click();
   }
 });

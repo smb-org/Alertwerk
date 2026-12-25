@@ -1,0 +1,70 @@
+import { isRecord } from "../helpers";
+
+export type ReferenceKind = "alert" | "fallback_alert" | "list" | "counter" | "media";
+
+/** How often a record points to each target. A counter is known by its name, everything else by its id. */
+export type ReferenceCounts = ReadonlyMap<ReferenceKind, ReadonlyMap<number | string, number>>;
+
+class Counts extends Map<ReferenceKind, Map<number | string, number>> {
+  add(kind: ReferenceKind, id: unknown): void {
+    if (typeof id !== "string" && !(Number.isSafeInteger(id) && (id as number) > 0)) return;
+    const ids = this.get(kind) ?? new Map<number | string, number>();
+    ids.set(id as number | string, (ids.get(id as number | string) ?? 0) + 1);
+    this.set(kind, ids);
+  }
+}
+
+/**
+ * What a rule points to. Null if `conditions.all`, `always_actions`, `choices` or the actions of a variant are not the
+ * list they should be, so nobody can tell what the rule pointed to. A single unreadable condition or action inside
+ * such a list is skipped.
+ */
+export function ruleReferences(rule: { conditions?: unknown; always_actions?: unknown; choices?: unknown }):
+  ReferenceCounts | null {
+  const { conditions, always_actions: always, choices } = rule;
+  if (!isRecord(conditions) || !Array.isArray(conditions.all) || !Array.isArray(always) || !Array.isArray(choices)) return null;
+  const counts = new Counts();
+  for (const condition of conditions.all as unknown[]) {
+    if (isRecord(condition) && (condition.op === "in_list" || condition.op === "not_in_list") && isRecord(condition.value)) {
+      counts.add("list", condition.value.list_id);
+    }
+  }
+  for (const actions of [always, ...choices.map((choice: unknown) => isRecord(choice) ? choice.actions : null)]) {
+    if (!Array.isArray(actions)) return null;
+    for (const action of actions as unknown[]) {
+      if (!isRecord(action)) continue;
+      if (action.type === "alert") counts.add("alert", action.alert_id);
+      else if (action.type === "topfi") counts.add("fallback_alert", action.fallback_alert_id);
+      else if (action.type === "counter") counts.add("counter", action.counter);
+      else if (action.type === "ignore") counts.add("counter", action.count_as);
+    }
+  }
+  return counts;
+}
+
+/**
+ * The media of an alert document from sound, layers and media list. Null if the document or its list of layers is
+ * unreadable. A single unreadable layer is skipped.
+ */
+export function alertReferences(doc: unknown): ReferenceCounts | null {
+  if (!isRecord(doc) || !Array.isArray(doc.layers)) return null;
+  const counts = new Counts();
+  counts.add("media", doc.sound_media_id);
+  for (const layer of doc.layers as unknown[]) {
+    if (!isRecord(layer)) continue;
+    const listed: unknown[] = isRecord(layer.media_list) && Array.isArray(layer.media_list.ids) ? layer.media_list.ids : [];
+    for (const id of listed) counts.add("media", id);
+    // With a list, `media_id` only repeats one of its entries and changes with their order.
+    if (!listed.includes(layer.media_id)) counts.add("media", layer.media_id);
+  }
+  return counts;
+}
+
+/** Whether any target is referenced less often than before. An unreadable state counts as a loss. */
+export function losesReferences(before: ReferenceCounts | null, after: ReferenceCounts | null): boolean {
+  if (before === null || after === null) return true;
+  for (const [kind, ids] of before) {
+    for (const [id, count] of ids) if ((after.get(kind)?.get(id) ?? 0) < count) return true;
+  }
+  return false;
+}

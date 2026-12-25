@@ -130,7 +130,7 @@ export function AlertSettings({ store, media, voices = GOOGLE_TTS_VOICES, savedS
         <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}
           options={voices.map((voice) => [voice, voiceLabels[voice] ?? voice] as [string, string])}
           onCommit={(value) => update("tts.voice", value)} />
-        <PropertyInput label="Zuschauertext vorlesen" name="tts.read_user_text" type="checkbox" value={doc.tts.read_user_text}
+        <PropertyInput label="Nachricht des Zuschauers vorlesen" name="tts.read_user_text" type="checkbox" value={doc.tts.read_user_text}
           onCommit={(value) => update("tts.read_user_text", value)} />
         <PropertyInput label="Gesprochener Text (optional)" name="tts.text" value={doc.tts.text ?? ""} multiline maxLength={200}
           placeholder="Leer = der angezeigte Text wird vorgelesen"

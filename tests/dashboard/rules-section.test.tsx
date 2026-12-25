@@ -1132,6 +1132,34 @@ describe("rules page editor", () => {
     expect((window.document.querySelector("[data-page-save]") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it.each([
+    ["a high priority", { priority: 1 }, true],
+    ["a changed viewer text setting", { tts_user_text: false }, true],
+    ["an own text", { text_override: "Own text" }, true],
+    ["an imported empty own text", { text_override: "" }, true],
+    ["only default values", {}, false]
+  ] as const)("marks the closed advanced toggle for %s", async (_label, change, marked) => {
+    const rule = { ...roundTripRule, text_override: null, ...change };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
+    const toggle = window.document.querySelector("[data-advanced-toggle]") as unknown as HTMLButtonElement;
+    const name = marked ? "Erweitert (Einstellungen angepasst)" : "Erweitert";
+    const dot = () => toggle.querySelector("[data-advanced-changed]");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe(name);
+    expect(dot() !== null).toBe(marked);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Erweitert");
+    expect(dot()).toBeNull();
+  });
+
   it("restores the saved rule through the explicit discard action", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");
@@ -2593,8 +2621,9 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
     fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
     fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
-    const viewerText = window.document.querySelector("[aria-label='Zuschauertext']") as unknown as HTMLSelectElement;
-    const override = window.document.querySelector("[aria-label='Eigener Text']") as HTMLInputElement;
+    const advanced = within(window.document.querySelector("#erweitert") as unknown as HTMLElement);
+    const viewerText = advanced.getByRole("combobox", { name: "Nachricht des Zuschauers" }) as unknown as HTMLSelectElement;
+    const override = advanced.getByRole("textbox", { name: "Eigener Text für diese Regel" }) as HTMLInputElement;
     expect(viewerText).toHaveValue("false");
     expect(override).toBeEnabled();
     fireEvent.change(viewerText, { target: { value: "true" } });
@@ -2603,6 +2632,75 @@ describe("rules page editor", () => {
     await vi.waitFor(() => expect(saved).toBeDefined());
     expect(saved!.tts_user_text).toBe(true);
     expect(saved!.text_override).toBe("Unabhängiger Override");
+  });
+
+  it("explains the advanced settings without changing the stored values", async () => {
+    const rule = { ...roundTripRule, priority: 0, tts_user_text: null, text_override: "{name} {event}" };
+    let saved: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      if (url.pathname.endsWith("/rules/77") && init.method === "PUT") {
+        saved = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ ...rule, ...saved, revision: 5 });
+      }
+      return Response.json({ rules: [{ ...rule, ...saved }] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
+    const section = window.document.querySelector("#erweitert") as unknown as HTMLElement;
+    const advanced = within(section);
+    const queue = advanced.getByRole("combobox", { name: "Wenn mehrere Alerts warten" }) as unknown as HTMLSelectElement;
+    const viewer = advanced.getByRole("combobox", { name: "Nachricht des Zuschauers" }) as unknown as HTMLSelectElement;
+    const options = (select: HTMLSelectElement) => Array.from(select.options, (option) => [option.value, option.textContent]);
+    expect(options(queue)).toEqual([["0", "Der Reihe nach"], ["1", "Vor den normalen Alerts"]]);
+    expect(options(viewer)).toEqual([["default", "Vorlesen, wenn im Alert an"], ["true", "Immer vorlesen"],
+      ["false", "Nie vorlesen"]]);
+    const text = advanced.getByRole("textbox", { name: "Eigener Text für diese Regel" });
+    expect(text).toHaveAccessibleDescription(
+      "Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang.");
+    expect(advanced.getByText("Eigener Text für diese Regel")).toBeVisible();
+    expect(section.querySelector(".satz-text-preview")?.textContent).toMatch(/^Vorschau: Mara /u);
+    expect(section).toHaveTextContent("Ob der Alert spricht, stellst du in den Alert-Einstellungen ein.");
+
+    fireEvent.change(queue, { target: { value: "1" } });
+    fireEvent.change(viewer, { target: { value: "false" } });
+    saveRules(window.document);
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    expect(saved!.priority).toBe(1);
+    expect(saved!.tts_user_text).toBe(false);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77'] .rule-tags"))
+      .toHaveTextContent("Vorrang"));
+  });
+
+  it("says that the viewer message setting does not apply while a variant lets Topfi speak", async () => {
+    const rule = { ...roundTripRule, event_type: "channel.cheer", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
+    const viewer = within(window.document.querySelector("#erweitert") as unknown as HTMLElement)
+      .getByRole("combobox", { name: "Nachricht des Zuschauers" });
+    const action = window.document.querySelector("[aria-label='Aktion']") as unknown as HTMLSelectElement;
+    const hint = "Gilt nicht, wenn Topfi spricht.";
+    expect(window.document.querySelector("#erweitert")).not.toHaveTextContent(hint);
+    expect(viewer).not.toHaveAttribute("aria-describedby");
+
+    fireEvent.change(action, { target: { value: "topfi" } });
+    expect(viewer).toHaveAccessibleDescription(hint);
+
+    fireEvent.change(action, { target: { value: "alert" } });
+    expect(window.document.querySelector("#erweitert")).not.toHaveTextContent(hint);
+    expect(viewer).not.toHaveAttribute("aria-describedby");
   });
 
   it("shows and edits existing side effects inside variant details", async () => {

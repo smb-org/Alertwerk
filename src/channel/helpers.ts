@@ -181,3 +181,12 @@ export function hasControlCharacters(value: string): boolean {
     return code <= 31 || code === 127;
   });
 }
+
+export function isLogin(value: string): boolean { return /^[a-z0-9_]{1,25}$/iu.test(value); }
+export function isDisplayName(value: string): boolean { return value.trim().length > 0 && value.length <= 50; }
+export function isListName(value: string): boolean { return /^[\p{L}\p{N}_ -]{1,40}$/u.test(value); }
+
+export function validateAlertName(value: unknown): { field: string; code: string } | null {
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 80
+    ? null : { field: "name", code: "text" };
+}

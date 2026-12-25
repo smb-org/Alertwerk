@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { signLink } from "../../src/crypto";
 import { handleRequest, type WorkerEnvironment } from "../../src/index";
@@ -15,6 +15,77 @@ function channel(channelId: string) {
 }
 
 afterEach(async () => cleanupWorkerTestEnvironment(mediaChannels, new Set(), new Set()));
+
+/** The row an upload leaves behind for a file under `c/`. */
+async function addMediaRow(channelId: string, key: string): Promise<void> {
+  await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance: unknown, state: DurableObjectState) => {
+    state.storage.sql.exec(`INSERT INTO media (r2_key, kind, mime, bytes, name, created_at)
+      VALUES (?, 'image', 'image/png', 6, ?, 1)`, key, key);
+  });
+}
+
+/** What deleting a medium leaves behind while its file still exists. */
+async function markPendingDeletion(channelId: string, key: string): Promise<void> {
+  await runInDurableObject(env.CHANNEL.getByName(channelId), (_instance: unknown, state: DurableObjectState) => {
+    state.storage.sql.exec("UPDATE media SET pending_deletion = 1 WHERE r2_key = ?", key);
+  });
+}
+
+/** An active channel and a fetch of one of its media through the overlay link. */
+async function overlayChannel(channelId: string) {
+  const workerEnv = env as unknown as WorkerEnvironment;
+  await channel(channelId).activate(channelId);
+  const token = await signLink(workerEnv.LINK_KEY!, channelId, "o", 0);
+  return (key: string, headers: Record<string, string> = {}) => handleRequest(new Request(
+    `https://alertwerk.test/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`, { headers }
+  ), workerEnv);
+}
+
+describe("overlay link and the deletion status", () => {
+  const bucket = (env as unknown as WorkerEnvironment).MEDIA;
+
+  it("no longer serves a medium that is being deleted", async () => {
+    const channelId = "7003";
+    const key = `c/${channelId}/media/trashed`;
+    const get = await overlayChannel(channelId);
+    await bucket.put(key, "abcdef");
+    await addMediaRow(channelId, key);
+    for (const [headers, status] of [[{}, 200], [{ Range: "bytes=1-3" }, 206]] as const) {
+      const response = await get(key, headers);
+      expect(response.status).toBe(status);
+      await response.arrayBuffer();
+    }
+
+    await markPendingDeletion(channelId, key);
+
+    expect((await get(key)).status).toBe(404);
+    expect((await get(key, { Range: "bytes=1-3" })).status).toBe(404);
+    expect(await bucket.head(key)).not.toBeNull();
+    await bucket.delete(key);
+  });
+
+  it("needs no media row for default and TTS files", async () => {
+    const channelId = "7004";
+    const get = await overlayChannel(channelId);
+    for (const key of [`tts/${channelId}/voice.mp3`, "default/without-row.png"]) {
+      await bucket.put(key, "abcdef");
+      const response = await get(key);
+      expect(response.status, key).toBe(200);
+      await response.arrayBuffer();
+      await bucket.delete(key);
+    }
+  });
+
+  it("answers 404 for a channel file without a media row", async () => {
+    const channelId = "7005";
+    const key = `c/${channelId}/media/orphan`;
+    const get = await overlayChannel(channelId);
+    await bucket.put(key, "abcdef");
+
+    expect((await get(key)).status).toBe(404);
+    await bucket.delete(key);
+  });
+});
 
 describe("protected media delivery", () => {
   it("enforces documented per-channel media count and byte quotas", () => {
@@ -126,6 +197,7 @@ describe("protected media delivery", () => {
     try {
       const instance = channel(channelId);
       await instance.activate(channelId);
+      await addMediaRow(channelId, key);
       const token = await signLink(workerEnv.LINK_KEY!, channelId, "o", 0);
       const rangeResponse = await handleRequest(new Request(
         `https://alertwerk.test/media/${encodeURIComponent(key)}?t=${encodeURIComponent(token)}`,

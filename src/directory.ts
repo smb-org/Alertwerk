@@ -61,10 +61,10 @@ const DIRECTORY_SCHEMA_VERSION = 7;
 /**
  * Highest stored version this state starts on without migrating or writing the version back. Never lower this below
  * the current version: a revert of a later migration must still start on the state that migration left behind. Tolerated
- * is exactly the current version plus what the next migration adds as nullable columns this state does not read; it is
- * not a general rule that one version more is always fine.
+ * is exactly the current version plus the table `change_outbox`, which the next migration adds and this state does not
+ * read; it is not a general rule that one version more is always fine.
  */
-const DIRECTORY_SCHEMA_TOLERATED_VERSION = 7;
+const DIRECTORY_SCHEMA_TOLERATED_VERSION = 8;
 /** Back-off after a lookup of profile pictures; a successful one ends it. */
 const PROFILE_IMAGE_RETRY_MS = 5 * 60_000;
 const CHAT_SLOT_RESERVATION_TTL_MS = 60_000;
