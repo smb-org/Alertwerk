@@ -328,7 +328,7 @@ Branch `feat/verlauf-aufzeichnen`, abgezweigt von `main` mit Schritt 0. PR mit �
   - „Entfernen einer Variante ist geschützt und nennt sie in `removed`“.
   - „Varianten an Tag 0 entfernt, Alert an Tag 80 gelöscht: Der Regelstand läuft mit dem Alert-Stand ab“ (Teil von K7).
   - „Rücknahme einer Chat-Regel“: beide Einträge dieselbe Person, der zweite mit `origin = rollback`. Bei vollem geschütztem Platz und nach dem Schreiben gescheitertem `commitChatSlotReservation`: Anlegen und Ändern werden vollständig zurückgenommen, Antwort `409` mit `chat_capacity`.
-- [ ] Umsetzen. Der Eintrag entsteht in der Transaktion von `applySubscriptionCoverageChange`. Verschobene Nachbarregeln sind keine eigenen Elemente. `rowsWritten`-Budget: höchstens 8 zusätzliche Zeilen je Einzeländerung, im Test festhalten.
+- [ ] Umsetzen. Der Eintrag entsteht in der Transaktion von `applySubscriptionCoverageChange`. Verschobene Nachbarregeln sind keine eigenen Elemente. `rowsWritten`-Budget: höchstens 10 zusätzliche Zeilen je Einzeländerung (gemessen: Eintrag 5, Element 3 bis 4, je Summe in `kv` 1), im Test festhalten.
 - [ ] Commit: `✨ feat(changes): Alerts und Regeln protokollieren`
 
 ### Task 1.5: Listen, Zähler, Einstellungen, Geheimnisse, Links

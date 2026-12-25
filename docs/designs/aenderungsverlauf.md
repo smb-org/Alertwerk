@@ -333,7 +333,7 @@ Nachgeschlagen in der Cloudflare-Doku über Context7 am 2026-12-25; vor dem Umse
 - **Anlassfall:** 30 Alerts mit Regeln etwa 0,15 MB, im Extrem 30 × 64 KB = 1,9 MB plus Regeln.
 - **Üblicher Kanal:** 30 Speichervorgänge am Tag zu 5 KB ergeben in 90 Tagen 13,5 MB.
 - **Sehr aktiver Kanal:** 200 am Tag zu 10 KB ergeben 180 MB. Deshalb braucht es eine Obergrenze.
-- **Schreibzeilen:** höchstens 8 je Änderung an einem Element (Eintrag, Element, Indizes), noch einmal so viele beim Aufräumen. Gegen 100.000 am Tag unerheblich.
+- **Schreibzeilen:** höchstens 10 je Änderung an einem Element (Eintrag, Element, Indizes, Summen in `kv`), noch einmal so viele beim Aufräumen. Gegen 100.000 am Tag unerheblich.
 - **R2:** kein Zuwachs über die heutigen 500 MB und 100 Dateien je Kanal, weil der Papierkorb mitzählt.
 
 ### 8.3 Fristen und Obergrenze
