@@ -68,7 +68,7 @@ describe("settings shell", () => {
     }));
   }
 
-  it("keeps all nine panels mounted and changes the active tab", async () => {
+  it("keeps all ten panels mounted and changes the active tab", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "https://alertwerk.test").pathname;
       if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
@@ -98,7 +98,7 @@ describe("settings shell", () => {
     expect(rail.getAllByRole("link").map((link) => link.textContent)).toEqual(["Live", "Regeln", "Alerts", "Material", "Kanal"]);
     expect(rail.getByRole("link", { name: "Regeln" })).toHaveAttribute("aria-current", "page");
     for (const [place, names] of [["Alerts", ["Galerie", "Szene"]], ["Material", ["Medien", "Zähler", "Listen", "Stimme"]],
-      ["Kanal", ["Verbindung", "Topfi"]]] as const) {
+      ["Kanal", ["Verbindung", "Topfi", "Team"]]] as const) {
       fireEvent.keyDown(rail.getByRole("link", { name: place }), { key: "ArrowRight" });
       const menu = within(within(screen.getByRole("navigation", { name: "Einstellungsbereiche" })).getByRole("group", { name: place }));
       expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([...names]);
@@ -113,7 +113,7 @@ describe("settings shell", () => {
     expect(rail.getByRole("group", { name: "Material" })).toBeInTheDocument();
     fireEvent.keyDown(rail.getByRole("link", { name: "Material" }), { key: "Escape" });
     vi.useRealTimers();
-    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "event-log"]) {
+    for (const section of ["rules", "alerts", "scene", "lists", "counters", "media", "voice", "topfi", "connection", "team", "event-log"]) {
       expect(document.querySelector(`[data-panel="${section}"]`)).toBeInTheDocument();
     }
     expect(document.querySelector('[data-panel="rules"]')).not.toHaveAttribute("hidden");
@@ -282,6 +282,10 @@ describe("settings column", () => {
   const details = () => column().querySelector("details")!;
   const summary = () => column().querySelector("summary")!;
   const slot = () => undefined;
+  // Ein bedienbares Element in der Regelspalte, wie es die Regelseite per Portal setzt.
+  const testSlot = (element: HTMLDivElement | null) => {
+    if (element && !element.firstChild) element.appendChild(Object.assign(document.createElement("select"), { className: "test-control" }));
+  };
 
   beforeEach(() => stubMatchMedia());
 
@@ -300,7 +304,7 @@ describe("settings column", () => {
 
   // Alle Plätze haben einen Abnehmer, also hat jeder Bereich aus der Tabelle seine Spalte.
   const aside = (section: string) => <Aside channelId="1234" activeSection={section}
-    onRuleTestMount={slot} onTopfiMount={slot} onVoiceMount={slot} />;
+    onRuleTestMount={testSlot} onVoiceMount={slot} />;
 
   afterEach(() => resizeTo(1440));
 
@@ -308,9 +312,9 @@ describe("settings column", () => {
     stubApi();
     renderDashboard(<SettingsPage channelId="1234" />);
     for (const [section, shown] of [["rules", true], ["lists", false], ["counters", false], ["media", false],
-      ["connection", true], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
+      ["connection", false], ["topfi", false], ["team", false], ["alerts", false], ["scene", false], ["event-log", false]] as const) {
       await openViewWhenReady({ rules: "Regeln", lists: "Listen", counters: "Zähler",
-        media: "Medien", connection: "Verbindung und Status", alerts: "Alerts", scene: "Szene", "event-log": "Ereignisse" }[section]);
+        media: "Medien", connection: "Verbindung und Status", topfi: "Topfi", team: "Team", alerts: "Alerts", scene: "Szene", "event-log": "Ereignisse" }[section]);
       expect(column().hidden, section).toBe(!shown);
     }
   });
@@ -327,13 +331,9 @@ describe("settings column", () => {
     const cards = () => [...column().querySelectorAll("h2")].filter((heading) => !heading.closest("[hidden]"))
       .map((heading) => heading.textContent);
     expect(cards()).toEqual(["Vorschau", "Testen"]);
-    view.rerender(aside("connection"));
-    expect(cards()).toEqual(["OBS einrichten", "Testen", "Status"]);
-    for (const section of ["topfi", "voice"]) {
-      view.rerender(aside(section));
-      expect(cards()).toEqual([]);
-      expect(column().querySelector(`[data-aside-slot="${section}"]`)!.closest("[hidden]")).toBeNull();
-    }
+    view.rerender(aside("voice"));
+    expect(cards()).toEqual([]);
+    expect(column().querySelector(`[data-aside-slot="voice"]`)!.closest("[hidden]")).toBeNull();
   });
 
   it("names the collapsed column per section", () => {
@@ -342,9 +342,7 @@ describe("settings column", () => {
     const view = renderDashboard(aside("rules"));
     for (const [section, label, open] of [
       ["rules", "Vorschau und Test", false],
-      ["topfi", "Vorschau, Verbindung und letzte Delegation", false],
-      ["voice", "Vorhören", true],
-      ["connection", "OBS-Hilfe, Test und Status", false]
+      ["voice", "Vorhören", true]
     ] as const) {
       view.rerender(aside(section));
       expect(column().hidden).toBe(false);
@@ -382,13 +380,13 @@ describe("settings column", () => {
     expect(details().open).toBe(false);
 
     resizeTo(1280);
-    for (const section of ["voice", "rules", "connection"]) {
+    for (const section of ["voice", "rules"]) {
       view.rerender(aside(section));
       expect(details().open, section).toBe(true);
     }
 
     resizeTo(1279);
-    for (const [section, open] of [["connection", false], ["rules", true], ["voice", false]] as const) {
+    for (const [section, open] of [["rules", true], ["voice", false]] as const) {
       view.rerender(aside(section));
       expect(details().open, section).toBe(open);
     }
@@ -397,8 +395,8 @@ describe("settings column", () => {
   it("hands over focus between 1279 and 1280 px", () => {
     stubApi();
     resizeTo(1280);
-    const view = renderDashboard(aside("connection"));
-    const select = column().querySelector<HTMLElement>("[data-test-type]")!;
+    const view = renderDashboard(aside("rules"));
+    const select = column().querySelector<HTMLElement>(".test-control")!;
     select.focus();
     resizeTo(1279);
     expect(details().open).toBe(false);
@@ -417,7 +415,7 @@ describe("settings column", () => {
     expect(select).toHaveFocus();
 
     // Ohne bedienbares Element nimmt die Spalte selbst den Fokus.
-    view.rerender(aside("topfi"));
+    view.rerender(aside("voice"));
     summary().focus();
     resizeTo(1280);
     expect(column().contains(document.activeElement)).toBe(true);
@@ -427,19 +425,19 @@ describe("settings column", () => {
   it("finds the focus again when the browser drops it before the change event", () => {
     stubApi();
     resizeTo(1279);
-    renderDashboard(aside("connection"));
+    renderDashboard(aside("rules"));
     act(() => summary().focus());
     // Die Aufklappzeile ist ab 1280 px nicht mehr dargestellt, Chromium nimmt ihr den Fokus teils sofort.
     window.innerWidth = 1280;
     act(() => summary().blur());
     resizeTo(1280);
-    expect(column().querySelector("[data-test-type]")).toHaveFocus();
+    expect(column().querySelector(".test-control")).toHaveFocus();
   });
 
   it("does not take the focus back after the user left the summary", () => {
     stubApi();
     resizeTo(1279);
-    renderDashboard(aside("connection"));
+    renderDashboard(aside("rules"));
     act(() => summary().focus());
     act(() => summary().blur());
     resizeTo(1280);
@@ -449,7 +447,7 @@ describe("settings column", () => {
   it("leaves focus outside the column alone", () => {
     stubApi();
     resizeTo(1280);
-    renderDashboard(<><button type="button">Außen</button>{aside("connection")}</>);
+    renderDashboard(<><button type="button">Außen</button>{aside("rules")}</>);
     screen.getByRole("button", { name: "Außen" }).focus();
     resizeTo(1279);
     resizeTo(1280);

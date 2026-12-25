@@ -15,7 +15,7 @@ const status = (patch: Record<string, unknown> = {}) => ({ configured: true, ena
 const delegation = (outcome: string) => ({ seq: 41, at, type: "channel.raid", outcome });
 
 const find = (selector: string) => document.querySelector<HTMLElement>(selector);
-const column = () => find("[data-settings-aside]")!;
+const page = () => find('[data-panel="topfi"]')!;
 const card = () => find("[data-topfi-delegation]")!;
 const checkButton = () => find("[data-topfi-check]") as HTMLButtonElement;
 const checkResult = () => find("[data-topfi-check-result]")!;
@@ -120,10 +120,10 @@ describe("Topfi-Seite", () => {
     expect(hint().parentElement).toHaveAttribute("data-reserve", hint().textContent);
   });
 
-  it("names the column preview in the hint under the preview image", async () => {
+  it("names the page preview in the hint under the preview image", async () => {
     await setup();
     openTopfi();
-    expect(find(".topfi-preview-image-setting small")).toHaveTextContent("Seitenspalte");
+    expect(find(".topfi-preview-image-setting small")).toHaveTextContent("hier");
     expect(find(".topfi-preview-image-setting small")).toHaveTextContent("Szeneneditor");
   });
 });
@@ -415,16 +415,13 @@ describe("Topfi-Status und Delegation", () => {
   });
 });
 
-describe("Topfi-Spalte: Verbindung", () => {
-  it("shows the check button only in the column", async () => {
+describe("Topfi-Seite: Verbindung", () => {
+  it("shows the check button once, on the Topfi page", async () => {
     await setup({ topfiCheckFailure: "rate_limited" });
-    expect(checkButton()).toBeNull();
     openTopfi();
-    expect(column().hidden).toBe(false);
+    expect(find("[data-settings-aside]")!.hidden).toBe(true);
     expect(document.querySelectorAll("[data-topfi-check]")).toHaveLength(1);
-    expect(column().contains(checkButton())).toBe(true);
-    const topfiCard = screen.getByRole("checkbox", { name: "Delegation aktiv" }).closest(".card");
-    expect(topfiCard?.contains(chip())).toBe(true);
+    expect(page().contains(checkButton())).toBe(true);
     await waitFor(() => expect(checkButton()).toBeEnabled());
     fireEvent.click(checkButton());
     await waitFor(() => expect(checkResult()).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute."));
@@ -432,20 +429,14 @@ describe("Topfi-Spalte: Verbindung", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each(["closed", "left"])("shows a failed check as a toast when the column was %s meanwhile", async (how) => {
-    resizeTo(1024);
+  it("shows a failed check as a toast when the page was left meanwhile", async () => {
     const app = await setup({ deferTopfiCheck: true });
     openTopfi();
-    const details = column().querySelector("details")!;
-    expect(details.open).toBe(false);
-    fireEvent.click(details.querySelector("summary")!);
-    expect(details.open).toBe(true);
     await waitFor(() => expect(checkButton()).toBeEnabled());
     fireEvent.click(checkButton());
     expect(checkResult()).toHaveTextContent("Verbindung wird geprüft …");
     expect(checkButton()).toBeDisabled();
-    if (how === "closed") fireEvent.click(details.querySelector("summary")!);
-    else openView("Listen");
+    openView("Listen");
     app.finishTopfiCheck();
     expect(await screen.findByRole("alert")).toHaveTextContent("Zu viele Prüfungen. Bitte warte eine Minute.");
     openTopfi();
@@ -542,14 +533,14 @@ describe("Topfi-Spalte: Verbindung", () => {
   });
 });
 
-describe("Topfi-Spalte: Vorschau", () => {
+describe("Topfi-Seite: Vorschau", () => {
   const frame = () => find("[data-topfi-scene-preview]")!;
   const box = () => frame().querySelector<HTMLElement>("[data-topfi-scene-box]");
 
   it("previews unsaved subtitles and image", async () => {
     const app = await setup();
     openTopfi();
-    expect(await within(column()).findByRole("img", { name: "Topfi in der Szene" })).toBeInTheDocument();
+    expect(await within(page()).findByRole("img", { name: "Topfi in der Szene" })).toBeInTheDocument();
     expect(frame().style.aspectRatio).toBe("1920 / 1080");
     expect(box()!.style).toMatchObject({ left: "64.84%", top: "28.52%", width: "26.56%" });
     expect(box()!.querySelector("[data-topfi-preview-subtitles]")).toBeInTheDocument();
@@ -594,7 +585,7 @@ describe("Topfi-Spalte: Vorschau", () => {
     fireEvent.click(screen.getByLabelText("Untertitel"));
     for (let round = 0; round < 2; round++) {
       openTopfi();
-      fireEvent.click(within(column()).getByRole("button", { name: "In der Szene platzieren" }));
+      fireEvent.click(within(page()).getByRole("button", { name: "In der Szene platzieren" }));
       expect(viewLink("Szene")).toHaveAttribute("aria-current", "page");
       expect(sceneBox()).toHaveClass("is-selected");
       expect(sceneBox()).toHaveFocus();
@@ -605,7 +596,7 @@ describe("Topfi-Spalte: Vorschau", () => {
   });
 });
 
-describe("Topfi-Spalte: letzte Delegation", () => {
+describe("Topfi-Seite: letzte Delegation", () => {
   it.each([
     ["running", "läuft"], ["played", "gespielt"], ["unconfirmed", "Ende nicht bestätigt"],
     ["fallback", "Ersatz-Alert"], ["failed", "fehlgeschlagen"], ["constructor", "unbekannt"]
@@ -615,7 +606,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
     await waitFor(() => expect(find("[data-topfi-delegation-outcome]")).toHaveTextContent(label));
     expect(card()).toHaveTextContent("Raid");
     expect(card()).toHaveTextContent("30.11.2026, 14:32");
-    expect(within(card()).getByRole("link", { name: "Im Event-Log ansehen" })).toBeInTheDocument();
+    expect(within(card()).getByRole("link", { name: "Bei den Ereignissen ansehen" })).toBeInTheDocument();
     expect(card()).not.toHaveTextContent("Stand von");
   });
 
@@ -628,7 +619,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
 
     const empty = await setup({ topfiStatus: status() });
     openTopfi();
-    await waitFor(() => expect(card()).toHaveTextContent("Keine Delegation im Event-Log."));
+    await waitFor(() => expect(card()).toHaveTextContent("Keine Delegation bei den Ereignissen."));
     expect(within(card()).queryByRole("link")).toBeNull();
     empty.unmount();
 
@@ -661,7 +652,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
 
     app.setTopfiStatus({ configured: false, enabled: false, last: null, last_delegation: null }, false);
     await refetchStatus(app);
-    await waitFor(() => expect(card()).toHaveTextContent("Keine Delegation im Event-Log."));
+    await waitFor(() => expect(card()).toHaveTextContent("Keine Delegation bei den Ereignissen."));
   });
 
   it("opens the delegation in the event log twice in a row", async () => {
@@ -669,7 +660,7 @@ describe("Topfi-Spalte: letzte Delegation", () => {
     for (let round = 0; round < 2; round++) {
       openTopfi();
       await waitFor(() => expect(find("[data-topfi-delegation-outcome]")).not.toBeNull());
-      fireEvent.click(within(card()).getByRole("link", { name: "Im Event-Log ansehen" }));
+      fireEvent.click(within(card()).getByRole("link", { name: "Bei den Ereignissen ansehen" }));
       expect(viewLink("Ereignisse")).toHaveAttribute("aria-current", "page");
       // Die Liste zeigt nur Ereignis 40, das gewählte steht trotzdem in den Details.
       expect(await screen.findByText("Raider 41")).toBeInTheDocument();

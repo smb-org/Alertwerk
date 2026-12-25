@@ -10,7 +10,8 @@ export const places = [
     { id: "lists", label: "Listen", hash: "#material/listen" }, { id: "voice", label: "Stimme", hash: "#material/stimme" }
   ] },
   { id: "channel", label: "Kanal", views: [
-    { id: "connection", label: "Verbindung", hash: "#kanal/verbindung" }, { id: "topfi", label: "Topfi", hash: "#kanal/topfi" }
+    { id: "connection", label: "Verbindung", hash: "#kanal/verbindung" }, { id: "topfi", label: "Topfi", hash: "#kanal/topfi" },
+    { id: "team", label: "Team", hash: "#kanal/team" }
   ] }
 ] as const;
 

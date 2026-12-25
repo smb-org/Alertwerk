@@ -13,7 +13,7 @@ export interface ConnectionStatus {
 
 export interface Subscriptions {
   subscriptions?: { ids?: string[] };
-  sync?: { status?: string; updatedAt?: number };
+  sync?: { status?: string; updatedAt?: number; failedTypes?: string[] };
 }
 
 export interface ConnectionLinks {

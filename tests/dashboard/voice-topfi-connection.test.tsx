@@ -537,10 +537,11 @@ describe("Stimme, Topfi und Verbindung", () => {
       { userId: "owner-id", login: "fixture_channel", role: "owner" },
       { userId: "manager-id", login: "helper", role: "manager" }
     ] });
+    await openViewWhenReady("Team");
     expect(await screen.findByText("@fixture_channel")).toBeInTheDocument();
     expect(screen.getByText("Besitzer")).toBeInTheDocument();
     expect(screen.getByText("@helper")).toBeInTheDocument();
-    expect(screen.getAllByText("Manager")).toHaveLength(2);
+    expect(screen.getAllByText("Manager")).toHaveLength(1);
   });
 
   it("reports EventSub reconciliation independently and leaves unknown overlay socket status unclaimed", async () => {
@@ -961,9 +962,9 @@ describe("Verbindung: OBS-Hilfe und Status", () => {
   it("keeps the preview out of the connection column", async () => {
     await setup();
     openConnection();
-    const headings = [...document.querySelectorAll("[data-settings-aside] h2")].filter((heading) => !heading.closest("[hidden]"))
-      .map((heading) => heading.textContent);
-    expect(headings).toEqual(["OBS einrichten", "Testen", "Status"]);
+    // Verbindung hat keine Seitenspalte mehr; die Seite zeigt keine Szenenvorschau.
+    expect(document.querySelector<HTMLElement>("[data-settings-aside]")!.hidden).toBe(true);
+    expect(document.querySelector('[data-panel="connection"] [data-topfi-scene-box]')).toBeNull();
   });
 
   it("edits the queue and chat limits through the page save bar", async () => {

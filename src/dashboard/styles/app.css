@@ -3,6 +3,7 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./legacy.css" layer(legacy);
 @import "./shell.css";
+@import "./channel.css";
 /* Beispielklassen aus Tests gehören nicht in die Auslieferung. */
 @source not "../../../tests";
 

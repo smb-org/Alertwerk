@@ -1159,14 +1159,15 @@ test("captures a Topfi rule variant and the write-only secrets panel at desktop 
     if (viewport.width >= 1440) {
       const boxOf = async (locator: Locator) => (await locator.boundingBox())!;
       const settings = await boxOf(page.locator(".topfi-settings"));
-      const heading = await boxOf(page.locator(".topfi-settings .card-head h2"));
       const status = await boxOf(page.locator("[data-topfi-status]"));
       const card = await boxOf(secrets);
-      const check = await boxOf(page.locator("[data-settings-aside] [data-topfi-check]"));
-      expect(Math.abs(heading.y + heading.height / 2 - status.y - status.height / 2)).toBeLessThan(3);
-      expect(status.x + status.width).toBeLessThanOrEqual(settings.x + settings.width);
-      expect(card.y).toBeGreaterThanOrEqual(settings.y + settings.height);
-      expect(check.x).toBeGreaterThanOrEqual(settings.x + settings.width);
+      const check = await boxOf(page.locator("[data-panel=topfi] [data-topfi-check]"));
+      const place = await boxOf(page.locator("[data-panel=topfi] [data-topfi-place]"));
+      // Strecke oben, darunter links die Einstellungen mit den Zugangsdaten, rechts die Vorschau.
+      expect(status.y + status.height).toBeLessThanOrEqual(settings.y);
+      expect(card.y).toBeGreaterThanOrEqual(check.y + check.height);
+      expect(check.x + check.width).toBeLessThanOrEqual(settings.x + settings.width);
+      expect(place.x).toBeGreaterThanOrEqual(settings.x + settings.width);
       await page.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; });
     } else await secrets.scrollIntoViewIfNeeded();
     const settingsPath = resolve(output, `topfi-settings-secrets-${viewport.width}x${viewport.height}.png`);

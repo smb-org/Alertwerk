@@ -1,14 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type SyntheticEvent } from "react";
-import { EVENT_TYPES } from "../../shared/types";
-import { displayError, request } from "../data/api";
-import { eventLabels } from "../labels";
-import { useWrite } from "../data/writes";
-import { toast } from "../shell/toast";
-import { useSavedSceneSize } from "../data/scene-size";
-import { useConnectionLinks, useConnectionStatus } from "./connection-data";
-
-const genericTestTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
-
 /**
  * Bis zu dieser Breite ist die Spalte eingeklappt. Dieselbe Abfrage steht in `legacy.css`. Die breite
  * Lage ist ihre Verneinung, damit auch gebrochene Breiten (Browserzoom) zwischen 1279 und 1280 px
@@ -18,44 +8,25 @@ const NARROW = "(max-width: 1279px)";
 const CONTROLS = "a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)";
 
 type MountRef = (element: HTMLDivElement | null) => void;
-type AsideSection = "rules" | "topfi" | "voice" | "connection";
+type AsideSection = "rules" | "voice";
 
 /** Aufklappzeile unter 1280 px und ob sie dort zu Beginn offen ist. */
 const columns: Record<AsideSection, { summary: string; open: boolean }> = {
   rules: { summary: "Vorschau und Test", open: false },
-  topfi: { summary: "Vorschau, Verbindung und letzte Delegation", open: false },
-  voice: { summary: "Vorhören", open: true },
-  connection: { summary: "OBS-Hilfe, Test und Status", open: false }
+  voice: { summary: "Vorhören", open: true }
 };
 
 /**
  * Rahmen der Seitenspalte. Bereiche füllen ihren Platz per Portal, `on…Mount` reicht das Element dafür
- * hinaus. Topfi und Stimme haben nur dann eine Spalte, wenn jemand ihren Platz abnimmt.
+ * hinaus. Die Stimme hat nur dann eine Spalte, wenn jemand ihren Platz abnimmt.
  */
-export function Aside({ channelId, activeSection, onRulePreviewMount, onRuleTestMount, onTopfiMount, onVoiceMount }: {
+export function Aside({ activeSection, onRulePreviewMount, onRuleTestMount, onVoiceMount }: {
   channelId: string; activeSection: string;
-  onRulePreviewMount?: MountRef; onRuleTestMount?: MountRef; onTopfiMount?: MountRef; onVoiceMount?: MountRef;
+  onRulePreviewMount?: MountRef; onRuleTestMount?: MountRef; onVoiceMount?: MountRef;
 }) {
-  const filled = activeSection === "topfi" ? onTopfiMount !== undefined
-    : activeSection === "voice" ? onVoiceMount !== undefined : Object.hasOwn(columns, activeSection);
+  const filled = activeSection === "voice" ? onVoiceMount !== undefined : Object.hasOwn(columns, activeSection);
   const section = filled ? activeSection as AsideSection : null;
   const { detailsRef, contentRef, summaryProps, onToggle } = useColumnState(section);
-  const [eventType, setEventType] = useState<string>(genericTestTypes[0] ?? "alertwerk.test");
-  const testWrite = useWrite<{ event_type: string }, unknown>({
-    channelId,
-    resource: "test",
-    fn: ({ event_type }) => fetchTest(channelId, event_type),
-    onSaved: () => toast("Test gesendet.")
-  });
-
-  async function sendGenericTest(): Promise<void> {
-    try {
-      await testWrite.run({ event_type: eventType });
-    } catch (error) {
-      toast(`Test konnte nicht gesendet werden: ${displayError(error)}`, "error");
-    }
-  }
-
   return <aside className="section-aside" data-settings-aside hidden={section === null}>
     <details ref={detailsRef} onToggle={onToggle}>
       <summary {...summaryProps}>{section && columns[section].summary}</summary>
@@ -68,18 +39,7 @@ export function Aside({ channelId, activeSection, onRulePreviewMount, onRuleTest
           <h2>Testen</h2>
           <div className="contents" data-rule-test-mount ref={onRuleTestMount} />
         </section>
-        <div className="contents" data-aside-slot="topfi" hidden={section !== "topfi"} ref={onTopfiMount} />
         <div className="contents" data-aside-slot="voice" hidden={section !== "voice"} ref={onVoiceMount} />
-        {section === "connection" && <ObsHelp channelId={channelId} />}
-        <section className="card aside-card" data-generic-test hidden={section !== "connection"}>
-          <h2>Testen</h2>
-          <label>Ereignis<select data-test-type value={eventType} onChange={(event) => setEventType(event.currentTarget.value)}>
-            {genericTestTypes.map((type) => <option value={type} key={type}>{eventLabels[type] ?? "Ereignis"}</option>)}
-          </select></label>
-          <button type="button" className="btn-primary" data-test-send disabled={testWrite.isPending}
-            onClick={() => { void sendGenericTest(); }}>{testWrite.isPending ? "Wird gesendet …" : "Test senden"}</button>
-        </section>
-        {section === "connection" && <StatusCard channelId={channelId} />}
       </div>
     </details>
   </aside>;
@@ -147,54 +107,4 @@ function useColumnState(section: AsideSection | null) {
 
   const summaryProps = { ref: summaryRef, onFocus: () => { summaryFocused.current = true; }, onBlur: onSummaryBlur };
   return { detailsRef, contentRef, summaryProps, onToggle };
-}
-
-/** Die URL steht nicht hier, sondern im Feld auf der Seite. Der Feldname führt dorthin. */
-function ObsHelp({ channelId }: { channelId: string }) {
-  const size = useSavedSceneSize(channelId);
-  const links = useConnectionLinks(channelId);
-  const hasUrl = typeof links.data?.links?.overlay === "string";
-  const failed = links.isError && !hasUrl;
-  const settled = !links.isPending && !failed;
-  const field = "Overlay-Browserquelle";
-  return <section className="card aside-card" data-obs-help>
-    <h2>OBS einrichten</h2>
-    <ol className="obs-steps">
-      <li>In OBS unter Quellen eine Browserquelle hinzufügen.</li>
-      <li>{failed ? "Die URL konnte nicht geladen werden." : settled && !hasUrl ? "Die URL erscheint hier nach der Freischaltung." : <>
-        Die URL aus dem Feld <span className="no-break">„{hasUrl ? <button type="button" className="aside-link aside-link-button" data-obs-url-link
-          onClick={() => document.querySelector<HTMLElement>("[data-copy-connection-overlay-url]")?.focus()}>{field}</button>
-          : field}“</span> auf dieser Seite einfügen.</>}</li>
-      <li>{size ? `Breite ${String(size.w)} und Höhe ${String(size.h)} eintragen.` : "Die Größe steht in der Szene."}</li>
-    </ol>
-  </section>;
-}
-
-function StatusCard({ channelId }: { channelId: string }) {
-  const status = useConnectionStatus(channelId);
-  const queueSize = status.data?.queue_size;
-  const lastAlert = status.data?.last_alert;
-  let lastAlertText = "—";
-  if (typeof lastAlert === "string") lastAlertText = lastAlert;
-  else if (lastAlert && Number.isSafeInteger(lastAlert.at) && typeof lastAlert.type === "string") {
-    const label = eventLabels[lastAlert.type] ?? "Weiteres Ereignis";
-    const time = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" }).format(new Date(lastAlert.at!));
-    lastAlertText = `${label} · ${time}`;
-  }
-
-  return <section className="card aside-card">
-    <h2>Status</h2>
-    <div className="status-list">
-      <div className="status-line"><span>Warteschlange</span>
-        <span className="mono" data-aside-queue>{Number.isFinite(queueSize) ? queueSize : "—"}</span>
-      </div>
-      <div className="status-line"><span>Letzter Alert</span>
-        <span className="mono" data-aside-last-alert>{lastAlertText}</span>
-      </div>
-    </div>
-  </section>;
-}
-
-async function fetchTest(channelId: string, eventType: string): Promise<unknown> {
-  return request(`/api/c/${encodeURIComponent(channelId)}/test`, { method: "POST", body: { event_type: eventType } });
 }

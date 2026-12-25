@@ -33,10 +33,11 @@ describe("channel picker", () => {
     expect(screen.getByText("Besitzer")).toBeInTheDocument();
     // Super-admins may now open invited channels too (issue #84).
     expect(screen.getAllByRole("link", { name: "Einstellungen öffnen" }).map((link) => link.getAttribute("href")))
-      .toEqual(["/settings/1111", "/settings/2222", "/settings/3333"]);
-    expect(screen.getByRole("heading", { name: "Invited Owner" }).parentElement).toHaveTextContent("Noch nicht autorisiert");
+      // Der eigene Kanal (user_id) steht oben unter „Dein Kanal“.
+      .toEqual(["/settings/2222", "/settings/1111", "/settings/3333"]);
+    expect(screen.getByRole("heading", { name: "Invited Owner" }).closest("article")).toHaveTextContent("Noch nicht autorisiert");
     expect(screen.getByRole("link", { name: "Autorisieren" })).toHaveAttribute("href", "/auth/authorize?c=2222");
-    expect(screen.getByRole("heading", { name: "Invited Manager" }).parentElement?.parentElement)
+    expect(screen.getByRole("heading", { name: "Invited Manager" }).closest("article"))
       .toHaveTextContent("Vorbereiten möglich; Twitch-Funktionen erst nach Autorisierung.");
     expect(screen.getByText("Manager")).toBeInTheDocument();
     expect(screen.getAllByText("Super-Admin")).toHaveLength(2);
