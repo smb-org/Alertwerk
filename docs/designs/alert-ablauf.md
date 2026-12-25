@@ -226,10 +226,11 @@ Tastatur, Screenreader und Platz:
 
 ### Zeitleiste und Vorschau
 
-- Im Editor hat die Stimme eine Beispiellänge von 5 s. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt. Die Beispielstimme gibt es nur, wenn auch der Server spräche: Sprachausgabe an, nicht neutral, Haupttext oder gesprochener Text vorhanden.
+- Im Editor hat die Stimme eine Beispiellänge von 5 s. Eine Schätzung aus dem Text wäre bei der Sub-Nachricht genauso geraten. Der Rückfallwert 1,2 s entfällt. Die Beispielstimme gibt es nur, wenn beim gewählten Vorschauereignis auch der Server etwas zu sprechen hätte. Darüber entscheidet dieselbe Funktion wie im Stream, mit den Beispielwerten, die dieses Ereignis wirklich liefert, und den gesperrten Begriffen des Kanals. Besteht der gesprochene Text nur aus `{message}` und ist „Zuschauertext vorlesen“ aus, gibt es also keine. Eigene Texte und Vorgaben einer Regel kennt der Editor dabei nicht.
 - Die Sprachspur endet mit der Stimme, statt wie heute bis zum Schluss zu reichen. Die Balken der Ebenen liegen dort, wo sie wirklich laufen, Einzelheiten unter [Anker auf der Zeitleiste](#anker-auf-der-zeitleiste). Ziehen ändert weiter nur Verzögerung und Dauer der Animation.
 - Damit zeigt die Zeitleiste auch bei bestehenden Alerts mit Stimme eine andere, richtigere Länge. Im Stream ändert sich dort nichts.
 - **Abspielen:** Die Vorschau folgt den berechneten Zeiten. Die Stimme selbst ist wie heute nicht zu hören. Späte Videos stehen bis zum Übergang still und unsichtbar, die Sprechanzeige erscheint nur während der Stimme.
+- **Ton:** Der Sound beginnt nur mit einem Durchlauf bei 0 von vorn. Startet die Wiedergabe später, beginnt er an der Stelle des Abspielkopfs, hinter seinem Ende bleibt er still. Heute startet ihn jede Änderung am Alert während der Wiedergabe neu.
 - **Vorspulen:** Der Abspielkopf zeigt den Zustand an dieser Stelle. Die Stelle im Video folgt aus der Zeit seit dem Start der Ebene, der Länge des Ausschnitts und „Video wiederholen“, auch ohne Zuschnitt. Heute rechnet `clipTimeSeconds` die Wiederholung nur bei zugeschnittenen Videos ein. Abspielen, Vorspulen und Schleife zeigen so dasselbe Bild.
 - **Schleife:** Jeder Durchlauf beginnt mit dem Anfangszustand, späte Videos wieder am Startpunkt.
 - **Bearbeiten:** Steht der Kopf bei 0 und läuft nichts, zeigt die Leinwand alle Ebenen. An anderen Stellen behält eine gewählte, gerade unsichtbare Ebene ihren Umriss.
@@ -258,9 +259,9 @@ Rahmen           [━━━━━━━━━━━━━━━━━━━━�
 
 **Marken**
 
-- Jeder Balken hat eine Startmarke direkt vor seinem Anfang und eine Endmarke direkt hinter seinem Ende. Sie liegen immer außerhalb des Balkens und damit nie auf einem Animationsbalken oder dessen Griff. Damit sie auch bei 0 und am Schluss Platz haben, bleibt links und rechts der Zeitachse je ein Rand von 16 px frei. Abspielkopf, Linie und Balken rechnen auf der Achse ohne die Ränder.
+- Jeder Balken hat eine Startmarke direkt vor seinem Anfang und eine Endmarke direkt hinter seinem Ende. Sie liegen immer außerhalb des Balkens und damit nie auf einem Animationsbalken oder dessen Griff. Damit sie auch bei 0 und am Schluss Platz haben, bleibt links und rechts der Zeitachse je ein Rand von 16 px frei. Balken, Marken, Linie, Abspielkopf und die Umrechnung beim Ziehen nutzen dasselbe Rechteck: die Achse ohne die Ränder.
 - Eine Marke ist 16 px breit und so hoch wie die Spur (18 px), die Zeilenhöhe bleibt 22 px. Das liegt unter dem üblichen Zielmaß von 24 px; die Felder im Panel sind der gleichwertige größere Weg.
-- Klick, Enter oder Leertaste schaltet um: „Sofort“ ↔ „Nach der Sprachausgabe“, „Am Schluss“ ↔ „Mit der Sprachausgabe“. Eine gehaltene Taste schaltet nur einmal. Ziehen an einer Marke bewirkt nichts.
+- Klick, Enter oder Leertaste schaltet um: „Sofort“ ↔ „Nach der Sprachausgabe“, „Am Schluss“ ↔ „Mit der Sprachausgabe“. Ein Tastendruck schaltet genau einmal, auch wenn die Taste gehalten wird. Ein Zug an einer Marke bewirkt nichts, auch wenn er auf ihr endet; als Zug gilt eine Bewegung von mehr als 4 px. Solange ein Zug an Animationsbalken oder Leinwand läuft, schaltet keine Marke um.
 - Marken und Panel ändern dieselben Felder über denselben Store und dieselbe Funktion. Jedes Umschalten ist genau ein Schritt für Rückgängig und Wiederholen, der Standard wird auch hier nicht gespeichert.
 - Der Tastaturfokus bleibt auf der Marke, auch wenn sie an eine andere Stelle rückt. Die Reihenfolge mit Tab ist je Zeile Startmarke, Animationsbalken, Endmarke.
 - Umschalten wählt die Ebene nicht an und wechselt den Reiter nicht. So verschiebt sich außerhalb der Zeitleiste nichts.
@@ -284,10 +285,11 @@ Rahmen           [━━━━━━━━━━━━━━━━━━━━�
 - **Ausgeblendete Ebene:** Das Auge in der Ebenenliste wirkt nur auf die Leinwand. Balken, Zeiten und Marken bleiben unverändert und bedienbar.
 - **Gesperrte Ebene:** Das Schloss schützt nur Lage und Größe. Marken und Animationsbalken bleiben bedienbar, wie die Felder im Panel.
 - **Ebene nicht in der Szene** (im gezeigten Zustand nicht sichtbar oder ohne Medium): Die Zeile bleibt, die Spur ist leer. Einstellen lässt sich die Ebene im Panel.
-- **Kurze Balken:** Ein Animationsbalken ist mindestens 8 px breit und liegt immer innerhalb seines Sichtbarkeitsbalkens; was darüber hinausragt, wird nur in der Anzeige gekappt oder hineingerückt. Ist der Sichtbarkeitsbalken selbst schmaler als 8 px, ist der Animationsbalken so breit wie er. Genaue Werte stehen im Panel.
+- **Kurze Balken:** Ein Animationsbalken ist mindestens 8 px breit und liegt immer innerhalb seines Sichtbarkeitsbalkens; was darüber hinausragt, wird nur in der Anzeige gekappt oder hineingerückt. Ist der Sichtbarkeitsbalken selbst schmaler als 8 px, ist der Animationsbalken so breit wie er. Der Griff für die Dauer nimmt höchstens die halbe Breite ein. Genaue Werte stehen im Panel.
+- **Eingang und Ausgang übereinander:** Überdecken sich die gezeichneten Balken einer Ebene, teilen sie sich die Spurhöhe: Eingang oben, Ausgang unten, je 9 px. So bleiben Verzögerung und Dauer von beiden greifbar. Sonst nutzen sie wie heute die volle Höhe.
 - **Marken nah beieinander:** Zwischen Start- und Endmarke einer Ebene liegt immer der Balken, sie überdecken sich also nie. Über einer Marke liegt höchstens der 2 px breite Abspielkopf; der Rest der Marke bleibt klickbar.
 - **360 px Breite:** Die Ränder und die Größe der Marken bleiben gleich, die Achse wird schmaler. Es gibt kein waagerechtes Scrollen, die Zeilen scrollen wie heute senkrecht.
-- **Während der Wiedergabe:** Marken bleiben bedienbar. Die Wiedergabe läuft mit den neuen Zeiten weiter, wie bei jeder Änderung im Panel. Endet die Szene jetzt vor dem Abspielkopf, beginnt sie neu bei 0. Im Stillstand rückt der Kopf dann ans neue Ende.
+- **Während der Wiedergabe:** Marken bleiben bedienbar. Die Wiedergabe läuft mit den neuen Zeiten weiter, wie bei jeder Änderung im Panel. Ein unveränderter Sound spielt an seiner Stelle weiter. Verschiebt sich der Start eines Videos, springt es an die Stelle, die zum Abspielkopf gehört, oder wartet still an seinem Startpunkt. Endet die Szene jetzt vor dem Abspielkopf, beginnt sie samt Sound neu bei 0. Im Stillstand rückt der Kopf dann ans neue Ende.
 
 ## Teststrategie
 
@@ -353,8 +355,11 @@ Zeiten ab Empfang. Ohne andere Angabe gibt es keinen Sound, keine Animation und 
 - [ ] Das 1-s-Video mit 4 s Ausblendung beginnt sie auch in Zeitleiste und Vorschau erst am Übergang.
 - [ ] Zeitleiste: ein Sichtbarkeitsbalken je Ebene, Linie „Sprachende“, Symbol nur an verankerten Seiten, Name und Länge der Beispielstimme. Ohne Stimme und bei „Neutral“ keine Linie und keine Marken, die gespeicherten Felder bleiben.
 - [ ] Marken: Umschalten per Klick, Enter und Leertaste, Rückgängig und Wiederholen in je einem Schritt, Panel und Zeitleiste zeigen denselben Wert, `aria-label` in allen sechs Fällen.
+- [ ] Bei 360 px liegen Balken, Marken, Linie und Abspielkopf auf derselben Achse, und eine gemessene Zugstrecke ergibt die passende Zeit.
+- [ ] Eine Änderung während der Wiedergabe startet den Sound nicht neu, Videos stehen danach passend zum Abspielkopf.
+- [ ] Keine Beispielstimme, wenn beim Vorschauereignis nichts gesprochen würde.
 - [ ] Die widersprüchliche Kombination ist in Panel und Zeitleiste gesperrt.
-- [ ] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke; Ziehen an einer Marke ändert nichts. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.
+- [ ] Ziehen von Verzögerung und Dauer geht unverändert, auch direkt neben einer Marke und bei deckungsgleichen Balken; Ziehen an einer Marke ändert nichts, auch wenn es auf ihr endet. Umschalten während eines Zugs ist wirkungslos. Zeilenhöhe, Reiter und gewählte Ebene bleiben beim Umschalten gleich.
 - [ ] 1519 × 739 px und 360 px Breite: ein Scrollbereich im Panel, kein waagerechtes Scrollen.
 
 ## Risiken

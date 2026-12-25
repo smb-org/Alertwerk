@@ -29,7 +29,8 @@
 3. Die einzige späte Ebene fällt weg, weil ihr Medium gelöscht oder sie im Zustand unsichtbar ist: Der Alert läuft wie ohne Felder. (Task 3)
 4. Neben lauter Ebenen mit „Mit der Sprachausgabe“ gibt es eine Sprechanzeige: Es bleibt keine leere Bühne von 2 s. (Task 3)
 5. Ein Feld ist noch nicht übernommen, und man wechselt den Reiter: Der Wert geht nicht verloren. (Task 7)
-6. Ein Animationsbalken grenzt an eine Anker-Marke: Ziehen ändert nur Verzögerung oder Dauer, ein Klick auf die Marke nur den Anker. (Task 9b)
+6. Ein Animationsbalken grenzt an eine Anker-Marke: Ziehen ändert nur Verzögerung oder Dauer, ein Klick auf die Marke nur den Anker, und beides sind getrennte Schritte im Verlauf. (Task 9b)
+7. Eine Änderung während der Wiedergabe: Sound, Videos und Abspielkopf bleiben beieinander. (Task 9 und 9b)
 
 ## Auslieferung und Test des Overlay-Codes
 
@@ -270,12 +271,14 @@ Alte Seiten (S16, S21 bis S23) bildet der dauerhafte Test nach: Block und Ebenen
 Zeigt Balken, Linie und Symbole. Die Marken zum Umschalten folgen in Task 9b.
 
 **Files:**
-- Modify: `src/dashboard/editor/Timeline.tsx`, `CanvasStage.tsx`, `AlertEditor.tsx`, `video-clip.ts`, `preview.ts`, `src/shared/media-trim.ts` (`clipTimeSeconds`), `src/dashboard/styles/legacy.css`
-- Test: `tests/dashboard/scene-timeline.test.tsx`, `canvas-stage.test.tsx`, `tests/worker/media-trim.test.ts`, die Prüfung der Sprachspur in `tests/e2e/composition-editor.spec.ts` (Länge ändert sich durch die Beispielstimme)
+- Modify: `src/dashboard/editor/Timeline.tsx`, `CanvasStage.tsx`, `AlertEditor.tsx`, `video-clip.ts`, `preview.ts`, `src/shared/media-trim.ts` (`clipTimeSeconds`), `src/voice.ts` und `src/channel/stage.ts` (nur Sprechtext, siehe unten), `src/dashboard/styles/legacy.css`
+- Create: `src/shared/speech.ts`, `tests/worker/speech.test.ts`
+- Test: `tests/dashboard/scene-timeline.test.tsx`, `canvas-stage.test.tsx`, `tests/dashboard/preview-sound.test.tsx` (neu), `tests/worker/media-trim.test.ts`, `tests/worker/voice.test.ts` (bleibt unverändert grün), die Prüfung der Sprachspur in `tests/e2e/composition-editor.spec.ts` (Länge ändert sich durch die Beispielstimme)
 
 **Interfaces:**
 - Consumes: `sceneSpans`, `overlayTiming`, `resolveEditorScene(…, sampleVoiceMs)`, `holdLate`, `seekEffects(elapsedMs, windowOf)`.
-- Produces: `EDITOR_SAMPLE_VOICE_MS = 5_000` und `editorSampleVoiceMs(doc, state): number` in `preview.ts`. Der Wert ist 0, wenn die Stimme aus ist, der Zustand neutral ist oder weder Haupttext noch gesprochener Text da ist, denn dann spricht auch der Server nicht.
+- Produces: `EDITOR_SAMPLE_VOICE_MS = 5_000` und `editorSampleVoiceMs(doc, { type, state, blockTerms }): number` in `preview.ts`. Der Wert ist 0, wenn `alertSpeech` nichts zu sprechen findet. Die gesperrten Begriffe kommen aus `snapshot.box.blockTerms`.
+- Produces: `alertSpeech(input): SpeechPolicyResult | null` in `src/shared/speech.ts`. Eingaben sind Dokument, Platzhalter, Ereignisphrase, `neutral`, KI-Text, Textvorgabe und Zuschauertext-Vorgabe der Regel sowie gesperrte Begriffe. `null` heißt: Dieser Alert spricht nicht (Stimme aus, neutral, weder Haupttext noch gesprochener Text).
 
 **Verträge:**
 - Zeitleiste, Leinwand und Abspielen lösen die Szene mit derselben Beispielstimme auf und nehmen alle Zeiten aus `sceneSpans`. Eigene Formeln und der Rückfallwert 1,2 s entfallen. Kacheln, Szenen- und Regel-Vorschau bekommen keine Beispielstimme.
@@ -285,7 +288,12 @@ Zeigt Balken, Linie und Symbole. Die Marken zum Umschalten folgen in Task 9b.
 - Ziehen eines Balkens ändert weiter nur Verzögerung und Dauer, gerechnet ab dem Start der Ebene. Entfällt eine späte Ebene (`null` in `sceneSpans`) oder fehlt eine Ebene in der Szene, hat ihre Spur keinen Balken.
 - Je Ebene ein Sichtbarkeitsbalken aus `startMs` und `endMs`, auch neben Animationsbalken; heute gibt es ihn nur ohne Animation. Er nimmt keine Zeigeraktionen an. Kurze Animationsbalken und Überstände nach der Spec: Gekappt wird nur die Anzeige, nie der gespeicherte Wert.
 - Die Sprechanzeige ist die Ausnahme: Ihr Balken folgt der Beispielstimme (`scene.tts`), nicht `sceneSpans`, ihre Animationsbalken folgen `sceneSpans` und werden nicht gekappt.
-- Die Linie „Sprachende“ steht bei `scene.tts.start_ms + scene.tts.ms`, denn ohne verankerte Ebene fehlt der Block `after_voice`. Balken, Linie, Symbole und Abspielkopf teilen eine Achse: `.timeline-track-column` bekommt außen je 16 px Rand, ihr Rechteck bleibt die Achse. So stimmen die vorhandenen Umrechnungen beim Ziehen weiter. Die Zeilen bleiben 22 px, die Spuren 18 px hoch.
+- Die Linie „Sprachende“ steht bei `scene.tts.start_ms + scene.tts.ms`, denn ohne verankerte Ebene fehlt der Block `after_voice`. Balken, Linie, Symbole und Abspielkopf teilen eine Achse: `.timeline-track-column` bekommt außen je 16 px Rand, ihr Rechteck bleibt die Achse. Die Zeilen bleiben 22 px, die Spuren 18 px hoch.
+- „Eine Achse“ heißt: Eine Funktion liefert das Rechteck von `.timeline-track-column`, und jede Umrechnung zwischen Zeiger und Zeit nutzt sie, auch der Zug am Balken, der heute die Spur misst. Der durchsichtige Rahmen von 1 px an `.timeline-track` entfällt, denn Prozentwerte zählen innerhalb des Rahmens, das Rechteck außerhalb. Die gewählte Zeile zeigt weiter ihr `outline`.
+- Überdecken sich die gezeichneten Balken von Eingang und Ausgang einer Ebene, bekommt jeder die halbe Höhe: Eingang oben, Ausgang unten. Das gilt für Zeichnung und Trefferfläche. Der Griff für die Dauer ist höchstens halb so breit wie sein Balken.
+- **Sprechtext:** `speakPolicy` samt reiner Helfer zieht aus `src/voice.ts` nach `src/shared/speech.ts`, `src/voice.ts` exportiert es weiter. Die Auswahl des Texts, die heute in `src/channel/stage.ts` steht (Vorgabe der Regel, gesprochener Text, Haupttext, KI-Text wörtlich, Zuschauertext), wird zu `alertSpeech`; Server und Editor rufen dieselbe Funktion. Am Verhalten des Servers ändert sich nichts. Der Editor übergibt `examplePlaceholdersForType(type, true)`, also nur Werte, die das Ereignis liefert, dazu die Ereignisphrase wie in der Vorschau und bei eingeschalteter KI den Beispieltext. Die fertige Task 3 bleibt unberührt: `resolveEditorScene` nimmt die Länge schon als Parameter.
+- **Änderung während der Wiedergabe:** Heute hängt der Wiedergabe-Effekt in `AlertEditor.tsx` am Dokument, räumt bei jeder Änderung den Ton ab und startet ihn bei 0. Künftig überlebt das Audioelement eine Änderung, solange Sound, Tonschalter und Durchlauf gleich bleiben; nur Lautstärke, geplantes Ende und der Zeitpunkt der Schleife werden nachgeführt. Ein neues Element entsteht bei Start, neuer Runde oder anderem Sound und beginnt an der Stelle des Abspielkopfs, hinter dem Dateiende gar nicht. Mehr am Ton ändert diese Task nicht.
+- Ändert sich dabei `startMs` einer Ebene, springt ihr Video auf seine neue lokale Zeit, vor dem Start auf den Startpunkt und bleibt dort still. Videos ohne geänderten Start werden nicht angefasst.
 - Ausgeblendete Ebenen (`hiddenLayers`) ändern an der Zeitleiste nichts, wie heute.
 - Der Zusatz „TTS ab … s“ entfällt an beiden Stellen, an denen die Anzeige gesetzt wird.
 
@@ -294,6 +302,12 @@ Zeigt Balken, Linie und Symbole. Die Marken zum Umschalten folgen in Task 9b.
 - [ ] Test `marks the end of the voice across all rows`: Linie auch ohne verankerte Ebene, Beschriftung rechts und hinter 70 % links, Symbol nur an verankerten Seiten.
 - [ ] Test `shows every layer in full without a voice`: Stimme aus, neutral und ohne sprechbaren Text ergeben keine Spur, keine Linie, kein Symbol und volle Balken, auch bei gesetzten Feldern; das Dokument bleibt gleich.
 - [ ] Test `keeps animation bars inside the visibility bar`: Ausgang länger als die Ebene, Eingang mit Verzögerung hinter dem Ende; Ziehen ändert weiter die echten Werte.
+- [ ] Test `splits the row when enter and exit overlap`: spätes 1-s-Video mit je 4 s Ein- und Ausblendung; beide Balken halb hoch und getrennt, ohne Überdeckung volle Höhe. E2E `drags enter and exit of the same short clip` bei 360 px: Verzögerung und Dauer von beiden einzeln ziehen, geprüft an den Werten im Panel. Dafür so weit ziehen, dass die 5-s-Grenze und die gekappte Anzeige nichts verdecken.
+- [ ] E2E `uses one axis for bars, line, playhead and pointer` bei 360 px: linke und rechte Kante eines vollen Balkens, Abspielkopf bei 0 und am Ende sowie die Linie an ihrer Zeit liegen auf höchstens 0,5 px an der Achse. Eine gemessene Zugstrecke ergibt für Balken und Abspielkopf die berechnete Zeit im Raster von 50 ms.
+- [ ] Tests `alertSpeech` im Worker: jede Textquelle und ihr Vorrang, KI-Text wörtlich, neutral, Stimme aus, gesperrter Begriff, `{message}` mit und ohne Zuschauertext. Die vorhandenen Tests zu Sprache und Alerts bleiben unverändert grün.
+- [ ] Test `has no example voice when nothing would be spoken`: `tts.text` gleich `{message}` bei ausgeschaltetem Vorlesen; dasselbe mit Vorlesen bei einem Ereignis ohne Nachricht (Raid), dagegen Stimme beim Resub; Text nur aus einem gesperrten Begriff. Erwartet: volle Balken, keine Linie, gespeicherte Anker unverändert. Ein Wechsel des Vorschauereignisses wirkt sofort auf Zeitleiste, Leinwand und Abspielen.
+- [ ] Test `keeps the sound running when the document changes`: Änderung und Balkenzug während der Wiedergabe erzeugen kein neues Audioelement und setzen `currentTime` nicht. Neue Runde und Neustart bei 0 beginnen von vorn, Start bei 3 s beginnt bei 3 s, hinter dem Dateiende bleibt es still.
+- [ ] Test `moves only videos whose start changed`: neuer Start vor und hinter dem Abspielkopf; ein sofortiges Video daneben läuft ohne Sprung weiter.
 - [ ] Tests, dass Abspielen, Vorspulen und Schleife an denselben Stellen dieselben sichtbaren Ebenen und Videostellen zeigen. Ein wiederholtes 3-s-Video ohne Zuschnitt steht 5 s nach seinem Start überall bei 2 s. Der zweite Durchlauf beginnt wie der erste.
 - [ ] Test: Das 1-s-Video mit 4 s Ausblendung beginnt sie in Zeitleiste und Vorschau erst am Übergang.
 - [ ] Tests zum Bearbeiten bei 0, zum Umriss an anderen Stellen und zur Sprechanzeige nur während der Stimme.
@@ -305,18 +319,20 @@ Zeigt Balken, Linie und Symbole. Die Marken zum Umschalten folgen in Task 9b.
 Eigene Task nach Task 9, damit dort nur die Anzeige und hier nur die Bedienung geprüft wird.
 
 **Files:**
-- Modify: `src/dashboard/editor/Timeline.tsx`, `src/dashboard/styles/legacy.css`
+- Modify: `src/dashboard/editor/Timeline.tsx`, `store.ts` (nur `isDragging`), `src/dashboard/styles/legacy.css`
 - Create: `src/dashboard/editor/TimelineAnchor.tsx` (eine Marke), `tests/dashboard/timeline-anchors.test.tsx`
-- Test: dazu `tests/e2e/composition-editor.spec.ts` (Ziehen neben einer Marke)
+- Test: dazu `tests/dashboard/store.test.ts`, `tests/e2e/composition-editor.spec.ts` (Ziehen an und neben einer Marke)
 
 **Interfaces:**
 - Consumes: `isAnchored`, `anchorLocked`, `setLayerAnchor` aus Task 8; Balken, Achse mit 16 px Rand und Beispielstimme aus Task 9; `actions.mutate` mit Verlauf `"push"`.
+- Produces: `EditorStore.isDragging(): boolean`, wahr, solange eine Verlaufstransaktion oder ein Zug auf der Leinwand offen ist.
 - Produces: Marken als `button` mit `data-timeline-anchor="start" | "end"` und `data-timeline-anchor-layer`.
 
 **Verträge:**
 - Verhalten, Maße, Texte und Grenzfälle stehen in der Spec unter „Anker auf der Zeitleiste“.
 - Die Marke trägt weder `data-timeline-layer` noch `data-timeline-field`, sonst hält `onTimelinePointerDown` sie für einen Animationsbalken. Ein Druck auf sie beginnt keinen Zug und keine Verlaufstransaktion. Ein Zug, der an einem Balken beginnt und über einer Marke endet, schaltet nicht um.
-- Umschalten läuft über den Klick des nativen Knopfs, der Enter und Leertaste schon abdeckt; Tastenwiederholung wird unterdrückt. Der Klick steigt nicht bis zur Spur auf, denn die wählt die Ebene an und wechselt den Reiter.
+- Umschalten läuft über den Klick des nativen Knopfs, der Enter und Leertaste schon abdeckt; Tastenwiederholung wird unterdrückt. Die Marke merkt sich beim Druck die Stelle; hat sich der Zeiger bis zum Loslassen einmal mehr als 4 px davon entfernt, wird der folgende Klick verworfen, auch nach der Rückkehr auf dieselbe Marke. Der nächste Druck oder Tastendruck beginnt neu. Der Klick steigt nicht bis zur Spur auf, denn die wählt die Ebene an und wechselt den Reiter.
+- Bei `isDragging()` ist jeder Klick auf eine Marke wirkungslos, auch per Tastatur oder zweitem Finger; nichts wird nachgeholt. Sonst schriebe das Umschalten den halben Zug mit in seinen Schritt und der Abschluss des Zugs denselben Stand noch einmal.
 - Der Knopf bleibt beim Umschalten dasselbe Element, nur Lage und Beschriftung ändern sich. So bleibt der Fokus, auch nach Rückgängig.
 - Gesperrt heißt `aria-disabled="true"`, nicht `disabled`. Marken gibt es nur mit Beispielstimme und nur für Ebenen mit Balken, nie für die Sprechanzeige.
 - Die Marke liegt über Balken und Linie, der Abspielkopf darüber.
@@ -324,14 +340,16 @@ Eigene Task nach Task 9, damit dort nur die Anzeige und hier nur die Bedienung g
 
 - [ ] Test `toggles start and end by click, Enter and Space`: Dokument trägt danach genau `start: "after_voice"` bzw. `end: "with_voice"`, erneutes Umschalten entfernt den Schlüssel, und der Alert gilt nicht als geändert. Enter und Leertaste mit echten Tasten im E2E, weil happy-dom daraus keinen Klick macht.
 - [ ] Test `undoes and redoes one toggle as one step`: auch direkt nach einer Texteingabe, deren Verlauf noch aussteht; die Eingabe bleibt dann ein eigener Schritt. Der Fokus bleibt auf der Marke.
+- [ ] Test `ignores anchors while a drag is open`: fokussierte Marke, laufender Zug am Animationsbalken bzw. an der Leinwand, Klick auf die Marke ändert nichts. Nach dem Loslassen schaltet sie um; das erste Rückgängig nimmt nur den Anker zurück, das zweite nur den Zug.
+- [ ] E2E `dragging an anchor never toggles it`: Zug nach außen, Zug zurück auf dieselbe Marke und Loslassen auf einer anderen ändern weder Dokument noch Verlauf. Danach schalten ein einfacher Klick, Enter und Leertaste je genau einmal um, auch bei gehaltener Taste.
 - [ ] Test `locks the contradictory anchor in both directions`: `aria-disabled`, Text der Spec, Klick ändert weder Dokument noch Verlauf.
 - [ ] Test `shares the value with the panel`: Umschalten an der Marke ändert das Auswahlfeld und umgekehrt, samt Sperre.
 - [ ] Test `names every anchor state`: alle sechs Texte der Spec.
 - [ ] Test `keeps tab and selection when toggling`: Reiter „Alert“ und eine andere gewählte Ebene bleiben. Ein Klick auf die Spur daneben wählt weiter an.
 - [ ] Test `has no anchors without a voice and keeps the stored fields`: Stimme aus, neutral, ohne sprechbaren Text; danach mit Stimme wieder der alte Stand. Dazu keine Marken an Sprechanzeige und Ebenen ohne Balken.
 - [ ] Test `keeps anchors of hidden and locked layers usable`.
-- [ ] Test `moves the resting playhead to the new end` und `keeps playing with the new times`.
-- [ ] E2E `anchors do not disturb dragging`: Verzögerung und Dauer von Eingang und Ausgang ziehen, wenn die Balken an Start- und Endmarke grenzen; Ziehen an einer Marke ändert nichts; die Zeilenhöhe ist vor und nach dem Umschalten gleich. Bei 360 px Breite sind beide Marken jeder Zeile im sichtbaren Bereich und klickbar.
+- [ ] Test `moves the resting playhead to the new end` und `keeps playing with the new times`: Der Sound läuft ohne Sprung weiter, das versetzte Video steht auf seiner neuen lokalen Zeit, passend zum Abspielkopf. Endet die Szene davor, beginnen Kopf, Videos und Sound gemeinsam bei 0.
+- [ ] E2E `anchors do not disturb dragging`: Verzögerung und Dauer von Eingang und Ausgang ziehen, wenn die Balken an Start- und Endmarke grenzen; Ziehen an einer Marke ändert nichts; die Zeilenhöhe ist vor und nach dem Umschalten gleich. Bei 360 px Breite grenzen beide Marken jeder Zeile auf höchstens 0,5 px an ihren Balken, sind ganz zu sehen und klickbar.
 - [ ] Umsetzen, danach im Browser mit Maus und Tastatur umschalten, auch während der Wiedergabe.
 - [ ] Commit: `✨ feat(editor): Start und Ende auf der Zeitleiste umschalten`
 
@@ -339,9 +357,10 @@ Eigene Task nach Task 9, damit dort nur die Anzeige und hier nur die Bedienung g
 
 **Files:**
 - Create: `tests/e2e/alert-ablauf.spec.ts`
-- Modify: `docs/designs/alertwerk-spec.md` (7.1, 7.4, 7.5, 7.6 und Editor), `docs/designs/medienliste-und-geschenke.md` (Hinweis zur Stimme über dem Videoton), `DESIGN.md` (Reiter im Panel; Zeitleiste im Abschnitt „Szenen-Editor“ und bei den Farben: Sichtbarkeitsbalken, Linie, Symbol, Marken), `AGENTS.md` (`voice-order.ts` in der Landkarte), `docs/designs/alert-ablauf.md` (nur erledigte Testpunkte abhaken)
+- Modify: `docs/designs/alertwerk-spec.md` (7.1, 7.4, 7.5, 7.6 und Editor), `docs/designs/medienliste-und-geschenke.md` (Hinweis zur Stimme über dem Videoton), `DESIGN.md` (Reiter im Panel; Zeitleiste im Abschnitt „Szenen-Editor“ und bei den Farben: Sichtbarkeitsbalken, Linie, Symbol, Marken), `AGENTS.md` (`voice-order.ts` und `speech.ts` in der Landkarte), `docs/designs/alert-ablauf.md` (nur erledigte Testpunkte abhaken)
 
 - [ ] E2E im Editor: Alert mit Sound, Text und Video anlegen, beide Felder setzen, eines im Panel und eines an der Marke, speichern, neu laden; Werte, Zeitleiste und Vorschau stimmen. Danach Rückgängig nach einem weiteren Umschalten.
+- [ ] Browserabnahme als E2E: Text endet mit der Stimme, Video startet nach ihr, beides an den Marken zweier getrennter Ebenen gesetzt, gespeichert und neu geladen. Dann mit eingeschaltetem Ton und einem Sound, der beim Umschalten noch läuft, abspielen und einen Anker umschalten: Die Position des Sounds läuft ohne Sprung weiter, Video und Abspielkopf passen zusammen, nach dem Ende der Runde beginnt alles bei 0. Einmal zusätzlich von Hand anhören.
 - [ ] E2E im Overlay mit echtem kurzem Video und kurzer Audiodatei: Das Video bleibt bis zum Ende der Stimme unsichtbar und beginnt dann von vorn, `done` mit `ok`. `GET /status` meldet mit dieser Seite `order_outdated: false`; das prüft `hello` aus Task 5 und Status aus Task 6 zusammen. Ein zweiter Fall mit Zuschnitt und 404 der Sprachdatei.
 - [ ] Prüfung bei 1519 × 739 px und 360 px Breite, als E2E-Messung und mit Bildschirmfotos: genau ein Scrollbereich im Panel, kein waagerechtes Scrollen, beide Reiter und die Marken der Zeitleiste bedienbar. Bei 1519 × 739 px sind Reiter und „Ablauf“ ohne Scrollen zu sehen, auch mit dem 300 px breiten Panel. Passt „Ablauf“ nicht, Abstände oder Reihenfolge der Gruppen darüber vorschlagen und melden, nichts festkleben.
 - [ ] Doku nachziehen, zeitlos formuliert: Zeitleiste mit Ankern (in der alertwerk-spec der Punkt „Timeline (kompakt)“ samt Marker `t_tts`), Felder, Block, `audio_end_ms`, Frist, Fähigkeit, `order_outdated`, `render.trim`.
@@ -379,4 +398,7 @@ Eigene Task nach Task 9, damit dort nur die Anzeige und hier nur die Bedienung g
 | Marken: Umschalten, Rückgängig, Texte | 9b |
 | Widersprüchliche Kombination gesperrt | Panel 8, Zeitleiste 9b |
 | Ziehen neben Marken, Zeilenhöhe, Reiter und Auswahl bleiben | 9b |
+| Gemeinsame Achse bei 360 px, deckungsgleiche Balken | 9, Marken 9b |
+| Sound und Videos bei Änderung während der Wiedergabe | 9, 9b, 10 |
+| Keine Beispielstimme ohne Sprechtext | 9 |
 | 1519 × 739 px und 360 px | 10 |
