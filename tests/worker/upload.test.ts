@@ -184,7 +184,8 @@ describe("media upload API", () => {
       method: "DELETE", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
     }), env);
     expect(deleted.status).toBe(204);
-    expect(await env.MEDIA.head(firstKey)).toBeNull();
+    // The file stays in the trash.
+    expect(await env.MEDIA.head(firstKey)).not.toBeNull();
 
     const second = await handleRequest(uploadRequest(channelId, cookie), env);
     expect(second.status).toBe(201);
@@ -294,7 +295,7 @@ describe("media upload API", () => {
     });
   });
 
-  it("counts uploaded media in the usage and drops them after deletion", async () => {
+  it("counts uploaded media in the usage, also in the trash", async () => {
     const { channelId, cookie } = await setup();
     const uploaded = await handleRequest(uploadRequest(channelId, cookie), env);
     const { id } = await uploaded.json() as { id: number };
@@ -303,7 +304,7 @@ describe("media upload API", () => {
     await handleRequest(new Request(`https://alertwerk.test/api/c/${channelId}/media/${id}`, {
       method: "DELETE", headers: { cookie, origin: "https://alertwerk.test", "content-type": "application/json" }, body: "{}"
     }), env);
-    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 0, bytes: 0 });
+    expect(await mediaUsage(channelId, cookie)).toMatchObject({ count: 1, bytes: imageBytes().byteLength, deleting: 1 });
   });
 
   it("keeps media marked for deletion in the usage because the upload check counts them too", async () => {

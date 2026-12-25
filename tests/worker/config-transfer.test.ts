@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { fixtureFor } from "../../src/fixtures";
@@ -22,7 +23,6 @@ interface ChannelRpc {
   setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }): Promise<{ ok: boolean }>;
   addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string }>;
   createCounter(label: string): Promise<{ ok: boolean; counter?: { name: string } }>;
-  prepareSchema17ForTest(): Promise<void>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
 }
@@ -361,14 +361,19 @@ describe("channel export and import", () => {
     expect((await exportOf(target.id)).text).toBe(before);
   });
 
-  it("locks the import on schema 17 before any other check, while the export still works", async () => {
+  it("locks the import on a later schema before any other check, while the export still works", async () => {
     const source = await addChannel();
     const target = await addChannel();
     await seedSource(source);
     await seedSource(target);
     const valid = await exportJson(source.id);
     valid.settings = { ...valid.settings, timezone: "Europe/Berlin", voice: "de-DE-Neural2-C" };
-    await channelStub(target.id).prepareSchema17ForTest();
+    // Raised under the running object: a start would reject a version above the own one.
+    const setSchemaVersion = (version: number): Promise<void> => runInDurableObject(env.CHANNEL.getByName(target.id),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.sql.exec("UPDATE kv SET value = ? WHERE key = 'schema_version'", String(version));
+      });
+    await setSchemaVersion(SCHEMA_VERSION + 1);
     const before = await exportOf(target.id);
     expect(before.response.status).toBe(200);
 
@@ -391,6 +396,9 @@ describe("channel export and import", () => {
     const after = await exportOf(target.id);
     expect(after.response.status).toBe(200);
     expect(after.text).toBe(before.text);
+
+    await setSchemaVersion(SCHEMA_VERSION);
+    expect((await importInto(target.id, valid, "?allow_missing=1")).status).toBe(200);
   });
 
   it("schedules exactly one subscription reconcile when the import needs new subscriptions", async () => {

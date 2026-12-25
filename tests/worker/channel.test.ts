@@ -2552,13 +2552,15 @@ describe("ChannelObject schema and seed", () => {
     const snapshot = await channel("schema").inspectSchema();
 
     expect(snapshot.tables).toEqual([
-      "alert", "cooldown", "counter", "event", "kv", "list_member", "media", "media_upload_reservation", "raider", "recent", "rule",
+      "alert", "change_element", "change_entry", "cooldown", "counter", "event", "kv", "list_member", "media",
+      "media_upload_reservation", "raider", "recent", "rule",
       "seen_id", "session", "stat", "sub_end_reconcile", "sub_merge", "sub_message_reconcile", "sub_notice", "sub_seen", "sub_state",
       "sub_transition",
       "user_cache", "user_list"
     ]);
     expect(snapshot.indexes).toEqual([
-      "alert_record_identity", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
+      "alert_record_identity", "change_element_evictable", "change_element_key", "change_element_seq", "change_entry_at",
+      "change_entry_expires", "event_fx", "event_one_holder", "event_queue", "event_recent", "list_member_list",
       "list_record_identity", "recent_type_at", "rule_one_fallback", "rule_record_identity", "rule_type_pos",
       "sub_end_reconcile_due", "sub_message_reconcile_due", "sub_state_ended"
     ]);
@@ -2578,7 +2580,7 @@ describe("ChannelObject schema and seed", () => {
     expect(snapshot.ruleColumns).toEqual([
       "id", "event_type", "position", "enabled", "name", "conditions", "text_override", "cooldown_s", "cooldown_scope",
       "priority", "is_fallback", "always_actions", "choices", "needs_remote", "tts_user_text", "updated_at", "revision",
-      "record_id", "is_legacy_fallback", "include_gifts"
+      "record_id", "is_legacy_fallback", "include_gifts", "activation_state", "activation_revision", "activation_operation"
     ]);
   });
 
@@ -2586,7 +2588,7 @@ describe("ChannelObject schema and seed", () => {
     const instance = channel("migration-twice");
     await instance.runMigrationsForTest();
     await instance.runMigrationsForTest();
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     let version = 7;
     let columnAdds = 0;
@@ -2657,7 +2659,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.prepareSchema9ForTest();
     await instance.runMigrationsForTest();
 
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect((await instance.inspectSchema()).tables).toEqual(expect.arrayContaining([
       "sub_state", "sub_notice", "sub_end_reconcile", "sub_message_reconcile", "sub_transition"
     ]));
@@ -2680,7 +2682,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const snapshot = await instance.inspectSchema();
-    expect(snapshot.schemaVersion).toBe("16");
+    expect(snapshot.schemaVersion).toBe("17");
     expect(snapshot.eventColumns).toContain("delivery_attempts");
     await expect(instance.subStateForTest()).resolves.toEqual(before);
   });
@@ -2892,7 +2894,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.runMigrationsForTest(false);
 
     const migrated = await instance.rulesForTest("alertwerk.sub");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(migrated.map((row) => row.name)).toEqual([
       "Subscribe without variants", "Resub playback", "Subscribe variant playback", "Sonst neu"
     ]);
@@ -3017,7 +3019,7 @@ describe("ChannelObject schema and seed", () => {
 
     const row = await instance.eventByMessageIdForTest("legacy-event-row");
     const history = JSON.parse(String(row?.history)) as Array<{ status: string; at: number | null; reason?: string }>;
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(history).toEqual([{ status: "done", phase: null, at: null, reason: "legacy_snapshot" }]);
   });
 
@@ -3065,7 +3067,7 @@ describe("ChannelObject schema and seed", () => {
       expect(before.alerts.length).toBeGreaterThan(0);
       if (label === "empty") {
         expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
-        expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+        expect((await instance.inspectSchema()).schemaVersion).toBe("17");
       } else {
         await prepare(instance);
         const old = await instance.alertColumnsForTest();
@@ -3073,7 +3075,7 @@ describe("ChannelObject schema and seed", () => {
         expect(old).not.toContain("media_next_id");
       }
       await instance.runMigrationsForTest(false);
-      expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+      expect((await instance.inspectSchema()).schemaVersion).toBe("17");
       expect(await instance.alertColumnsForTest()).toEqual(expect.arrayContaining(["media_last_id", "media_next_id"]));
       const after = await (await instance.fetch(new Request("https://channel.internal/alerts"))).json() as
         { alerts: Array<{ id: number; name: string; doc: unknown }> };
@@ -3105,7 +3107,7 @@ describe("ChannelObject schema and seed", () => {
       }
       await instance.runMigrationsForTest(false);
       const snapshot = await instance.inspectSchema();
-      expect(snapshot.schemaVersion).toBe("16");
+      expect(snapshot.schemaVersion).toBe("17");
       expect(snapshot.ruleColumns).toContain("include_gifts");
       const rules = await instance.rulesForTest("alertwerk.sub");
       expect(rules.length).toBeGreaterThan(0);
@@ -3134,8 +3136,8 @@ describe("ChannelObject schema and seed", () => {
       }
       await instance.runMigrationsForTest(false);
       const snapshot = await instance.inspectSchema();
-      expect(snapshot.schemaVersion).toBe("16");
-      expect(snapshot.mediaColumns.slice(-2)).toEqual(["trim_start_ms", "trim_end_ms"]);
+      expect(snapshot.schemaVersion).toBe("17");
+      expect(snapshot.mediaColumns.slice(-3)).toEqual(["trim_start_ms", "trim_end_ms", "trashed_at"]);
       expect(await (await instance.fetch(new Request("https://channel.internal/media"))).json()).toEqual(before);
       expect(snapshot.soundMetadata).not.toBeNull();
     }
@@ -3406,7 +3408,7 @@ describe("ChannelObject schema and seed", () => {
     await instance.ensureSeeded();
     const snapshot = await instance.inspectSchema();
 
-    expect(snapshot.schemaVersion).toBe("16");
+    expect(snapshot.schemaVersion).toBe("17");
     expect(snapshot.eventColumns).toEqual(expect.arrayContaining(["trace", "history", "delivery_attempts"]));
     expect(snapshot.tables).toContain("media_upload_reservation");
     expect(snapshot.fallbackCounts).toEqual(Object.fromEntries(RULE_EVENT_TYPES
@@ -9356,7 +9358,7 @@ async function overlayStatusFixture() {
   return { channelId, stub, instance, connect, settle };
 }
 
-describe("ChannelObject fallback for schema 16", () => {
+describe("ChannelObject upgrade from schema 16", () => {
   type TrackedStub = ReturnType<typeof trackedChannelStub>;
   type AlertMessage = { id: string; delivery_id: string; deadline_ms: number; scene: Record<string, unknown> };
   // Shape of `render.trim` as a later version stores it (see "replays by the capability of the current owner").
@@ -9424,7 +9426,7 @@ describe("ChannelObject fallback for schema 16", () => {
     return Number(row.seq);
   }
 
-  it("starts on schema 16 and behaves as before", async () => {
+  it("migrates schema 16 at the start and behaves as before", async () => {
     const { channelId, stub, instance, connect, deliver } = await overlayFixture();
     const videoId = await instance.insertMediaForTest("video", "clip");
     await sql(stub, "UPDATE media SET duration_ms = 8000 WHERE id = ?", videoId);
@@ -9451,7 +9453,7 @@ describe("ChannelObject fallback for schema 16", () => {
     await instance.prepareSchema16ForTest();
     await evictDurableObject(stub);
     await instance.suppressAlarmsForTest(true);
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     const media = await instance.fetch(new Request("https://channel.internal/media"));
     expect(media.status).toBe(200);
@@ -9481,7 +9483,7 @@ describe("ChannelObject fallback for schema 16", () => {
     expect(onSixteen.scene).toEqual(onFifteen.scene);
     expect(onSixteen.deadline_ms).toBe(onFifteen.deadline_ms);
     expect(JSON.stringify(onSixteen)).not.toContain("trim");
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
     expect(await sql(stub, "SELECT trim_start_ms, trim_end_ms FROM media WHERE id = ?", videoId))
       .toEqual([{ trim_start_ms: 2_000, trim_end_ms: 5_000 }]);
   });
@@ -9493,7 +9495,7 @@ describe("ChannelObject fallback for schema 16", () => {
     await instance.activate(channelId);
     await instance.prepareSchema16ForTest();
     await instance.runMigrationsForTest(false);
-    expect((await instance.inspectSchema()).schemaVersion).toBe("16");
+    expect((await instance.inspectSchema()).schemaVersion).toBe("17");
 
     await sql(stub, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
@@ -9506,7 +9508,7 @@ describe("ChannelObject fallback for schema 16", () => {
       }
     }) as string;
     expect(outcome).toBe("invalid_schema_version");
-    await sql(stub, "UPDATE kv SET value = '16' WHERE key = 'schema_version'");
+    await sql(stub, "UPDATE kv SET value = '17' WHERE key = 'schema_version'");
   });
 
   it("replays the stored scene and ignores its trim", async () => {

@@ -1,11 +1,9 @@
 /** Version the migrations of this state lead to. */
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 /**
- * Highest stored version this state starts on without migrating. Tolerated is exactly version 16 plus what migration 17
- * creates: the tables `change_entry` and `change_element` and the nullable columns `media.trashed_at`,
- * `rule.activation_state`, `rule.activation_revision` and `rule.activation_operation`. On version 17 this state moves
- * media to the trash and deletes no configuration (`src/channel/changes/`). This is not a general rule that one version
- * more is always fine.
+ * Highest stored version this state starts on without migrating. Currently its own version: nothing later is tolerated.
+ * To make a later version revertible, a state that tolerates exactly what that version adds has to run first. This is
+ * not a general rule that one version more is always fine.
  */
 export const SCHEMA_TOLERATED_VERSION = 17;
 export const MIGRATION10_AUX_RECONCILE_KEY = "migration10_aux_eventsub_reconcile_pending";
@@ -178,6 +176,10 @@ export interface SchemaMigration {
 export const TABLE_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE TABLE"));
 export const INDEX_STATEMENTS = SCHEMA_STATEMENTS.filter((statement) => statement.startsWith("CREATE INDEX") ||
   statement.startsWith("CREATE UNIQUE INDEX"));
+/**
+ * From version 18 on, a migration that changes rules or settings records one collective entry (`migrate`) in
+ * `change_entry` within its own transaction. Version 17 only creates the tables and records nothing.
+ */
 export const MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, statements: TABLE_STATEMENTS },
   { version: 2, statements: INDEX_STATEMENTS.slice(0, 4) },
@@ -331,6 +333,47 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
   { version: 16, statements: [
     "ALTER TABLE media ADD COLUMN trim_start_ms INTEGER",
     "ALTER TABLE media ADD COLUMN trim_end_ms INTEGER"
+  ] },
+  // Fixed contract: the fallback state before this version already runs on exactly this schema.
+  { version: 17, statements: [
+    `CREATE TABLE change_entry (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      actor_kind TEXT NOT NULL,
+      actor_id TEXT,
+      actor_login TEXT,
+      actor_role TEXT,
+      action TEXT NOT NULL,
+      origin TEXT,
+      reason TEXT,
+      operation_id TEXT UNIQUE
+    )`,
+    "CREATE INDEX change_entry_expires ON change_entry(expires_at)",
+    "CREATE INDEX change_entry_at ON change_entry(at, seq)",
+    `CREATE TABLE change_element (
+      id INTEGER PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      element_kind TEXT NOT NULL,
+      element_key TEXT NOT NULL,
+      element_name TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      refs TEXT,
+      removed TEXT,
+      state_version INTEGER,
+      state_bytes INTEGER NOT NULL DEFAULT 0,
+      before TEXT,
+      after_print TEXT,
+      guarded INTEGER NOT NULL DEFAULT 0,
+      source_seq INTEGER
+    )`,
+    "CREATE INDEX change_element_seq ON change_element(seq)",
+    "CREATE INDEX change_element_key ON change_element(element_kind, element_key, seq)",
+    "CREATE INDEX change_element_evictable ON change_element(seq) WHERE guarded = 0 AND before IS NOT NULL",
+    "ALTER TABLE media ADD COLUMN trashed_at INTEGER",
+    "ALTER TABLE rule ADD COLUMN activation_state TEXT",
+    "ALTER TABLE rule ADD COLUMN activation_revision INTEGER",
+    "ALTER TABLE rule ADD COLUMN activation_operation TEXT"
   ] }
 ];
 

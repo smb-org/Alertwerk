@@ -1,0 +1,21 @@
+/** How long an entry of the change history stays. */
+export const CHANGE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+/** How long a deleted medium stays in the trash. */
+export const MEDIA_TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Upper limit for the stored states of one channel. */
+export const CHANGE_STATE_LIMIT_BYTES = 100 * 1024 * 1024;
+/** How many entries one restore may cover. */
+export const RESTORE_ENTRY_LIMIT = 200;
+
+// All codes are stored as text without CHECK, so a new one needs no new schema.
+
+export type ChangeActorKind = "user" | "admin_token" | "system" | "unknown";
+
+/** Role of a person when the change was made; `admin` is a super admin. */
+export type ChangeActorRole = "owner" | "manager" | "admin";
+
+export type ChangeAction = "create" | "update" | "delete" | "restore" | "reorder" | "reset" | "rotate" | "purge" |
+  "suspend" | "resume" | "authorize" | "migrate" | "import";
+
+export type ChangeElementKind = "alert" | "rule" | "rule_order" | "list" | "list_members" | "counter" | "settings" |
+  "topfi_secret" | "media" | "webhook_target" | "link" | "channel" | "oauth" | "migration";
