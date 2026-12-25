@@ -60,7 +60,7 @@ import { alertReferences, losesReferences, ruleReferences } from "./changes/refe
 import { reserveCounterNames } from "./changes/removal";
 import { raiseRevisionHighWater } from "./changes/revision";
 import { eventsUsingAlerts, eventsUsingCounters } from "./changes/usage";
-import { changeElement, changeSettings, recordNamed } from "./changes/element";
+import { changeElement, changeElements, changeSettings, recordNamed, type SingleChange } from "./changes/element";
 import { CONFIG_GROUPS, CONFIG_ROUTE_GROUPS } from "./changes/settings";
 import { isRollbackRequest, sessionEpochOf } from "../channel-request";
 import type { ChangeActor, ChatSlotState } from "../shared/changes";
@@ -950,13 +950,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     if (usedBy.length > 0) return apiError("in_use", 409, { used_by: usedBy });
     const changes = this.changeContext();
     const change = { kind: "alert", key: row.record_id, actor, now: Date.now() } as const;
-    const remove = (): void => changeElement(changes, change, () => {
+    const remove = (): void => {
       raiseRevisionHighWater(changes, row.revision);
       this.ctx.storage.sql.exec("DELETE FROM alert WHERE id = ? AND revision = ? AND record_id = ?",
         id, row.revision, row.record_id);
-    });
-    if (replaced.length === 0) this.ctx.storage.transactionSync(remove);
-    else this.replaceRuleActions(replaced, remove);
+    };
+    if (replaced.length === 0) this.ctx.storage.transactionSync(() => changeElement(changes, change, remove));
+    else this.replaceRuleActions(replaced, change, remove);
     return new Response(null, { status: 204, headers: noStoreHeaders() });
   }
 
@@ -965,18 +965,21 @@ export abstract class ChannelAdmin extends ChannelIngest {
       .map((row) => this.ruleFromRow(row));
   }
 
-  /** Writes the new actions of several rules and whatever `also` does in one transaction. */
-  private replaceRuleActions(rules: Rule[], also: () => void): void {
-    const now = Date.now();
+  /** Writes the new actions of several rules and deletes with `remove`, as one history entry in one transaction. */
+  private replaceRuleActions(rules: Rule[], deletion: SingleChange, remove: () => void): void {
+    const { now } = deletion;
+    const changes = this.changeContext();
+    const elements = [deletion, ...rules.map((rule) => ({ kind: "rule" as const, key: rule.record_id! }))];
     const beforeTypes = this.eventSubTypes();
-    this.applySubscriptionCoverageChange(now, () => {
-      for (const rule of rules) {
-        this.ctx.storage.sql.exec(
-          "UPDATE rule SET always_actions = ?, choices = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
-          JSON.stringify(rule.always_actions), JSON.stringify(rule.choices), now, rule.id);
-      }
-      also();
-    });
+    this.applySubscriptionCoverageChange(now, () => changeElements(changes,
+      { elements, action: "delete", actor: deletion.actor, now }, () => {
+        for (const rule of rules) {
+          this.ctx.storage.sql.exec(
+            "UPDATE rule SET always_actions = ?, choices = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+            JSON.stringify(rule.always_actions), JSON.stringify(rule.choices), now, rule.id);
+        }
+        remove();
+      }));
     this.invalidateRuleCache();
     const afterTypes = this.eventSubTypes();
     if (eventSubTypesChanged(beforeTypes, afterTypes)) this.trackBackgroundWork(this.queueEventSubReconcile());
@@ -1540,9 +1543,13 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  setCounterValue(name: string, change: CounterChange): CounterValueResult {
+  setCounterValue(name: string, change: CounterChange, actor: ChangeActor): CounterValueResult {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
+    const changes = this.changeContext();
+    const entry = { kind: "counter", key: name, action: "set_value", actor, now: Date.now() } as const;
     return changeCounterValue({ sql: this.ctx.storage.sql, readCounter: (counter) => this.readCounter(counter),
-      broadcast: (counter) => this.broadcastCounter(counter) }, name, change);
+      broadcast: (counter) => this.broadcastCounter(counter),
+      record: (apply) => this.tryRecordedChange(changes, () => changeElement(changes, entry, apply)) }, name, change);
   }
 
   deleteCounter(name: string, actor: ChangeActor): { ok: boolean; error?: string; rules?: string[] } {

@@ -1,4 +1,5 @@
 import { isCounterName, resolveCounterDelta } from "../actions/counter";
+import type { ChangeRefusal } from "./changes/record";
 
 export type CounterState = { name: string; label: string; value: number; goal: number | null };
 export type CounterChange = { value: number } | { delta: number };
@@ -20,6 +21,8 @@ export function changeCounterValue(context: {
   sql: SqlStorage;
   readCounter(name: string): CounterState | null;
   broadcast(counter: CounterState): void;
+  /** Makes the change together with its history entry. */
+  record(apply: () => void): ChangeRefusal | null;
 }, name: string, change: CounterChange): CounterValueResult {
   const parsed = parseCounterChange(change);
   if (!isCounterName(name) || !parsed) return { ok: false, error: "invalid_counter" };
@@ -27,7 +30,10 @@ export function changeCounterValue(context: {
   if (!current) return { ok: false, error: "counter_not_found" };
   const value = "value" in parsed ? parsed.value : current.value + parsed.delta;
   if (!Number.isSafeInteger(value)) return { ok: false, error: "counter_overflow" };
-  context.sql.exec("UPDATE counter SET value = ?, updated_at = ? WHERE name = ?", value, Date.now(), name);
+  const refused = context.record(() => {
+    context.sql.exec("UPDATE counter SET value = ?, updated_at = ? WHERE name = ?", value, Date.now(), name);
+  });
+  if (refused) return refused;
   const counter = { ...current, value };
   context.broadcast(counter);
   return { ok: true, counter };
