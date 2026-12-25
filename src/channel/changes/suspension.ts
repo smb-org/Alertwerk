@@ -29,8 +29,9 @@ export function recordSuspension(ctx: ChangeContext, now: number): void {
   if (pending) ctx.writeKv(ACTOR_KEY, "null");
   if (pending && ctx.sql.exec("SELECT seq FROM change_entry WHERE operation_id = ?", pending.operationId).toArray().length > 0) return;
   recordNamed(ctx, { ...CHANNEL, action: "suspend", now, ...(pending ?? {
-    // A failed release found only the directory suspended, so nobody asked this channel for it.
-    actor: systemActor, reason: "interrupted_release" }) });
+    // Nobody is known who asked for it: a release failed or a suspension came back late after one, or the suspension was
+    // begun by a version that did not keep the person. The entry does not claim which.
+    actor: systemActor, reason: "suspension_recovered" }) });
 }
 
 /** Call it inside the transaction that opens the channel again. */

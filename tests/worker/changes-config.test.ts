@@ -429,7 +429,9 @@ describe("Zähler im Verlauf", () => {
   it("scheitert der Eintrag, meldet die Route es, und kein Zähler ist geändert", async () => {
     const channel = await addChannel();
     const { name } = await call(channel, "POST", "/counters", { label: "Tode" });
-    await call(channel, "POST", "/rules", fxRule("von_selbst")).catch(() => undefined);
+    const rule = await call(channel, "POST", "/rules", fxRule(name as string));
+    await sql(channel, "UPDATE rule SET always_actions = ? WHERE id = ?",
+      JSON.stringify([{ type: "counter", counter: "von_selbst", delta: 2 }]), rule.id);
     await sql(channel, "UPDATE counter SET value = 3");
     const before = await snapshot(channel);
     await breakHistory(channel);
@@ -441,6 +443,14 @@ describe("Zähler im Verlauf", () => {
       expect(response.status, write.method).toBe(500);
       expect(await snapshot(channel), write.method).toEqual(before);
     }
+
+    // The new counter of an event cannot be recorded either: the event is finished all the same, without the counter.
+    const message = await cheer(channel);
+    const [event] = await sql(channel, "SELECT status, fx_pending, fx_due_at, render FROM event WHERE message_id = ?", message);
+    expect(event).toMatchObject({ status: "done", fx_pending: 0, fx_due_at: null });
+    expect((JSON.parse(event!.render as string) as Json).fx).toMatchObject([{ type: "counter", state: "failed", error: "fx_exception" }]);
+    expect(await sql(channel, "SELECT name, value FROM counter")).toEqual([{ name, value: 3 }]);
+    expect(await sql(channel, "SELECT seq FROM change_entry WHERE reason = 'counter_action'")).toEqual([]);
   });
 });
 
@@ -569,6 +579,19 @@ describe("Sperren und Freigeben im Verlauf", () => {
     expect(await takeHistory(channel)).toHaveLength(1);
   });
 
+  it("eine unfertige Sperre ohne bekannte Person wird dem System zugeschrieben, ohne eine Ursache zu behaupten", async () => {
+    const channel = await addChannel();
+    unreachableDirectory();
+    expect((await setSuspended(channel, true, token)).status).toBe(503);
+    vi.restoreAllMocks();
+    // As left behind by a version that did not keep the person yet.
+    await sql(channel, "DELETE FROM kv WHERE key = 'suspension_actor'");
+    await runAlarm(channel);
+    const entries = await takeHistory(channel);
+    expect(entries).toMatchObject([entry("suspend", { ...SYSTEM, reason: "suspension_recovered" })]);
+    expect(entries).toHaveLength(1);
+  });
+
   it("eine Freigabe beendet eine unfertige Sperre, deren Person danach nicht mehr zählt", async () => {
     const channel = await addChannel();
     const { access, actor } = await superAdmin();
@@ -642,6 +665,19 @@ describe("Verlust der Autorisierung im Verlauf", () => {
     expect(entries).toMatchObject([lost("authorization_revoked")]);
     expect(entries).toHaveLength(1);
     expect(await kv(channel, "oauth_status")).toBe("reauthorize");
+  });
+
+  it("erst Token-Prüfung, dann Widerruf: genau ein Eintrag", async () => {
+    const channel = await addChannel();
+    await authorize(channel);
+    await channel.rpc.setEventSubState!({ ids: ["nach-der-pruefung"] });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
+    expect(await channel.rpc.validateCurrentUserTokenForTest!()).not.toBeNull();
+    expect(await revoke(channel, "nach-der-pruefung")).toBe("handled");
+    expect(await kv(channel, "eventsub_revocation")).toContain("authorization_revoked");
+    const entries = await takeHistory(channel);
+    expect(entries).toMatchObject([lost("token_rejected")]);
+    expect(entries).toHaveLength(1);
   });
 
   it("scheitert der Eintrag, bleibt alles stehen, und Twitch meldet den Widerruf erneut", async () => {
