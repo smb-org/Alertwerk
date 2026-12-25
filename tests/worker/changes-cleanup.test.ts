@@ -2,7 +2,7 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 // @ts-expect-error The Vitest worker runtime exposes this helper without a public declaration.
 import { runDurableObjectAlarm } from "cloudflare:test-internal";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChangeContext } from "../../src/channel/changes/context";
+import { forgetMediaDue, type ChangeContext, type MediaDueCache } from "../../src/channel/changes/context";
 import {
   isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, purgeOperationId, trimChanges, trimDueChanges
 } from "../../src/channel/changes/cleanup";
@@ -80,6 +80,8 @@ async function addMedium(channel: Channel, name: string, trashedAt: number | nul
   await env.MEDIA.put(key, PNG);
   const [row] = await sql(channel, `INSERT INTO media (r2_key, kind, mime, bytes, name, created_at, pending_deletion, trashed_at)
     VALUES (?, 'image', 'image/png', 9, ?, 1, ?, ?) RETURNING id`, key, name, pending, trashedAt);
+  // Written past the channel, which therefore still remembers when the next medium was due.
+  await within(channel, (_ctx, instance) => { forgetMediaDue({ mediaDue: instance.mediaDue as MediaDueCache }); });
   return { id: row!.id as number, key };
 }
 
@@ -401,22 +403,31 @@ describe("Papierkorb leeren", () => {
     expect(await purges(channel)).toHaveLength(1);
   });
 
-  it("ein scheiternder Eintrag wird einmal wiederholt und blockiert dann nicht mehr", async () => {
-    const channel = await addChannel();
-    quiet();
-    const now = Date.now();
-    await addMedium(channel, "a.png", now - 31 * DAY);
-    await sql(channel, "CREATE TRIGGER broken BEFORE INSERT ON change_element BEGIN SELECT RAISE(ABORT, 'kaputt'); END");
-    await within(channel, async (ctx) => {
-      await purgeDueMedia(ctx, env.MEDIA, now);
-      expect(rows(ctx, "SELECT trashed_at FROM media WHERE pending_deletion = 1")).toEqual([{ trashed_at: now - 31 * DAY }]);
-      expect(nextChangeDueAt(ctx, now)).toBe(now + HOUR);
-      await purgeDueMedia(ctx, env.MEDIA, now + HOUR);
-      expect(nextChangeDueAt(ctx, now + HOUR)).toBeNull();
+  for (const [kind, trashedAt] of [["aus dem Papierkorb", Date.now() - 31 * DAY], ["ohne `trashed_at`", null]] as const) {
+    it(`ohne Eintrag wird ein Medium ${kind} nie gelöscht, hält aber andere nicht auf`, async () => {
+      const channel = await addChannel();
+      const now = Date.now();
+      const broken = await addMedium(channel, "defekt.png", trashedAt);
+      await sql(channel, `CREATE TRIGGER broken BEFORE INSERT ON change_element WHEN NEW.element_name = 'defekt.png'
+        BEGIN SELECT RAISE(ABORT, 'kaputt'); END`);
+      quiet();
+      for (let hour = 0; hour < 4; hour += 1) {
+        const other = await addMedium(channel, `gut-${String(hour)}.png`, now - 31 * DAY);
+        await within(channel, async (ctx) => {
+          await purgeDueMedia(ctx, env.MEDIA, now + hour * HOUR);
+          expect(nextChangeDueAt(ctx, now + hour * HOUR)).toBe(now + (hour + 1) * HOUR);
+        });
+        expect(await ownMedia(channel)).toEqual([{ id: broken.id, pending_deletion: 1, trashed_at: trashedAt }]);
+        expect(await env.MEDIA.head(broken.key)).not.toBeNull();
+        expect(await env.MEDIA.head(other.key)).toBeNull();
+      }
+      await sql(channel, "DROP TRIGGER broken");
+      await within(channel, (ctx) => purgeDueMedia(ctx, env.MEDIA, now + 4 * HOUR));
+      expect(await ownMedia(channel)).toEqual([]);
+      expect(await files(channel)).toBe(0);
+      expect((await purges(channel)).filter((entry) => entry.element_key === String(broken.id))).toHaveLength(1);
     });
-    expect(await ownMedia(channel)).toEqual([]);
-    expect(await files(channel)).toBe(0);
-  });
+  }
 
   it("ein hängendes R2 endet an der Frist und gilt als Fehler", async () => {
     const channel = await addChannel();
@@ -461,6 +472,49 @@ describe("Papierkorb leeren", () => {
 });
 
 describe("Alarm", () => {
+  it("wiederholtes `nextWake()` liest die Medien nicht erneut, und nach jeder Änderung stimmt der Alarm", async () => {
+    const channel = await addChannel();
+    const { id } = await addMedium(channel, "a.png", null, 0);
+    await within(channel, async (ctx, instance, state) => {
+      ctx.writeKv("admin", JSON.stringify({ suspended: true }));
+      let reads = 0;
+      const original = (instance.changeContext as () => ChangeContext).bind(instance);
+      instance.changeContext = (): ChangeContext => {
+        const context = original();
+        const exec = (query: string, ...values: SqlStorageValue[]): unknown => {
+          if (/^\s*SELECT[^;]* FROM media WHERE pending_deletion = 1/u.test(query)) reads += 1;
+          return context.sql.exec(query, ...values);
+        };
+        return { ...context, sql: { exec } as unknown as SqlStorage };
+      };
+      const wake = (): Promise<void> => (instance.nextWake as () => Promise<void>).call(instance);
+      const remove = (): Promise<Response> => (instance.fetch as (request: Request) => Promise<Response>).call(instance,
+        new Request(`https://channel.internal/media/${String(id)}`, { method: "DELETE",
+          headers: { ...actorHeaders(), "content-type": "application/json" }, body: "{}" }));
+      await wake();
+      reads = 0;
+      for (let i = 0; i < 5; i += 1) await wake();
+      expect(reads).toBe(0);
+
+      // A deletion that is rolled back changes nothing.
+      const planned = await state.storage.getAlarm();
+      quiet();
+      ctx.sql.exec("CREATE TRIGGER broken BEFORE INSERT ON change_element BEGIN SELECT RAISE(ABORT, 'kaputt'); END");
+      expect((await remove()).status).toBe(500);
+      await wake();
+      expect(await state.storage.getAlarm()).toBe(planned);
+      ctx.sql.exec("DROP TRIGGER broken");
+
+      expect((await remove()).status).toBe(204);
+      const dueAt = Number(rows(ctx, "SELECT trashed_at FROM media WHERE id = ?", id)[0]!.trashed_at) + MEDIA_TRASH_RETENTION_MS;
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+      expect(reads).toBe(1);
+      await wake();
+      expect(await state.storage.getAlarm()).toBe(dueAt);
+      expect(reads).toBe(1);
+    });
+  });
+
   it("nach dem Löschen eines Mediums ist die nächste Frist geplant", async () => {
     const channel = await addChannel();
     const { id } = await addMedium(channel, "a.png", null, 0);

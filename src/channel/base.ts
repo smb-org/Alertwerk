@@ -17,7 +17,7 @@ import {
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
 import { ACTOR_MISSING, isChangeActor, systemActor } from "./changes/actor";
-import type { ChangeContext } from "./changes/context";
+import type { ChangeContext, MediaDueCache } from "./changes/context";
 import { recordNamed } from "./changes/element";
 import { tryChange } from "./changes/record";
 import type { ChangeActor } from "../shared/changes";
@@ -68,6 +68,7 @@ export abstract class ChannelBase extends DurableObject<Env> {
   private userRefreshPromiseFetcher: typeof fetch | null = null;
   protected overlayMediaTokenWrites = 0;
   private chatRulesCache: Rule[] | null = null;
+  private readonly mediaDue: MediaDueCache = {};
   protected fetchFixtures: Array<{ path?: string; status?: number; body?: unknown; headers?: Record<string, string>;
     text?: string; error?: string; delayMs?: number }> = [];
   protected readonly testFetchRequestGates: TestFetchRequestGate[] = [];
@@ -347,7 +348,8 @@ export abstract class ChannelBase extends DurableObject<Env> {
       sql: this.ctx.storage.sql,
       transaction: (run) => this.ctx.storage.transactionSync(run),
       readKv: (key) => this.readKv(key),
-      writeKv: (key, value) => this.writeKv(key, value)
+      writeKv: (key, value) => this.writeKv(key, value),
+      mediaDue: this.mediaDue
     };
   }
 

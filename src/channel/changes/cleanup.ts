@@ -4,9 +4,9 @@ import { CLEANUP_INTERVAL_MS } from "../constants";
 import { isRecord, parseJson } from "../helpers";
 import { systemActor } from "./actor";
 import { SCHEMA_VERSION } from "../schema";
-import { storedSchemaVersion, type ChangeContext } from "./context";
+import { forgetMediaDue, storedSchemaVersion, type ChangeContext } from "./context";
 import { recordNamed } from "./element";
-import { ChangeLogError, recording, releaseStates } from "./record";
+import { recording, releaseStates } from "./record";
 
 /** `{ at, ids }`: media whose final deletion failed or was interrupted, and when it is tried again. */
 const PURGE_RETRY_KEY = "change_purge_retry_at";
@@ -79,9 +79,10 @@ export function trimDueChanges(ctx: ChangeContext, now: number): void {
 }
 
 /**
- * Finally deletes media whose time in the trash is over, and finishes what was begun. First `trashed_at` is cleared, from
- * then on the medium cannot be restored; then the file goes, then the row. Every step can be repeated. What fails is tried
- * again after an hour, and so is what an interruption leaves behind: that is noted before R2 is asked.
+ * Finally deletes media whose time in the trash is over, and finishes what was begun. First `trashed_at` is cleared and the
+ * entry written, from then on the medium cannot be restored; then the file goes, then the row. Without the entry nothing is
+ * deleted. Every step can be repeated. What fails is tried again every hour, and so is what an interruption leaves behind:
+ * that is noted before R2 is asked.
  */
 export async function purgeDueMedia(ctx: ChangeContext, bucket: Bucket, now: number, limit = 5,
   deadlineAt = Date.now() + PURGE_DURATION_MS): Promise<void> {
@@ -90,29 +91,32 @@ export async function purgeDueMedia(ctx: ChangeContext, bucket: Bucket, now: num
   const attempted = new Set<number>();
   const retryAt = now + CLEANUP_INTERVAL_MS;
   let hasFailed = false;
-  while (attempted.size < limit && Date.now() < deadlineAt) {
-    // Read again for every file: during the last one a medium may have been restored or emptied by hand.
-    const medium = pendingMedia(ctx, before).find((candidate) => candidate.dueAt <= now && !attempted.has(candidate.id));
-    if (!medium) break;
-    attempted.add(medium.id);
-    failed.add(medium.id);
-    writePurgeRetry(ctx, retryAt, failed);
-    try {
-      await purgeMedium(ctx, { delete: (key) => settleBefore(bucket.delete(key), deadlineAt) }, medium, now,
-        before.ids.has(medium.id));
-      failed.delete(medium.id);
-    } catch (error) {
-      hasFailed = true;
-      // Without the message: it may name the key of the file.
-      console.error(`media_purge_failed: ${error instanceof Error ? error.name : "unknown"}`);
+  try {
+    while (attempted.size < limit && Date.now() < deadlineAt) {
+      // Read again for every file: during the last one a medium may have been restored or emptied by hand.
+      const medium = pendingMedia(ctx, before).find((candidate) => candidate.dueAt <= now && !attempted.has(candidate.id));
+      if (!medium) break;
+      attempted.add(medium.id);
+      failed.add(medium.id);
+      writePurgeRetry(ctx, retryAt, failed);
+      try {
+        await purgeMedium(ctx, { delete: (key) => settleBefore(bucket.delete(key), deadlineAt) }, medium, now);
+        failed.delete(medium.id);
+      } catch (error) {
+        hasFailed = true;
+        // Without the message: it may name the key of the file.
+        console.error(`media_purge_failed: ${error instanceof Error ? error.name : "unknown"}`);
+      }
     }
-  }
-  if (attempted.size > 0) writePurgeRetry(ctx, hasFailed ? retryAt : before.at, failed);
+    if (attempted.size > 0) writePurgeRetry(ctx, hasFailed ? retryAt : before.at, failed);
+  } finally { forgetMediaDue(ctx); }
 }
 
 /** Whether `purgeDueMedia` has something to do. */
 export function isMediaPurgeDue(ctx: ChangeContext, now: number): boolean {
-  return canCleanUp(ctx) && pendingMedia(ctx, readPurgeRetry(ctx)).some((medium) => medium.dueAt <= now);
+  if (!canCleanUp(ctx)) return false;
+  const dueAt = mediaDueAt(ctx);
+  return dueAt !== null && dueAt <= now;
 }
 
 /**
@@ -123,9 +127,18 @@ export function nextChangeDueAt(ctx: ChangeContext, now: number, isPurging = fal
   if (!canCleanUp(ctx)) return null;
   const expiresAt = ctx.sql.exec<{ at: number | null }>("SELECT MIN(expires_at) AS at FROM change_entry").one().at;
   const candidates = expiresAt === null ? [] : [Math.max(expiresAt, readTime(ctx, TRIM_RETRY_KEY))];
-  const earliest = isPurging ? now + CLEANUP_INTERVAL_MS : 0;
-  for (const medium of pendingMedia(ctx, readPurgeRetry(ctx))) candidates.push(Math.max(medium.dueAt, earliest));
+  const dueAt = mediaDueAt(ctx);
+  if (dueAt !== null) candidates.push(isPurging ? Math.max(dueAt, now + CLEANUP_INTERVAL_MS) : dueAt);
   return candidates.length === 0 ? null : Math.min(...candidates);
+}
+
+/** Kept in memory, because every alert asks several times and there is no index for it. */
+function mediaDueAt(ctx: ChangeContext): number | null {
+  if (ctx.mediaDue?.at !== undefined) return ctx.mediaDue.at;
+  const times = pendingMedia(ctx, readPurgeRetry(ctx)).map((medium) => medium.dueAt);
+  const dueAt = times.length === 0 ? null : Math.min(...times);
+  if (ctx.mediaDue) ctx.mediaDue.at = dueAt;
+  return dueAt;
 }
 
 interface PendingMedium { id: number; r2_key: string; name: string; trashed_at: number | null; dueAt: number }
@@ -147,20 +160,15 @@ function pendingMedia(ctx: ChangeContext, retry: PurgeRetry): PendingMedium[] {
       (left.trashed_at ?? 0) - (right.trashed_at ?? 0) || left.id - right.id);
 }
 
-/** With `isRepeated` a failing entry no longer holds up the deletion; it is only logged. */
-async function purgeMedium(ctx: ChangeContext, bucket: Bucket, medium: PendingMedium, now: number, isRepeated: boolean): Promise<void> {
-  const reason = medium.trashed_at === null ? "deletion_resumed" : "trash_expired";
-  const step = (change: () => void): void => {
-    try {
-      ctx.transaction(() => { change(); recordPurge(ctx, medium, reason, now); });
-    } catch (error) {
-      if (!isRepeated || !(error instanceof ChangeLogError)) throw error;
-      ctx.transaction(change);
-    }
-  };
+async function purgeMedium(ctx: ChangeContext, bucket: Bucket, medium: PendingMedium, now: number): Promise<void> {
   await deleteMediaObject(medium.r2_key, bucket,
-    () => { step(() => { ctx.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1 AND trashed_at IS NULL", medium.id); }); },
-    () => { if (medium.trashed_at !== null) step(() => { ctx.sql.exec("UPDATE media SET trashed_at = NULL WHERE id = ?", medium.id); }); });
+    () => { ctx.sql.exec("DELETE FROM media WHERE id = ? AND pending_deletion = 1 AND trashed_at IS NULL", medium.id); },
+    () => {
+      ctx.transaction(() => {
+        ctx.sql.exec("UPDATE media SET trashed_at = NULL WHERE id = ?", medium.id);
+        recordPurge(ctx, medium, medium.trashed_at === null ? "deletion_resumed" : "trash_expired", now);
+      });
+    });
 }
 
 /** Keeps no state, so a full history cannot refuse it. */

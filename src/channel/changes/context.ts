@@ -8,6 +8,19 @@ export interface ChangeContext {
   writeKv(key: string, value: string): void;
   /** Replaces `CHANGE_STATE_LIMIT_BYTES`, so tests need not write 100 MB. */
   stateLimitBytes?: number;
+  /** Lives as long as the object; without it the media are read every time. */
+  mediaDue?: MediaDueCache;
+}
+
+/** When the next medium is due for its final deletion, null for never. Without `at` it has to be read again. */
+export interface MediaDueCache { at?: number | null }
+
+/**
+ * Call it after everything that puts a medium into the trash, takes it out, or changes when it is finally deleted: after
+ * the outermost transaction, never within, because a value read there would survive a rollback.
+ */
+export function forgetMediaDue(ctx: Pick<ChangeContext, "mediaDue">): void {
+  if (ctx.mediaDue) delete ctx.mediaDue.at;
 }
 
 export function storedSchemaVersion(ctx: ChangeContext): number {

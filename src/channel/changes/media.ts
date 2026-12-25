@@ -1,6 +1,6 @@
 import type { ChangeAction, ChangeActor } from "../../shared/changes";
 import { updateMediaRecord, type MediaUpdateResult } from "../media-update";
-import type { ChangeContext } from "./context";
+import { forgetMediaDue, type ChangeContext } from "./context";
 import { elementChange } from "./element";
 import { recordChange, recording } from "./record";
 import { readElementState, type ElementState } from "./state";
@@ -31,6 +31,7 @@ export function trashRecordedMedia(ctx: ChangeContext, id: number, actor: Change
     // The row stays, but for the history the medium is gone: no state afterwards.
     record(ctx, id, "delete", before, null, actor, now, trashOperationId(id, now));
   });
+  forgetMediaDue(ctx);
 }
 
 function readMedia(ctx: ChangeContext, id: number): ElementState | null {

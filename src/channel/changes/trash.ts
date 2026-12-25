@@ -1,12 +1,12 @@
 import { CHANGE_RETENTION_MS, type ChangeActor } from "../../shared/changes";
-import type { ChangeContext } from "./context";
+import { forgetMediaDue, type ChangeContext } from "./context";
 import { recordNamed } from "./element";
 import { recording } from "./record";
 
 /** Who deleted a medium while an older version ran is not known. */
 const UNKNOWN_ACTOR: ChangeActor = { kind: "unknown", id: null, login: null, role: null };
 
-/** Hides a medium everywhere and keeps its file; a medium already marked stays as it is. */
+/** Hides a medium everywhere and keeps its file; a medium already marked stays as it is. Needs `forgetMediaDue` afterwards. */
 export function trashMedia(ctx: ChangeContext, id: number, now: number): void {
   ctx.sql.exec("UPDATE media SET pending_deletion = 1, trashed_at = ? WHERE id = ? AND pending_deletion = 0", now, id);
 }
@@ -41,6 +41,7 @@ export function recordFallbackTrash(ctx: ChangeContext, now: number): number {
       } catch { /* Logged by `recording`. The others may still succeed. */ }
     }
   } catch { /* Logged by `recording`. */ }
+  forgetMediaDue(ctx);
   return recorded;
 }
 
