@@ -284,6 +284,8 @@ test("short phones can scroll to composition properties while the save bar stays
   const properties = page.locator(".editor-properties [data-property]").first();
   const savebar = page.locator(".savebar");
   await expect(properties).toBeVisible();
+  // Am Telefon erscheint der Speicherblock erst mit einer Änderung.
+  await page.locator("[data-alert-name]").fill("Ungespeicherter Entwurf");
   await expect(savebar).toBeVisible();
 
   const scrollState = await layout.evaluate((element) => {

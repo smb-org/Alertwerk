@@ -15,7 +15,7 @@
 body[data-editor-open=true] .app-shell{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);height:100dvh;min-height:0}
 body:not([data-editor-open=true]) .app-shell .workspace-main{overflow:visible}
 .app-shell .workspace-main{grid-row:3;padding:20px 28px calc(var(--bottom) + var(--savebar-space) + 24px)}
-body[data-editor-open=true] .app-shell .workspace-main{height:auto;padding:0;margin-bottom:var(--bottom)}
+body[data-editor-open=true] .app-shell .workspace-main{height:auto;padding:0;margin-bottom:calc(var(--bottom) + var(--savebar-space) + min(8px,var(--savebar-space)))}
 @media(max-width:899px){.app-shell .workspace-main{padding:12px 10px calc(var(--bottom) + var(--savebar-space) + 32px)}}
 .invited-banner{grid-row:2;margin:0;padding:8px 28px;border-bottom:1px solid var(--color-line);color:var(--color-ink);font-size:13px;font-weight:600}
 
@@ -186,3 +186,17 @@ body[data-editor-open=true] .place-head{display:none}
 
 /* Ohne sichtbare Überschrift bleiben die Kopfaktionen rechts stehen. */
 .app-shell[data-switcher] .overview-actions{margin-left:auto}
+
+/* Niedrige Telefone: Im Editor rückt der Kopf zusammen, sonst passt die Eigenschaftenzeile nicht ins Bild. */
+@media(max-width:899px) and (max-height:699px){
+  body[data-editor-open=true]{--header-height:72px}
+  body[data-editor-open=true] .channel-header{grid-template-rows:48px 24px}
+  body[data-editor-open=true] .channel-header .live-block{height:24px;min-height:24px}
+}
+
+/* Schalter und Regler: Gewählt ist „picked“, nie Gelb (DESIGN.md). Der Innenrahmen hält an und aus über 3:1. */
+.rule-toggle,.topfi-switch input{box-shadow:inset 0 0 0 1.5px var(--color-line-ctl)}
+.rule-row.is-selected .rule-toggle{box-shadow:inset 0 0 0 1.5px var(--color-ink)}
+.rule-toggle[aria-checked=true],.topfi-switch input:checked{background:var(--color-picked)}
+.rule-toggle[aria-checked=true]::after,.topfi-switch input:checked::after{background:var(--color-picked-ink)}
+input[type=range]{accent-color:var(--color-line-ctl)}

@@ -6,7 +6,8 @@ export async function openView(page: Page, view: ViewId, options: { timeout?: nu
   const rail = page.locator(".rail");
   await rail.waitFor();
   const direct = page.locator(`[data-section="${view}"]`);
-  if (await direct.count()) return direct.click(options);
+  // Im offenen Editor ist der Umschalter ausgeblendet, dann führt der Weg über die Leiste.
+  if (await direct.isVisible()) return direct.click(options);
   const link = rail.locator(`[data-place="${placeOf(view).id}"]`);
   if ((page.viewportSize()?.width ?? 1280) >= 900) {
     await link.press("ArrowRight", options);
@@ -14,5 +15,6 @@ export async function openView(page: Page, view: ViewId, options: { timeout?: nu
     return;
   }
   await link.click(options);
-  await direct.click(options);
+  // Der Ort selbst zeigt schon seine erste Ansicht.
+  if (view !== placeOf(view).views[0].id) await direct.click(options);
 }
