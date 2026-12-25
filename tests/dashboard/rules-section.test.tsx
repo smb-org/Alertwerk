@@ -2675,6 +2675,34 @@ describe("rules page editor", () => {
       .toHaveTextContent("Vorrang"));
   });
 
+  it("says that the viewer message setting does not apply while a variant lets Topfi speak", async () => {
+    const rule = { ...roundTripRule, event_type: "channel.cheer", always_actions: [],
+      choices: [{ weight_pct: 100, actions: [{ type: "alert", alert_id: 3 }] }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = await mountRules(fetchMock);
+    fireEvent.click(window.document.querySelector('[data-rule-tabs] [data-event="channel.cheer"]') as HTMLButtonElement);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as HTMLButtonElement);
+    fireEvent.click(window.document.querySelector("[data-advanced-toggle]") as HTMLButtonElement);
+    const viewer = within(window.document.querySelector("#erweitert") as unknown as HTMLElement)
+      .getByRole("combobox", { name: "Nachricht des Zuschauers" });
+    const action = window.document.querySelector("[aria-label='Aktion']") as unknown as HTMLSelectElement;
+    const hint = "Gilt nicht, wenn Topfi spricht.";
+    expect(window.document.querySelector("#erweitert")).not.toHaveTextContent(hint);
+    expect(viewer).not.toHaveAttribute("aria-describedby");
+
+    fireEvent.change(action, { target: { value: "topfi" } });
+    expect(viewer).toHaveAccessibleDescription(hint);
+
+    fireEvent.change(action, { target: { value: "alert" } });
+    expect(window.document.querySelector("#erweitert")).not.toHaveTextContent(hint);
+    expect(viewer).not.toHaveAttribute("aria-describedby");
+  });
+
   it("shows and edits existing side effects inside variant details", async () => {
     const sideEffects = { ...roundTripRule, event_type: "channel.cheer", cooldown_s: 5,
       always_actions: [], choices: [{ weight_pct: 100, actions: [

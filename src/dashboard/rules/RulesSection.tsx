@@ -831,6 +831,8 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
   const supportsTopfi = eventType === "alertwerk.sub" || TOPFI_TYPES.includes(eventType as typeof TOPFI_TYPES[number]);
   const fallback = Boolean(selectedSaved?.is_fallback);
   const advancedChanged = draft.priority !== 0 || draft.tts_user_text !== null || draft.text_override !== null;
+  const usesTopfi = [...draft.always_actions, ...draft.choices.flatMap((choice) => choice.actions)]
+    .some((action) => action.type === "topfi");
   const choicePlayback = (choice: Rule["choices"][number]): RuleAction => choice.actions.find(isPlaybackAction) ??
     choice.actions.find(isNoopIgnore) ?? { type: "ignore", count_as: null };
   const extraSummary = (action: RuleAction): string => {
@@ -1311,12 +1313,13 @@ export function RulesSection({ channelId, active = true, asideMount = null, prev
               </div>
               <div className="satz-advanced-field">
                 <label htmlFor="tts-user-text">Nachricht des Zuschauers</label>
-                <ControlSelect id="tts-user-text"
+                <ControlSelect id="tts-user-text" aria-describedby={usesTopfi ? "tts-user-text-hint" : undefined}
                   value={draft.tts_user_text === null ? "default" : String(draft.tts_user_text)}
                   onChange={(value) => updateField("tts_user_text", value === "default" ? null : value === "true")}>
                   <option value="default">Vorlesen, wenn im Alert an</option><option value="true">Immer vorlesen</option>
                   <option value="false">Nie vorlesen</option>
                 </ControlSelect>
+                {usesTopfi && <p className="satz-template-hint" id="tts-user-text-hint">Gilt nicht, wenn Topfi spricht.</p>}
               </div>
               <div className="satz-own-text"><TextTemplateEditor eventType={eventType} conditions={draft.conditions}
                 label="Eigener Text für diese Regel" hint="Leer = Text aus dem Alert. Gilt für Anzeige und Stimme. KI-Text hat Vorrang."
