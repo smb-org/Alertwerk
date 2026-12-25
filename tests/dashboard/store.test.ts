@@ -69,3 +69,57 @@ describe("editor store history", () => {
     expect(store.getSnapshot().preview.media).toEqual({ layerId: "layer_1", mediaId: 3 });
   });
 });
+
+describe("editor panel tab", () => {
+  it("changes to the layer tab on every selection unless the tab is kept", () => {
+    const store = createEditorStore({ doc });
+    store.actions.setPanelTab("alert");
+    store.actions.setSelectedLayer("layer_1", { keepTab: true });
+    expect(store.getSnapshot().panelTab).toBe("alert");
+    store.actions.setSelectedLayer("layer_1");
+    expect(store.getSnapshot().panelTab).toBe("layer");
+  });
+
+  it("starts a new alert on the alert tab and keeps the tab out of history and dirty state", () => {
+    const store = createEditorStore();
+    store.actions.setDocument(doc, "Neu");
+    expect(store.getSnapshot().panelTab).toBe("alert");
+    store.actions.setPanelTab("layer");
+    expect(store.getSnapshot()).toMatchObject({ dirty: false, canUndo: false });
+    store.actions.markSaved(doc, "Neu", { id: 3, recordId: "x", revision: 1 });
+    expect(store.getSnapshot().panelTab).toBe("layer");
+    store.actions.setDocument(doc, "Alt", { id: 3, recordId: "x", revision: 1 });
+    expect(store.getSnapshot().panelTab).toBe("layer");
+    store.actions.setDocument(null, "Neuer Alert");
+    expect(store.getSnapshot().panelTab).toBe("layer");
+  });
+
+  it("does not count a different key order as a change", () => {
+    const anchored: AlertDocument = { ...doc, layers: [{ start: "after_voice", ...doc.layers[0]! } as AlertDocument["layers"][number]] };
+    const store = createEditorStore({ doc: anchored });
+    store.actions.mutate((next) => { delete next.layers[0]!.start; });
+    expect(store.getSnapshot().dirty).toBe(true);
+    store.actions.mutate((next) => { next.layers[0]!.start = "after_voice"; });
+    expect(store.getSnapshot().dirty).toBe(false);
+  });
+
+  it("reports an open history transaction and an open canvas drag as dragging", () => {
+    const store = createEditorStore({ doc });
+    expect(store.isDragging()).toBe(false);
+    store.actions.beginHistoryTransaction();
+    expect(store.isDragging()).toBe(true);
+    store.actions.commitHistoryTransaction();
+    expect(store.isDragging()).toBe(false);
+    store.actions.setGeometry("layer_1", { x: 12, y: 22, w: 30, h: 15 }, { transient: true });
+    expect(store.isDragging()).toBe(true);
+    store.actions.commitGeometryDrag();
+    expect(store.isDragging()).toBe(false);
+  });
+
+  it("ends an open history transaction with another document", () => {
+    const store = createEditorStore({ doc });
+    store.actions.beginHistoryTransaction();
+    store.actions.setDocument(doc, "Anderer");
+    expect(store.isDragging()).toBe(false);
+  });
+});

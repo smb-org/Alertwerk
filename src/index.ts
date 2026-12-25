@@ -122,7 +122,7 @@ interface ChannelRpc {
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
   actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean };
+    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
     queue_size: number; last_alert: { at: number; type: string } | null }>;
   listWebhookTargets(): Promise<Array<{ target_id: string; name: string; host: string }>>;
   addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string; error?: string }>;

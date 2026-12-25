@@ -796,6 +796,33 @@ describe("composition editor regression behavior", () => {
     await window.happyDOM.abort();
   });
 
+  it("applies a reloaded alert although a field was set anew in the meantime", async () => {
+    const alert = fixtureAlert();
+    alert.doc.layers[0] = { start: "after_voice", ...alert.doc.layers[0]! } as AlertDocument["layers"][number];
+    let finishReload!: (response: Response) => void;
+    let reading = false;
+    const { window } = await initializeEditor((path, method) => {
+      if (method === "PUT") return Response.json({ error: "revision_conflict", revision: 2 }, { status: 409 });
+      if (method === "GET" && path.endsWith("/alerts/1")) {
+        reading = true;
+        return new Promise<Response>((resolve) => { finishReload = resolve; });
+      }
+      return Response.json({});
+    }, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Local name").blur();
+    save(window);
+    const reload = () => [...window.document.querySelectorAll("button")]
+      .find((button) => button.textContent === "Neu laden und vergleichen");
+    await vi.waitFor(() => expect(reload()).toBeDefined());
+    act(() => { fireEvent.click(reload() as unknown as Element); });
+    await vi.waitFor(() => expect(reading).toBe(true));
+    changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "");
+    changeValue<HTMLSelectElement>(window, '[data-properties] [data-property="start"]', "after_voice");
+    finishReload(Response.json({ ...alert, name: "Server name", revision: 2 }));
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Server name"));
+    await window.happyDOM.abort();
+  });
+
   it("forces Alert-Box conflict reloads to fetch the latest server version", async () => {
     let configReads = 0;
     const { window, client } = await initializeEditor(() => Response.json({}), (method) => {
@@ -1793,6 +1820,162 @@ describe("composition editor regression behavior", () => {
     await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("duration.min_ms"));
     expect(window.document.querySelector("[data-toast]")?.textContent).toContain("range");
     expect(window.document.querySelector("[data-canvas] .is-invalid")).toBeNull();
+    await window.happyDOM.abort();
+  });
+
+  const activeTab = (window: Window): string | null | undefined =>
+    window.document.querySelector('[data-editor-tab][aria-selected="true"]')?.textContent;
+  const openTab = (window: Window, name: "layer" | "alert"): void => {
+    query<HTMLButtonElement>(window.document, `[data-editor-tab="${name}"]`)!.click();
+  };
+  const rejectSave = (field: string) => (path: string, method: string) => method === "PUT" && path.endsWith("/alerts/1")
+    ? Response.json({ error: "validation_failed", fields: [{ field, code: "range" }] }, { status: 400 }) : Response.json({});
+
+  it("opens the layer tab with the layer a server validation error names", async () => {
+    const { window } = await initializeEditor(rejectSave("layers.1.size_pct"), undefined, [followWaveAlert()]);
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    openTab(window, "alert");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("markierte Ebene"));
+    expect(activeTab(window)).toBe("Ebene");
+    expect(query<HTMLElement>(window.document, "[data-layer-list] .layer-row.is-selected")?.dataset.layerId).toBe("count");
+    await window.happyDOM.abort();
+  });
+
+  it("opens the alert tab for a server validation error without a layer", async () => {
+    const { window } = await initializeEditor(rejectSave("duration.min_ms"));
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    expect(activeTab(window)).toBe("Ebene");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("duration.min_ms"));
+    expect(activeTab(window)).toBe("Alert");
+    await window.happyDOM.abort();
+  });
+
+  const saveWithName = async (alert: AlertRow, name: string, toast: string) => {
+    const { window } = await initializeEditor(undefined, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", name).blur();
+    openTab(window, name.trim() ? "alert" : "layer");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain(toast));
+    return window;
+  };
+  const selectedRow = (window: Window): string | undefined =>
+    query<HTMLElement>(window.document, "[data-layer-list] .layer-row.is-selected")?.dataset.layerId;
+
+  it("opens the alert tab for a local error without a layer", async () => {
+    const missingName = await saveWithName(fixtureAlert(), " ", "Namen eingeben");
+    expect(activeTab(missingName)).toBe("Alert");
+    await missingName.happyDOM.abort();
+    const alert = fixtureAlert();
+    alert.doc.sound_media_id = 99;
+    const { window } = await initializeEditor(undefined, undefined, [alert]);
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Anders").blur();
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("verfügbaren Sound"));
+    expect(activeTab(window)).toBe("Alert");
+    await window.happyDOM.abort();
+  });
+
+  it("chooses the layer of a local error and opens the layer tab", async () => {
+    const missingMedium = followWaveAlert();
+    (missingMedium.doc.layers[0] as { media_id: number }).media_id = 99;
+    missingMedium.doc.layers.reverse();
+    const first = await saveWithName(missingMedium, "Anders", "Medium fehlt");
+    expect(activeTab(first)).toBe("Ebene");
+    expect(selectedRow(first)).toBe("clip");
+    await first.happyDOM.abort();
+
+    const twoMain = followWaveAlert();
+    twoMain.doc.layers.push({ ...structuredClone(twoMain.doc.layers[1]!), id: "second", name: "Zweiter Text", z: 3 });
+    const second = await saveWithName(twoMain, "Anders", "Nur eine Textebene");
+    expect(activeTab(second)).toBe("Ebene");
+    expect(selectedRow(second)).toBe("second");
+    await second.happyDOM.abort();
+  });
+
+  it("returns to the layer tab on a click on the canvas, also on the chosen layer", async () => {
+    const { window } = await initializeEditor();
+    expect(selectedRow(window)).toBe("clip");
+    openTab(window, "alert");
+    const outside = query<HTMLInputElement>(window.document, "[data-alert-name]")!;
+    outside.focus();
+    expect(window.document.activeElement).toBe(outside);
+    const layer = query<HTMLElement>(window.document, '[data-canvas] [data-layer-id="clip"]')!;
+    act(() => { fireEvent.pointerDown(layer, { pointerId: 1, button: 0 }); });
+    expect(activeTab(window)).toBe("Ebene");
+    expect(window.document.activeElement).toBe(outside);
+    await window.happyDOM.abort();
+  });
+
+  it("asks for the connection status again after a save", async () => {
+    const { window, client } = await initializeEditor((path, method, body) => {
+      if (method !== "PUT") return Response.json({});
+      const sent = JSON.parse(body ?? "{}") as { name: string; doc: AlertDocument };
+      return Response.json({ id: 1, record_id: "fixture-record", revision: 2, ...sent });
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    changeValue<HTMLInputElement>(window, '[data-property="x"]', "12");
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: keys.status("1234") });
+    save(window);
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status("1234") }));
+    await window.happyDOM.abort();
+  });
+
+  it("asks for the connection status after a save even if another alert is open by then", async () => {
+    let finishSave!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { finishSave = resolve; });
+    let started = false;
+    const alert = fixtureAlert();
+    const second = { ...fixtureAlert(), id: 2, record_id: "second-record", name: "Second alert" };
+    const { window, client } = await initializeEditor(async (path, method, _body, signal) => {
+      if (method === "PUT" && path.endsWith("/alerts/1")) { started = true; return waitForAbortableGate(gate, signal); }
+      return Response.json({});
+    }, undefined, [alert, second]);
+    Object.defineProperty(window, "confirm", { value: () => true, configurable: true });
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Saved later");
+    save(window);
+    await vi.waitFor(() => expect(started).toBe(true));
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    query<HTMLButtonElement>(window.document, '[data-alert-open="2"]')!.click();
+    await vi.waitFor(() => expect(query<HTMLInputElement>(window.document, "[data-alert-name]")!.value).toBe("Second alert"));
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    finishSave(Response.json({ ...alert, name: "Saved later", revision: 2 }));
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status("1234") }));
+    await window.happyDOM.abort();
+  });
+
+  it("keeps the tab on the first save of a new alert, on network errors and on conflicts", async () => {
+    let answer = 0;
+    const { window } = await initializeEditor((path, method, body) => {
+      if (method === "POST" && path.endsWith("/alerts")) {
+        const sent = JSON.parse(body ?? "{}") as { name: string; doc: AlertDocument };
+        return Response.json({ id: 9, record_id: "new", revision: 1, ...sent });
+      }
+      if (method === "PUT") {
+        answer += 1;
+        return answer === 1 ? Response.json({ error: "server_error" }, { status: 500 })
+          : Response.json({ error: "revision_conflict" }, { status: 409 });
+      }
+      return Response.json({});
+    });
+    query<HTMLButtonElement>(window.document, "[data-alert-back]")!.click();
+    await vi.waitFor(() => expect(window.document.querySelector("[data-alert-create]")).not.toBeNull());
+    query<HTMLButtonElement>(window.document, "[data-alert-create]")!.click();
+    await vi.waitFor(() => expect(activeTab(window)).toBe("Alert"));
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Frisch");
+    save(window);
+    await vi.waitFor(() => expect(window.document.querySelector("[data-toast]")?.textContent).toContain("gespeichert"));
+    expect(activeTab(window)).toBe("Alert");
+    changeValue<HTMLInputElement>(window, "[data-alert-name]", "Frisch 2");
+    save(window);
+    await vi.waitFor(() => expect(answer).toBe(1));
+    await vi.waitFor(() => expect(query<HTMLButtonElement>(window.document, "[data-page-save]")?.disabled).toBe(false));
+    expect(activeTab(window)).toBe("Alert");
+    openTab(window, "layer");
+    save(window);
+    await vi.waitFor(() => expect(answer).toBe(2));
+    expect(activeTab(window)).toBe("Ebene");
     await window.happyDOM.abort();
   });
 

@@ -18,11 +18,17 @@ export interface EditorBoxState {
   blockTerms: string[];
 }
 
+/** Which tab of the right panel is shown. Pure editor state: not part of document, history or `dirty`. */
+export type PanelTab = "layer" | "alert";
+
 export interface EditorSnapshot {
   doc: AlertDocument | null;
   name: string;
   selectedLayerId: string | null;
+  panelTab: PanelTab;
   alert: EditorAlertIdentity;
+  /** Counts up whenever another alert or a new one is loaded; saving and reloading the same alert keep it. */
+  openCount: number;
   savedSnapshot: string;
   dirty: boolean;
   box: EditorBoxState;
@@ -63,6 +69,8 @@ export interface EditorStore {
   subscribe: (listener: () => void) => () => void;
   subscribeTime: (listener: () => void) => () => void;
   getTimeSnapshot: () => number;
+  /** A history transaction or a drag on the canvas is open: the document holds an unfinished step. */
+  isDragging: () => boolean;
   actions: {
     mutate: (change: (doc: AlertDocument) => void, history?: "push" | "debounced" | "none") => void;
     setGeometry: (layerId: string, geometry: Geometry, options?: { transient?: boolean }) => void;
@@ -71,7 +79,9 @@ export interface EditorStore {
     commitHistoryTransaction: () => void;
     setDocument: (doc: AlertDocument | null, name: string, alert?: Partial<EditorAlertIdentity>, saved?: boolean) => void;
     setName: (name: string, history?: "push" | "debounced" | "none") => void;
-    setSelectedLayer: (id: string | null) => void;
+    /** Shows the layer tab, also for the layer that is already chosen; `keepTab` is for choices nobody made by hand. */
+    setSelectedLayer: (id: string | null, options?: { keepTab?: boolean }) => void;
+    setPanelTab: (tab: PanelTab) => void;
     setBox: (box: Partial<EditorBoxState>) => void;
     setBoxSaved: (box: Partial<EditorBoxState>, options?: { preserveConflict?: boolean }) => void;
     acknowledgeBoxSaved: (submitted: { w: number; h: number; preset: string }, metadata: { revision: number; blockTerms: string[] }) => void;
@@ -246,11 +256,14 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     setDocument(doc, name, alert = {}, saved = true) {
       flushTextHistory();
       geometryDragStart = null;
+      transactionStart = null;
       const clonedDoc = doc ? clone(doc) : null;
       state = { ...state, doc: clonedDoc, name, selectedLayerId: clonedDoc?.layers.find((layer) => layer.id === "panel")?.id ?? clonedDoc?.layers[0]?.id ?? null,
         alert: { id: alert.id ?? null, recordId: alert.recordId ?? "", revision: alert.revision ?? 0 },
+        panelTab: clonedDoc && alert.id == null ? "alert" : "layer",
+        openCount: alert.id == null || alert.id !== state.alert.id ? state.openCount + 1 : state.openCount,
         hiddenLayers: new Set(), lockedLayers: new Set(), preview: { ...state.preview, media: null },
-        savedSnapshot: saved ? JSON.stringify({ doc: clonedDoc, name }) : state.savedSnapshot,
+        savedSnapshot: saved ? editorSnapshotOf(clonedDoc, name) : state.savedSnapshot,
         editorConflict: false, invalidLayerIds: new Set() };
       history = new BoundedHistory(historyEntry(state));
       historyBack = 0;
@@ -281,7 +294,8 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       }
       publish();
     },
-    setSelectedLayer(id) { update({ selectedLayerId: id }); },
+    setSelectedLayer(id, options) { update({ selectedLayerId: id, ...(options?.keepTab ? {} : { panelTab: "layer" }) }); },
+    setPanelTab(panelTab) { update({ panelTab }); },
     setBox(box) { update({ box: { ...state.box, ...box } }); },
     setBoxSaved(box, options = {}) {
       const next = { ...state.box, ...box };
@@ -335,7 +349,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       update({ lockedLayers });
     },
     markSaved(doc, name, alert) {
-      state = { ...state, doc: clone(doc), name, alert, savedSnapshot: JSON.stringify({ doc, name }), editorConflict: false };
+      state = { ...state, doc: clone(doc), name, alert, savedSnapshot: editorSnapshotOf(doc, name), editorConflict: false };
       state.dirty = isDirty(state);
       history = new BoundedHistory(historyEntry(state));
       historyBack = 0;
@@ -345,10 +359,10 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
       publish();
     },
     acknowledgeSaved(submittedDoc, submittedName, canonicalName, alert, editorDoc = submittedDoc) {
-      const unchanged = editorState(state) === JSON.stringify({ doc: editorDoc, name: submittedName });
+      const unchanged = editorState(state) === editorSnapshotOf(editorDoc, submittedName);
       const current = historyEntry(state);
       state = { ...state, doc: unchanged ? clone(submittedDoc) : current.doc, name: unchanged ? canonicalName : current.name,
-        alert, savedSnapshot: JSON.stringify({ doc: submittedDoc, name: canonicalName }), editorConflict: false };
+        alert, savedSnapshot: editorSnapshotOf(submittedDoc, canonicalName), editorConflict: false };
       history = new BoundedHistory(historyEntry({ ...state, doc: clone(submittedDoc), name: canonicalName }));
       historyBack = 0;
       historyForward = 0;
@@ -377,6 +391,7 @@ export function createEditorStore(options: EditorStoreOptions = {}): EditorStore
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeTime(listener) { timeListeners.add(listener); return () => timeListeners.delete(listener); },
     getTimeSnapshot: () => timeSnapshot,
+    isDragging: () => transactionStart !== null || geometryDragStart !== null,
     actions
   };
 }
@@ -387,8 +402,10 @@ function makeSnapshot(options: EditorStoreOptions): EditorSnapshot {
   const name = options.name ?? "Neuer Alert";
   const state: EditorSnapshot = {
     doc, name, selectedLayerId: doc?.layers.find((layer) => layer.id === "panel")?.id ?? doc?.layers[0]?.id ?? null,
+    panelTab: "layer",
+    openCount: 0,
     alert: { id: options.alert?.id ?? null, recordId: options.alert?.recordId ?? "", revision: options.alert?.revision ?? 0 },
-    savedSnapshot: JSON.stringify({ doc, name }), dirty: false,
+    savedSnapshot: editorSnapshotOf(doc, name), dirty: false,
     box, boxDirty: false, zoom: "100",
     preview: { playing: false, waiting: false, loop: false, sound: false, state: "normal", type: "channel.raid", media: null },
     canUndo: false, canRedo: false, hiddenLayers: new Set(), lockedLayers: new Set(), invalidLayerIds: new Set(),
@@ -405,8 +422,18 @@ function previewFor(preview: EditorSnapshot["preview"], doc: AlertDocument | nul
   return media && !doc?.layers.some((layer) => layer.id === media.layerId) ? { ...preview, media: null } : preview;
 }
 
+/**
+ * Text to compare editor contents with `savedSnapshot`. Object keys are sorted: a field that is removed and set again,
+ * like an anchor, moves to the end of its object and is no change.
+ */
+export function editorSnapshotOf(doc: AlertDocument | null, name: string): string {
+  return JSON.stringify({ doc, name }, (_key, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1))
+    : value);
+}
+
 function editorState(state: EditorSnapshot): string {
-  return JSON.stringify({ doc: state.doc, name: state.name });
+  return editorSnapshotOf(state.doc, state.name);
 }
 
 function isDirty(state: EditorSnapshot): boolean {

@@ -5,7 +5,7 @@ import { keys } from "../data/keys";
 export interface ConnectionStatus {
   configured?: Record<string, boolean>;
   unconfigured?: string[];
-  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean };
+  overlay_socket?: { connected?: boolean; count?: number; ready?: boolean; trim_outdated?: boolean; order_outdated?: boolean };
   live_since?: number;
   queue_size?: number;
   last_alert?: string | { at?: number; type?: string };
@@ -53,14 +53,24 @@ export function overlayState(socket: ConnectionStatus["overlay_socket"], failed:
   return socket?.connected === false ? "disconnected" : "unknown";
 }
 
-/** Die Overlay-Seite in OBS kennt den Zuschnitt nicht. Nur bei verbundenem Overlay; ein älterer Worker meldet das Feld nicht. */
-export function overlayOutdated(socket: ConnectionStatus["overlay_socket"], failed: boolean): boolean {
-  return overlayState(socket, failed) === "ready" && socket?.trim_outdated === true;
+const TRIM_OUTDATED_HINT =
+  "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
+const ORDER_OUTDATED_HINT =
+  "Die Overlay-Seite in OBS kennt den Ablauf nach der Sprachausgabe noch nicht. Lade die Browserquelle in OBS neu, bis dahin starten alle Ebenen mit dem Alert.";
+
+/** Texte an der Overlay-Zeile in "Verbindung und Status" und im Hinweis am Kopf, einer je Grund. Nur bei verbundenem Overlay; ein älterer Worker meldet die Felder nicht. */
+export function overlayOutdatedHints(socket: ConnectionStatus["overlay_socket"], failed: boolean): string[] {
+  if (overlayState(socket, failed) !== "ready") return [];
+  return [
+    ...(socket?.trim_outdated === true ? [TRIM_OUTDATED_HINT] : []),
+    ...(socket?.order_outdated === true ? [ORDER_OUTDATED_HINT] : [])
+  ];
 }
 
-/** Text an der Overlay-Zeile in "Verbindung und Status" und im Hinweis am Kopf. */
-export const OVERLAY_OUTDATED_HINT =
-  "Die Overlay-Seite in OBS ist älter als der Zuschnitt. Lade die Browserquelle in OBS neu, bis dahin laufen zugeschnittene Videos in voller Länge.";
+/** Die Overlay-Seite in OBS kennt den Zuschnitt oder den Ablauf nach der Sprachausgabe nicht. */
+export function overlayOutdated(socket: ConnectionStatus["overlay_socket"], failed: boolean): boolean {
+  return overlayOutdatedHints(socket, failed).length > 0;
+}
 
 /** Holt die Statusabfrage neu, etwa nach dem Speichern eines Zuschnitts, damit der Hinweis sofort erscheint. */
 export function refreshConnectionStatus(client: QueryClient, channelId: string): Promise<void> {

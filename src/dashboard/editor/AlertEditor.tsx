@@ -1,6 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
+import { sceneSpans } from "../../shared/voice-order";
+import { overlayTiming } from "../../stage";
 import { CanvasStage } from "./CanvasStage";
 import { Inspector } from "./Inspector";
 import { canvasHint } from "./drag";
@@ -8,10 +10,11 @@ import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
 import type { SceneBackground } from "./SceneBackground";
-import { eventLabels, resolveEditorScene, type EditorMedia } from "./preview";
+import { createPreviewPlayback, type PreviewPlayback } from "./playback";
+import { eventLabels, resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
-import type { EditorStore } from "./store";
-import { EMPTY_CLIP_HINT, previewClipOver, previewStartWaitMs, previewVideoSeconds, useEmptyClip, waitForVideoStart } from "./video-clip";
+import { editorSnapshotOf, type EditorStore } from "./store";
+import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
 
 interface AlertEditorProps {
   store: EditorStore;
@@ -48,16 +51,21 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
-    JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
+    editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
   const canRedo = useEditor(store, (snapshot) => snapshot.canRedo);
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
   const configConflict = useEditor(store, (snapshot) => snapshot.configConflict);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
-  const soundRef = useRef<HTMLAudioElement | null>(null);
-  const cycleTimerRef = useRef<number | undefined>(undefined);
-  const soundStopRef = useRef<number | undefined>(undefined);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const { type: previewType, state: previewState, media: previewMedia } = preview;
+  const playbackInput = useMemo(() => {
+    if (!doc) return null;
+    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia }, blockTerms);
+    return { scene, windows: sceneSpans(scene, overlayTiming), media };
+  }, [blockTerms, doc, media, previewMedia, previewState, previewType, savedSceneSize]);
+  const playbackRef = useRef<PreviewPlayback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
@@ -70,94 +78,18 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   }
 
   useEffect(() => {
-    const root = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
-    const videos = [...(root?.querySelectorAll<HTMLVideoElement>("video") ?? [])];
-    const docWindow = root?.ownerDocument.defaultView;
-    const scene = doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media) : null;
-    const sceneDuration = scene?.visible_ms ?? 0;
-    const startWaitMs = scene ? previewStartWaitMs(scene) : null;
-    const sound = doc?.sound_media_id === null ? undefined : media.find((item) => item.id === doc?.sound_media_id && item.kind === "audio");
-    // An empty clip stays hidden and still, like on the overlay.
-    const playable = (video: HTMLVideoElement): boolean => video.getAttribute("data-trim-error") !== "empty";
-    let cancelWait: (() => void) | undefined;
-    const playCycle = (remainingMs: number): void => {
-      if (!preview.sound || !sound?.url || !docWindow) return;
-      const audio = root?.ownerDocument.createElement("audio");
-      if (!audio) return;
-      audio.src = sound.url;
-      audio.volume = doc?.volume ?? 0.8;
-      soundRef.current = audio;
-      void audio.play().catch(() => undefined);
-      // With `exact` the fixed sound ends with the visible end, like on the overlay.
-      if (doc?.duration.exact === true && doc.duration.mode === "media" && sceneDuration > 0) {
-        if (soundStopRef.current !== undefined) docWindow.clearTimeout(soundStopRef.current);
-        soundStopRef.current = docWindow.setTimeout(() => { audio.pause(); }, Math.max(1, remainingMs));
-      }
-    };
-    if (preview.playing && preview.waiting) {
-      // Like the overlay: clock and sound start when every video stands at the start of its clip, at the latest after
-      // the start reserve. A repetition that waits starts from 0 again.
-      if (store.getTimeSnapshot() >= sceneDuration) store.actions.setPreviewTime(0);
-      for (const video of videos) {
-        video.pause();
-        const target = previewVideoSeconds(video, store.getTimeSnapshot(), media);
-        if (playable(video) && Math.abs(video.currentTime - target) > 0.001) {
-          try { video.currentTime = target; } catch { /* Metadata may not be ready. */ }
-        }
-      }
-      const start = (): void => store.actions.setPreview({ waiting: false });
-      if (docWindow) cancelWait = waitForVideoStart(videos, startWaitMs ?? 0, start, docWindow);
-      else start();
-    } else if (preview.playing) {
-      // A clip that is already over at the playhead holds its last frame.
-      const elapsed = store.getTimeSnapshot();
-      for (const video of videos) {
-        if (playable(video) && !previewClipOver(video, elapsed, media)) void video.play().catch(() => undefined);
-      }
-      playCycle(sceneDuration - store.getTimeSnapshot());
-      if (preview.loop && docWindow && sceneDuration > 0) {
-        const repeat = (): void => {
-          if (startWaitMs !== null) {
-            soundRef.current?.pause();
-            store.actions.setPreviewTime(0);
-            store.actions.setPreview({ waiting: true });
-            return;
-          }
-          const currentVideos = root?.querySelectorAll<HTMLVideoElement>("video") ?? [];
-          for (const video of currentVideos) {
-            // Back to the start of the clip, 0 without a trim.
-            try { video.currentTime = previewVideoSeconds(video, 0, media); } catch { /* Metadata may not be ready. */ }
-            if (playable(video)) void video.play().catch(() => undefined);
-          }
-          if (preview.sound && sound?.url) {
-            soundRef.current?.pause();
-            playCycle(sceneDuration);
-          }
-          store.actions.setPreviewTime(0);
-          cycleTimerRef.current = docWindow.setTimeout(repeat, sceneDuration);
-        };
-        cycleTimerRef.current = docWindow.setTimeout(repeat, Math.max(1, sceneDuration - store.getTimeSnapshot()));
-      }
-    } else {
-      for (const video of videos) video.pause();
-      soundRef.current?.pause();
-      soundRef.current = null;
-      if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
-      cycleTimerRef.current = undefined;
-      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
-      soundStopRef.current = undefined;
-    }
-    return () => {
-      cancelWait?.();
-      for (const video of videos) video.pause();
-      soundRef.current?.pause();
-      soundRef.current = null;
-      if (cycleTimerRef.current !== undefined) docWindow?.clearTimeout(cycleTimerRef.current);
-      cycleTimerRef.current = undefined;
-      if (soundStopRef.current !== undefined) docWindow?.clearTimeout(soundStopRef.current);
-      soundStopRef.current = undefined;
-    };
-  }, [doc, media, preview.loop, preview.media, preview.playing, preview.sound, preview.state, preview.type, preview.waiting, savedSceneSize, store]);
+    const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
+    if (!canvas) return;
+    const playback = createPreviewPlayback(store, canvas);
+    playbackRef.current = playback;
+    return () => { playback.dispose(); playbackRef.current = null; };
+  }, [store]);
+
+  useEffect(() => {
+    // The timeline may just have asked to wait (a shorter scene): the render that knows it follows at once.
+    if (store.getSnapshot().preview.waiting === preview.waiting) playbackRef.current?.update(playbackInput);
+  },
+    [playbackInput, preview.loop, preview.playing, preview.sound, preview.waiting, store]);
 
   useEffect(() => {
     if (!configConflict) return;

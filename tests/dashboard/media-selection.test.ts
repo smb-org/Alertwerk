@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  hasAudibleVideo, otherListLayer, prepareLayerCopy, selectedMediaIds, setDurationMode, setLayerMedia
+  hasAudibleVideo, otherListLayer, prepareLayerCopy, selectedMediaIds, setDurationMode, setLayerMedia,
+  speaksOverVideo
 } from "../../src/dashboard/editor/media-selection";
 import { resolveEditorScene, type EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
@@ -201,6 +202,17 @@ describe("setDurationMode", () => {
     valid(doc);
   });
 
+  it("keeps the layer timing from image to video and back", () => {
+    for (const timing of [{ start: "after_voice" as const }, { end: "with_voice" as const }]) {
+      const doc = makeDoc({ ...image("a", 1), ...timing });
+      setLayerMedia(doc, "a", [3], library);
+      expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ type: "video", ...timing });
+      setLayerMedia(doc, "a", [1], library);
+      expect(layerOf<ImageLayer>(doc, "a")).toMatchObject({ type: "image", ...timing });
+      valid(doc);
+    }
+  });
+
   it("only changes the mode without exact", () => {
     const doc = makeDoc(image("a", 1));
     setDurationMode(doc, "fixed");
@@ -219,6 +231,11 @@ describe("prepareLayerCopy", () => {
     expect(layerOf<VideoLayer>(doc, "a")).toMatchObject({ audio: true, media_list: { ids: [3, 4] } });
     const withCopy = { ...doc, layers: [...doc.layers, { ...copy, id: "b" }] };
     valid(withCopy);
+  });
+
+  it("keeps the layer timing", () => {
+    expect(prepareLayerCopy({ ...video("a", 3), start: "after_voice" })).toMatchObject({ start: "after_voice" });
+    expect(prepareLayerCopy({ ...image("a", 1), end: "with_voice" })).toMatchObject({ end: "with_voice" });
   });
 
   it("drops the list of an image layer", () => {
@@ -351,5 +368,16 @@ describe("resolveEditorScene with a preview choice", () => {
     doc.sound_media_id = 5;
     const scene = resolveEditorScene(doc, library, size, "channel.raid", "normal", undefined, { layerId: "a", mediaId: 3 });
     expect(scene.sound).toMatchObject({ url: "/m/5", ms: 12_000 });
+  });
+});
+
+describe("speaksOverVideo", () => {
+  it("counts an audible video only while it starts at once", () => {
+    expect(speaksOverVideo(makeDoc(video("a", 3)))).toBe(true);
+    expect(speaksOverVideo(makeDoc({ ...video("a", 3), end: "with_voice" }))).toBe(true);
+    expect(speaksOverVideo(makeDoc({ ...video("a", 3), start: "after_voice" }))).toBe(false);
+    expect(speaksOverVideo(makeDoc(video("a", 3, false), image("b", 2)))).toBe(false);
+    // The rule "only one audible video" keeps counting late videos.
+    expect(hasAudibleVideo(makeDoc({ ...video("a", 3), start: "after_voice" }))).toBe(true);
   });
 });

@@ -95,6 +95,11 @@ export function attachDragResize(node: HTMLElement, options: DragResizeOptions):
   node.addEventListener("pointerup", pointerUp);
   node.addEventListener("pointercancel", pointerUp);
   return () => {
+    // A drag cannot go on without its listeners: what it has moved so far is its step.
+    if (active) {
+      active = null;
+      options.onCommit();
+    }
     node.removeEventListener("pointerdown", pointerDown);
     node.removeEventListener("pointermove", pointerMove);
     node.removeEventListener("pointerup", pointerUp);

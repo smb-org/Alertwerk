@@ -1,0 +1,197 @@
+import { fileLength } from "../../shared/media-trim";
+import type { ResolvedScene } from "../../shared/types";
+import type { LayerWindow } from "../../shared/voice-order";
+import type { EditorMedia } from "./preview";
+import type { EditorStore } from "./store";
+import { clipMark, clipRepeats, layerEnded, layerLocalMs, layerWindowOf, previewClipOver, previewStartWaitMs, previewVideoSeconds, waitForVideoStart } from "./video-clip";
+
+/**
+ * Sound and videos of the playing preview. The timeline drives the clock; this follows it: videos start with their
+ * layer, the sound with the round, and a change of the document moves only what it concerns.
+ */
+
+export interface PlaybackInput {
+  scene: ResolvedScene;
+  /** `sceneSpans` of the scene. */
+  windows: ReadonlyMap<string, LayerWindow | null>;
+  media: readonly EditorMedia[];
+}
+
+export interface PreviewPlayback {
+  /** Call after every change of the scene, the media or the preview switches. */
+  update: (input: PlaybackInput | null) => void;
+  dispose: () => void;
+}
+
+/** A sound starting closer than this to its beginning starts at 0; a seek would only delay it. */
+const SOUND_SEEK_MIN_MS = 50;
+
+export function createPreviewPlayback(store: EditorStore, canvas: HTMLElement): PreviewPlayback {
+  const view = canvas.ownerDocument.defaultView ?? window;
+  let input: PlaybackInput | null = null;
+  /** The clock runs; `false` while stopped and while waiting for the start. */
+  let running = false;
+  let lastMs = 0;
+  let sound: { element: HTMLAudioElement; url: string } | null = null;
+  let soundTimer: number | undefined;
+  let repeatTimer: number | undefined;
+  let cancelWait: (() => void) | undefined;
+  /** Start, clip and state of each video as last seen; a missing entry is a new element. */
+  let placed = new Map<HTMLVideoElement, { startMs: number | null; clip: string; started: boolean; ended: boolean }>();
+
+  const videos = (): HTMLVideoElement[] => [...canvas.querySelectorAll<HTMLVideoElement>("video")];
+  // An empty clip stays hidden and still, like on the overlay.
+  const playable = (video: HTMLVideoElement): boolean => video.getAttribute("data-trim-error") !== "empty";
+
+  function place(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): void {
+    const target = previewVideoSeconds(video, localMs, media);
+    if (Math.abs(video.currentTime - target) <= 0.001) return;
+    try { video.currentTime = target; } catch { /* Metadata may not be ready. */ }
+  }
+
+  /** `round`: every video goes to its place. Otherwise only new ones, moved ones and those that start or end now. */
+  function syncVideos(current: PlaybackInput, round: boolean, changed: boolean): void {
+    const now = store.getTimeSnapshot();
+    const next: typeof placed = new Map();
+    for (const video of videos()) {
+      const window = layerWindowOf(video, current.windows);
+      const startMs = window?.startMs ?? null;
+      const started = startMs !== null && now >= startMs;
+      const ended = layerEnded(window, current.scene.visible_ms, now);
+      const known = placed.get(video);
+      const clip = clipMark(video);
+      next.set(video, { startMs, clip, started, ended });
+      if (!playable(video)) continue;
+      // Back in its window a video stood still since its layer ended, so it counts as moved.
+      const moved = round || !known || known.startMs !== startMs || known.clip !== clip || (known.ended && !ended);
+      const localMs = layerLocalMs(window, now);
+      if (moved) place(video, localMs, current.media);
+      if (!started || ended) { if (!video.paused) video.pause(); }
+      // A clip that is already over at the playhead holds its last frame.
+      else if (previewClipOver(video, localMs, current.media)) { if (moved && !video.paused) video.pause(); }
+      // The file may end before its known length: `play()` would start it again at 0. After a move `ended` can be stale.
+      else if (!moved && known.started && video.ended && !clipRepeats(video)) continue;
+      else if ((moved || changed || !known.started) && video.paused) void video.play().catch(() => undefined);
+    }
+    placed = next;
+  }
+
+  function dropSound(): void {
+    view.clearTimeout(soundTimer);
+    sound?.element.pause();
+    sound = null;
+  }
+
+  function syncSound(current: PlaybackInput, round: boolean): void {
+    const wanted = store.getSnapshot().preview.sound ? current.scene.sound : null;
+    const now = store.getTimeSnapshot();
+    if (round || sound?.url !== wanted?.url) dropSound();
+    if (!wanted) return;
+    if (!sound) {
+      const item = current.media.find((entry) => entry.kind === "audio" && entry.url === wanted.url);
+      const length = item ? fileLength(item) : null;
+      if (length?.state === "known" && now >= length.ms) return;
+      const element = canvas.ownerDocument.createElement("audio");
+      element.src = wanted.url;
+      if (now >= SOUND_SEEK_MIN_MS) element.currentTime = now / 1_000;
+      sound = { element, url: wanted.url };
+      element.volume = current.scene.volume;
+      void element.play().catch(() => undefined);
+    }
+    const { element } = sound;
+    element.volume = current.scene.volume;
+    // With `exact` the fixed sound ends with the visible end, like on the overlay.
+    view.clearTimeout(soundTimer);
+    if (wanted.ms !== undefined) soundTimer = view.setTimeout(() => element.pause(), Math.max(1, wanted.ms - now));
+  }
+
+  function scheduleRepeat(current: PlaybackInput): void {
+    view.clearTimeout(repeatTimer);
+    const { visible_ms: visibleMs } = current.scene;
+    if (!store.getSnapshot().preview.loop || visibleMs <= 0) return;
+    repeatTimer = view.setTimeout(() => {
+      if (previewStartWaitMs(current.scene) !== null) {
+        dropSound();
+        store.actions.setPreview({ waiting: true });
+        store.actions.setPreviewTime(0);
+        return;
+      }
+      // Set beforehand, so that the time below does not count as a round of its own.
+      lastMs = 0;
+      store.actions.setPreviewTime(0);
+      startRound(current);
+    }, Math.max(1, visibleMs - store.getTimeSnapshot()));
+  }
+
+  function startRound(current: PlaybackInput): void {
+    lastMs = store.getTimeSnapshot();
+    syncVideos(current, true, false);
+    syncSound(current, true);
+    scheduleRepeat(current);
+  }
+
+  /** Clock and sound start when every immediate video stands at its place, at the latest after the start reserve. */
+  function hold(current: PlaybackInput): void {
+    halt();
+    if (store.getTimeSnapshot() >= current.scene.visible_ms) store.actions.setPreviewTime(0);
+    const now = store.getTimeSnapshot();
+    const all = videos();
+    for (const video of all) {
+      video.pause();
+      if (playable(video)) place(video, layerLocalMs(layerWindowOf(video, current.windows), now), current.media);
+    }
+    const late = new Set(current.scene.layers.filter((layer) => layer.start !== undefined).map((layer) => layer.id));
+    cancelWait = waitForVideoStart(all.filter((video) => !late.has(video.parentElement?.dataset.layerId ?? "")),
+      previewStartWaitMs(current.scene) ?? 0, () => store.actions.setPreview({ waiting: false }), view);
+  }
+
+  function halt(): void {
+    running = false;
+    cancelWait?.();
+    cancelWait = undefined;
+    view.clearTimeout(repeatTimer);
+    dropSound();
+    placed = new Map();
+  }
+
+  function stop(): void {
+    const wasActive = running || cancelWait !== undefined;
+    halt();
+    if (wasActive) for (const video of videos()) video.pause();
+  }
+
+  const unsubscribe = store.subscribeTime(() => {
+    const { preview } = store.getSnapshot();
+    if (!running || !input || !preview.playing || preview.waiting) return;
+    const now = store.getTimeSnapshot();
+    // The clock never runs backwards within a round.
+    if (now < lastMs) startRound(input);
+    else {
+      lastMs = now;
+      syncVideos(input, false, false);
+    }
+  });
+
+  return {
+    update(next) {
+      input = next;
+      const { preview } = store.getSnapshot();
+      if (!input || !preview.playing) { stop(); return; }
+      if (preview.waiting) { hold(input); return; }
+      if (!running) {
+        halt();
+        running = true;
+        startRound(input);
+        return;
+      }
+      lastMs = store.getTimeSnapshot();
+      syncVideos(input, false, true);
+      syncSound(input, false);
+      scheduleRepeat(input);
+    },
+    dispose() {
+      unsubscribe();
+      stop();
+    }
+  };
+}

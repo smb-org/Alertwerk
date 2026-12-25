@@ -151,23 +151,23 @@ export function normalizeMediaTrim(input: MediaTrimInput, media: TrimSource): Me
 }
 
 /**
- * Video time in seconds for a scene time. `fileEndMs` is the real end of the file (video metadata,
- * else the known length, else `null`). Without a trim exactly the scene time. With a trim the clip
- * ends at the earlier of `end_ms` and `fileEndMs`; with neither it runs on from the start. `loop`
- * repeats only the clip, otherwise the time holds at its end.
+ * Video time in seconds for the time since the video started. `fileEndMs` is the real end of the file (video
+ * metadata, else the known length, else `null`). Without a trim the clip is the whole file. The clip ends at the
+ * earlier of `end_ms` and `fileEndMs`; with neither it runs on from the start. `loop` repeats only the clip,
+ * otherwise the time holds at its end.
  *
  * Self-contained on purpose: it may be copied into the overlay script with `toString()`.
  */
 export function clipTimeSeconds(trim: MediaTrim | null, elapsedMs: number, loop: boolean, fileEndMs: number | null): number {
   const elapsed = Math.max(0, elapsedMs);
-  if (!trim) return elapsed / 1_000;
+  const start = trim ? trim.start_ms : 0;
   const ends: number[] = [];
-  if (trim.end_ms !== null) ends.push(trim.end_ms);
+  if (trim && trim.end_ms !== null) ends.push(trim.end_ms);
   if (typeof fileEndMs === "number" && Number.isFinite(fileEndMs) && fileEndMs > 0) ends.push(fileEndMs);
-  if (ends.length === 0) return (trim.start_ms + elapsed) / 1_000;
+  if (ends.length === 0) return (start + elapsed) / 1_000;
   const end = Math.min(...ends);
-  const length = end - trim.start_ms;
-  if (length <= 0) return trim.start_ms / 1_000;
-  if (loop) return (trim.start_ms + (elapsed % length)) / 1_000;
-  return Math.min(trim.start_ms + elapsed, end) / 1_000;
+  const length = end - start;
+  if (length <= 0) return start / 1_000;
+  if (loop) return (start + (elapsed % length)) / 1_000;
+  return Math.min(start + elapsed, end) / 1_000;
 }

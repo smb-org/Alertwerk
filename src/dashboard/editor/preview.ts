@@ -5,6 +5,7 @@ import {
 } from "../../shared/media-list";
 import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
+import { alertSpeech } from "../../shared/speech";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
 import type { EditorSnapshot } from "./store";
@@ -91,11 +92,12 @@ export function examplePlaceholdersForType(type: string, onlyLive = false): Reco
  * `previewMedia` shows one entry (also an unticked one); without a usable one the default entry is shown.
  * `textOverride` is a rule's own text and replaces the main text.
  * `onlyLivePlaceholders` is the rule preview: placeholders the event does not fill live stay empty.
+ * `sampleVoiceMs` above 0 gives a document that speaks an example voice of this length.
  */
 export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
   type: string, state: RenderState, hiddenLayers: ReadonlySet<string> = new Set(),
   previewMedia?: EditorSnapshot["preview"]["media"], textOverride: string | null = null,
-  onlyLivePlaceholders = false): ResolvedScene {
+  onlyLivePlaceholders = false, sampleVoiceMs = 0): ResolvedScene {
   const avatarPlaceholder = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="rgb(52 57 64)"/><circle cx="50" cy="36" r="18" fill="#a6a39b"/><path d="M14 100c2-23 16-36 36-36s34 13 36 36" fill="#a6a39b"/></svg>`;
   const placeholders = examplePlaceholdersForType(type, onlyLivePlaceholders);
   const event = { type, placeholders, avatarUrl: `data:image/svg+xml,${encodeURIComponent(avatarPlaceholder)}` };
@@ -137,11 +139,38 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
   return resolveScene(visibleDoc, state, event, {
     canvas: { ...sceneSize }, aiText: examples.ai, mediaUrls, soundUrl: sound?.url ?? null,
     availableMediaIds: new Set(media.map((item) => item.id)), textOverride,
-    mediaDurations: clipDurations, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
+    mediaDurations: clipDurations, clipLengths: clips, choice: listChoice, sampleVoiceMs, ...(trims.size > 0 ? { mediaTrims: trims } : {}),
     ...(visual === undefined ? {} : {
       visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}), ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {})
     })
   });
+}
+
+/** Length of the example voice in the editor; the real one is known only in the stream. */
+export const EDITOR_SAMPLE_VOICE_MS = 5_000;
+
+/**
+ * Length of the example voice for a preview event, 0 when the stream would have nothing to say. The same function as on
+ * the server decides, with the values the event really delivers; the editor does not know the settings of a rule.
+ */
+export function editorSampleVoiceMs(doc: AlertDocument,
+  { type, state, blockTerms }: { type: string; state: RenderState; blockTerms: readonly string[] }): number {
+  const placeholders = examplePlaceholdersForType(type, true);
+  const phrase = renderTemplate(eventPhrase(type, placeholders), placeholders);
+  placeholders.event = phrase;
+  // No event fills `{ai}`: on the server it stays empty in the spoken text, the text of the AI comes as `aiText`.
+  placeholders.ai = "";
+  const hasMain = doc.layers.some((layer) => layer.type === "text" && layer.role === "main");
+  const speech = alertSpeech({ doc, placeholders, phrase, neutral: state === "neutral",
+    aiText: doc.ai.enabled && hasMain ? examples.ai! : null, textOverride: null, readUserText: null, blockTerms: [...blockTerms] });
+  return speech?.ok ? EDITOR_SAMPLE_VOICE_MS : 0;
+}
+
+/** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
+export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
+  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media">, blockTerms: readonly string[]): ResolvedScene {
+  return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
+    editorSampleVoiceMs(doc, { type: preview.type, state: preview.state, blockTerms }));
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,

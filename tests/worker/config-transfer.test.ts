@@ -235,6 +235,24 @@ describe("channel export and import", () => {
     expect(refreshed.lists.find((list: Json) => list.name === "Stammgäste")).toMatchObject({ revision: highest + 1 });
   });
 
+  it("keeps the layer timing through export and import", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    const template = (await exportJson(source.id)).alerts[0].doc;
+    const still = { type: "none", delay_ms: 0, duration_ms: 0 };
+    const shape = { type: "shape", name: "Fläche", shape: "rect", fill: null, border: null, glow: null,
+      x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: still, exit: still, states: ["normal"] };
+    const layers = [{ ...shape, id: "later", start: "after_voice" }, { ...shape, id: "until", end: "with_voice" }];
+    await apiJson(source, "/alerts", "POST", { name: "Ablauf", doc: { ...template, layers }, expected_revision: 0 }, 201);
+    const timed = (exported: Json): Json => exported.alerts.find((alert: Json) => alert.name === "Ablauf").doc.layers;
+
+    const sourceExport = await exportJson(source.id);
+    expect(timed(sourceExport)).toEqual(layers);
+    const response = await importInto(target.id, sourceExport);
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+    expect(timed(await exportJson(target.id))).toEqual(layers);
+  });
+
   it("changes nothing when a single rule is invalid", async () => {
     const source = await addChannel();
     const target = await addChannel();

@@ -443,10 +443,7 @@ test("the saved default voice is used for newly created alerts", async ({ page }
   const menu = page.locator(".layer-add-menu details");
   await menu.locator("summary").click();
   await page.locator('[data-add-layer="text"]').click();
-  const alertSettings = page.locator("[data-alert-settings]");
-  if (!(await alertSettings.evaluate((element) => (element as HTMLDetailsElement).open))) {
-    await alertSettings.locator("summary").click();
-  }
+  await page.getByRole("tab", { name: "Alert", exact: true }).click();
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
   await expect(page.locator('[data-properties] [data-property="tts.voice"]')).toHaveValue("de-DE-Neural2-C");
 });

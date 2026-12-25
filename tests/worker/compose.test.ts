@@ -279,6 +279,46 @@ describe("alert composition", () => {
       .toContainEqual({ path: "tts.text", code: "text_length" });
   });
 
+  it("validates layer timing", () => {
+    const place = { x: 0, y: 0, w: 50, h: 50, z: 1, opacity: 1, enter: animation, exit: animation, states: ["normal"] };
+    const text = doc.layers.find((layer) => layer.id === "personal")!;
+    const speaker = doc.layers.find((layer) => layer.type === "speaking")!;
+    const layers = [
+      { id: "video", type: "video", name: "Video", media_id: 1, audio: false, loop: false, fit: "cover", ...place },
+      { id: "image", type: "image", name: "Bild", media_id: 2, fit: "cover", ...place },
+      text,
+      doc.layers.find((layer) => layer.type === "avatar")!,
+      { id: "shape", type: "shape", name: "Fläche", shape: "rect", fill: null, border: null, glow: null, ...place }
+    ];
+    const check = (layer: object, fields: object) => validateComposition({ ...doc, layers: [{ ...layer, ...fields }] });
+    const valid = { valid: true, errors: [] };
+
+    expect(doc.tts.enabled).toBe(false);
+    for (const layer of layers) {
+      expect(check(layer, { start: "after_voice" })).toEqual(valid);
+      expect(check(layer, { end: "with_voice" })).toEqual(valid);
+      expect(check(layer, { start: "after_voice", end: "with_voice" }).errors)
+        .toEqual([{ path: "layers[0]", code: "layer_timing_conflict" }]);
+    }
+    for (const value of ["immediate", "with_voice", "", null, 0, true, undefined]) {
+      expect(check(text, { start: value }).errors).toEqual([{ path: "layers[0].start", code: "layer_timing" }]);
+    }
+    for (const value of ["immediate", "after_voice", "", null, 0, true, undefined]) {
+      expect(check(text, { end: value }).errors).toEqual([{ path: "layers[0].end", code: "layer_timing" }]);
+    }
+    expect(check(text, { start: "after_voice", end: "immediate" }).errors)
+      .toEqual([{ path: "layers[0].end", code: "layer_timing" }]);
+
+    for (const value of ["after_voice", "immediate", null, undefined]) {
+      expect(check(speaker, { start: value }).errors).toEqual([{ path: "layers[0].start", code: "unsupported" }]);
+      expect(check(speaker, { end: value }).errors).toEqual([{ path: "layers[0].end", code: "unsupported" }]);
+    }
+    expect(check(speaker, { start: "after_voice", end: "with_voice" }).errors).toEqual([
+      { path: "layers[0].start", code: "unsupported" },
+      { path: "layers[0].end", code: "unsupported" }
+    ]);
+  });
+
   it("reports shape validation errors at the field paths", () => {
     const base = {
       id: "surface", type: "shape", name: "Fläche", shape: "rounded", radius_pct: 12,
@@ -421,7 +461,7 @@ describe("alert composition", () => {
       mediaUrls: new Map([[4, { url: "/media/image.png", kind: "image" }]]),
       soundUrl: "/media/chime.mp3",
       ttsUrl: "/media/voice.mp3",
-      ttsAt: 250,
+      mediaDurations: new Map([[9, 250]]),
       ttsMs: 4_000
     });
     const wireScene = scene as unknown as Record<string, unknown>;
@@ -633,7 +673,7 @@ describe("trimmed videos in the scene", () => {
       const options: ResolveSceneOptions = { mediaUrls: urls, mediaDurations: durations, mediaTrims: trims,
         soundUrl: "/media/sound.mp3",
         ...(visual ? { visualMs: visual.ms, endUncertain: visual.uncertain, ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {}) } : {}),
-        ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts, ttsAt: 0 } : {}) };
+        ...(test.tts ? { ttsUrl: "/media/tts.mp3", ttsMs: test.tts } : {}) };
       const scene = resolveScene(applyMediaChoice(test.doc, choice), "normal", { type: "channel.follow" }, options);
       const files = Math.max(0, ...Object.values(test.media).map((media) => media.duration_ms ?? 0));
       return { scene, deadlineMs: sceneDeadlineMs(scene, visual !== undefined, files) };

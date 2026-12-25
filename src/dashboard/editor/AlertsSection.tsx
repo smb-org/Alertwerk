@@ -6,7 +6,7 @@ import type { AlertDocument, AlertFrame, CompositionLayer, ScenePlace } from "..
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { ApiError, displayError, historyError, request } from "../data/api";
 import { keys } from "../data/keys";
-import { linksQueryOptions } from "../sections/connection-data";
+import { linksQueryOptions, refreshConnectionStatus } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
 import { readSceneSize } from "../data/scene-size";
@@ -19,7 +19,7 @@ import type { SceneRequest, SceneTarget } from "./SceneView";
 import type { SceneBackground } from "./SceneBackground";
 import { useEditor } from "./hooks";
 import { initialPreviewTypeForAlert, type EditorAlert, type EditorMedia } from "./preview";
-import { createEditorStore, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
+import { createEditorStore, editorSnapshotOf, type EditorBoxState, type EditorSnapshot, type EditorStore } from "./store";
 
 interface ConfigResponse {
   config?: { alert_box?: { preset?: string; w?: number; h?: number }; scene_bg?: SceneBackground; [key: string]: unknown };
@@ -177,7 +177,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const savedHeight = configSize?.h ?? 1080;
   const savedSceneSize = useMemo(() => ({ w: savedWidth, h: savedHeight }), [savedHeight, savedWidth]);
   const sceneSizeDraft = snapshot.boxDirty;
-  const alertDraftDirty = Boolean(snapshot.doc && JSON.stringify({ doc: snapshot.doc, name: snapshot.name }) !== snapshot.savedSnapshot);
+  const alertDraftDirty = Boolean(snapshot.doc && editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
 
   const alerts = Array.isArray(alertsQuery.data?.alerts) ? alertsQuery.data.alerts : emptyAlerts;
   const media = mediaQuery.data?.media ?? emptyMedia;
@@ -222,7 +222,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         }, variables.editorDoc);
         const acknowledged = store.getSnapshot();
         const alertDraftRemains = Boolean(acknowledged.doc &&
-          JSON.stringify({ doc: acknowledged.doc, name: acknowledged.name }) !== acknowledged.savedSnapshot);
+          editorSnapshotOf(acknowledged.doc, acknowledged.name) !== acknowledged.savedSnapshot);
         if (!alertDraftRemains) {
           reopenKeptDraftOnAlerts.current = false;
           reopenedKeptDraft.current = false;
@@ -396,16 +396,22 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     };
     const submittedDoc = structuredClone(submitted.doc);
     const submittedName = submitted.name.trim();
-    const alertDirty = JSON.stringify({ doc: submittedDoc, name: submitted.name }) !== submitted.savedSnapshot;
+    const alertDirty = editorSnapshotOf(submittedDoc, submitted.name) !== submitted.savedSnapshot;
     if (!alertDirty) return;
-    if (submittedName.length === 0) { toast("Bitte einen Namen eingeben.", "error"); return; }
-    if (submittedName.length > 80) { toast("Der Alert-Name darf höchstens 80 Zeichen lang sein.", "error"); return; }
+    // A validation error shows where it can be fixed: on its layer, otherwise on the alert tab.
+    const showIssue = (layerId?: string): void => {
+      if (layerId === undefined) store.actions.setPanelTab("alert");
+      else if (store.getSnapshot().doc?.layers.some((layer) => layer.id === layerId)) store.actions.setSelectedLayer(layerId);
+    };
+    if (submittedName.length === 0) { showIssue(); toast("Bitte einen Namen eingeben.", "error"); return; }
+    if (submittedName.length > 80) { showIssue(); toast("Der Alert-Name darf höchstens 80 Zeichen lang sein.", "error"); return; }
     const invalidGeometry = submittedDoc.layers.flatMap((layer) => (["x", "y", "w", "h"] as const)
       .filter((field) => !Number.isFinite(layer[field]) || layer[field] < (field === "x" || field === "y" ? -50 : 0.1) || layer[field] > 150)
       .map((field) => ({ layer, field })));
     if (invalidGeometry.length) {
       const { layer, field } = invalidGeometry[0]!;
       store.actions.setInvalidLayer(layer.id, true);
+      showIssue(layer.id);
       toast(`Ebene „${layer.name}“: ${field.toUpperCase()} muss zwischen ${field === "x" || field === "y" ? "−50" : "0,1"} und 150 Prozent liegen.`, "error");
       return;
     }
@@ -420,15 +426,19 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const mediaProblem = layerMediaProblem(layer, media);
       if (mediaProblem || ids.has(layer.id)) {
         store.actions.setInvalidLayer(layer.id, true);
+        showIssue(layer.id);
         toast(mediaProblem ? `Ebene „${layer.name}“: ${mediaProblem}` : "Ebenenkennungen müssen eindeutig sein.", "error");
         return;
       }
       ids.add(layer.id);
     }
     if (submittedDoc.sound_media_id !== null && !media.some((item) => item.id === submittedDoc.sound_media_id && item.kind === "audio")) {
+      showIssue();
       toast("Bitte einen verfügbaren Sound auswählen oder „Kein Sound“ wählen.", "error"); return;
     }
-    if (submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main").length > 1) {
+    const mainTexts = submittedDoc.layers.filter((layer) => layer.type === "text" && layer.role === "main");
+    if (mainTexts.length > 1) {
+      showIssue((mainTexts.find((layer) => layer.id === submitted.selectedLayerId) ?? mainTexts[1]!).id);
       toast("Nur eine Textebene darf als Haupttext markiert sein.", "error"); return;
     }
     const compositionValidation = validateComposition(submittedDoc,
@@ -438,6 +448,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const index = compositionLayerIndexFromErrorPath(issue.path);
       const layer = index === null ? undefined : submittedDoc.layers[index];
       if (layer) store.actions.setInvalidLayer(layer.id, true);
+      showIssue(layer?.id);
       toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${issue.path} (${issue.code}).` :
         `Komposition bitte prüfen: ${issue.path} (${issue.code}).`, "error");
       return;
@@ -450,6 +461,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const saved = await alertSaveWrite.run({ id: submitted.alert.id, recordId: submitted.alert.recordId,
         revision: submitted.alert.revision, name: submittedName, editorName: submitted.name,
         doc: submittedDoc, editorDoc: submitted.doc, generation: submittedGeneration });
+      // The saved alert may be the first to need a newer overlay page, also if another alert is open by now.
+      if (saved) void refreshConnectionStatus(queryClient, channelId);
       if (abandonIfStale()) return;
       if (!saved) throw new Error("Der Alert wird gerade gespeichert.");
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (current) => {
@@ -463,7 +476,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       if (abandonIfStale()) return;
       const current = store.getSnapshot();
       const changedWhileSaving = generation.current === submittedGeneration && Boolean(current.doc) &&
-        JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot;
+        editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot;
       savingToastRef.current = null;
       toast(["Alert gespeichert.", changedWhileSaving ? "Weitere Änderungen sind noch ungespeichert." : ""]
         .filter(Boolean).join(" "));
@@ -489,9 +502,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
           const index = compositionLayerIndexFromErrorPath(field.field);
           const layer = index === null ? undefined : submittedDoc.layers[index];
           if (layer) store.actions.setInvalidLayer(layer.id, true);
+          showIssue(layer?.id);
           toast(layer ? `Bitte prüfe die markierte Ebene „${layer.name}“: ${field.field}${field.code ? ` (${field.code})` : ""}.` :
             `Alert bitte prüfen: ${field.field}${field.code ? ` (${field.code})` : ""}.`, "error");
-        } else toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
+        } else {
+          showIssue();
+          toast("Alert bitte prüfen: Die gespeicherten Werte entsprechen nicht den Editor-Regeln.", "error");
+        }
       } else toast(historyError(error) ?? current?.message ?? displayError(error), "error");
       throw error;
     } finally { saveInFlight.current = false; setManualSavePending(false); }
@@ -585,7 +602,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   function create(): void {
     const state = store.getSnapshot();
-    const alertDirty = Boolean(state.doc && JSON.stringify({ doc: state.doc, name: state.name }) !== state.savedSnapshot);
+    const alertDirty = Boolean(state.doc && editorSnapshotOf(state.doc, state.name) !== state.savedSnapshot);
     if (alertDirty && !confirm("Im Alert-Editor gibt es ungespeicherte Änderungen. Neuen Alert anlegen?")) return;
     clearEditorConflictToast();
     openedPreview.current = null;
@@ -603,7 +620,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
     if (scenePlacementBusyIdsRef.current.has(alert.id)) return false;
     const current = store.getSnapshot();
-    const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
+    const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
     if (alertDirty && current.alert.id === alert.id && current.alert.recordId === alert.record_id) {
       beforeOpen?.();
       editorOpenedByUser.current = true;
@@ -633,7 +650,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   function close(): void {
     const current = store.getSnapshot();
-    const alertDirty = Boolean(current.doc && JSON.stringify({ doc: current.doc, name: current.name }) !== current.savedSnapshot);
+    const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
     if (alertDirty && !confirm("Ungespeicherte Änderungen verwerfen und zur Alert-Übersicht zurückkehren?")) return;
     openedPreview.current = null;
     reopenKeptDraftOnAlerts.current = false;
@@ -711,13 +728,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     alertReloadInFlight.current = true;
     setAlertReloading(true);
     const token = generation.current;
-    const state = JSON.stringify({ doc: before.doc, name: before.name });
+    const state = editorSnapshotOf(before.doc, before.name);
     try {
       const latest = await queryClient.fetchQuery({ queryKey: keys.alerts(channelId, before.alert.id),
         queryFn: ({ signal }) => request<EditorAlert>(`${api}/alerts/${String(before.alert.id)}`, { signal }), staleTime: 0 });
       const current = store.getSnapshot();
       if (generation.current !== token || current.alert.id !== before.alert.id ||
-          JSON.stringify({ doc: current.doc, name: current.name }) !== state) return;
+          editorSnapshotOf(current.doc, current.name) !== state) return;
       store.actions.setDocument(latest.doc, latest.name, { id: latest.id, recordId: latest.record_id, revision: latest.revision }, true);
       clearEditorConflictToast();
       queryClient.setQueryData<AlertsResponse>(keys.alerts(channelId), (data) => ({

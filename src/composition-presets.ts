@@ -22,7 +22,7 @@ const fade: LayerAnimation = { type: "fade", delay_ms: 0, duration_ms: 300 };
 const exitFade: LayerAnimation = { type: "fade", delay_ms: 0, duration_ms: 250 };
 
 function base(id: string, name: string, x: number, y: number, w: number, h: number, z: number,
-  states: RenderState[] = ["normal", "neutral"]): Omit<LayerBase, "type"> {
+  states: RenderState[] = ["normal", "neutral"]): Omit<LayerBase, "type" | "start" | "end"> {
   return { id, name, x, y, w, h, z, opacity: 1, enter: still, exit: still, states };
 }
 

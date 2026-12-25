@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { overlayTiming } from "../../stage";
 import type { CanvasSize } from "../../shared/types";
-import { resolveEditorScene, type EditorMedia } from "./preview";
+import { sceneSpans } from "../../shared/voice-order";
+import { visibleSpan } from "./layer-state";
+import { resolveTimedScene, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
+import type { LayerEdge } from "./layer-order";
 import type { EditorStore } from "./store";
+import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
+import { TimelineAnchor } from "./TimelineAnchor";
 import { previewStartWaitMs } from "./video-clip";
 
 interface TimelineProps {
@@ -18,27 +23,51 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const preview = useEditor(store, (snapshot) => snapshot.preview);
   const rootRef = useRef<HTMLElement>(null);
+  const pressedOnAnchor = useRef(false);
   const milliseconds = store.getTimeSnapshot();
-  const scene = useMemo(() => doc ? resolveEditorScene(doc, media, savedSceneSize, preview.type, preview.state, undefined, preview.media) : null,
-    [doc, media, preview.media, preview.state, preview.type, savedSceneSize]);
+  const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
+  const { type: previewType, state: previewState, media: previewMedia } = preview;
+  const scene = useMemo(() => doc ? resolveTimedScene(doc, media, savedSceneSize,
+    { type: previewType, state: previewState, media: previewMedia }, blockTerms) : null,
+  [blockTerms, doc, media, previewMedia, previewState, previewType, savedSceneSize]);
+  const windows = useMemo(() => scene ? sceneSpans(scene, overlayTiming) : null, [scene]);
   const visibleMs = scene?.visible_ms ?? 0;
   const waitsForStart = scene !== null && previewStartWaitMs(scene) !== null;
-  const scaleMs = Math.max(1, visibleMs);
-  const soundDuration = doc?.sound_media_id === null ? 0 : media.find((item) => item.id === doc?.sound_media_id)?.duration_ms ?? 0;
-  const ttsAt = doc?.tts.enabled ? (soundDuration > 0 ? Math.min(4_000, soundDuration) : 1_200) : null;
-  const exitStartMs = overlayTiming(visibleMs, doc?.layers.map((layer) => layer.exit) ?? []).exitStartMs;
+  const voice = scene?.tts ? { startMs: scene.tts.start_ms, endMs: scene.tts.start_ms + scene.tts.ms, ms: scene.tts.ms } : null;
+  const voiceEnd = voice ? axisPercent(voice.endMs, visibleMs) : 0;
+  const [axisPx, setAxisPx] = useState(0);
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const column = root?.querySelector<HTMLElement>(".timeline-track-column");
+    if (!root || !column) return;
+    const measure = (): void => setAxisPx(timelineAxis(root)?.width ?? 0);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, []);
 
   const updatePlayheadDom = useCallback((value: number): void => {
     const root = rootRef.current;
     const playhead = root?.querySelector<HTMLElement>("[data-timeline-playhead]");
     if (playhead) {
-      playhead.style.left = `${String(Math.min(100, Math.max(0, value) / scaleMs * 100))}%`;
+      playhead.style.left = `${String(axisPercent(value, visibleMs))}%`;
       playhead.setAttribute("aria-valuenow", String(Math.round(value)));
       playhead.setAttribute("aria-label", `Abspielkopf ${String(Math.round(value))} Millisekunden`);
     }
     const readout = root?.querySelector<HTMLElement>("[data-timeline-readout]");
-    if (readout) readout.textContent = `${(value / 1_000).toFixed(2).replace(".", ",")} s · sichtbar ${formatSeconds(visibleMs)} s${ttsAt === null ? "" : ` · TTS ab ${formatSeconds(ttsAt)} s`}`;
-  }, [scaleMs, ttsAt, visibleMs]);
+    if (readout) readout.textContent = readoutText(value, visibleMs);
+  }, [visibleMs]);
+
+  useEffect(() => {
+    // At rest the playhead moves along to a new, earlier end.
+    if (scene && !store.getSnapshot().preview.playing && store.getTimeSnapshot() > visibleMs) store.actions.setPreviewTime(visibleMs);
+    const follow = (): void => updatePlayheadDom(store.getTimeSnapshot());
+    follow();
+    return store.subscribeTime(follow);
+  }, [scene, store, updatePlayheadDom, visibleMs]);
 
   useEffect(() => {
     // While the preview waits for a trimmed video to reach its start, the clock holds (see AlertEditor).
@@ -48,45 +77,46 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     if (store.getTimeSnapshot() >= visibleMs) {
       // A shorter scene ends before the playhead: it starts again at 0 through the start phase, which also moves
       // the videos to the new playhead (see AlertEditor).
-      store.actions.setPreviewTime(0);
-      updatePlayheadDom(0);
       store.actions.setPreview({ waiting: true });
+      store.actions.setPreviewTime(0);
       return;
     }
-    const initial = store.getTimeSnapshot();
+    let initial = store.getTimeSnapshot();
+    let last = initial;
     const tick = (time: number): void => {
+      // Somebody else set the time (a new round): the clock runs on from there.
+      if (store.getTimeSnapshot() !== last) { initial = store.getTimeSnapshot(); started = null; }
       started ??= time;
-      let next = initial + time - started;
+      // The parentheses matter: `initial + time - started` can round to just below the playhead, which reads as a new round.
+      let next = initial + (time - started);
       if (next >= visibleMs) {
         // A repetition that waits for the start again is restarted by AlertEditor; until then the clock holds at the end.
         if (preview.loop && waitsForStart) next = visibleMs;
         else if (preview.loop) next %= visibleMs;
         else { next = visibleMs; store.actions.setPreview({ playing: false }); }
       }
+      last = next;
       store.actions.setPreviewTime(next);
-      updatePlayheadDom(next);
       if (store.getSnapshot().preview.playing) frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [preview.loop, preview.playing, preview.waiting, store, updatePlayheadDom, visibleMs, waitsForStart]);
+  }, [preview.loop, preview.playing, preview.waiting, store, visibleMs, waitsForStart]);
 
   function setPlayhead(value: number): void {
-    const next = Math.max(0, Math.min(visibleMs, Math.round(value / 50) * 50));
-    store.actions.setPreviewTime(next);
-    updatePlayheadDom(next);
+    store.actions.setPreviewTime(snapTime(value, visibleMs));
   }
 
   function onTimelinePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
     const target = event.target as HTMLElement;
+    pressedOnAnchor.current = target.closest("[data-timeline-anchor]") !== null;
     const marker = target.closest<HTMLElement>("[data-timeline-playhead]");
     if (marker) {
       if (store.getSnapshot().preview.playing) store.actions.setPreview({ playing: false });
-      const column = marker.closest<HTMLElement>(".timeline-track-column");
-      const rect = column?.getBoundingClientRect();
       const timeline = event.currentTarget;
-      if (!rect || rect.width <= 0) return;
-      const setFromPointer = (clientX: number): void => setPlayhead((clientX - rect.left) / rect.width * visibleMs);
+      const axis = timelineAxis(timeline);
+      if (!axis) return;
+      const setFromPointer = (clientX: number): void => store.actions.setPreviewTime(axisTime(axis, clientX, visibleMs));
       setFromPointer(event.clientX);
       try { timeline.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional in test environments. */ }
       const move: EventListener = (raw) => { const next = raw as globalThis.PointerEvent; if (next.pointerId === event.pointerId) setFromPointer(next.clientX); };
@@ -107,16 +137,15 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     const layerId = bar?.dataset.timelineLayer;
     const field = bar?.dataset.timelineField as "enter" | "exit" | undefined;
     const layer = doc?.layers.find((item) => item.id === layerId);
-    const track = bar?.closest<HTMLElement>("[data-timeline-track]");
-    const rect = track?.getBoundingClientRect();
     const timeline = event.currentTarget;
-    if (!bar || !layer || !field || !rect || rect.width <= 0) return;
+    const axis = timelineAxis(timeline);
+    if (!bar || !layer || !field || !axis) return;
     const durationHandle = target.closest(".timeline-end-handle") !== null;
     const mode = durationHandle ? "duration" : "delay";
     const original = layer[field][mode === "duration" ? "duration_ms" : "delay_ms"];
     store.actions.beginHistoryTransaction();
     const updateFromPointer = (clientX: number): void => {
-      const delta = Math.round(((clientX - event.clientX) / rect.width * visibleMs) / 50) * 50;
+      const delta = axisDelta(axis, event.clientX, clientX, visibleMs);
       store.actions.mutate((next) => {
         const animation = next.layers.find((item) => item.id === layer.id)?.[field];
         if (!animation) return;
@@ -140,12 +169,50 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     event.preventDefault();
   }
 
+  /** A drag from a mark ends in a click on the track around it: it chooses nothing. */
+  function onTrackClick(layerId: string): void {
+    const fromMark = pressedOnAnchor.current;
+    pressedOnAnchor.current = false;
+    if (!fromMark) store.actions.setSelectedLayer(layerId);
+  }
+
   function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    // Like grabbing it with the pointer: whoever moves the playhead stops the playback.
+    if (store.getSnapshot().preview.playing) store.actions.setPreview({ playing: false });
     const next = event.key === "Home" ? 0 : event.key === "End" ? visibleMs :
       store.getTimeSnapshot() + (event.key === "ArrowRight" ? 50 : -50) * (event.shiftKey ? 10 : 1);
     setPlayhead(next);
     event.preventDefault();
+  }
+
+  /** Visibility bar, anchor marks, animation bars and symbols of a layer; nothing for one the scene does not show. */
+  function trackContent(layerId: string, name: string): ReactNode {
+    const layer = scene?.layers.find((item) => item.id === layerId);
+    const window = windows?.get(layerId);
+    const visible = scene && layer && window ? visibleSpan(scene, layer, window) : null;
+    if (!layer || !window || !visible) return null;
+    const within = layer.type === "speaking" ? { startMs: 0, endMs: visibleMs } : visible;
+    const bars = layerBars({ visible, within, window, enter: layer.enter, exit: layer.exit, visibleMs, axisPx });
+    // Without a voice there is nothing to anchor to; the speaking layer follows the voice anyway.
+    const stored = voice && layer.type !== "speaking" ? doc?.layers.find((item) => item.id === layerId) : undefined;
+    const mark = (edge: LayerEdge): ReactNode => stored && <TimelineAnchor store={store} layer={stored} edge={edge}
+      style={{ left: `${String(edge === "start" ? bars.visible.left : bars.visible.left + bars.visible.width)}%` }} />;
+    return <>
+      <i className="timeline-visible" data-timeline-visible aria-hidden="true" style={spanStyle(bars.visible)} />
+      {mark("start")}
+      {(["enter", "exit"] as const).map((field) => {
+        const bar = bars[field];
+        return bar && <button type="button" key={field} className={`timeline-bar timeline-${field}`}
+          data-timeline-layer={layerId} data-timeline-field={field} data-timeline-mode="delay" data-timeline-lane={bar.lane ?? undefined}
+          aria-label={`${name} ${field === "enter" ? "Eingang" : "Ausgang"} verschieben`} style={spanStyle(bar)}>
+          <i className="timeline-end-handle" data-timeline-mode="duration" data-timeline-field={field} data-timeline-layer={layerId} aria-hidden="true" />
+        </button>;
+      })}
+      {(["start", "end"] as const).map((edge) => layer[edge] !== undefined &&
+        <i key={edge} className="timeline-symbol" data-timeline-symbol={edge} aria-hidden="true" style={{ left: `${String(voiceEnd)}%` }} />)}
+      {mark("end")}
+    </>;
   }
 
   return <section ref={rootRef} className="editor-column timeline-panel">
@@ -153,7 +220,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
       <button type="button" className="btn-small" data-editor-play onClick={() => {
         if (preview.playing) store.actions.setPreview({ playing: false });
         else {
-          if (milliseconds >= visibleMs) { store.actions.setPreviewTime(0); updatePlayheadDom(0); }
+          if (store.getTimeSnapshot() >= visibleMs) store.actions.setPreviewTime(0);
           store.actions.setPreview({ playing: true, waiting: waitsForStart });
         }
       }}>{preview.playing ? "Stoppen" : "Abspielen"}</button>
@@ -167,41 +234,30 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
       </button>
       <label><input type="checkbox" data-preview-loop checked={preview.loop}
         onChange={(event) => store.actions.setPreview({ loop: event.currentTarget.checked })} />Schleife</label>
-      <span className="timeline-readout" data-timeline-readout>{(milliseconds / 1_000).toFixed(2).replace(".", ",")} s · sichtbar {formatSeconds(visibleMs)} s{ttsAt === null ? "" : ` · TTS ab ${formatSeconds(ttsAt)} s`}</span>
+      <span className="timeline-readout" data-timeline-readout>{readoutText(milliseconds, visibleMs)}</span>
     </div>
     <div className="editor-column-scroll timeline-list" data-timeline aria-label="Animations-Zeitleiste"
       onPointerDown={onTimelinePointerDown}>
       <div className="timeline-label-column">
-        {ttsAt !== null && <span className="timeline-row-label" title="Sprachausgabe">Sprachausgabe</span>}
+        {voice && <span className="timeline-row-label timeline-voice-label" title={`Beispielstimme · ${formatSeconds(voice.ms)} s`}>
+          <span>Beispielstimme</span><span>{` · ${formatSeconds(voice.ms)} s`}</span></span>}
         {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerId === layer.id ? " is-selected" : ""}`}
           title={layer.name} data-layer-id={layer.id}>{layer.name}</span>)}
       </div>
       <div className="timeline-track-column">
         <div className="timeline-markers">
+          {voice && <i className={`timeline-voice-end${voiceEnd > 70 ? " is-label-left" : ""}`} data-timeline-voice-end aria-hidden="true"
+            style={{ left: `${String(voiceEnd)}%` }}><span>Sprachende</span></i>}
           <button type="button" className="timeline-marker timeline-playhead" data-timeline-playhead role="slider" tabIndex={0}
             aria-label={`Abspielkopf ${milliseconds} Millisekunden`} aria-valuemin={0} aria-valuemax={visibleMs} aria-valuenow={milliseconds}
-            style={{ left: `${String(Math.min(100, milliseconds / scaleMs * 100))}%` }} onKeyDown={onKeyDown} />
+            style={{ left: `${String(axisPercent(milliseconds, visibleMs))}%` }} onKeyDown={onKeyDown} />
         </div>
-        {ttsAt !== null && <div className="timeline-track" data-timeline-track="tts">
-          <i className="timeline-tts" aria-label={`Sprachausgabe ab ${ttsAt} Millisekunden`}
-            style={{ left: `${String(Math.min(100, ttsAt / scaleMs * 100))}%`, width: `${String(Math.max(0, 100 - ttsAt / scaleMs * 100))}%` }} />
+        {voice && <div className="timeline-track" data-timeline-track="tts">
+          <i className="timeline-tts" role="img" aria-label={`Beispielstimme von ${formatSeconds(voice.startMs)} s bis ${formatSeconds(voice.endMs)} s`}
+            style={spanStyle(axisSpan(voice, visibleMs))} />
         </div>}
         {doc?.layers.map((layer) => <div key={layer.id} className={`timeline-track${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          data-timeline-track={layer.id} onClick={() => store.actions.setSelectedLayer(layer.id)}>
-          {(["enter", "exit"] as const).map((field) => {
-            const animation = layer[field];
-            if (animation.type === "none" || animation.duration_ms === 0) return null;
-            const start = (field === "exit" ? exitStartMs : 0) + animation.delay_ms;
-            return <button type="button" key={field} className={`timeline-bar timeline-${field}`}
-              data-timeline-layer={layer.id} data-timeline-field={field} data-timeline-mode="delay"
-              aria-label={`${layer.name} ${field === "enter" ? "Eingang" : "Ausgang"} verschieben`}
-              style={{ left: `${String(Math.min(100, start / scaleMs * 100))}%`, width: `${String(Math.max(0, Math.min(100, animation.duration_ms / scaleMs * 100)))}%` }}>
-              <i className="timeline-end-handle" data-timeline-mode="duration" data-timeline-field={field} data-timeline-layer={layer.id} aria-hidden="true" />
-            </button>;
-          })}
-          {!([layer.enter, layer.exit].some((animation) => animation.type !== "none" && animation.duration_ms > 0)) &&
-            <i className="timeline-visible" aria-hidden="true" />}
-        </div>)}
+          data-timeline-track={layer.id} onClick={() => onTrackClick(layer.id)}>{trackContent(layer.id, layer.name)}</div>)}
       </div>
     </div>
   </section>;
@@ -209,4 +265,12 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
 
 function formatSeconds(value: number): string {
   return (value / 1_000).toFixed(1).replace(".", ",");
+}
+
+function readoutText(milliseconds: number, visibleMs: number): string {
+  return `${(milliseconds / 1_000).toFixed(2).replace(".", ",")} s · sichtbar ${formatSeconds(visibleMs)} s`;
+}
+
+function spanStyle(span: AxisSpan): { left: string; width: string } {
+  return { left: `${String(span.left)}%`, width: `${String(span.width)}%` };
 }

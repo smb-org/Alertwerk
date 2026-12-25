@@ -31,7 +31,7 @@ import { isMediaPurgeDue, nextChangeDueAt, purgeDueMedia, trimDueChanges } from 
 import { recordNamed } from "./channel/changes/element";
 import { changeErrorResponse, tryChange, type ChangeRefusal } from "./channel/changes/record";
 import { recordFallbackTrash } from "./channel/changes/trash";
-import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
+import { isValidCaps, knownCaps, overlayOrderOutdated, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
 export { SUB_NOTICE_HOLD_MS, SUB_NOTICE_TTL_MS, EVENT_VERSIONS } from "./channel/constants";
@@ -377,7 +377,7 @@ export class ChannelObject extends ChannelTestHooks {
 
   async actionStatus(): Promise<{ configured: Record<string, boolean>; unconfigured: string[];
     last_greet: { at: number; kind: string; reason: string | null } | null; greet_failure_reason: string | null;
-    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean };
+    live_since: number | null; overlay_socket: { connected: boolean; count: number; ready: boolean; trim_outdated: boolean; order_outdated: boolean };
     queue_size: number; last_alert: { at: number; type: string } | null }> {
     const channelId = this.readKv("channel_id");
     const user = channelId ? await this.readUserToken(channelId) : null;
@@ -406,6 +406,7 @@ export class ChannelObject extends ChannelTestHooks {
     const queueSize = this.ctx.storage.sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM event WHERE status = 'queued'"
     ).one().n;
+    const overlayOwner = this.findOwner("overlay");
     return {
       configured,
       unconfigured: Object.entries(configured).filter(([, ready]) => !ready).map(([key]) => key),
@@ -413,8 +414,9 @@ export class ChannelObject extends ChannelTestHooks {
       greet_failure_reason: lastGreet?.reason ?? null,
       live_since: liveSince,
       overlay_socket: { connected: overlaySocketCount > 0, count: overlaySocketCount,
-        ready: this.findOwner("overlay") !== null,
-        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, this.findOwner("overlay")) },
+        ready: overlayOwner !== null,
+        trim_outdated: overlayTrimOutdated(this.ctx.storage.sql, overlayOwner),
+        order_outdated: overlayOrderOutdated(this.ctx.storage.sql, overlayOwner) },
       queue_size: queueSize,
       last_alert: findLatestAlert(this.ctx.storage.sql)
     };

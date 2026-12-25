@@ -1,16 +1,18 @@
-import { useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
+import type { KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
 import { validateComposition } from "../../shared/compose";
 import { defaultLayerFx } from "../../shared/effects";
 import type { ShapeFx, TextFx } from "../../shared/effects";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
-import { placeholderNames, resolveEditorScene, sampleTextForTemplate } from "./preview";
 import { useEditor } from "./hooks";
 import type { EditorMedia } from "./preview";
-import type { EditorStore } from "./store";
-import { toast } from "../shell/toast";
-import { MediaChecklist, StillSecondsField } from "./MediaChecklist";
-import { hasAudibleVideo, setDurationMode } from "./media-selection";
+import type { EditorStore, PanelTab } from "./store";
+import { useTabStrip } from "../shell/tab-strip";
+import { AlertSettings } from "./AlertSettings";
+import { anchorLocked, setLayerAnchor, type LayerEdge } from "./layer-order";
+import { insertAtCursor, PlaceholderChips } from "./placeholder-chips";
+import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
 
 interface InspectorProps {
@@ -32,12 +34,31 @@ function effectIssueCopy(issue: { path: string; code: string }): string {
   return `Bitte ${label} des Effekts prüfen.`;
 }
 
+const PANEL_TABS: readonly (readonly [PanelTab, string])[] = [["layer", "Ebene"], ["alert", "Alert"]];
+
 export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
-  const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
+  const panelTab = useEditor(store, (snapshot) => snapshot.panelTab);
+  const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const rootRef = useRef<HTMLElement>(null);
+  const ids = useId();
+  const openCount = useEditor(store, (snapshot) => snapshot.openCount);
+  const tabStrip = useTabStrip(panelTab);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Both panels share one scroll area, so each tab's position is kept here and put back after the change.
+  const scrollTops = useRef<Record<PanelTab, number>>({ layer: 0, alert: 0 });
+  const shownTab = useRef(panelTab);
+  const shownAlert = useRef(openCount);
+  useLayoutEffect(() => {
+    if (shownAlert.current !== openCount) {
+      shownAlert.current = openCount;
+      scrollTops.current = { layer: 0, alert: 0 };
+    }
+    shownTab.current = panelTab;
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollTops.current[panelTab];
+  }, [panelTab, editorOpen, openCount]);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
   const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
@@ -45,25 +66,11 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
       ["decrypt", "Entschlüsseln"], ["wave", "Welle"]]
     : selected?.type === "shape" ? [["none", "Kein Effekt"], ["aurora", "Polarlicht"], ["particles", "Partikel"]]
       : [["none", "Kein Effekt"]];
-  const [settingsOverride, setSettingsOverride] = useState<{ alertId: number | null; open: boolean } | null>(null);
-  const settingsOpen = settingsOverride !== null && settingsOverride.alertId === alertId ? settingsOverride.open : alertId === null;
-
   function update(key: string, value: unknown, history: "push" | "debounced" = "push"): void {
-    if (!selected && !key.includes(".") && key !== "volume") return;
+    if (!selected) return;
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
-      if (key === "sound_media_id") next.sound_media_id = value === "" || value === null ? null : Number(value);
-      else if (key === "duration.mode") setDurationMode(next, value === "fixed" ? "fixed" : "media");
-      else if (key.startsWith("duration.")) assign(next.duration, key.slice(9), value);
-      else if (key.startsWith("ai.")) assign(next.ai, key.slice(3), value);
-      else if (key === "tts.text") {
-        const text = String(value);
-        if (text.trim()) next.tts.text = text;
-        else delete next.tts.text;
-      }
-      else if (key.startsWith("tts.")) assign(next.tts, key.slice(4), value);
-      else if (key === "volume") next.volume = Number(value);
-      else if (key.startsWith("state-") && layer) {
+      if (key.startsWith("state-") && layer) {
         const state = key.slice(6) as RenderState;
         layer.states = layer.states.filter((item) => item !== state);
         if (value === true) layer.states.push(state);
@@ -129,6 +136,13 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     }, history);
   }
 
+  function updateAnchor(edge: LayerEdge, value: string): void {
+    store.actions.mutate((next) => {
+      const layer = next.layers.find((item) => item.id === selectedLayerId);
+      if (layer) setLayerAnchor(layer, edge, value !== "");
+    });
+  }
+
   function updateFxType(value: string): void {
     store.actions.mutate((next) => {
       const layer = next.layers.find((item) => item.id === selectedLayerId);
@@ -151,27 +165,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     });
   }
 
-  if (!doc) return <section ref={rootRef} className="editor-column editor-properties">
-    <h3 className="editor-properties-head" data-property-heading>Eigenschaften</h3>
-    <div className="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften" />
-  </section>;
-
-  const documentValue = doc;
-  const exactMedia = doc.duration.exact === true && doc.duration.mode === "media";
-  const stillInChecklist = exactMedia && (selected?.type === "image" || selected?.type === "video");
-  const stillHere = exactMedia && !stillInChecklist;
-  const mainText = doc.layers.find((layer) => layer.type === "text" && layer.role === "main");
-  const mainTextValue = mainText?.type === "text" ? mainText.text : "";
-  const effectValidationIssue = validateComposition(doc).errors.find((issue) => issue.path.includes(".fx"));
-  const previewDoc = { ...doc, ai: { ...doc.ai, enabled: false } };
-  const resolvedText = resolveEditorScene(previewDoc, media, savedSceneSize, previewType, "normal")
-    .layers.find((layer) => layer.id === mainText?.id)?.text ?? sampleTextForTemplate(mainTextValue, previewType);
-  const aiExample = sampleTextForTemplate("{ai}", previewType);
-
-  function updateMainText(value: string): void {
-    if (!mainText || mainText.type !== "text") return;
-    updateTextLayer(mainText.id, value);
-  }
+  const effectValidationIssue = doc ? validateComposition(doc).errors.find((issue) => issue.path.includes(".fx")) : undefined;
 
   function updateTextLayer(id: string, value: string): void {
     store.actions.mutate((next) => {
@@ -180,46 +174,38 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     }, "debounced");
   }
 
-  function insertAtCursor(selector: string, value: string, token: string, onValue: (next: string) => void): void {
-    const field = rootRef.current?.querySelector<HTMLTextAreaElement>(selector);
-    const start = field?.selectionStart ?? value.length;
-    const end = field?.selectionEnd ?? start;
-    if (field) field.setRangeText(token, start, end, "end");
-    onValue(field?.value ?? `${value}${token}`);
-    if (field) requestAnimationFrame(() => {
-      if (field.isConnected) field.setSelectionRange(start + token.length, start + token.length);
-    });
+  function onTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, tab: PanelTab): void {
+    const index = PANEL_TABS.findIndex(([name]) => name === tab);
+    const target = event.key === "ArrowRight" ? index + 1 : event.key === "ArrowLeft" ? index - 1 :
+      event.key === "Home" ? 0 : event.key === "End" ? PANEL_TABS.length - 1 : null;
+    if (target === null) return;
+    event.preventDefault();
+    const next = PANEL_TABS[(target + PANEL_TABS.length) % PANEL_TABS.length]![0];
+    rootRef.current?.querySelector<HTMLButtonElement>(`[data-editor-tab="${next}"]`)?.focus();
+    store.actions.setPanelTab(next);
   }
 
-  function createMainText(): void {
-    const candidate = [...documentValue.layers].reverse().find((layer) => layer.type === "text");
-    if (candidate?.type === "text") {
-      store.actions.mutate((next) => {
-        const layer = next.layers.find((item) => item.id === candidate.id);
-        if (layer?.type !== "text") return;
-        layer.role = "main";
-        if (!layer.states.includes("normal")) layer.states.push("normal");
-      });
-      store.actions.setSelectedLayer(candidate.id);
-      return;
-    }
-    if (documentValue.layers.length >= 24) { toast("Maximal 24 Ebenen sind erlaubt.", "error"); return; }
-    let index = documentValue.layers.length + 1;
-    let id = `layer_${String(index)}`;
-    while (documentValue.layers.some((layer) => layer.id === id)) { index += 1; id = `layer_${String(index)}`; }
-    store.actions.mutate((next) => {
-      next.layers.push({ id, name: "Haupttext", type: "text", x: 10, y: 10, w: 80, h: 20, z: next.layers.length,
-        opacity: 1, enter: { type: "none", delay_ms: 0, duration_ms: 0 }, exit: { type: "none", delay_ms: 0, duration_ms: 0 },
-        states: ["normal"], text: "{name}", role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8,
-        color: "#ffffff", stroke: null, shadow: null, align: "left", valign: "middle", max_lines: 2, bg: null });
-    });
-    store.actions.setSelectedLayer(id);
-  }
+  const tabId = (tab: PanelTab): string => `${ids}-tab-${tab}`;
+  const panelId = (tab: PanelTab): string => `${ids}-panel-${tab}`;
+  const orderHintId = `${ids}-order-help`;
 
   return <section ref={rootRef} className="editor-column editor-properties"
     {...(selected && (selected.type === "image" || selected.type === "video") ? { "data-has-checklist": "" } : {})}>
-    <h3 className="editor-properties-head" data-property-heading>Eigenschaften{selected ? ` · ${selected.name}` : ""}</h3>
-    <div className="editor-column-scroll" data-properties aria-label="Ebeneneigenschaften">
+    <div className="editor-properties-tabs" role="tablist" aria-label="Eigenschaften" ref={tabStrip}>
+      {PANEL_TABS.map(([tab, label]) => <button type="button" role="tab" key={tab} id={tabId(tab)} data-editor-tab={tab}
+        aria-selected={panelTab === tab} aria-controls={panelId(tab)} tabIndex={panelTab === tab ? 0 : -1}
+        onClick={(event) => {
+          // Not every browser focuses a clicked button; the focus moving away is what commits an open field.
+          event.currentTarget.focus();
+          store.actions.setPanelTab(tab);
+        }}
+        onKeyDown={(event) => onTabKeyDown(event, tab)}>{label}</button>)}
+    </div>
+    <div className="editor-column-scroll" data-properties ref={scrollRef}
+      onScroll={(event) => { scrollTops.current[shownTab.current] = event.currentTarget.scrollTop; }}>
+      <div className="editor-properties-panel" data-editor-panel="layer" role="tabpanel" id={panelId("layer")} hidden={panelTab !== "layer"}
+        {...(selected ? { "aria-label": selected.name } : { "aria-labelledby": tabId("layer"), tabIndex: 0 })}>
+      {doc && !selected && <p className="muted">Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.</p>}
       {selected && <>
         <PropertyInput label="Ebenenname" name="name" value={selected.name} onCommit={(value) => update("name", value)} />
         <div className="property-value-grid">
@@ -241,6 +227,21 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
           <PropertyInput label="Neutral" name="state-neutral" type="checkbox" value={selected.states.includes("neutral")}
             onCommit={(value) => update("state-neutral", value)} />
         </div>
+        {selected.type !== "speaking" && <div data-layer-order>
+          <h4 className="property-group-title">Ablauf</h4>
+          <div className="property-order-grid">
+            <PropertyInput label="Start" name="start" value={selected.start ?? ""} describedBy={orderHintId}
+              options={[["", "Sofort"], ["after_voice", "Nach der Sprachausgabe"]]}
+              disabledOptions={anchorLocked(selected, "start") ? ["after_voice"] : undefined}
+              onCommit={(value) => updateAnchor("start", String(value))} />
+            <PropertyInput label="Ende" name="end" value={selected.end ?? ""} describedBy={orderHintId}
+              options={[["", "Am Schluss"], ["with_voice", "Mit der Sprachausgabe"]]}
+              disabledOptions={anchorLocked(selected, "end") ? ["with_voice"] : undefined}
+              onCommit={(value) => updateAnchor("end", String(value))} />
+          </div>
+          <p className="spoken-text-help property-order-help" id={orderHintId} data-order-hint>
+            {doc?.tts.enabled ? "" : "Die Sprachausgabe ist aus, die Einstellung wirkt erst mit ihr."}</p>
+        </div>}
         <h4 className="property-group-title">Animation</h4>
         <div className="property-animation-grid">
           {([["Eingang", "enter", selected.enter], ["Ausgang", "exit", selected.exit]] as const).map(([label, path, animation]) => <div className="property-animation-group" key={path}>
@@ -417,88 +418,22 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             <PropertyInput label="Innenabstand (% Höhe)" name="bg.pad_pct" value={selected.bg.pad_pct} type="number" step="0.1"
               onCommit={(value) => update("bg.pad_pct", value)} />
           </>}
-          <PlaceholderChips type={previewType} onInsert={(text) => insertAtCursor('[data-property="text"]', selected.text, text,
+          <PlaceholderChips type={previewType} onInsert={(text) => insertAtCursor(rootRef.current, '[data-property="text"]', selected.text, text,
             (value) => updateTextLayer(selected.id, value))} />
         </>}
       </>}
-      <details className="alert-settings-details" data-alert-settings open={settingsOpen}
-        onToggle={(event) => setSettingsOverride({ alertId, open: event.currentTarget.open })}>
-        <summary>Alert-Einstellungen</summary>
-        <section className="alert-text-settings" aria-label="Text">
-          <h4 className="property-group-title">Text</h4>
-          {mainText?.type === "text" ? <>
-            <label className="property-field">{doc.ai.enabled ? "Ersatztext (falls die KI nicht antwortet)" : "Text"}
-              <textarea data-alert-text maxLength={200} rows={3} value={mainTextValue}
-                onChange={(event) => updateMainText(event.currentTarget.value)} />
-            </label>
-            <PlaceholderChips type={previewType} dataAttribute="data-alert-text-chips" onInsert={(token) =>
-              insertAtCursor("[data-alert-text]", mainTextValue, token, updateMainText)} />
-          </> : <div className="alert-text-missing" data-alert-text-missing>
-            <span>Dieser Alert hat keinen Haupttext.</span>
-            <button type="button" className="btn-small" data-alert-text-create onClick={createMainText}>Haupttext anlegen</button>
-          </div>}
-          <div className="alert-text-preview" data-alert-text-preview aria-live="off">
-            <span>Beispiel: {resolvedText || "—"}</span>
-            <span hidden={!doc.ai.enabled}>Mit KI (Beispiel): {aiExample}</span>
-          </div>
-          <p className="alert-text-help">Angezeigt und vorgelesen. Eine Regel kann den Text überschreiben.</p>
-          <PropertyInput label="KI-Text" name="ai.enabled" type="checkbox" value={doc.ai.enabled} onCommit={(value) => update("ai.enabled", value)} />
-          {doc.ai.enabled && <PropertyInput label="KI-Prompt" name="ai.prompt" value={doc.ai.prompt} multiline immediate
-            onCommit={(value) => update("ai.prompt", value, "debounced")} />}
-        </section>
-        <div className="property-secondary-grid alert-property-grid">
-          <PropertyInput label="Lautstärke" name="volume" value={doc.volume} type="number" step="0.01" min={0} max={1}
-            onCommit={(value) => update("volume", value)} />
-          <PropertyInput label="Sound" name="sound_media_id" value={doc.sound_media_id === null ? "" : String(doc.sound_media_id)}
-            options={[["", "Kein Sound"], ...media.filter((item) => item.kind === "audio").map((item) => [String(item.id), item.name] as [string, string])]}
-            onCommit={(value) => update("sound_media_id", value)} />
-          <PropertyInput label="Dauer" name="duration.mode" value={doc.duration.mode}
-            options={[["media", "Wie Medium"], ["fixed", "Feste Dauer"]]} onCommit={(value) => update("duration.mode", value)} />
-          {stillInChecklist ? null : stillHere ? <StillSecondsField store={store} /> : <>
-            <PropertyInput label="Mindestdauer ms" name="duration.min_ms" value={doc.duration.min_ms} type="number" step="50" min={500} max={60000}
-              onCommit={(value) => update("duration.min_ms", value)} />
-            <PropertyInput label="Höchstdauer ms" name="duration.max_ms" value={doc.duration.max_ms} type="number" step="50" min={500} max={60000}
-              onCommit={(value) => update("duration.max_ms", value)} />
-          </>}
-          <PropertyInput label="Text vorlesen (Google)" name="tts.enabled" type="checkbox" value={doc.tts.enabled}
-            onCommit={(value) => update("tts.enabled", value)} />
-          {doc.tts.enabled && hasAudibleVideo(doc) && <p className="spoken-text-help" data-tts-video-hint>
-            Die Stimme spricht über den Ton des Videos.</p>}
-          {doc.tts.enabled && <>
-            <PropertyInput label="Stimme" name="tts.voice" value={doc.tts.voice}
-              options={voices.map((voice) => [voice, voiceLabels[voice] ?? voice] as [string, string])}
-              onCommit={(value) => update("tts.voice", value)} />
-            <PropertyInput label="Nachricht des Zuschauers vorlesen" name="tts.read_user_text" type="checkbox" value={doc.tts.read_user_text}
-              onCommit={(value) => update("tts.read_user_text", value)} />
-            <PropertyInput label="Gesprochener Text (optional)" name="tts.text" value={doc.tts.text ?? ""} multiline maxLength={200}
-              placeholder="Leer = der angezeigte Text wird vorgelesen"
-              onCommit={(value) => update("tts.text", value, "debounced")} />
-            <PlaceholderChips type={previewType} dataAttribute="data-tts-text-chips" onInsert={(token) => {
-              const spoken = doc.tts.text ?? "";
-              insertAtCursor('[data-property="tts.text"]', spoken, token, (value) => update("tts.text", value, "debounced"));
-            }} />
-            <p className="spoken-text-help">KI-Text und Regel-Text haben Vorrang.</p>
-          </>}
-        </div>
-      </details>
+      </div>
+      <div className="editor-properties-panel" data-editor-panel="alert" role="tabpanel" id={panelId("alert")} hidden={panelTab !== "alert"}
+        aria-labelledby={tabId("alert")}>
+        <AlertSettings store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} />
+      </div>
     </div>
-    <div className="composition-warning" data-composition-warning-inline role="alert">
+    {doc && <div className="composition-warning" data-composition-warning-inline role="alert">
       {effectValidationIssue ? effectIssueCopy(effectValidationIssue) :
         doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
           doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
-    </div>
+    </div>}
   </section>;
-}
-
-const voiceLabels: Record<string, string> = {
-  "de-DE-Neural2-B": "Deutsch · Neural2 B", "de-DE-Neural2-A": "Deutsch · Neural2 A",
-  "de-DE-Neural2-C": "Deutsch · Neural2 C", "de-DE-Neural2-D": "Deutsch · Neural2 D"
-};
-
-function PlaceholderChips({ type, onInsert, dataAttribute }: { type: string; onInsert: (text: string) => void; dataAttribute?: string }) {
-  return <div className="placeholder-chips" aria-label="Platzhalter" {...(dataAttribute ? { [dataAttribute]: "true" } : {})}>
-    {placeholderNames(type).map((name) => <button type="button" key={name} aria-label={`{${name}}`} onClick={() => onInsert(`{${name}}`)}>{`{${name}}`}</button>)}
-  </div>;
 }
 
 function assign(target: object, path: string, value: unknown): void {

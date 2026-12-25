@@ -1,5 +1,7 @@
 import type { GreetEnvironment } from "./greet";
-import { capCharacters, hasUrlOrDomain, matchesBlockTerms, normalizePolicyText } from "./text-policy";
+import { normalizePolicyText } from "./text-policy";
+
+export { speakPolicy, type SpeechPolicyInput, type SpeechPolicyResult } from "./shared/speech";
 
 const encoder = new TextEncoder();
 const GOOGLE_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
@@ -7,11 +9,6 @@ const GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 const googleAccessTokens = new Map<string, { value: string; expiresAt: number }>();
 const googleAccessTokenRequests = new WeakMap<typeof fetch, Map<string, Promise<string | null>>>();
 
-export interface SpeechPolicyInput {
-  template: string; placeholders: Record<string, string | number | null>; literal?: boolean;
-  readUserText: boolean; blockTerms: string[]; viewerText?: string;
-}
-export type SpeechPolicyResult = { ok: true; text: string } | { ok: false; reason: "policy" };
 export interface VoiceBucket {
   head(key: string): Promise<{ size: number } | null>;
   put(key: string, value: ArrayBuffer | ArrayBufferView, options?: unknown): Promise<unknown>;
@@ -21,32 +18,6 @@ export interface VoiceOptions {
   timeoutMs?: number;
   env: GreetEnvironment & { GOOGLE_TTS_API_KEY?: string; GOOGLE_SA_KEY_B64?: string };
   bucket: VoiceBucket; fetcher?: typeof fetch;
-}
-
-export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
-  const placeholders = { ...input.placeholders };
-  const viewerText = capCharacters(normalizePolicyText(input.viewerText ?? [placeholders.message, placeholders.args]
-    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), 200);
-  if (!input.readUserText) {
-    placeholders.message = "";
-    placeholders.args = "";
-  } else {
-    placeholders.message = capCharacters(normalizePolicyText(String(placeholders.message ?? "")), 200);
-    placeholders.args = capCharacters(normalizePolicyText(String(placeholders.args ?? "")), 200);
-  }
-  const hasViewerPlaceholder = !input.literal && /\{(?:message|args)\}/iu.test(input.template);
-  const rendered = input.literal ? input.template : renderTemplate(input.template, placeholders);
-  const candidate = input.readUserText && viewerText && !hasViewerPlaceholder
-    ? `${rendered} ${viewerText}`.trim() : rendered;
-  const accepted = validateSpoken(candidate, input.blockTerms);
-  if (accepted !== null) return { ok: true, text: accepted };
-  if (input.readUserText && viewerText) {
-    const safePlaceholders = { ...input.placeholders, message: "", args: "" };
-    const withoutViewer = renderTemplate(input.template, safePlaceholders);
-    const retry = validateSpoken(withoutViewer, input.blockTerms);
-    if (retry !== null) return { ok: true, text: retry };
-  }
-  return { ok: false, reason: "policy" };
 }
 
 export async function speak(options: VoiceOptions): Promise<{ url: string; ms: number; cache_hit: boolean } | null> {
@@ -89,31 +60,6 @@ export async function speak(options: VoiceOptions): Promise<{ url: string; ms: n
 
 export function normalizeSpoken(value: string): string {
   return normalizePolicyText(value);
-}
-
-function validateSpoken(value: string, terms: string[]): string | null {
-  const normalized = capCharacters(normalizePolicyText(value), 200);
-  if (!normalized) return null;
-  const safe = normalized;
-  let output = "";
-  for (const character of safe) {
-    if (encoder.encode(output + character).byteLength > 400) break;
-    output += character;
-  }
-  if (output.length < safe.length) {
-    const boundary = output.lastIndexOf(" ");
-    output = boundary > 0 ? output.slice(0, boundary) : "";
-  }
-  output = normalizePolicyText(output);
-  if (!output || matchesBlockTerms(output, terms) || hasUrlOrDomain(output)) return null;
-  return output;
-}
-
-function renderTemplate(template: string, values: Record<string, string | number | null>): string {
-  return template.replace(/\{([a-z_]+)\}/giu, (_match, key: string) => {
-    const value = values[key.toLowerCase()];
-    return value === null || value === undefined ? "" : String(value);
-  });
 }
 
 function makeVoiceUrl(options: VoiceOptions, key: string, bytes: number): { url: string; ms: number } {

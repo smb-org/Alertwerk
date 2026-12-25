@@ -441,6 +441,40 @@ describe("stage text effects", () => {
     }
   });
 
+  it("measures a failed text effect again only after the layout has changed", async () => {
+    const window = new Window();
+    let glyphLeft = 120;
+    let measurements = 0;
+    enableTextMeasurements(window, () => {
+      measurements += 1;
+      return box(glyphLeft, 65, 5, 10);
+    });
+    const canvas = browserDocument(window).createElement("div");
+    const rendered = renderScene(canvas as unknown as HTMLElement,
+      textScene("A", { type: "split", duration_ms: 400, direction: "forward" }),
+      { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+
+    try {
+      const layer = canvas.querySelector<HTMLElement>('[data-layer-id="title"]');
+      glyphLeft = 158;
+      window.dispatchEvent(new window.Event("resize"));
+      expect(layer?.dataset.fxFallback).toBe("unsupported");
+      measurements = 0;
+      for (const elapsedMs of [10, 50, 90]) rendered.seekEffects(elapsedMs);
+      expect(measurements).toBe(0);
+      expect(layer?.querySelector('[data-fx-type="split"]')).toBeNull();
+
+      glyphLeft = 120;
+      window.dispatchEvent(new window.Event("resize"));
+      rendered.seekEffects(130);
+      expect(layer?.dataset.fxFallback).toBeUndefined();
+      expect(layer?.querySelector('[data-fx-type="split"]')).not.toBeNull();
+    } finally {
+      rendered.disposeEffects();
+      await window.happyDOM.abort();
+    }
+  });
+
   it("does not remeasure an unchanged Decrypt symbol on every seek", async () => {
     const window = new Window();
     let replacementMeasurements = 0;
@@ -509,6 +543,46 @@ describe("stage text effects", () => {
     } finally {
       rendered.disposeEffects();
       await window.happyDOM.abort();
+    }
+  });
+
+  it("runs glyph effects in the window of their layer and stays unsettled while its end is open", async () => {
+    const effects: Array<NonNullable<ResolvedLayer["fx"]>> = [
+      { type: "split", duration_ms: 400, direction: "forward" }, { type: "decrypt", duration_ms: 400, direction: "forward" },
+      { type: "wave", amplitude_em: 0.25, period_ms: 1000, direction: "forward" }
+    ];
+    for (const fx of effects) {
+      const window = new Window();
+      enableTextMeasurements(window);
+      const canvas = browserDocument(window).createElement("div");
+      const scene = textScene("AB", fx);
+      scene.after_voice = { voice_end_ms: 5000, wait_ms: 2000, min_visible_ms: 0, rest_ms: 1000 };
+      scene.layers[0]!.start = "after_voice";
+      const rendered = renderScene(canvas as unknown as HTMLElement, scene, { reducedMotion: false }, RENDER_SCENE_EFFECTS);
+      const glyphs = () => [...canvas.querySelectorAll<HTMLElement>("[data-fx-glyph]")]
+        .map((glyph) => [glyph.textContent, glyph.style.opacity, glyph.style.transform]);
+
+      try {
+        rendered.seekEffects(0);
+        const first = glyphs();
+        rendered.seekEffects(100);
+        const running = glyphs();
+        expect(first).toHaveLength(2);
+        expect(running).not.toEqual(first);
+
+        expect(rendered.seekEffects(4000, () => null)).toBe(false);
+        expect(glyphs()).toEqual(first);
+        const open = () => ({ startMs: 5000, exitStartMs: null, endMs: null });
+        expect(rendered.seekEffects(5100, open)).toBe(false);
+        expect(glyphs()).toEqual(running);
+        // Split and Decrypt are done after their duration and show the native text, but the loop goes on.
+        expect(rendered.seekEffects(8000, open)).toBe(false);
+        expect(glyphs()).toHaveLength(fx.type === "wave" ? 2 : 0);
+        expect(rendered.seekEffects(8000, () => ({ startMs: 5000, exitStartMs: 7000, endMs: 7000 }))).toBe(true);
+      } finally {
+        rendered.disposeEffects();
+        await window.happyDOM.abort();
+      }
     }
   });
 

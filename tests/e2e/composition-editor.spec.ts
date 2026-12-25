@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -119,11 +119,10 @@ async function createAlert(page: Page): Promise<void> {
   await expect(page.locator("[data-editor-workspace]")).toBeVisible();
 }
 
-async function ensureAlertSettingsOpen(page: Page): Promise<void> {
-  const details = page.locator("[data-alert-settings]");
-  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
-    await details.locator("summary").click();
-  }
+async function openPanelTab(page: Page, name: "Ebene" | "Alert"): Promise<void> {
+  const tab = page.getByRole("tab", { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
 test.beforeEach(async ({ page }) => {
@@ -483,6 +482,7 @@ test("multi-step history, property focus, local validation, arrow movement, and 
   await expect(property("x")).toHaveAttribute("aria-invalid", "true");
   await expect(page.locator("[data-toast]")).toContainText("X muss zwischen");
 
+  await openPanelTab(page, "Alert");
   const properties = page.locator("[data-properties]");
   await properties.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const scrollBefore = await properties.evaluate((element) => element.scrollTop);
@@ -534,24 +534,30 @@ test("duplicate main text is rejected before save and editor-only visibility or 
   await expect(page.locator("[data-page-save-state]")).toHaveText("Alle Änderungen gespeichert");
 });
 
-test("canvas zoom, exit window, and TTS start marker follow the resolved timing", async ({ page }) => {
+test("canvas zoom, exit window, and the example voice follow the resolved timing", async ({ page }) => {
   await createAlert(page);
   await addLayer(page, "text");
-  await ensureAlertSettingsOpen(page);
+  await openPanelTab(page, "Alert");
   const sound = page.locator('[data-properties] [data-property="sound_media_id"]');
   await sound.selectOption("2");
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
+  await openPanelTab(page, "Ebene");
   await page.locator('[data-properties] [data-property="exit.type"]').selectOption("fade");
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').fill("250");
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').press("Tab");
   const tts = page.locator("[data-timeline] .timeline-tts");
-  await expect(tts).toHaveAttribute("aria-label", "Sprachausgabe ab 600 Millisekunden");
-  await expect(tts).toHaveAttribute("style", /left:\s*10%/u);
+  // Ohne sprechbaren Text gibt es keine Beispielstimme.
+  await expect(tts).toHaveCount(0);
+  await page.locator('[data-properties] [data-property="role-main"]').check();
+  // 0,6 s Sound, 5 s Beispielstimme und 2 s Nachlauf: zusammen 7,6 s.
+  await expect(tts).toHaveAttribute("aria-label", "Beispielstimme von 0,6 s bis 5,6 s");
+  await expect(page.locator("[data-timeline-readout]")).toHaveText(/· sichtbar 7,6 s$/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*7\.89\d*%;\s*width:\s*65\.78\d*%/u);
   const exit = page.locator('[data-timeline-field="exit"][data-timeline-mode="delay"]');
   await expect(exit).toHaveAttribute("style", /left:\s*(?!0(?:\.0+)?%)/u);
   await page.locator("[data-canvas-zoom]").selectOption("75");
   await expect(page.locator("[data-canvas-zoom]")).toHaveValue("75");
-  await expect(tts).toHaveAttribute("style", /left:\s*10%/u);
+  await expect(tts).toHaveAttribute("style", /left:\s*7\.89/u);
 });
 
 test("snapping exposes exact guides, Alt bypasses them, and far drags clamp geometry", async ({ page }) => {
@@ -1587,3 +1593,289 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
     await expect(popover).toBeHidden();
   });
 }
+
+test("each panel tab keeps its own scroll position", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await createAlert(page);
+  await addLayer(page, "text");
+  const scroller = page.locator("[data-properties]");
+  const scrollTop = () => scroller.evaluate((element) => Math.round(element.scrollTop));
+  const scrollTo = (top: number) => scroller.evaluate((element, value) => { element.scrollTop = value; }, top);
+  await openPanelTab(page, "Ebene");
+  await scrollTo(120);
+  expect(await scrollTop()).toBe(120);
+  await openPanelTab(page, "Alert");
+  await expect.poll(scrollTop).toBe(0);
+  await scrollTo(60);
+  await openPanelTab(page, "Ebene");
+  await expect.poll(scrollTop).toBe(120);
+  await openPanelTab(page, "Alert");
+  await expect.poll(scrollTop).toBe(60);
+});
+
+test("„Ablauf“ is in view without scrolling at 1519 x 739, also with the extra field of a picture", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await createAlert(page);
+  for (const type of ["text", "avatar"]) {
+    await addLayer(page, type);
+    await openPanelTab(page, "Ebene");
+    const hidden = await page.locator("[data-properties]").evaluate((scroller) => {
+      const view = scroller.getBoundingClientRect();
+      return scroller.querySelector("[data-layer-order]")!.getBoundingClientRect().bottom - view.bottom;
+    });
+    expect(hidden, type).toBeLessThanOrEqual(0);
+  }
+});
+
+/** Ein Alert mit Stimme, einem Text bis zu ihrem Ende und einem 1-s-Video danach; geöffnet im Editor. */
+async function openVoiceAlert(page: Page, clip: { enter: number; exit: number }): Promise<void> {
+  const recorded = await recordWebm(page);
+  const name = uniqueName("Ablauf");
+  const mediaId = await page.evaluate(async ({ base64, durationMs, alertName, enter, exit }) => {
+    const checked = async (response: Response): Promise<Response> => {
+      if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+      return response;
+    };
+    const json = { "content-type": "application/json" };
+    const media = await (await checked(await fetch("/api/c/4567/media", { method: "POST",
+      body: Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)),
+      headers: { "content-type": "video/webm", "x-aw-name": "e2e-ablauf.webm", "x-aw-duration-ms": String(durationMs) } }))).json() as { id: number };
+    await checked(await fetch(`/api/c/4567/media/${String(media.id)}`, { method: "PATCH", headers: json,
+      body: JSON.stringify({ trim_start_ms: null, trim_end_ms: 1_000 }) }));
+    const none = { type: "none", delay_ms: 0, duration_ms: 0 };
+    const fade = (ms: number) => ms > 0 ? { type: "fade", delay_ms: 0, duration_ms: ms } : none;
+    await checked(await fetch("/api/c/4567/alerts", { method: "POST", headers: json, body: JSON.stringify({ name: alertName, expected_revision: 0,
+      doc: { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+        tts: { enabled: true, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+        duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true },
+        layers: [
+          { id: "clip", name: "Video", type: "video", x: 10, y: 10, w: 60, h: 60, z: 0, opacity: 1, states: ["normal"],
+            enter: fade(enter), exit: fade(exit), media_id: media.id, audio: false, loop: false, fit: "contain", start: "after_voice" },
+          { id: "text", name: "Text", type: "text", x: 10, y: 75, w: 80, h: 20, z: 1, opacity: 1, states: ["normal"], enter: none, exit: none,
+            text: "{name} ist da", role: "main", font: "Schibsted Grotesk", weight: 700, size_pct: 8, color: "#ffffff", stroke: null,
+            shadow: null, align: "center", valign: "middle", max_lines: 2, bg: null, end: "with_voice" }] } }) }));
+    return media.id;
+  }, { base64: recorded.body.toString("base64"), durationMs: recorded.durationMs, alertName: name, ...clip });
+  uploadedMediaByPage.set(page, [mediaId]);
+  await reopenEditor(page);
+  await page.locator("[data-alert-list] .alert-tile").filter({ hasText: name }).locator("[data-alert-open]").click();
+  await expect(page.locator("[data-editor-workspace]")).toBeVisible();
+  // 5 s Beispielstimme und danach 1 s Video.
+  await expect(page.locator("[data-timeline-readout]")).toContainText("sichtbar 6,0 s");
+}
+
+const axisOf = (page: Page) => page.locator(".timeline-track-column").evaluate((element) => {
+  const { left, right, width } = element.getBoundingClientRect();
+  return { left, right, width };
+});
+
+/** Zieht von der Mitte des Ziels um `dx` px und liefert die Zeit, die dieser Strecke auf der Achse entspricht. */
+async function dragOnAxis(page: Page, target: Locator, dx: number, visibleMs: number): Promise<number> {
+  await target.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+  const box = (await target.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y, { steps: 4 });
+  await page.mouse.up();
+  return Math.round(dx / (await axisOf(page)).width * visibleMs / 50) * 50;
+}
+
+test("drags enter and exit of the same short clip", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 4_000, exit: 4_000 });
+  await page.setViewportSize({ width: 360, height: 740 });
+  const value = async (name: string) => Number(await page.locator(`[data-properties] [data-property="${name}"]`).inputValue());
+  const bar = (field: string) => page.locator(`button[data-timeline-layer="clip"][data-timeline-field="${field}"]`);
+  await bar("enter").evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+  const [enterBox, exitBox] = [(await bar("enter").boundingBox())!, (await bar("exit").boundingBox())!];
+  expect([enterBox.height, exitBox.height]).toEqual([9, 9]);
+  expect(exitBox.y).toBeCloseTo(enterBox.y + enterBox.height, 1);
+
+  for (const field of ["enter", "exit"]) {
+    const other = field === "enter" ? "exit" : "enter";
+    const before = [await value(`${other}.delay_ms`), await value(`${other}.duration_ms`)];
+    const shorter = await dragOnAxis(page, bar(field).locator(".timeline-end-handle"), -60, 6_000);
+    expect(shorter).toBeLessThan(-1_000);
+    expect(await value(`${field}.duration_ms`)).toBe(4_000 + shorter);
+    expect(await value(`${field}.delay_ms`)).toBe(0);
+    const later = await dragOnAxis(page, bar(field), 20, 6_000);
+    expect(later).toBeGreaterThan(0);
+    expect(await value(`${field}.delay_ms`)).toBe(later);
+    expect(await value(`${field}.duration_ms`)).toBe(4_000 + shorter);
+    expect([await value(`${other}.delay_ms`), await value(`${other}.duration_ms`)]).toEqual(before);
+  }
+});
+
+test("uses one axis for bars, line, playhead and pointer", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 0, exit: 500 });
+  await page.setViewportSize({ width: 360, height: 740 });
+  // Ein voller Balken: eine weitere Ebene ohne Anker.
+  await addLayer(page, "shape");
+  const full = page.locator("[data-timeline-visible]").last();
+  const axis = await axisOf(page);
+  const bounds = await full.evaluate((element) => { const { left, right } = element.getBoundingClientRect(); return { left, right }; });
+  expect(Math.abs(bounds.left - axis.left)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(bounds.right - axis.right)).toBeLessThanOrEqual(0.5);
+  const center = (selector: string) => page.locator(selector).evaluate((element) => {
+    const { left, right } = element.getBoundingClientRect();
+    return (left + right) / 2;
+  });
+  const playhead = page.locator("[data-timeline-playhead]");
+  await playhead.focus();
+  await page.keyboard.press("Home");
+  expect(Math.abs(await center("[data-timeline-playhead]") - axis.left)).toBeLessThanOrEqual(0.5);
+  await page.keyboard.press("End");
+  expect(Math.abs(await center("[data-timeline-playhead]") - axis.right)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(await center("[data-timeline-voice-end]") - (axis.left + axis.width * 5 / 6))).toBeLessThanOrEqual(0.5);
+  // Linie und Abspielkopf laufen über alle Spuren.
+  const heights = await page.locator(".timeline-track-column").evaluate((column) => {
+    const tracks = [...column.querySelectorAll(".timeline-track")].map((track) => track.getBoundingClientRect());
+    return ["[data-timeline-voice-end]", "[data-timeline-playhead]"].map((selector) => {
+      const { top, bottom } = column.querySelector(selector)!.getBoundingClientRect();
+      return top <= tracks[0]!.top && bottom >= tracks.at(-1)!.bottom;
+    });
+  });
+  expect(heights).toEqual([true, true]);
+  // Ränder neben der Achse, kein waagerechtes Scrollen.
+  const list = await page.locator("[data-timeline]").evaluate((element) => ({ overflow: element.scrollWidth - element.clientWidth,
+    gap: element.getBoundingClientRect().left + element.clientWidth - element.querySelector(".timeline-track-column")!.getBoundingClientRect().right }));
+  expect(list).toEqual({ overflow: 0, gap: 16 });
+
+  // Eine gemessene Strecke ergibt für Abspielkopf und Balken dieselbe Zeit.
+  await page.keyboard.press("Home");
+  const moved = await dragOnAxis(page, playhead, 80, 6_000);
+  await expect(playhead).toHaveAttribute("aria-valuenow", String(moved));
+  await page.locator('[data-layer-list] [data-layer-id="clip"] .layer-select').click();
+  const delay = await dragOnAxis(page, page.locator('button[data-timeline-layer="clip"][data-timeline-field="exit"]'), 40, 6_000);
+  await expect(page.locator('[data-properties] [data-property="exit.delay_ms"]')).toHaveValue(String(delay));
+});
+
+const anchorOf = (page: Page, layer: string, edge: "start" | "end") =>
+  page.locator(`button[data-timeline-anchor="${edge}"][data-timeline-anchor-layer="${layer}"]`);
+const centerOf = async (target: Locator): Promise<{ x: number; y: number }> => {
+  await target.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+test("dragging an anchor never toggles it", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 500, exit: 500 });
+  const start = anchorOf(page, "clip", "start");
+  const before = await start.getAttribute("aria-label");
+  const undo = page.locator("[data-editor-undo]");
+  // Eine andere Ebene ist gewählt und „Alert“ offen: Ein Zug an einer Marke ändert auch daran nichts.
+  await page.locator('[data-layer-list] [data-layer-id="text"] .layer-select').click();
+  await openPanelTab(page, "Alert");
+  const unchanged = async () => {
+    await expect(start).toHaveAttribute("aria-label", before!);
+    await expect(undo).toBeDisabled();
+    await expect(page.locator('[data-layer-list] .layer-row.is-selected')).toHaveAttribute("data-layer-id", "text");
+    await expect(page.getByRole("tab", { name: "Alert", exact: true })).toHaveAttribute("aria-selected", "true");
+  };
+  const from = await centerOf(start);
+  // Nach außen.
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x - 60, from.y - 30, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  // Hinaus und auf dieselbe Marke zurück.
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 40, from.y, { steps: 4 });
+  await page.mouse.move(from.x, from.y, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  // Auf der eigenen Spur und auf der anderen Marke derselben Zeile loslassen.
+  for (const target of [{ x: from.x + 14, y: from.y }, await centerOf(anchorOf(page, "clip", "end"))]) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(target.x, target.y, { steps: 4 });
+    await page.mouse.up();
+    await unchanged();
+  }
+  // Auf einer Marke einer anderen Zeile loslassen.
+  const other = await centerOf(anchorOf(page, "text", "end"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(other.x, other.y, { steps: 4 });
+  await page.mouse.up();
+  await unchanged();
+  await expect(anchorOf(page, "text", "end")).toHaveAttribute("aria-label", /Ende: Mit der Sprachausgabe\./u);
+
+  const anchored = /Start: Nach der Sprachausgabe\./u;
+  const free = /Start: Sofort\./u;
+  await start.click();
+  await expect(start).toHaveAttribute("aria-label", free);
+  await expect(start).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(start).toHaveAttribute("aria-label", anchored);
+  await page.keyboard.press("Space");
+  await expect(start).toHaveAttribute("aria-label", free);
+  // Gehaltene Tasten schalten genau einmal.
+  for (const [key, expected] of [["Enter", anchored], ["Space", free]] as const) {
+    for (let repeat = 0; repeat < 4; repeat += 1) await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await expect(start).toHaveAttribute("aria-label", expected);
+  }
+  await expect(start).toBeFocused();
+  // Vier Umschaltungen nach der ersten: fünf Schritte zurück führen zum Anfang.
+  for (let step = 0; step < 5; step += 1) await undo.click();
+  await unchanged();
+});
+
+test("anchors do not disturb dragging", async ({ page }) => {
+  await openVoiceAlert(page, { enter: 4_000, exit: 4_000 });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.locator('[data-layer-list] [data-layer-id="clip"] .layer-select').click();
+  const value = async (name: string) => Number(await page.locator(`[data-properties] [data-property="${name}"]`).inputValue());
+  const bar = (field: string) => page.locator(`button[data-timeline-layer="clip"][data-timeline-field="${field}"]`);
+  const rowHeights = () => page.locator(".timeline-track-column .timeline-track")
+    .evaluateAll((tracks) => tracks.map((track) => track.getBoundingClientRect().height));
+
+  // Eingang und Ausgang füllen den Balken und grenzen damit an beide Marken.
+  for (const field of ["enter", "exit"]) {
+    const shorter = await dragOnAxis(page, bar(field).locator(".timeline-end-handle"), -40, 6_000);
+    expect(await value(`${field}.duration_ms`)).toBe(4_000 + shorter);
+    const later = await dragOnAxis(page, bar(field), 15, 6_000);
+    expect(later).toBeGreaterThan(0);
+    expect(await value(`${field}.delay_ms`)).toBe(later);
+  }
+  const animation = async () => [await value("enter.delay_ms"), await value("enter.duration_ms"),
+    await value("exit.delay_ms"), await value("exit.duration_ms")];
+  const before = await animation();
+  const label = await anchorOf(page, "clip", "start").getAttribute("aria-label");
+  await dragOnAxis(page, anchorOf(page, "clip", "start"), -50, 6_000);
+  await dragOnAxis(page, anchorOf(page, "clip", "end"), -50, 6_000);
+  expect(await animation()).toEqual(before);
+  await expect(anchorOf(page, "clip", "start")).toHaveAttribute("aria-label", label!);
+
+  const heights = await rowHeights();
+  await anchorOf(page, "clip", "start").click();
+  await expect(anchorOf(page, "clip", "start")).toHaveAttribute("aria-label", /Start: Sofort\./u);
+  expect(await rowHeights()).toEqual(heights);
+  await anchorOf(page, "clip", "start").click();
+  expect(await rowHeights()).toEqual(heights);
+
+  // Beide Marken jeder Zeile liegen bündig am Balken, sind ganz zu sehen und oben auf.
+  for (const layer of ["clip", "text"]) {
+    for (const edge of ["start", "end"] as const) {
+      await anchorOf(page, layer, edge).evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+      const measured = await anchorOf(page, layer, edge).evaluate((element, side) => {
+        const mark = element.getBoundingClientRect();
+        const bar = element.parentElement!.querySelector("[data-timeline-visible]")!.getBoundingClientRect();
+        const list = element.closest("[data-timeline]")!.getBoundingClientRect();
+        return {
+          gap: Math.abs(side === "start" ? mark.right - bar.left : mark.left - bar.right),
+          size: [mark.width, mark.height],
+          inside: mark.left >= list.left && mark.right <= list.right && mark.top >= list.top && mark.bottom <= list.bottom,
+          hit: [0.2, 0.5, 0.8].every((part) =>
+            document.elementFromPoint(mark.left + mark.width * part, mark.top + mark.height / 2) === element)
+        };
+      }, edge);
+      expect(measured.gap, `${layer}:${edge}`).toBeLessThanOrEqual(0.5);
+      expect(measured, `${layer}:${edge}`).toMatchObject({ size: [16, 18], inside: true, hit: true });
+    }
+  }
+});

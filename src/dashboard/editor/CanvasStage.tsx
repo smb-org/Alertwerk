@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
-import { overlayCanvasFit, overlayAnimationStyle, overlayTiming, renderScene, RENDER_SCENE_EFFECTS } from "../../stage";
-import type { CanvasSize } from "../../shared/types";
-import { resolveEditorScene, type EditorMedia } from "./preview";
+import { overlayCanvasFit, overlayTiming, renderScene, RENDER_SCENE_EFFECTS } from "../../stage";
+import type { CanvasSize, ResolvedScene } from "../../shared/types";
+import { sceneSpans, type LayerWindow } from "../../shared/voice-order";
+import { layerStateAt } from "./layer-state";
+import { resolveTimedScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import type { EditorStore } from "./store";
-import { previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
+import { layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -27,11 +29,46 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
     const viewport = frame.parentElement;
     const area = frame.closest<HTMLElement>(".canvas-stage-area");
     let rendered: ReturnType<typeof renderScene> | null = null;
-    let exitStartMs = 0;
+    let scene: ResolvedScene | null = null;
+    let windows = new Map<string, LayerWindow | null>();
+    /** Start of the layer each video was last drawn with. */
+    const drawnStarts = new WeakMap<HTMLVideoElement, number | null>();
+
+    /** With the playhead at 0 and nothing playing the canvas is for editing and shows every layer in full. */
+    const isEditing = (): boolean => !store.getSnapshot().preview.playing && store.getTimeSnapshot() === 0;
+    const videoSeconds = (video: HTMLVideoElement): number =>
+      previewVideoSeconds(video, layerLocalMs(layerWindowOf(video, windows), store.getTimeSnapshot()), media);
+    const seekVideo = (video: HTMLVideoElement): void => {
+      try { video.currentTime = videoSeconds(video); } catch { /* Metadata may not be ready. */ }
+    };
+
+    /** Shows every layer as it is at the playhead. */
+    const showTime = (): void => {
+      if (!rendered || !scene) return;
+      const milliseconds = store.getTimeSnapshot();
+      const { preview } = store.getSnapshot();
+      const editing = isEditing();
+      for (const { element, geometry, opacity, type } of rendered.layers) {
+        const window = windows.get(geometry.id) ?? null;
+        const state = editing ? { visible: true, transform: "none", opacity } : layerStateAt(scene, geometry, window, milliseconds);
+        // Of a selected layer that cannot be seen the outline and the handles stay, at its place.
+        const ghost = element.classList.contains("is-selected") && !editing &&
+          (!state.visible || (!preview.playing && state.opacity === 0));
+        element.classList.toggle("is-ghost", ghost);
+        element.style.transition = "none";
+        element.style.visibility = ghost || !state.visible ? "hidden" : type === "speaking" ? "visible" : "";
+        element.style.transform = ghost ? "none" : state.transform;
+        element.style.opacity = ghost ? "1" : String(state.opacity);
+        const video = element.querySelector<HTMLVideoElement>("video");
+        if (video) video.muted = !preview.sound || geometry.audio !== true || window === null || milliseconds < window.startMs ||
+          layerEnded(window, scene.visible_ms, milliseconds);
+      }
+      rendered.seekEffects(milliseconds, scene.after_voice ? (id) => windows.get(id) ?? null : undefined);
+    };
 
     const draw = (): void => {
       const current = store.getSnapshot();
-      if (!current.doc) { rendered?.disposeEffects(); rendered = null; stage.replaceChildren(); return; }
+      if (!current.doc) { rendered?.disposeEffects(); rendered = null; scene = null; stage.replaceChildren(); return; }
       const renderSceneSize = { w: sceneWidth, h: sceneHeight };
       const canvasSize = current.doc.frame ? { w: current.doc.frame.w, h: current.doc.frame.h } : renderSceneSize;
       const frameBackground = sceneBackgroundStyle(background, media, current.doc.frame, renderSceneSize);
@@ -72,12 +109,11 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       frame.dataset.zoom = current.zoom;
       stage.style.aspectRatio = `${String(canvasSize.w)} / ${String(canvasSize.h)}`;
       stage.style.setProperty("--canvas-height", String(canvasSize.h));
-      const scene = resolveEditorScene(current.doc, media, canvasSize, current.preview.type, current.preview.state,
-        new Set(), current.preview.media);
-      exitStartMs = overlayTiming(scene.visible_ms, scene.layers.map((layer) => layer.exit)).exitStartMs;
+      scene = resolveTimedScene(current.doc, media, renderSceneSize, current.preview, current.box.blockTerms);
+      windows = sceneSpans(scene, overlayTiming);
       rendered?.disposeEffects();
       rendered = renderScene(stage, scene, { canvasHeight: frame.offsetHeight || canvasSize.h,
-        muted: !current.preview.sound, ttsActive: current.doc.tts.enabled, autoplay: false,
+        muted: !current.preview.sound, ttsActive: true, autoplay: false, holdLate: true,
         hiddenLayerIds: current.hiddenLayers }, RENDER_SCENE_EFFECTS);
       for (const result of rendered.layers) {
         const layer = current.doc.layers.find((item) => item.id === result.geometry.id);
@@ -87,6 +123,9 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
         result.element.classList.toggle("is-locked", current.lockedLayers.has(layer.id));
         result.element.classList.toggle("is-invalid", current.invalidLayerIds.has(layer.id));
         if (current.selectedLayerId === layer.id) {
+          const outline = stage.ownerDocument.createElement("div");
+          outline.className = "selection-ghost";
+          result.element.appendChild(outline);
           for (const handle of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
             const button = stage.ownerDocument.createElement("button");
             button.type = "button";
@@ -95,12 +134,6 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
             button.setAttribute("aria-label", `${layer.name} skalieren ${handle}`);
             result.element.appendChild(button);
           }
-        }
-        if (current.preview.playing && store.getTimeSnapshot() === 0) {
-          const initial = overlayAnimationStyle(result.geometry.enter, true, result.opacity, result.geometry);
-          result.element.style.transition = "none";
-          result.element.style.transform = initial.transform;
-          result.element.style.opacity = initial.opacity;
         }
       }
       const selected = current.doc.layers.find((layer) => layer.id === current.selectedLayerId);
@@ -118,17 +151,20 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       guides.dataset.guides = "true";
       guides.setAttribute("aria-hidden", "true");
       stage.appendChild(guides);
+      const milliseconds = store.getTimeSnapshot();
       for (const video of rendered.media) {
-        if (video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement) {
-          syncTrimChange(video, store.getTimeSnapshot(), current.preview.playing, media);
-        }
-      }
-      for (const video of rendered.media) {
-        if (!(video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement) || video.dataset.previewFrameRequested === "true") continue;
+        if (!(video instanceof stage.ownerDocument.defaultView!.HTMLVideoElement)) continue;
+        const window = layerWindowOf(video, windows);
+        syncTrimChange(video, isEditing() ? 0 : layerLocalMs(window, milliseconds), current.preview.playing, media);
+        // While playing, `createPreviewPlayback` moves the videos.
+        const drawnStart = drawnStarts.get(video);
+        drawnStarts.set(video, window?.startMs ?? null);
+        if (!current.preview.playing && milliseconds > 0 && drawnStart !== undefined && drawnStart !== (window?.startMs ?? null)) seekVideo(video);
+        if (video.dataset.previewFrameRequested === "true") continue;
         video.dataset.previewFrameRequested = "true";
-        requestPreviewFrame(video, media);
+        requestPreviewFrame(video, media, () => isEditing() ? null : videoSeconds(video));
       }
-      rendered.seekEffects(store.getTimeSnapshot());
+      showTime();
     };
 
     const detachDrag = attachDragResize(frame, {
@@ -173,56 +209,13 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
 
     const unsubscribe = store.subscribe(draw);
     const unsubscribeTime = store.subscribeTime(() => {
-      const milliseconds = store.getTimeSnapshot();
-      for (const layer of rendered?.layers ?? []) {
-        const entering = layer.geometry.enter;
-        const exit = layer.exit;
-        const entryProgress = entering.type === "none" ? 1 : Math.max(0, Math.min(1,
-          (milliseconds - entering.delay_ms) / Math.max(1, entering.duration_ms)));
-        let transform = "none";
-        let opacity = layer.opacity;
-        const entryOffset = overlayAnimationStyle(entering, true, layer.opacity, layer.geometry).transform;
-        if (entering.type === "fade") opacity = layer.opacity * entryProgress;
-        else if (entering.type === "scale") transform = `scale(${String(0.8 + 0.2 * entryProgress)})`;
-        else if (entering.type === "slide" && entryProgress < 1) {
-          const direction = entering.from ?? "left";
-          const xRatio = 100 / Math.max(1, layer.geometry.w);
-          const yRatio = 100 / Math.max(1, layer.geometry.h);
-          const offsets: Record<string, [string, number]> = {
-            left: ["X", -layer.geometry.x * xRatio], right: ["X", (100 - layer.geometry.x - layer.geometry.w) * xRatio],
-            top: ["Y", -layer.geometry.y * yRatio], bottom: ["Y", (100 - layer.geometry.y - layer.geometry.h) * yRatio]
-          };
-          const [axis, offset] = offsets[direction] ?? offsets.left!;
-          transform = `translate${axis}(${String(offset * (1 - entryProgress))}%)`;
-        }
-        if (milliseconds < entering.delay_ms) transform = entryOffset;
-        const exitAt = exitStartMs + exit.delay_ms;
-        if (exit.type !== "none" && milliseconds >= exitAt) {
-          const exitProgress = Math.max(0, Math.min(1, (milliseconds - exitAt) / Math.max(1, exit.duration_ms)));
-          if (exit.type === "fade") opacity = layer.opacity * (1 - exitProgress);
-          else if (exit.type === "scale") transform = `scale(${String(1 - 0.2 * exitProgress)})`;
-          else if (exit.type === "slide") {
-            const direction = exit.from ?? "left";
-            const xRatio = 100 / Math.max(1, layer.geometry.w);
-            const yRatio = 100 / Math.max(1, layer.geometry.h);
-            const offsets: Record<string, [string, number]> = {
-              left: ["X", -layer.geometry.x * xRatio], right: ["X", (100 - layer.geometry.x - layer.geometry.w) * xRatio],
-              top: ["Y", -layer.geometry.y * yRatio], bottom: ["Y", (100 - layer.geometry.y - layer.geometry.h) * yRatio]
-            };
-            const [axis, offset] = offsets[direction] ?? offsets.left!;
-            transform = `translate${axis}(${String(offset * exitProgress)}%)`;
-          }
-        }
-        layer.element.style.transition = "none";
-        layer.element.style.transform = transform;
-        layer.element.style.opacity = String(opacity);
-        const video = layer.element.querySelector<HTMLVideoElement>("video");
-        if (video && !store.getSnapshot().preview.playing) {
-          // A trimmed video stays inside its clip, like on the overlay.
-          try { video.currentTime = previewVideoSeconds(video, milliseconds, media); } catch { /* Metadata may not be ready. */ }
-        }
+      showTime();
+      if (store.getSnapshot().preview.playing) return;
+      // The video stays inside its clip, like on the overlay.
+      for (const { element } of rendered?.layers ?? []) {
+        const video = element.querySelector<HTMLVideoElement>("video");
+        if (video) seekVideo(video);
       }
-      rendered?.seekEffects(milliseconds);
     });
     const resize = typeof ResizeObserver === "undefined" || !area ? undefined : new ResizeObserver(draw);
     if (area) resize?.observe(area);

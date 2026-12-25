@@ -3,7 +3,7 @@
  * record of what the trim changes (`render.trim`); the version for an overlay page that can trim is derived from
  * both when it is sent, also for a replay.
  */
-import type { ResolvedLayer, ResolvedScene, SceneEarlyEnd } from "./types";
+import type { ResolvedLayer, ResolvedScene, SceneAfterVoice, SceneEarlyEnd } from "./types";
 
 /** Trim of one video layer of the scene; `ms` is the effective length of the clip, `null` when unknown. */
 export interface SceneTrimLayer {
@@ -24,6 +24,8 @@ export interface SceneTrim {
   /** Missing in a record stored before the field existed; then the scene never ends early. */
   early_end: SceneEarlyEnd | null;
   deadline_ms: number;
+  /** Times of the order after the voice. Missing, never `null`, for a scene without an order. */
+  after_voice?: SceneAfterVoice;
 }
 
 /**
@@ -46,7 +48,8 @@ export function sceneTrimFromScene(trimmed: ResolvedScene, deadlineMs: number,
     audio_end_ms: trimmed.audio_end_ms ?? null,
     end_uncertain: trimmed.end_uncertain ?? null,
     early_end: trimmed.early_end ? { layers: [...trimmed.early_end.layers], min_ms: trimmed.early_end.min_ms } : null,
-    deadline_ms: deadlineMs
+    deadline_ms: deadlineMs,
+    ...(trimmed.after_voice ? { after_voice: { ...trimmed.after_voice } } : {})
   };
 }
 
@@ -54,11 +57,13 @@ export function sceneTrimFromScene(trimmed: ResolvedScene, deadlineMs: number,
  * The trimmed scene from the stored untrimmed one. Equal to the scene `resolveScene` gives directly with the trimmed
  * lengths, also after serialization: sets `media.trim` on the named video layers, replaces the time values and sets
  * `sound.ms` to the new visible length exactly when the stored scene has one (exact duration). Speech keeps its
- * times; an image never gets a trim. Does not change its input.
+ * times; an image never gets a trim. A record without `after_voice` gives a scene without any order. Does not change
+ * its input.
  */
 export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedScene {
   const edges = new Map(trim.layers.map((layer) => [layer.id, layer]));
-  const layers = Array.isArray(scene.layers) ? scene.layers.map((layer): ResolvedLayer => {
+  const layers = Array.isArray(scene.layers) ? scene.layers.map((stored): ResolvedLayer => {
+    const layer = trim.after_voice ? stored : withoutOrder(stored);
     const edge = edges.get(layer.id);
     if (!edge || layer.type !== "video" || !layer.media || layer.media.kind !== "video") return layer;
     return { ...layer, media: { ...layer.media, trim: { start_ms: edge.start_ms, end_ms: edge.end_ms } } };
@@ -68,14 +73,23 @@ export function applySceneTrim(scene: ResolvedScene, trim: SceneTrim): ResolvedS
   delete result.audio_end_ms;
   delete result.end_uncertain;
   delete result.early_end;
+  delete result.after_voice;
   if (trim.start_wait_ms !== null) result.start_wait_ms = trim.start_wait_ms;
   if (trim.audio_end_ms !== null) result.audio_end_ms = trim.audio_end_ms;
   if (trim.end_uncertain !== null) result.end_uncertain = trim.end_uncertain;
   if (trim.end_uncertain !== null && trim.early_end !== null) {
     result.early_end = { layers: [...trim.early_end.layers], min_ms: trim.early_end.min_ms };
   }
+  if (trim.after_voice) result.after_voice = { ...trim.after_voice };
   if (scene.sound && scene.sound.ms !== undefined) result.sound = { ...scene.sound, ms: trim.visible_ms };
   return result;
+}
+
+function withoutOrder(layer: ResolvedLayer): ResolvedLayer {
+  const copy = { ...layer };
+  delete copy.start;
+  delete copy.end;
+  return copy;
 }
 
 /** A stored `render.trim`, or `null` when it is missing or malformed; then the scene plays untrimmed. */
@@ -94,8 +108,11 @@ export function parseSceneTrim(value: unknown): SceneTrim | null {
       !(uncertain === null || uncertain === true)) return null;
   const earlyEnd = value.early_end === undefined ? null : parseEarlyEnd(value.early_end);
   if (earlyEnd === undefined) return null;
+  const order = value.after_voice === undefined ? undefined : parseAfterVoice(value.after_voice);
+  if (order === null) return null;
   return { layers, visual_ms: visual, visible_ms: visible, start_wait_ms: wait, audio_end_ms: audioEnd,
-    end_uncertain: uncertain, early_end: earlyEnd, deadline_ms: deadline };
+    end_uncertain: uncertain, early_end: earlyEnd, deadline_ms: deadline,
+    ...(order ? { after_voice: order } : {}) };
 }
 
 /** `null` for none, `undefined` for a malformed value. */
@@ -104,6 +121,14 @@ function parseEarlyEnd(value: unknown): SceneEarlyEnd | null | undefined {
   if (!isRecord(value) || !Array.isArray(value.layers) || value.layers.length === 0 ||
       !value.layers.every((id) => typeof id === "string") || !stageMs(value.min_ms)) return undefined;
   return { layers: [...value.layers as string[]], min_ms: value.min_ms };
+}
+
+/** `null` for a malformed value. The voice may end after the 60 s of the stage. */
+function parseAfterVoice(value: unknown): SceneAfterVoice | null {
+  if (!isRecord(value)) return null;
+  const { voice_end_ms: voiceEnd, wait_ms: wait, min_visible_ms: minVisible, rest_ms: rest } = value;
+  if (!wholeMs(voiceEnd) || !wholeMs(wait) || !wholeMs(minVisible) || !wholeMs(rest)) return null;
+  return { voice_end_ms: voiceEnd, wait_ms: wait, min_visible_ms: minVisible, rest_ms: rest };
 }
 
 function wholeMs(value: unknown): value is number {
