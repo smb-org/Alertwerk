@@ -147,7 +147,11 @@ describe("media trim contract", () => {
 
   it("maps scene time to video time", () => {
     expect(clipTimeSeconds(null, 1_500, false, null)).toBe(1.5);
-    expect(clipTimeSeconds(null, 1_500, true, 1_000)).toBe(1.5);
+    // Mit bekanntem Dateiende zählen Wiederholung und Halten am Ende auch ohne Zuschnitt.
+    expect(clipTimeSeconds(null, 1_500, true, 1_000)).toBe(0.5);
+    expect(clipTimeSeconds(null, 1_500, false, 1_000)).toBe(1);
+    expect(clipTimeSeconds(null, 5_000, true, 3_000)).toBe(2);
+    expect(clipTimeSeconds(null, 1_500, true, null)).toBe(1.5);
     expect(clipTimeSeconds(null, -200, false, null)).toBe(0);
 
     const closed = { start_ms: 2_000, end_ms: 8_000 };

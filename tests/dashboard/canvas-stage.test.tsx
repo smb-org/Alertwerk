@@ -371,3 +371,96 @@ describe("AlertEditor preview with a trimmed video", () => {
       .toBe("Der Ausschnitt liegt hinter dem Ende des Videos."));
   });
 });
+
+describe("CanvasStage with the example voice", () => {
+  const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
+  const text = animatedDoc.layers[0]!;
+  const speaker = { id: "speaker", name: "Sprechanzeige", type: "speaking" as const, style: "bars" as const, color: "#e9a23b",
+    x: 0, y: 0, w: 10, h: 10, z: 5, opacity: 1, states: ["normal" as const], enter: none, exit: none };
+  const clip = { id: "clip", name: "Clip", type: "video" as const, x: 0, y: 0, w: 100, h: 100, z: 0, opacity: 0.5,
+    states: ["normal" as const], enter: none, exit: { type: "fade" as const, delay_ms: 0, duration_ms: 4_000 }, media_id: 7, audio: false,
+    loop: false, fit: "contain" as const, start: "after_voice" as const };
+  // Stimme 0 bis 5 s, danach ein 1-s-Video mit 4 s Ausblendung: zusammen 6 s.
+  const voiceDoc: AlertDocument = { ...animatedDoc, tts: { ...animatedDoc.tts, enabled: true },
+    duration: { mode: "media", min_ms: 1_000, max_ms: 30_000, exact: true },
+    layers: [{ ...text, enter: { type: "fade", delay_ms: 0, duration_ms: 200 }, exit: none, end: "with_voice" } as AlertDocument["layers"][number], speaker, clip] };
+  const media: EditorMedia[] = [{ id: 7, kind: "video", name: "Clip", mime: "video/webm", bytes: 1, duration_ms: 1_000, url: "/m/clip.webm" }];
+
+  function stage(doc: AlertDocument = voiceDoc) {
+    const store = createEditorStore({ doc });
+    renderDashboard(<CanvasStage store={store} media={media} savedSceneSize={{ w: 1920, h: 1080 }} />);
+    const layer = (id: string): HTMLElement => document.querySelector<HTMLElement>(`[data-canvas] [data-layer-id="${id}"]`)!;
+    const shown = (): string[] => ["motion", "speaker", "clip"].filter((id) => layer(id).style.visibility !== "hidden");
+    const at = (ms: number) => act(() => store.actions.setPreviewTime(ms));
+    return { store, layer, shown, at };
+  }
+
+  it("shows every layer in full while the playhead rests at 0", () => {
+    const { store, layer, shown, at } = stage();
+    expect(shown()).toEqual(["motion", "speaker", "clip"]);
+    at(3_000);
+    expect(shown()).toEqual(["motion", "speaker"]);
+    at(0);
+    expect(shown()).toEqual(["motion", "speaker", "clip"]);
+    expect(layer("motion").style.opacity).toBe("1");
+    // Beim Abspielen beginnt der Durchlauf mit dem Anfangszustand.
+    act(() => store.actions.setPreview({ playing: true }));
+    expect(shown()).toEqual(["motion", "speaker"]);
+    expect(layer("motion").style.opacity).toBe("0");
+  });
+
+  it("shows the speaking layer only during the voice", () => {
+    const { shown, at } = stage();
+    at(4_990); expect(shown()).toContain("speaker");
+    at(5_000); expect(shown()).toEqual(["clip"]);
+  });
+
+  it("starts the exit of a short late video at the transition", () => {
+    const { layer, at } = stage();
+    at(5_000); expect(layer("clip").style.opacity).toBe("0.5");
+    at(5_500); expect(Number(layer("clip").style.opacity)).toBeCloseTo(0.5 * (1 - 500 / 4_000), 5);
+  });
+
+  it("keeps the outline and handles of a selected layer that is not visible", () => {
+    const { store, layer, at } = stage();
+    act(() => store.actions.setSelectedLayer("clip"));
+    expect(layer("clip").classList.contains("is-ghost")).toBe(false);
+    at(2_000);
+    expect(layer("clip").style.visibility).toBe("hidden");
+    expect(layer("clip").classList.contains("is-ghost")).toBe(true);
+    expect(layer("clip").querySelector(".selection-ghost")).not.toBeNull();
+    expect(layer("clip").querySelectorAll("[data-resize]")).toHaveLength(8);
+    act(() => store.actions.setSelectedLayer("motion"));
+    expect(layer("clip").classList.contains("is-ghost")).toBe(false);
+    expect(layer("motion").classList.contains("is-ghost")).toBe(false);
+  });
+
+  it("keeps the outline of a selected layer that has faded out, but not while playing", () => {
+    const { store, layer, at } = stage();
+    act(() => store.actions.setSelectedLayer("motion"));
+    act(() => store.actions.mutate((doc) => { doc.layers[0]!.enter = { type: "fade", delay_ms: 1_000, duration_ms: 200 }; }));
+    at(500);
+    expect(layer("motion").classList.contains("is-ghost")).toBe(true);
+    act(() => store.actions.setPreview({ playing: true }));
+    expect(layer("motion").classList.contains("is-ghost")).toBe(false);
+    expect(layer("motion").style.opacity).toBe("0");
+  });
+
+  it("drops an entrance that still waits when the voice ends", () => {
+    const waiting = structuredClone(voiceDoc);
+    waiting.layers[0]!.enter = { type: "fade", delay_ms: 5_000, duration_ms: 0 };
+    waiting.layers[0]!.exit = { type: "fade", delay_ms: 0, duration_ms: 500 };
+    const { store, shown, layer, at } = stage(waiting);
+    act(() => store.actions.setSelectedLayer("speaker"));
+    at(4_900); expect(layer("motion").style.opacity).toBe("0");
+    at(5_100); expect(shown()).not.toContain("motion");
+  });
+
+  it("follows the preview event", () => {
+    const { store, shown, at } = stage({ ...voiceDoc, tts: { ...voiceDoc.tts, text: "{message}", read_user_text: true } });
+    act(() => store.actions.setPreview({ type: "channel.subscription.message" }));
+    at(500); expect(shown()).toEqual(["motion", "speaker"]);
+    act(() => store.actions.setPreview({ type: "channel.raid" }));
+    expect(shown()).toEqual(["motion", "clip"]);
+  });
+});

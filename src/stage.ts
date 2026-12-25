@@ -94,6 +94,8 @@ export interface RenderSceneClock {
   /**
    * Layers that start after the voice are built hidden, their videos muted and without `autoplay`; they load and seek
    * to their start all the same. Whoever sets it releases them: `visibility` of the element, `muted` by `layer.audio`.
+   * This holds for new elements. A video taken over from the previous drawing (editor) keeps playing at its position;
+   * whoever draws again pauses it and moves it to its start.
    */
   holdLate?: boolean;
 }
@@ -1737,7 +1739,8 @@ function overlayScript(token: string, topfi: { expectedOrigin: string; scene: Ca
       const videoOf=(layer)=>playing.media.find(video=>video.parentElement===layer.element);
       const leaveWithVoice=(layer,atMs)=>{
         const exit=layer.exit||noExit,state=playing.animationStates.get(layer.element);
-        // Waiting for a fade or slide in, the layer has not been seen yet: it stays hidden, its exit would flash it up.
+        // Waiting for a fade in, the layer has not been seen yet; waiting for a slide in, it stands at the edge of the
+        // stage. Both go at once: an exit would first flash the layer up at its place.
         const unseen=(state.pendingEntranceTimer!==null||state.pendingEntranceFrame!==null)&&layer.geometry.enter.type!=='scale';
         const endMs=unseen?atMs:atMs+exit.delay_ms+exit.duration_ms;
         state.exitStarted=true;dropEntrance(playing,state);

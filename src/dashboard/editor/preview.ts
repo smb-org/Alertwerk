@@ -5,6 +5,7 @@ import {
 } from "../../shared/media-list";
 import { PLACEHOLDERS_BY_EVENT } from "../../shared/catalog";
 import { clipLength, mediaTrim, type ClipLength, type MediaTrim } from "../../shared/media-trim";
+import { alertSpeech } from "../../shared/speech";
 import { concreteSubType } from "../../shared/subscription";
 import type { AlertDocument, CanvasSize, RenderState, ResolvedScene, RuleConditions } from "../../shared/types";
 import type { EditorSnapshot } from "./store";
@@ -143,6 +144,31 @@ export function resolveEditorScene(doc: AlertDocument, media: readonly EditorMed
       visualMs: visual.ms, ...(visual.uncertain ? { endUncertain: true } : {}), ...(visual.earlyEnd ? { earlyEnd: visual.earlyEnd } : {})
     })
   });
+}
+
+/** Length of the example voice in the editor; the real one is known only in the stream. */
+export const EDITOR_SAMPLE_VOICE_MS = 5_000;
+
+/**
+ * Length of the example voice for a preview event, 0 when the stream would have nothing to say. The same function as on
+ * the server decides, with the values the event really delivers; the editor does not know the settings of a rule.
+ */
+export function editorSampleVoiceMs(doc: AlertDocument,
+  { type, state, blockTerms }: { type: string; state: RenderState; blockTerms: readonly string[] }): number {
+  const placeholders = examplePlaceholdersForType(type, true);
+  const phrase = renderTemplate(eventPhrase(type, placeholders), placeholders);
+  placeholders.event = phrase;
+  const hasMain = doc.layers.some((layer) => layer.type === "text" && layer.role === "main");
+  const speech = alertSpeech({ doc, placeholders, phrase, neutral: state === "neutral",
+    aiText: doc.ai.enabled && hasMain ? examples.ai! : null, textOverride: null, readUserText: null, blockTerms: [...blockTerms] });
+  return speech?.ok ? EDITOR_SAMPLE_VOICE_MS : 0;
+}
+
+/** The scene with its times, the same for timeline, canvas and playback. Tiles and other previews have no voice. */
+export function resolveTimedScene(doc: AlertDocument, media: readonly EditorMedia[], sceneSize: CanvasSize,
+  preview: Pick<EditorSnapshot["preview"], "type" | "state" | "media">, blockTerms: readonly string[]): ResolvedScene {
+  return resolveEditorScene(doc, media, sceneSize, preview.type, preview.state, undefined, preview.media, null, false,
+    editorSampleVoiceMs(doc, { type: preview.type, state: preview.state, blockTerms }));
 }
 
 function previewChoice(doc: AlertDocument, kinds: ReadonlyMap<number, MediaKind>,

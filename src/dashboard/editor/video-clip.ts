@@ -1,16 +1,28 @@
 import { useEffect, useState, type RefObject } from "react";
 import { clipTimeSeconds, fileLength } from "../../shared/media-trim";
 import type { ResolvedScene } from "../../shared/types";
+import type { LayerWindow } from "../../shared/voice-order";
 import { readVideoTrim, videoStartReady } from "../../stage";
 import type { EditorMedia } from "./preview";
 
 /**
  * Previews follow the overlay for trimmed videos: scrubbing, still frame, start readiness and the hint for an empty
- * clip. Free functions on the `<video>` elements that `renderScene` marked; without a trim they behave as before.
+ * clip. Free functions on the `<video>` elements that `renderScene` marked. Times are local: they count from the start
+ * of the layer, not of the scene.
  */
 
 /** The same events the overlay checks readiness on. */
 export const VIDEO_READY_EVENTS = ["canplay", "error", "seeked", "loadedmetadata", "durationchange"] as const;
+
+/** Window of the layer a video belongs to; `null` for a layer that never plays. */
+export function layerWindowOf(video: HTMLVideoElement, windows: ReadonlyMap<string, LayerWindow | null>): LayerWindow | null {
+  return windows.get(video.parentElement?.dataset.layerId ?? "") ?? null;
+}
+
+/** Time since the start of a layer, negative before it; a layer that never plays stays at its start. */
+export function layerLocalMs(window: LayerWindow | null, sceneMs: number): number {
+  return window ? sceneMs - window.startMs : 0;
+}
 
 /**
  * Real end of the file in ms: the video metadata, else the known stored length of the shown medium, else `null`.
@@ -24,23 +36,22 @@ export function videoFileEndMs(video: HTMLVideoElement, media: readonly EditorMe
   return length?.state === "known" ? length.ms : null;
 }
 
-/** Video time in seconds for a scene time, inside the clip of a trimmed video; plain scene time otherwise. */
-export function previewVideoSeconds(video: HTMLVideoElement, elapsedMs: number, media: readonly EditorMedia[]): number {
+/** Video time in seconds for a local time, inside the clip; before the start it is the start of the clip. */
+export function previewVideoSeconds(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): number {
   const trim = readVideoTrim(video);
-  return clipTimeSeconds(trim, elapsedMs, trim?.loop ?? false, trim ? videoFileEndMs(video, media) : null);
+  return clipTimeSeconds(trim, localMs, trim ? trim.loop : video.loop, videoFileEndMs(video, media));
 }
 
 /**
- * Whether a trimmed video without repetition has played its whole clip at scene time `elapsedMs`. It then holds its
- * last frame: `play()` would start an ended video again at 0, before its clip.
+ * Whether a video without repetition has played its whole clip at the local time. It then holds its last frame:
+ * `play()` would start an ended video again at 0.
  */
-export function previewClipOver(video: HTMLVideoElement, elapsedMs: number, media: readonly EditorMedia[]): boolean {
+export function previewClipOver(video: HTMLVideoElement, localMs: number, media: readonly EditorMedia[]): boolean {
   const trim = readVideoTrim(video);
-  if (!trim || trim.loop) return false;
-  const fileEnd = videoFileEndMs(video, media);
-  const ends = [trim.end_ms, fileEnd].filter((end): end is number => end !== null);
+  if (trim ? trim.loop : video.loop) return false;
+  const ends = [trim?.end_ms ?? null, videoFileEndMs(video, media)].filter((end): end is number => end !== null);
   if (ends.length === 0) return video.ended;
-  return trim.start_ms + Math.max(0, elapsedMs) >= Math.min(...ends);
+  return (trim?.start_ms ?? 0) + Math.max(0, localMs) >= Math.min(...ends);
 }
 
 /**
@@ -57,7 +68,7 @@ export function previewFrameSeconds(video: HTMLVideoElement, media: readonly Edi
  * Keeps a reused video on the playhead when its trim changed (new start or end, trim added or removed): paused at 0
  * it shows the still frame like a fresh preview (once the metadata are there), otherwise the position of the
  * playhead in the clip. The trim last seen is kept at the element; a new element and an unchanged trim are left
- * alone. Static previews pass 0 and `playing: false`.
+ * alone. `elapsedMs` is local. Static previews pass 0 and `playing: false`.
  */
 export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playing: boolean,
   media: readonly EditorMedia[]): void {
@@ -76,10 +87,14 @@ export function syncTrimChange(video: HTMLVideoElement, elapsedMs: number, playi
   try { video.currentTime = previewVideoSeconds(video, elapsedMs, media); } catch { /* Metadata may not be ready. */ }
 }
 
-/** Sets the still frame once the metadata are there. */
-export function requestPreviewFrame(video: HTMLVideoElement, media: readonly EditorMedia[]): void {
+/**
+ * Sets the still frame once the metadata are there. `position` gives another place when the preview no longer rests at
+ * its beginning by then; `null` keeps the still frame.
+ */
+export function requestPreviewFrame(video: HTMLVideoElement, media: readonly EditorMedia[],
+  position?: () => number | null): void {
   const seek = (): void => {
-    const seconds = previewFrameSeconds(video, media);
+    const seconds = position?.() ?? previewFrameSeconds(video, media);
     if (seconds === null) return;
     try { video.currentTime = seconds; } catch { /* Preview seeking is optional. */ }
   };
@@ -89,11 +104,12 @@ export function requestPreviewFrame(video: HTMLVideoElement, media: readonly Edi
 
 /**
  * Longest wait before a preview starts its clock, or `null` when it starts at once. Like the overlay the preview
- * waits only for scenes with a start reserve; without a trimmed video it starts at once as before.
+ * waits only for scenes with a start reserve and only for videos that start with the scene; without a trimmed one
+ * among them it starts at once.
  */
 export function previewStartWaitMs(scene: Pick<ResolvedScene, "start_wait_ms" | "layers">): number | null {
   if (!Number.isFinite(scene.start_wait_ms)) return null;
-  if (!scene.layers.some((layer) => layer.type === "video" && layer.media?.trim)) return null;
+  if (!scene.layers.some((layer) => layer.type === "video" && layer.start === undefined && layer.media?.trim)) return null;
   return Math.max(0, Math.min(2_000, scene.start_wait_ms!));
 }
 
