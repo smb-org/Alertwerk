@@ -8,7 +8,10 @@ import { forgetMediaDue, storedSchemaVersion, type ChangeContext } from "./conte
 import { recordNamed } from "./element";
 import { recording, releaseStates } from "./record";
 
-/** `{ at, ids }`: media whose final deletion failed or was interrupted, and when it is tried again. */
+/**
+ * `{ at, ids }`: media whose final deletion failed or was interrupted, and when it is tried again. The ids are in the order
+ * of their last attempt, the longest ago first.
+ */
 const PURGE_RETRY_KEY = "change_purge_retry_at";
 /** When removing expired entries is tried again after an error. */
 const TRIM_RETRY_KEY = "change_trim_retry_at";
@@ -97,6 +100,8 @@ export async function purgeDueMedia(ctx: ChangeContext, bucket: Bucket, now: num
       const medium = pendingMedia(ctx, before).find((candidate) => candidate.dueAt <= now && !attempted.has(candidate.id));
       if (!medium) break;
       attempted.add(medium.id);
+      // To the end, so that media which fail every time take turns with the others.
+      failed.delete(medium.id);
       failed.add(medium.id);
       writePurgeRetry(ctx, retryAt, failed);
       try {
@@ -144,11 +149,14 @@ function mediaDueAt(ctx: ChangeContext): number | null {
 interface PendingMedium { id: number; r2_key: string; name: string; trashed_at: number | null; dueAt: number }
 
 /**
- * All media in the trash or being deleted, in the order of their deletion: begun ones first, failed ones last, so that one
- * bad file does not keep the others waiting. After an error the trash waits as a whole, but what was emptied by hand since
- * then is due at once. Starter media belong to all channels and are never deleted.
+ * All media in the trash or being deleted, in the order of their deletion, begun ones first. Failed ones come last, in the
+ * order of their last attempt, so that no number of bad files keeps the others waiting. After an error the trash waits as
+ * a whole, but what was emptied by hand since then is due at once. Starter media belong to all channels and are never
+ * deleted.
  */
 function pendingMedia(ctx: ChangeContext, retry: PurgeRetry): PendingMedium[] {
+  const attempts = new Map([...retry.ids].map((id, index) => [id, index]));
+  const attempt = (medium: { id: number }): number => attempts.get(medium.id) ?? -1;
   return ctx.sql.exec<{ id: number; r2_key: string; name: string; trashed_at: number | null }>(
     `SELECT id, r2_key, name, trashed_at FROM media WHERE pending_deletion = 1 AND r2_key NOT LIKE 'default/%'`).toArray()
     .map((medium) => {
@@ -156,7 +164,7 @@ function pendingMedia(ctx: ChangeContext, retry: PurgeRetry): PendingMedium[] {
       const waits = medium.trashed_at !== null || retry.ids.has(medium.id);
       return { ...medium, dueAt: waits ? Math.max(dueAt, retry.at) : dueAt };
     })
-    .sort((left, right) => Number(retry.ids.has(left.id)) - Number(retry.ids.has(right.id)) ||
+    .sort((left, right) => attempt(left) - attempt(right) ||
       (left.trashed_at ?? 0) - (right.trashed_at ?? 0) || left.id - right.id);
 }
 

@@ -351,6 +351,37 @@ describe("Papierkorb leeren", () => {
     expect(await purges(channel)).toHaveLength(3);
   });
 
+  it("dauerhaft Scheiternde wechseln sich ab, sodass jedes Medium drankommt", async () => {
+    const channel = await addChannel();
+    quiet();
+    const now = Date.now();
+    const media: Array<{ id: number; key: string }> = [];
+    for (let i = 0; i < 6; i += 1) media.push(await addMedium(channel, `${String(i)}.png`, now - 40 * DAY + i));
+    const good = media[5]!;
+    let isDown = true;
+    await within(channel, async (ctx) => {
+      const tried = new Set<string>();
+      const bucket = { delete: async (key: string) => {
+        tried.add(key);
+        if (isDown || key !== good.key) throw new Error("r2_unavailable");
+        await env.MEDIA.delete(key);
+      } };
+      // All six fail once, then only the last one could be deleted.
+      for (const hour of [0, 1]) await purgeDueMedia(ctx, bucket, now + hour * HOUR);
+      expect(tried.size).toBe(6);
+      isDown = false;
+      for (const hour of [2, 3]) await purgeDueMedia(ctx, bucket, now + hour * HOUR);
+      expect(rows(ctx, "SELECT id FROM media WHERE id = ?", good.id)).toEqual([]);
+      // The others keep taking turns.
+      for (const hour of [4, 5]) {
+        tried.clear();
+        await purgeDueMedia(ctx, bucket, now + hour * HOUR);
+        expect(tried.size).toBe(5);
+      }
+    });
+    expect(await ownMedia(channel)).toHaveLength(5);
+  });
+
   it("höchstens 5 Dateien je Tick, der Rest folgt", async () => {
     const channel = await addChannel();
     for (let i = 0; i < 6; i += 1) await addMedium(channel, `${String(i)}.png`, Date.now() - 31 * DAY);
