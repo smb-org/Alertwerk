@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent } from "react";
 import type { CanvasSize, RenderState } from "../../shared/types";
 import { validateComposition } from "../../shared/compose";
@@ -6,6 +6,10 @@ import { defaultLayerFx } from "../../shared/effects";
 import type { ShapeFx, TextFx } from "../../shared/effects";
 import { GOOGLE_TTS_VOICES } from "../../shared/voice";
 import { useEditor } from "./hooks";
+import { Icon } from "./AlertOverview";
+import { EditorIcon } from "./EditorIcon";
+import { duplicateLayer, removeLayer } from "./layer-actions";
+import { MotionTiles } from "./MotionTiles";
 import type { EditorMedia } from "./preview";
 import type { EditorStore, PanelTab } from "./store";
 import { useTabStrip } from "../shell/tab-strip";
@@ -16,6 +20,7 @@ import { MediaChecklist } from "./MediaChecklist";
 import { PropertyInput } from "./PropertyInput";
 
 interface InspectorProps {
+  usedBy?: readonly { name: string }[];
   store: EditorStore;
   media: readonly EditorMedia[];
   voices?: readonly string[];
@@ -36,7 +41,7 @@ function effectIssueCopy(issue: { path: string; code: string }): string {
 
 const PANEL_TABS: readonly (readonly [PanelTab, string])[] = [["layer", "Ebene"], ["alert", "Alert"]];
 
-export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus }: InspectorProps) {
+export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedSceneSize, channelId = "", onOpenMedia, mediaStatus, usedBy }: InspectorProps) {
   const doc = useEditor(store, (snapshot) => snapshot.doc);
   const selectedLayerId = useEditor(store, (snapshot) => snapshot.selectedLayerId);
   const previewType = useEditor(store, (snapshot) => snapshot.preview.type);
@@ -59,6 +64,13 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
     shownTab.current = panelTab;
     if (scrollRef.current) scrollRef.current.scrollTop = scrollTops.current[panelTab];
   }, [panelTab, editorOpen, openCount]);
+  // Beim Öffnen rückt AlertsSection ein angeschnittenes Feld ganz ins Bild (Elterneffekt, läuft nach dem obigen).
+  // Diese Verschiebung stammt nicht vom Nutzer und gehört nicht in die gemerkte Stelle des Reiters.
+  const nudged = useRef<number | null>(null);
+  useEffect(() => {
+    const top = scrollRef.current?.scrollTop ?? 0;
+    nudged.current = top === scrollTops.current[shownTab.current] ? null : top;
+  }, [editorOpen, openCount]);
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedFx = selected && (selected.type === "text" || selected.type === "shape") ? selected.fx : undefined;
   const effectChoices: readonly (readonly [string, string])[] = selected?.type === "text"
@@ -202,31 +214,78 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
         onKeyDown={(event) => onTabKeyDown(event, tab)}>{label}</button>)}
     </div>
     <div className="editor-column-scroll" data-properties ref={scrollRef}
-      onScroll={(event) => { scrollTops.current[shownTab.current] = event.currentTarget.scrollTop; }}>
+      onScroll={(event) => {
+        const top = event.currentTarget.scrollTop;
+        if (top === nudged.current) return;
+        nudged.current = null;
+        scrollTops.current[shownTab.current] = top;
+      }}>
       <div className="editor-properties-panel" data-editor-panel="layer" role="tabpanel" id={panelId("layer")} hidden={panelTab !== "layer"}
         {...(selected ? { "aria-label": selected.name } : { "aria-labelledby": tabId("layer"), tabIndex: 0 })}>
       {doc && !selected && <p className="muted">Keine Ebene gewählt. Links eine Ebene auswählen oder hinzufügen.</p>}
       {selected && <>
+        <div className="layer-inspector-head">
+          <span className="layer-inspector-icon" aria-hidden="true"><EditorIcon name={selected.type} /></span>
         <PropertyInput label="Ebenenname" name="name" value={selected.name} onCommit={(value) => update("name", value)} />
-        <div className="property-value-grid">
-          {(["x", "y", "w", "h"] as const).map((field) => <PropertyInput key={field} label={`${field} %`} name={field}
-            value={selected[field]} type="number" step="0.1" min={field === "x" || field === "y" ? -50 : 0.1} max={150}
-            onCommit={(value) => update(field, value)} />)}
+          <button type="button" data-layer-action="duplicate" data-layer-action-id={selected.id} aria-label={`${selected.name} duplizieren`}
+            title={`${selected.name} duplizieren`} onClick={() => duplicateLayer(store, selected.id)}><Icon name="duplicate" /></button>
+          <button type="button" data-layer-action="remove" data-layer-action-id={selected.id} aria-label={`${selected.name} löschen`}
+            title={`${selected.name} löschen`} onClick={() => removeLayer(store, selected.id)}><Icon name="remove" /></button>
         </div>
-        <div className="property-secondary-grid">
-          <PropertyInput label="Reihenfolge" name="z" value={selected.z} type="number" step="1" onCommit={(value) => update("z", value)} />
-          <PropertyInput label="Deckkraft (%)" name="opacity" value={Math.round(selected.opacity * 100)} type="number" step="1" min={0} max={100}
-            onCommit={(value) => update("opacity", Number(value) / 100)} />
-          {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <PropertyInput label="Größe im Rahmen" name="fit"
-            value={selected.fit} options={[["contain", "Ganz zeigen"], ["cover", "Rahmen füllen"]]} onCommit={(value) => update("fit", value)} />}
-        </div>
-        <h4 className="property-group-title">Sichtbar im Zustand</h4>
-        <div className="property-check-grid">
+        <h4 className="property-group-title">Sichtbar in</h4>
+        <div className="property-check-grid" role="group" aria-label="Sichtbar in">
           <PropertyInput label="Normal" name="state-normal" type="checkbox" value={selected.states.includes("normal")}
             onCommit={(value) => update("state-normal", value)} />
           <PropertyInput label="Neutral" name="state-neutral" type="checkbox" value={selected.states.includes("neutral")}
             onCommit={(value) => update("state-neutral", value)} />
         </div>
+        {selected.type === "text" && <>
+          <PropertyInput label="Text" name="text" value={selected.text} multiline maxLength={200} immediate
+            onCommit={(value) => update("text", value, "debounced")} />
+          <PlaceholderChips type={previewType} onInsert={(text) => insertAtCursor(rootRef.current, '[data-property="text"]', selected.text, text,
+            (value) => updateTextLayer(selected.id, value))} />
+          <PropertyInput label="Haupttext" name="role-main" type="checkbox" value={selected.role === "main"}
+            onCommit={(value) => update("role-main", value)} />
+        </>}
+        {selected.type === "avatar" && <h4 className="property-group-title">Medium</h4>}
+        {(selected.type === "image" || selected.type === "video") && <MediaChecklist store={store} media={media} layer={selected}
+          channelId={channelId} onOpenMedia={onOpenMedia} status={mediaStatus} />}
+        {selected.type === "video" && <>
+          <PropertyInput label="Ton aktivieren" name="audio" type="checkbox" value={selected.audio} onCommit={(value) => update("audio", value)} />
+          <PropertyInput label="Video wiederholen" name="loop" type="checkbox" value={selected.loop} onCommit={(value) => update("loop", value)} />
+        </>}
+        {selected.type === "avatar" && <>
+          <PropertyInput label="Form" name="shape" value={selected.shape} options={[["square", "Quadrat"], ["circle", "Kreis"], ["rounded", "Abgerundet"]]}
+            onCommit={(value) => update("shape", value)} />
+          <PropertyInput label="Ring anzeigen" name="ring.enabled" type="checkbox" value={selected.ring != null} onCommit={(value) => update("ring.enabled", value)} />
+          {selected.ring && <>
+            <PropertyInput label="Ringfarbe" name="ring.color" value={selected.ring.color} onCommit={(value) => update("ring.color", value)} />
+            <PropertyInput label="Ringbreite (% Leinwandhöhe)" name="ring.width_pct" value={selected.ring.width_pct} type="number" step="0.1"
+              onCommit={(value) => update("ring.width_pct", value)} />
+          </>}
+        </>}
+        {selected.type === "shape" && <>
+          <h4 className="property-group-title">Form und Fläche</h4>
+          <PropertyInput label="Form" name="shape" value={selected.shape}
+            options={[["rect", "Rechteck"], ["rounded", "Abgerundet"], ["pill", "Kapsel"], ["circle", "Kreis"]]}
+            onCommit={(value) => update("shape", value)} />
+          {selected.shape === "rounded" && <PropertyInput label="Eckenradius (% kleinere Seite)" name="radius_pct" value={selected.radius_pct ?? 8}
+            type="number" step="0.1" onCommit={(value) => update("radius_pct", value)} />}
+          <PropertyInput label="Füllung" name="fill.mode" value={selected.fill === null ? "none" : "color" in selected.fill ? "color" : "gradient"}
+            options={[["none", "Keine"], ["color", "Farbe"], ["gradient", "Verlauf"]]} onCommit={(value) => update("fill.mode", value)} />
+          {selected.fill && "color" in selected.fill && <PropertyInput label="Füllfarbe" name="fill.color" value={selected.fill.color} onCommit={(value) => update("fill.color", value)} />}
+          {selected.fill && "gradient" in selected.fill && <>
+            <PropertyInput label="Verlauf von" name="fill.gradient.from" value={selected.fill.gradient.from} onCommit={(value) => update("fill.gradient.from", value)} />
+            <PropertyInput label="Verlauf nach" name="fill.gradient.to" value={selected.fill.gradient.to} onCommit={(value) => update("fill.gradient.to", value)} />
+            <PropertyInput label="Verlaufswinkel" name="fill.gradient.angle" value={selected.fill.gradient.angle} type="number" step="1" min={0} max={359}
+              onCommit={(value) => update("fill.gradient.angle", value)} />
+          </>}
+        </>}
+        {selected.type === "speaking" && <>
+          <PropertyInput label="Stil" name="style" value={selected.style}
+            options={[["bars", "Balken"], ["pulse", "Punkt · Puls"], ["ring", "Ring"]]} onCommit={(value) => update("style", value)} />
+          <PropertyInput label="Farbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
+        </>}
         {selected.type !== "speaking" && <div data-layer-order>
           <h4 className="property-group-title">Ablauf</h4>
           <div className="property-order-grid">
@@ -246,9 +305,7 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
         <div className="property-animation-grid">
           {([["Eingang", "enter", selected.enter], ["Ausgang", "exit", selected.exit]] as const).map(([label, path, animation]) => <div className="property-animation-group" key={path}>
             <h4>{label}</h4>
-            <PropertyInput label="Bewegung" name={`${path}.type`} value={animation.type}
-              options={[["none", "Keine"], ["fade", "Einblenden"], ["slide", "Hochgleiten"], ["scale", "Aufploppen"]]}
-              onCommit={(value) => update(`${path}.type`, value)} />
+            <MotionTiles path={path} label={`${label}: Bewegung`} value={animation.type} onChange={(value) => update(`${path}.type`, value)} />
             <PropertyInput label="Verzögerung" name={`${path}.delay_ms`} value={animation.delay_ms} type="number" step="50" unit="ms"
               onCommit={(value) => update(`${path}.delay_ms`, value)} />
             <PropertyInput label="Dauer" name={`${path}.duration_ms`} value={animation.duration_ms} type="number" step="50" unit="ms"
@@ -258,6 +315,66 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
               onCommit={(value) => update(`${path}.from`, value)} />}
           </div>)}
         </div>
+        {selected.type === "text" && <>
+          <h4 className="property-group-title">Schrift</h4>
+          <PropertyInput label="Schrift" name="font" value={selected.font} options={[["Schibsted Grotesk", "Schibsted Grotesk"], ["Commit Mono", "Commit Mono"]]}
+            onCommit={(value) => update("font", value)} />
+          <PropertyInput label="Schriftstärke" name="weight" value={selected.weight} type="number" step="100" min={100} max={900}
+            onCommit={(value) => update("weight", value)} />
+          <PropertyInput label="Schriftgröße (% der Höhe)" name="size_pct" value={selected.size_pct} type="number" step="0.1" min={1} max={50}
+            onCommit={(value) => update("size_pct", value)} />
+          <PropertyInput label="Schriftfarbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
+          <h4 className="property-group-title">Kontur</h4>
+          <PropertyInput label="Kontur aktivieren" name="stroke.enabled" type="checkbox" value={selected.stroke !== null} onCommit={(value) => update("stroke.enabled", value)} />
+          {selected.stroke && <>
+            <PropertyInput label="Konturfarbe" name="stroke.color" value={selected.stroke.color} onCommit={(value) => update("stroke.color", value)} />
+            <PropertyInput label="Konturstärke (% Höhe)" name="stroke.width_pct" value={selected.stroke.width_pct} type="number" step="0.1"
+              onCommit={(value) => update("stroke.width_pct", value)} />
+          </>}
+          <h4 className="property-group-title">Schatten</h4>
+          <PropertyInput label="Schatten aktivieren" name="shadow.enabled" type="checkbox" value={selected.shadow !== null} onCommit={(value) => update("shadow.enabled", value)} />
+          {selected.shadow && <>
+            <PropertyInput label="Schattenfarbe" name="shadow.color" value={selected.shadow.color} onCommit={(value) => update("shadow.color", value)} />
+            <PropertyInput label="Unschärfe (% Höhe)" name="shadow.blur_pct" value={selected.shadow.blur_pct} type="number" step="0.1"
+              onCommit={(value) => update("shadow.blur_pct", value)} />
+            <PropertyInput label="Versatz X (% Breite)" name="shadow.dx_pct" value={selected.shadow.dx_pct} type="number" step="0.1"
+              onCommit={(value) => update("shadow.dx_pct", value)} />
+            <PropertyInput label="Versatz Y (% Höhe)" name="shadow.dy_pct" value={selected.shadow.dy_pct} type="number" step="0.1"
+              onCommit={(value) => update("shadow.dy_pct", value)} />
+          </>}
+          <PropertyInput label="Ausrichtung" name="align" value={selected.align} options={[["left", "Links"], ["center", "Mitte"], ["right", "Rechts"]]}
+            onCommit={(value) => update("align", value)} />
+          <PropertyInput label="Vertikal" name="valign" value={selected.valign} options={[["top", "Oben"], ["middle", "Mitte"], ["bottom", "Unten"]]}
+            onCommit={(value) => update("valign", value)} />
+          <PropertyInput label="Maximale Zeilen" name="max_lines" value={selected.max_lines} type="number" step="1" min={1} max={6}
+            onCommit={(value) => update("max_lines", value)} />
+          <h4 className="property-group-title">Hinterlegung</h4>
+          <PropertyInput label="Hinterlegung aktivieren" name="bg.enabled" type="checkbox" value={selected.bg !== null} onCommit={(value) => update("bg.enabled", value)} />
+          {selected.bg && <>
+            <PropertyInput label="Flächenfarbe" name="bg.color" value={selected.bg.color} onCommit={(value) => update("bg.color", value)} />
+            <PropertyInput label="Eckenradius (% Höhe)" name="bg.radius_pct" value={selected.bg.radius_pct} type="number" step="0.1"
+              onCommit={(value) => update("bg.radius_pct", value)} />
+            <PropertyInput label="Innenabstand (% Höhe)" name="bg.pad_pct" value={selected.bg.pad_pct} type="number" step="0.1"
+              onCommit={(value) => update("bg.pad_pct", value)} />
+          </>}
+        </>}
+        {selected.type === "shape" && <>
+          <h4 className="property-group-title">Rand und Licht</h4>
+          <PropertyInput label="Rand anzeigen" name="border.enabled" type="checkbox" value={selected.border !== null} onCommit={(value) => update("border.enabled", value)} />
+          {selected.border && <>
+            <PropertyInput label="Randfarbe" name="border.color" value={selected.border.color} onCommit={(value) => update("border.color", value)} />
+            <PropertyInput label="Randbreite (% Leinwandhöhe)" name="border.width_pct" value={selected.border.width_pct} type="number" step="0.1"
+              onCommit={(value) => update("border.width_pct", value)} />
+          </>}
+          <PropertyInput label="Äußeres Leuchten" name="glow.enabled" type="checkbox" value={selected.glow !== null} onCommit={(value) => update("glow.enabled", value)} />
+          {selected.glow && <>
+            <PropertyInput label="Leuchtfarbe" name="glow.color" value={selected.glow.color} onCommit={(value) => update("glow.color", value)} />
+            <PropertyInput label="Unschärfe (% Leinwandhöhe)" name="glow.blur_pct" value={selected.glow.blur_pct} type="number" step="0.1"
+              onCommit={(value) => update("glow.blur_pct", value)} />
+            <PropertyInput label="Ausbreitung (% Leinwandhöhe)" name="glow.spread_pct" value={selected.glow.spread_pct} type="number" step="0.1"
+              onCommit={(value) => update("glow.spread_pct", value)} />
+          </>}
+        </>}
         <h4 className="property-group-title">Ebeneneffekt</h4>
         <div className="layer-effect-controls" data-fx-controls>
           <PropertyInput label="Effekt" name="fx.type" value={selectedFx?.type ?? "none"} options={effectChoices}
@@ -319,120 +436,33 @@ export function Inspector({ store, media, voices = GOOGLE_TTS_VOICES, savedScene
             </>}
           </div>
         </div>
-        {selected.type === "avatar" && <h4 className="property-group-title">Medium</h4>}
-        {(selected.type === "image" || selected.type === "video") && <MediaChecklist store={store} media={media} layer={selected}
-          channelId={channelId} onOpenMedia={onOpenMedia} status={mediaStatus} />}
-        {selected.type === "video" && <>
-          <PropertyInput label="Ton aktivieren" name="audio" type="checkbox" value={selected.audio} onCommit={(value) => update("audio", value)} />
-          <PropertyInput label="Video wiederholen" name="loop" type="checkbox" value={selected.loop} onCommit={(value) => update("loop", value)} />
-        </>}
-        {selected.type === "avatar" && <>
-          <PropertyInput label="Form" name="shape" value={selected.shape} options={[["square", "Quadrat"], ["circle", "Kreis"], ["rounded", "Abgerundet"]]}
-            onCommit={(value) => update("shape", value)} />
-          <PropertyInput label="Ring anzeigen" name="ring.enabled" type="checkbox" value={selected.ring != null} onCommit={(value) => update("ring.enabled", value)} />
-          {selected.ring && <>
-            <PropertyInput label="Ringfarbe" name="ring.color" value={selected.ring.color} onCommit={(value) => update("ring.color", value)} />
-            <PropertyInput label="Ringbreite (% Leinwandhöhe)" name="ring.width_pct" value={selected.ring.width_pct} type="number" step="0.1"
-              onCommit={(value) => update("ring.width_pct", value)} />
-          </>}
-        </>}
-        {selected.type === "shape" && <>
-          <h4 className="property-group-title">Form und Fläche</h4>
-          <PropertyInput label="Form" name="shape" value={selected.shape}
-            options={[["rect", "Rechteck"], ["rounded", "Abgerundet"], ["pill", "Kapsel"], ["circle", "Kreis"]]}
-            onCommit={(value) => update("shape", value)} />
-          {selected.shape === "rounded" && <PropertyInput label="Eckenradius (% kleinere Seite)" name="radius_pct" value={selected.radius_pct ?? 8}
-            type="number" step="0.1" onCommit={(value) => update("radius_pct", value)} />}
-          <PropertyInput label="Füllung" name="fill.mode" value={selected.fill === null ? "none" : "color" in selected.fill ? "color" : "gradient"}
-            options={[["none", "Keine"], ["color", "Farbe"], ["gradient", "Verlauf"]]} onCommit={(value) => update("fill.mode", value)} />
-          {selected.fill && "color" in selected.fill && <PropertyInput label="Füllfarbe" name="fill.color" value={selected.fill.color} onCommit={(value) => update("fill.color", value)} />}
-          {selected.fill && "gradient" in selected.fill && <>
-            <PropertyInput label="Verlauf von" name="fill.gradient.from" value={selected.fill.gradient.from} onCommit={(value) => update("fill.gradient.from", value)} />
-            <PropertyInput label="Verlauf nach" name="fill.gradient.to" value={selected.fill.gradient.to} onCommit={(value) => update("fill.gradient.to", value)} />
-            <PropertyInput label="Verlaufswinkel" name="fill.gradient.angle" value={selected.fill.gradient.angle} type="number" step="1" min={0} max={359}
-              onCommit={(value) => update("fill.gradient.angle", value)} />
-          </>}
-          <h4 className="property-group-title">Rand und Licht</h4>
-          <PropertyInput label="Rand anzeigen" name="border.enabled" type="checkbox" value={selected.border !== null} onCommit={(value) => update("border.enabled", value)} />
-          {selected.border && <>
-            <PropertyInput label="Randfarbe" name="border.color" value={selected.border.color} onCommit={(value) => update("border.color", value)} />
-            <PropertyInput label="Randbreite (% Leinwandhöhe)" name="border.width_pct" value={selected.border.width_pct} type="number" step="0.1"
-              onCommit={(value) => update("border.width_pct", value)} />
-          </>}
-          <PropertyInput label="Äußeres Leuchten" name="glow.enabled" type="checkbox" value={selected.glow !== null} onCommit={(value) => update("glow.enabled", value)} />
-          {selected.glow && <>
-            <PropertyInput label="Leuchtfarbe" name="glow.color" value={selected.glow.color} onCommit={(value) => update("glow.color", value)} />
-            <PropertyInput label="Unschärfe (% Leinwandhöhe)" name="glow.blur_pct" value={selected.glow.blur_pct} type="number" step="0.1"
-              onCommit={(value) => update("glow.blur_pct", value)} />
-            <PropertyInput label="Ausbreitung (% Leinwandhöhe)" name="glow.spread_pct" value={selected.glow.spread_pct} type="number" step="0.1"
-              onCommit={(value) => update("glow.spread_pct", value)} />
-          </>}
-        </>}
-        {selected.type === "speaking" && <>
-          <PropertyInput label="Stil" name="style" value={selected.style}
-            options={[["bars", "Balken"], ["pulse", "Punkt · Puls"], ["ring", "Ring"]]} onCommit={(value) => update("style", value)} />
-          <PropertyInput label="Farbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
-        </>}
-        {selected.type === "text" && <>
-          <PropertyInput label="Text" name="text" value={selected.text} multiline maxLength={200} immediate
-            onCommit={(value) => update("text", value, "debounced")} />
-          <PropertyInput label="Haupttext" name="role-main" type="checkbox" value={selected.role === "main"}
-            onCommit={(value) => update("role-main", value)} />
-          <PropertyInput label="Schrift" name="font" value={selected.font} options={[["Schibsted Grotesk", "Schibsted Grotesk"], ["Commit Mono", "Commit Mono"]]}
-            onCommit={(value) => update("font", value)} />
-          <PropertyInput label="Schriftstärke" name="weight" value={selected.weight} type="number" step="100" min={100} max={900}
-            onCommit={(value) => update("weight", value)} />
-          <PropertyInput label="Schriftgröße (% der Höhe)" name="size_pct" value={selected.size_pct} type="number" step="0.1" min={1} max={50}
-            onCommit={(value) => update("size_pct", value)} />
-          <PropertyInput label="Schriftfarbe" name="color" value={selected.color} onCommit={(value) => update("color", value)} />
-          <h4 className="property-group-title">Kontur</h4>
-          <PropertyInput label="Kontur aktivieren" name="stroke.enabled" type="checkbox" value={selected.stroke !== null} onCommit={(value) => update("stroke.enabled", value)} />
-          {selected.stroke && <>
-            <PropertyInput label="Konturfarbe" name="stroke.color" value={selected.stroke.color} onCommit={(value) => update("stroke.color", value)} />
-            <PropertyInput label="Konturstärke (% Höhe)" name="stroke.width_pct" value={selected.stroke.width_pct} type="number" step="0.1"
-              onCommit={(value) => update("stroke.width_pct", value)} />
-          </>}
-          <h4 className="property-group-title">Schatten</h4>
-          <PropertyInput label="Schatten aktivieren" name="shadow.enabled" type="checkbox" value={selected.shadow !== null} onCommit={(value) => update("shadow.enabled", value)} />
-          {selected.shadow && <>
-            <PropertyInput label="Schattenfarbe" name="shadow.color" value={selected.shadow.color} onCommit={(value) => update("shadow.color", value)} />
-            <PropertyInput label="Unschärfe (% Höhe)" name="shadow.blur_pct" value={selected.shadow.blur_pct} type="number" step="0.1"
-              onCommit={(value) => update("shadow.blur_pct", value)} />
-            <PropertyInput label="Versatz X (% Breite)" name="shadow.dx_pct" value={selected.shadow.dx_pct} type="number" step="0.1"
-              onCommit={(value) => update("shadow.dx_pct", value)} />
-            <PropertyInput label="Versatz Y (% Höhe)" name="shadow.dy_pct" value={selected.shadow.dy_pct} type="number" step="0.1"
-              onCommit={(value) => update("shadow.dy_pct", value)} />
-          </>}
-          <PropertyInput label="Ausrichtung" name="align" value={selected.align} options={[["left", "Links"], ["center", "Mitte"], ["right", "Rechts"]]}
-            onCommit={(value) => update("align", value)} />
-          <PropertyInput label="Vertikal" name="valign" value={selected.valign} options={[["top", "Oben"], ["middle", "Mitte"], ["bottom", "Unten"]]}
-            onCommit={(value) => update("valign", value)} />
-          <PropertyInput label="Maximale Zeilen" name="max_lines" value={selected.max_lines} type="number" step="1" min={1} max={6}
-            onCommit={(value) => update("max_lines", value)} />
-          <h4 className="property-group-title">Hinterlegung</h4>
-          <PropertyInput label="Hinterlegung aktivieren" name="bg.enabled" type="checkbox" value={selected.bg !== null} onCommit={(value) => update("bg.enabled", value)} />
-          {selected.bg && <>
-            <PropertyInput label="Flächenfarbe" name="bg.color" value={selected.bg.color} onCommit={(value) => update("bg.color", value)} />
-            <PropertyInput label="Eckenradius (% Höhe)" name="bg.radius_pct" value={selected.bg.radius_pct} type="number" step="0.1"
-              onCommit={(value) => update("bg.radius_pct", value)} />
-            <PropertyInput label="Innenabstand (% Höhe)" name="bg.pad_pct" value={selected.bg.pad_pct} type="number" step="0.1"
-              onCommit={(value) => update("bg.pad_pct", value)} />
-          </>}
-          <PlaceholderChips type={previewType} onInsert={(text) => insertAtCursor(rootRef.current, '[data-property="text"]', selected.text, text,
-            (value) => updateTextLayer(selected.id, value))} />
-        </>}
+        <h4 className="property-group-title">Lage und Größe</h4>
+        <div className="property-value-grid">
+          {(["x", "y", "w", "h"] as const).map((field) => <PropertyInput key={field} label={`${field} %`} name={field}
+            value={selected[field]} type="number" step="0.1" min={field === "x" || field === "y" ? -50 : 0.1} max={150}
+            onCommit={(value) => update(field, value)} />)}
+        </div>
+        <div className="property-secondary-grid">
+          <PropertyInput label="Reihenfolge" name="z" value={selected.z} type="number" step="1" onCommit={(value) => update("z", value)} />
+          <PropertyInput label="Deckkraft (%)" name="opacity" value={Math.round(selected.opacity * 100)} type="number" step="1" min={0} max={100}
+            onCommit={(value) => update("opacity", Number(value) / 100)} />
+          {(selected.type === "image" || selected.type === "video" || selected.type === "avatar") && <PropertyInput label="Größe im Rahmen" name="fit"
+            value={selected.fit} options={[["contain", "Ganz zeigen"], ["cover", "Rahmen füllen"]]} onCommit={(value) => update("fit", value)} />}
+        </div>
       </>}
       </div>
       <div className="editor-properties-panel" data-editor-panel="alert" role="tabpanel" id={panelId("alert")} hidden={panelTab !== "alert"}
         aria-labelledby={tabId("alert")}>
-        <AlertSettings store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} />
+        <AlertSettings store={store} media={media} voices={voices} savedSceneSize={savedSceneSize} usedBy={usedBy} />
       </div>
     </div>
-    {doc && <div className="composition-warning" data-composition-warning-inline role="alert">
-      {effectValidationIssue ? effectIssueCopy(effectValidationIssue) :
-        doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
-          doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
-    </div>}
+    <div className="editor-status">
+      {doc && <div className="composition-warning" data-composition-warning-inline role="alert">
+        {effectValidationIssue ? effectIssueCopy(effectValidationIssue) :
+          doc.layers.some((layer) => layer.type === "text" && layer.role === "main") ? "Keine Fehler in der Komposition." :
+            doc.tts.enabled && doc.tts.text?.trim() ? "Ohne Haupttext entfällt KI." : "Ohne Haupttext entfallen KI und TTS."}
+      </div>}
+    </div>
   </section>;
 }
 

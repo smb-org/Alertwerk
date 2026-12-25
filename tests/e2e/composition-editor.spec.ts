@@ -265,7 +265,10 @@ test("the checklist fits a 360 px wide window without horizontal scrolling", asy
   await page.setViewportSize({ width: 360, height: 740 });
   await checklist.scrollIntoViewIfNeeded();
   await expect(checklist.locator("[data-media-count]")).toHaveText("2 gewählt");
-  expect(await page.locator(".editor-properties").evaluate((element) => element.getBoundingClientRect().height)).toBe(480);
+  // Das Feld ist am Telefon so hoch wie der sichtbare Editorbereich (höher läge die Liste teils außerhalb des Bilds).
+  const heights = await page.evaluate(() => [document.querySelector(".editor-properties")!.getBoundingClientRect().height,
+    document.querySelector(".editor-layout")!.getBoundingClientRect().height]);
+  expect(Math.abs(heights[0]! - Math.max(200, heights[1]!))).toBeLessThan(1);
   const overflow = await page.evaluate(() => {
     const box = document.querySelector<HTMLElement>("[data-media-checklist]")!;
     const scroller = document.querySelector<HTMLElement>("[data-properties]")!;
@@ -352,9 +355,9 @@ test("composition editor supports placement, snapping, timeline, history, save, 
 
   await addLayer(page, "text");
   await expect(page.locator("[data-layer-list] .layer-row")).toHaveCount(2);
-  await page.locator('[data-layer-actions] [data-layer-action="down"]').click();
+  await page.locator('[data-layer-action="down"]').click();
   await expect(page.locator("[data-layer-list] .layer-row").last()).toHaveAttribute("data-layer-id", "layer_2");
-  await property("enter.type").selectOption("fade");
+  await page.locator('[data-motion="enter"] input[value="fade"]').check();
   await property("enter.duration_ms").fill("400");
   await property("enter.duration_ms").press("Tab");
 
@@ -495,8 +498,10 @@ test("multi-step history, property focus, local validation, arrow movement, and 
     .toBe("duration.still_s");
   await expect.poll(() => properties.evaluate((element) => element.scrollTop)).toBeGreaterThanOrEqual(scrollBefore);
 
-  await page.locator("[data-layer-actions] [data-layer-action=remove]").first().click();
-  await page.locator("[data-layer-actions] [data-layer-action=remove]").first().click();
+  // Duplizieren und Löschen stehen im Kopf des Reiters „Ebene“.
+  await openPanelTab(page, "Ebene");
+  await page.locator("[data-layer-action=remove]").click();
+  await page.locator("[data-layer-action=remove]").click();
   const layerSelect = page.locator('[data-layer-list] [data-layer-action="select"]').last();
   await layerSelect.click();
   const before = Number(await property("x").inputValue());
@@ -545,7 +550,7 @@ test("canvas zoom, exit window, and the example voice follow the resolved timing
   await sound.selectOption("2");
   await page.locator('[data-properties] [data-property="tts.enabled"]').check();
   await openPanelTab(page, "Ebene");
-  await page.locator('[data-properties] [data-property="exit.type"]').selectOption("fade");
+  await page.locator('[data-motion="exit"] input[value="fade"]').check();
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').fill("250");
   await page.locator('[data-properties] [data-property="exit.duration_ms"]').press("Tab");
   const tts = page.locator("[data-timeline] .timeline-tts");
@@ -698,7 +703,7 @@ test("editor preview and live overlay render the saved composition with matching
   await overlay.close();
 });
 
-test("Test senden spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
+test("Testen spielt im Overlay den geöffneten Alert ohne passende Regel", async ({ page }) => {
   const property = (name: string) => page.locator(`[data-properties] [data-property="${name}"]`);
   const marker = uniqueName("Test-Marker");
   await createAlert(page);
@@ -789,7 +794,7 @@ test("shape layers, avatar rings, Baukasten presets, and starter compositions wo
   await page.locator("[data-page-save]").click();
   await expect(page.locator("[data-toast]")).toContainText("gespeichert");
   await insertPreset(page, "slide_up");
-  await expect(property("enter.type")).toHaveValue("slide");
+  await expect(page.locator('[data-motion="enter"] input:checked')).toHaveValue("slide");
   await expect(property("enter.from")).toHaveValue("bottom");
   await insertPreset(page, "shape_accent");
   await expect(page.locator("[data-layer-list] .layer-row.is-selected .layer-type-icon")).toHaveAttribute("title", "Form");
@@ -1271,11 +1276,11 @@ for (const width of [360, 1280]) {
     await expect(hint).toBeVisible();
     await expect(hint).toHaveText("Gespielt wird die gespeicherte Fassung");
     const box = (await hint.boundingBox())!;
-    const parent = (await page.locator(".editor-top").boundingBox())!;
-    const toolbar = (await page.locator(".editor-toolbar").boundingBox())!;
+    // Der Hinweis hat einen festen Platz: breit unten in den Eigenschaften, schmal neben „Testen“.
+    const parent = (await page.locator("[data-editor-notes]").boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(parent.x);
     expect(box.x + box.width).toBeLessThanOrEqual(parent.x + parent.width);
-    expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    expect(box.y).toBeGreaterThanOrEqual(parent.y);
     expect(box.y + box.height).toBeLessThanOrEqual(parent.y + parent.height);
     expect(box.height).toBeLessThanOrEqual(40);
     const clipped = await hint.evaluate((element) => element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight);
@@ -1593,7 +1598,8 @@ for (const size of [{ width: 1519, height: 739 }, { width: 390, height: 844 }]) 
 }
 
 test("each panel tab keeps its own scroll position", async ({ page }) => {
-  await page.setViewportSize({ width: 1519, height: 739 });
+  // Niedrig genug, dass beide Reiter scrollen: Bei 739 passt „Alert“ ganz ins Feld.
+  await page.setViewportSize({ width: 1519, height: 600 });
   await createAlert(page);
   await addLayer(page, "text");
   const scroller = page.locator("[data-properties]");

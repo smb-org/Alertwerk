@@ -1139,7 +1139,7 @@ describe("Szenenansicht", () => {
     fireEvent.click(otherOpen);
     expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
     expect(document.querySelector("[data-editor-alert-id]")).toHaveAttribute("data-editor-alert-id", "42");
-    fireEvent.click(screen.getByRole("button", { name: "← Alerts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Galerie" }));
     expect(document.querySelector("[data-editor-workspace]")).toHaveAttribute("hidden");
 
     await act(async () => { app.finishAlertPlacementWrite(); });
@@ -1426,7 +1426,7 @@ describe("Szenenansicht", () => {
     fireEvent.click(otherOpen);
     expect(document.querySelector("[data-editor-workspace]")).not.toHaveAttribute("hidden");
     expect(document.querySelector("[data-editor-alert-id]")).toHaveAttribute("data-editor-alert-id", "42");
-    fireEvent.click(screen.getByRole("button", { name: "← Alerts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Galerie" }));
     expect(document.querySelector("[data-editor-workspace]")).toHaveAttribute("hidden");
 
     await act(async () => { app.finishAlertPlacementWrite(); });
@@ -1575,7 +1575,7 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(undo).toBeEnabled());
     fireEvent.click(undo);
     expect(name).toHaveValue("Raid");
-    fireEvent.click(screen.getByRole("button", { name: /Alerts/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Galerie" }));
     fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
     await waitFor(() => expect(screen.getByLabelText("Raid X %")).toHaveValue(18));
     expect(app.latestAlert.doc.frame?.x).toBe(18);

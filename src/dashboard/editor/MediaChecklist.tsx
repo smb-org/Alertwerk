@@ -3,6 +3,7 @@ import { EXACT_MAX_MS, MEDIA_LIST_MAX } from "../../shared/media-list";
 import { effectiveDurationMs, mediaTrim } from "../../shared/media-trim";
 import type { ImageLayer, VideoLayer } from "../../shared/types";
 import { Icon } from "./AlertOverview";
+import { EditorIcon } from "./EditorIcon";
 import { useEditor } from "./hooks";
 import { otherListLayer, selectedMediaIds, setLayerMedia } from "./media-selection";
 import type { EditorMedia } from "./preview";
@@ -145,7 +146,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
           const text = note(item);
           const previewing = previewMedia?.layerId === layer.id && previewMedia.mediaId === item.id;
           const describedBy = `${ids}-meta-${String(item.id)}${text ? ` ${ids}-note-${String(item.id)}` : ""}`;
-          return <li key={item.id} className={`media-checklist-row${mediaTrim(item) ? " is-trimmed" : ""}`}>
+          return <li key={item.id} className={`media-checklist-row${mediaTrim(item) ? " is-trimmed" : ""}${previewing ? " is-shown" : ""}`}>
             <label className="media-checklist-pick">
               <input type="checkbox" data-media-option={item.id} checked={selectedSet.has(item.id)}
                 disabled={full && !selectedSet.has(item.id)}
@@ -155,7 +156,7 @@ export function MediaChecklist({ store, media, layer, channelId, onOpenMedia, st
             <span className="media-checklist-meta" id={`${ids}-meta-${String(item.id)}`}>{meta(item)}</span>
             <button type="button" className="media-checklist-preview" data-media-preview={item.id} aria-pressed={previewing}
               aria-label={`${item.name} in der Vorschau zeigen`} title="In der Vorschau zeigen"
-              onClick={() => togglePreview(item.id)}><Icon name="play" /></button>
+              onClick={() => togglePreview(item.id)}><EditorIcon name="shown" /></button>
             {item.kind === "video"
               ? <button type="button" className="media-checklist-trim" data-media-trim={item.id}
                 aria-label={`${item.name} zuschneiden`} title="Zuschneiden"

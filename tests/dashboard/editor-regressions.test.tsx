@@ -254,7 +254,8 @@ describe("composition editor regression behavior", () => {
 
     expect(previewType.value).toBe("alertwerk.follow_wave");
     expect(previewType.querySelector('option[value="alertwerk.follow_wave"]')?.textContent).toBe("Follow-Welle");
-    const chips = query<HTMLElement>(window.document, "[data-alert-text-chips]")?.textContent ?? "";
+    const chips = [...(query<HTMLElement>(window.document, "[data-alert-text-chips]")?.querySelectorAll<HTMLElement>("[data-placeholder]") ?? [])]
+      .map((chip) => `{${chip.dataset.placeholder!}}`);
     expect(chips).toContain("{count}");
     expect(chips).not.toContain("{name}");
     await window.happyDOM.abort();
@@ -364,8 +365,8 @@ describe("composition editor regression behavior", () => {
       query<HTMLButtonElement>(window.document, "[data-starter-import]")!.click();
       const previewType = query<HTMLSelectElement>(window.document, "[data-preview-type]")!;
       expect(previewType.value).toBe("channel.subscribe");
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{duration_months}"]')).not.toBeNull();
-      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [aria-label="{months}"]')).toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="duration_months"]')).not.toBeNull();
+      expect(query<HTMLButtonElement>(window.document, '[data-alert-text-chips] [data-placeholder="months"]')).toBeNull();
 
       releaseRules?.();
       await vi.waitFor(() => expect(client.getQueryData<{ rules?: Array<{ event_type?: string }> }>(keys.rules("1234"))?.rules?.[0]?.event_type)
@@ -1010,7 +1011,7 @@ describe("composition editor regression behavior", () => {
     expect(stage.style.height).toBe("423px");
     const hint = query<HTMLElement>(window.document, "[data-scene-size-draft-hint]")!;
     expect(hint.textContent).toContain("Szenengröße noch nicht gespeichert");
-    expect(hint.closest(".editor-canvas-notes")).not.toBeNull();
+    expect(hint.closest("[data-editor-notes]")).not.toBeNull();
     await window.happyDOM.abort();
   });
 

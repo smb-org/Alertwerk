@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { overlayTiming } from "../../stage";
 import type { CanvasSize } from "../../shared/types";
+import { EditorIcon } from "./EditorIcon";
 import { sceneSpans } from "../../shared/voice-order";
 import { visibleSpan } from "./layer-state";
 import { resolveTimedScene, type EditorMedia } from "./preview";
@@ -26,10 +27,10 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   const pressedOnAnchor = useRef(false);
   const milliseconds = store.getTimeSnapshot();
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
-  const { type: previewType, state: previewState, media: previewMedia } = preview;
+  const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
   const scene = useMemo(() => doc ? resolveTimedScene(doc, media, savedSceneSize,
-    { type: previewType, state: previewState, media: previewMedia }, blockTerms) : null,
-  [blockTerms, doc, media, previewMedia, previewState, previewType, savedSceneSize]);
+    { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms) : null,
+  [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
   const windows = useMemo(() => scene ? sceneSpans(scene, overlayTiming) : null, [scene]);
   const visibleMs = scene?.visible_ms ?? 0;
   const waitsForStart = scene !== null && previewStartWaitMs(scene) !== null;
@@ -216,14 +217,16 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
   }
 
   return <section ref={rootRef} className="editor-column timeline-panel">
-    <div className="timeline-head"><h3>Zeitleiste</h3>
-      <button type="button" className="btn-small" data-editor-play onClick={() => {
+    <div className="timeline-head"><h3 className="sr-only">Zeitleiste</h3>
+      <button type="button" className="icon-toggle" data-editor-play title={preview.playing ? "Stoppen" : "Abspielen"} onClick={() => {
         if (preview.playing) store.actions.setPreview({ playing: false });
         else {
           if (store.getTimeSnapshot() >= visibleMs) store.actions.setPreviewTime(0);
           store.actions.setPreview({ playing: true, waiting: waitsForStart });
         }
-      }}>{preview.playing ? "Stoppen" : "Abspielen"}</button>
+      }}><EditorIcon name={preview.playing ? "stop" : "play"} /><span className="sr-only">{preview.playing ? "Stoppen" : "Abspielen"}</span></button>
+      <label className="icon-toggle" title="Schleife"><input type="checkbox" data-preview-loop checked={preview.loop}
+        onChange={(event) => store.actions.setPreview({ loop: event.currentTarget.checked })} /><EditorIcon name="loop" /><span className="sr-only">Schleife</span></label>
       <button type="button" className="icon-toggle" data-preview-sound aria-label={preview.sound ? "Ton ausschalten" : "Ton einschalten"}
         title={preview.sound ? "Ton ausschalten" : "Ton einschalten"} aria-pressed={preview.sound}
         onClick={() => store.actions.setPreview({ sound: !preview.sound })}>
@@ -232,19 +235,21 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
           {preview.sound ? <path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /> : <path d="M3 3l18 18" />}
         </svg>
       </button>
-      <label><input type="checkbox" data-preview-loop checked={preview.loop}
-        onChange={(event) => store.actions.setPreview({ loop: event.currentTarget.checked })} />Schleife</label>
       <span className="timeline-readout" data-timeline-readout>{readoutText(milliseconds, visibleMs)}</span>
     </div>
     <div className="editor-column-scroll timeline-list" data-timeline aria-label="Animations-Zeitleiste"
       onPointerDown={onTimelinePointerDown}>
       <div className="timeline-label-column">
+        <span className="timeline-ruler-space" aria-hidden="true" />
         {voice && <span className="timeline-row-label timeline-voice-label" title={`Beispielstimme · ${formatSeconds(voice.ms)} s`}>
           <span>Beispielstimme</span><span>{` · ${formatSeconds(voice.ms)} s`}</span></span>}
         {doc?.layers.map((layer) => <span key={layer.id} className={`timeline-row-label${selectedLayerId === layer.id ? " is-selected" : ""}`}
-          title={layer.name} data-layer-id={layer.id}>{layer.name}</span>)}
+          title={layer.name} data-layer-id={layer.id}><EditorIcon name={layer.type} /><span>{layer.name}</span></span>)}
       </div>
       <div className="timeline-track-column">
+        <div className="timeline-ruler" aria-hidden="true">
+          {[0, 1, 2, 3, 4].map((step) => <span key={step} style={{ left: `${String(step * 25)}%` }}>{formatSeconds(visibleMs * step / 4)} s</span>)}
+        </div>
         <div className="timeline-markers">
           {voice && <i className={`timeline-voice-end${voiceEnd > 70 ? " is-label-left" : ""}`} data-timeline-voice-end aria-hidden="true"
             style={{ left: `${String(voiceEnd)}%` }}><span>Sprachende</span></i>}

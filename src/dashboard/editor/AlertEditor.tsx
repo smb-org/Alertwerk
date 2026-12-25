@@ -1,9 +1,13 @@
+import "../styles/editor.css";
+import { hasDirtyDrafts, useDraftRegistry } from "../shell/drafts";
 import { useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
 import { sceneSpans } from "../../shared/voice-order";
 import { overlayTiming } from "../../stage";
 import { CanvasStage } from "./CanvasStage";
+import { EditorIcon } from "./EditorIcon";
+import { LayerToolbar } from "./LayerToolbar";
 import { Inspector } from "./Inspector";
 import { canvasHint } from "./drag";
 import { LayerList } from "./LayerList";
@@ -25,6 +29,8 @@ interface AlertEditorProps {
   onOpenMedia?: () => void;
   mediaStatus?: "ready" | "loading" | "error";
   onOpenScene: () => void;
+  /** Regeln, die den offenen Alert verwenden; `undefined`, solange sie nicht geladen sind. */
+  usedBy?: readonly { name: string }[];
   onPreviewTypeChange: () => void;
   onReloadAlert: () => void;
   onReloadConfig: () => void;
@@ -39,10 +45,11 @@ interface AlertEditorProps {
   onBackgroundChange: (background: SceneBackground) => void;
 }
 
+const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
 export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMedia, mediaStatus, onOpenScene, onReloadAlert, onReloadConfig, alertReloading, configReloading,
-  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange }: AlertEditorProps) {
+  onPreviewTypeChange, testSending, onSendTest, sceneBackground, savedSceneSize, sceneSizeDraft, backgroundPending, onBackgroundChange, usedBy }: AlertEditorProps) {
   const name = useEditor(store, (snapshot) => snapshot.name);
   const alertId = useEditor(store, (snapshot) => snapshot.alert.id);
   const doc = useEditor(store, (snapshot) => snapshot.doc);
@@ -50,6 +57,8 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const sceneWidth = savedSceneSize.w;
   const sceneHeight = savedSceneSize.h;
   const preview = useEditor(store, (snapshot) => snapshot.preview);
+  // Nie zwei gelbe Knöpfe: Solange die Speicherleiste „Speichern“ anbietet, ist „Testen“ nur sekundär.
+  const othersSaved = !hasDirtyDrafts(useDraftRegistry());
   const unsavedChanges = useEditor(store, (snapshot) => snapshot.doc !== null &&
     editorSnapshotOf(snapshot.doc, snapshot.name) !== snapshot.savedSnapshot);
   const canUndo = useEditor(store, (snapshot) => snapshot.canUndo);
@@ -59,12 +68,12 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
   const blockTerms = useEditor(store, (snapshot) => snapshot.box.blockTerms);
-  const { type: previewType, state: previewState, media: previewMedia } = preview;
+  const { type: previewType, state: previewState, media: previewMedia, extreme } = preview;
   const playbackInput = useMemo(() => {
     if (!doc) return null;
-    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia }, blockTerms);
+    const scene = resolveTimedScene(doc, media, savedSceneSize, { type: previewType, state: previewState, media: previewMedia, extreme }, blockTerms);
     return { scene, windows: sceneSpans(scene, overlayTiming), media };
-  }, [blockTerms, doc, media, previewMedia, previewState, previewType, savedSceneSize]);
+  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize]);
   const playbackRef = useRef<PreviewPlayback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
@@ -97,35 +106,39 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     if (details) details.open = true;
   }, [configConflict, editorOpen]);
 
-  return <div ref={rootRef} className="editor-workspace" data-editor-workspace hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
+  return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
     <div className="editor-top">
     <div className="editor-toolbar">
-      <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>← Alerts</button>
+      <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>Galerie</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>
         <input data-alert-name maxLength={80} value={name} onChange={(event) => store.actions.setName(event.currentTarget.value, "debounced")} /></label>
-      <button type="button" className="btn-small" data-editor-undo aria-label="Rückgängig" disabled={!canUndo}
-        onClick={() => store.actions.undo()}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M3 7.5h6a4 4 0 1 1 0 8" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg></button>
-      <button type="button" className="btn-small" data-editor-redo aria-label="Wiederholen" disabled={!canRedo}
-        onClick={() => store.actions.redo()}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 4 3.5 3.5L10 11M13 7.5H7a4 4 0 1 0 0 8" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg></button>
-      <label className="preview-type">Vorschau<select className="preview-type-select" data-preview-type value={preview.type}
+      <label className="preview-type"><span className="sr-only">Vorschau</span><select className="preview-type-select" data-preview-type value={preview.type}
         onChange={(event) => { onPreviewTypeChange(); store.actions.setPreview({ type: event.currentTarget.value }); }}>
         {eventTypes.map((type) => <option key={type} value={type}>{eventLabels[type] ?? type}</option>)}
       </select></label>
-      <div className="segmented" aria-label="Zustand">
+      <span className="spacer" />
+      <div className="segmented" role="group" aria-label="Zustand">
         {(["normal", "neutral"] as const).map((state) => <button type="button" key={state} data-preview-state={state}
           aria-pressed={preview.state === state} onClick={() => store.actions.setPreview({ state })}>{state === "normal" ? "Normal" : "Neutral"}</button>)}
       </div>
+      <label className="editor-switch" title="Vorschau mit sehr langem Namen und großen Zahlen. Wird nicht gespeichert oder gesendet.">
+        <input type="checkbox" role="switch" data-preview-extreme checked={preview.extreme === true}
+          onChange={(event) => store.actions.setPreview({ extreme: event.currentTarget.checked })} />Extremwerte</label>
       <span className="spacer" />
-      <button type="button" className="btn-small" data-editor-test-send disabled={testSending || alertId === null}
-        aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
-        onClick={() => onSendTest(preview.type)}>Test senden</button>
-    </div>
-    <div className="editor-canvas-notes" data-editor-notes>
+      <button type="button" className="icon-button" data-editor-undo aria-label="Rückgängig" title="Rückgängig" disabled={!canUndo}
+        onClick={() => store.actions.undo()}><EditorIcon name="undo" /></button>
+      <button type="button" className="icon-button" data-editor-redo aria-label="Wiederholen" title="Wiederholen" disabled={!canRedo}
+        onClick={() => store.actions.redo()}><EditorIcon name="redo" /></button>
+        <div className="editor-notes" data-editor-notes>
           {sceneSizeDraft && <span className="editor-canvas-note" data-scene-size-draft-hint role="status">Szenengröße noch nicht gespeichert</span>}
           {emptyClip && <span className="editor-canvas-note" data-editor-clip-hint role="status">{EMPTY_CLIP_HINT}</span>}
           {alertId !== null && unsavedChanges && <span className="editor-canvas-note editor-test-hint" id="editor-test-hint"
             data-editor-test-hint role="status">Gespielt wird die gespeicherte Fassung</span>}
         </div>
+      <button type="button" className={othersSaved ? "btn-primary" : "btn-small"} data-editor-test-send disabled={testSending || alertId === null}
+        aria-describedby={alertId !== null && unsavedChanges ? "editor-test-hint" : undefined}
+        onClick={() => onSendTest(preview.type)}>Testen</button>
+    </div>
     </div>
     <div className="editor-conflict" data-editor-conflict role="status" aria-live="polite" hidden={!conflict}>
       <span>Dieser Alert wurde zwischenzeitlich geändert. Lade die aktuelle Version neu.</span>
@@ -134,13 +147,17 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
     <div className="editor-layout">
       <LayerList store={store} media={media} savedSceneSize={savedSceneSize} onPreviewTypeChange={onPreviewTypeChange} />
       <section className="editor-column canvas-column">
-        <div className="canvas-tools"><span data-canvas-dimensions>{doc?.frame
-          ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
-          : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
-          <label>Zoom<select data-canvas-zoom value={zoom}
-            onChange={(event) => store.actions.setZoom(event.currentTarget.value)}>
-            <option value="25">25 %</option><option value="50">50 %</option><option value="75">75 %</option><option value="100">100 %</option>
-          </select></label>
+        <div className="canvas-tools">
+          <LayerToolbar store={store} media={media} />
+          <span className="toolbar-group canvas-zoom">
+            <button type="button" data-zoom-step="-1" aria-label="Verkleinern" title="Verkleinern" disabled={zoom === ZOOMS[0]}
+              onClick={() => store.actions.setZoom(ZOOMS[ZOOMS.indexOf(zoom) - 1]!)}><EditorIcon name="minus" /></button>
+            <select data-canvas-zoom aria-label="Zoom" value={zoom} onChange={(event) => store.actions.setZoom(event.currentTarget.value)}>
+              {ZOOMS.map((value) => <option key={value} value={value}>{value === "100" ? "Einpassen" : `${value} %`}</option>)}
+            </select>
+            <button type="button" data-zoom-step="1" aria-label="Vergrößern" title="Vergrößern" disabled={zoom === ZOOMS.at(-1)}
+              onClick={() => store.actions.setZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]!)}><EditorIcon name="plus" /></button>
+          </span>
           {editorOpen && <details className="box-settings-editor" onToggle={(event) => {
             const details = event.currentTarget;
             const summary = details.querySelector("summary");
@@ -157,13 +174,18 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
             backgroundPending={backgroundPending} onBackgroundChange={onBackgroundChange} />
         </div>
         <div className="canvas-stage-area"><div className="canvas-frame"><CanvasStage store={store} media={media}
-          savedSceneSize={savedSceneSize} background={sceneBackground} /></div></div>
-        <p className="canvas-hint">{canvasHint(selectedType)}</p>
+          savedSceneSize={savedSceneSize} background={sceneBackground} />{doc && doc.layers.length === 0 && <p className="canvas-empty" data-canvas-empty>Füge eine Ebene hinzu, um zu beginnen.</p>}</div></div>
+        <div className="canvas-foot">
+          <span data-canvas-dimensions>{doc?.frame
+            ? `Rahmen ${doc.frame.w} × ${doc.frame.h} · Szene ${sceneWidth} × ${sceneHeight}`
+            : `Rahmen Vollbild · Szene ${sceneWidth} × ${sceneHeight}`}</span>
+          <p className="canvas-hint" title={canvasHint(selectedType)}>{canvasHint(selectedType)}</p>
+        </div>
       </section>
-      <Inspector store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}
+      <Inspector usedBy={usedBy} store={store} media={media} voices={voices} savedSceneSize={savedSceneSize}
         channelId={channelId} onOpenMedia={onOpenMedia} mediaStatus={mediaStatus} />
+      <Timeline store={store} media={media} savedSceneSize={savedSceneSize} />
     </div>
-    <Timeline store={store} media={media} savedSceneSize={savedSceneSize} />
     <span className="sr-only" data-editor-alert-id={alertId ?? "new"} />
   </div>;
 }

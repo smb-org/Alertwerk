@@ -12,7 +12,7 @@ describe("Alert-Text und Sprechtext", () => {
     const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
     expect(text).toHaveValue("{name} ist da!");
     text.setSelectionRange(0, 0);
-    fireEvent.click(document.querySelector('[data-alert-text-chips] button[aria-label="{name}"]')!);
+    fireEvent.click(document.querySelector('[data-alert-text-chips] button[aria-label="Name {name}"]')!);
     expect(text).toHaveValue("{name}{name} ist da!");
     expect(document.querySelector("[data-alert-text-preview]")).toHaveTextContent("Raider42");
 
@@ -52,7 +52,7 @@ describe("Alert-Text und Sprechtext", () => {
     fireEvent.change(document.querySelector("[data-preview-type]")!, { target: { value: "channel.subscribe" } });
 
     const chips = [...document.querySelectorAll<HTMLButtonElement>("[data-alert-text-chips] button")]
-      .map((button) => button.getAttribute("aria-label"));
+      .map((button) => `{${button.dataset.placeholder!}}`);
     expect(chips).toEqual(expect.arrayContaining(["{previous_tier}", "{upgrade_kind}", "{duration_months}"]));
     const text = document.querySelector<HTMLTextAreaElement>("[data-alert-text]")!;
     fireEvent.change(text, { target: { value: "{previous_tier} · {upgrade_kind} · {duration_months}" } });
@@ -60,7 +60,7 @@ describe("Alert-Text und Sprechtext", () => {
 
     fireEvent.click(document.querySelector<HTMLInputElement>('[data-property="tts.enabled"]')!);
     expect([...document.querySelectorAll<HTMLButtonElement>("[data-tts-text-chips] button")]
-      .map((button) => button.getAttribute("aria-label"))).toEqual(expect.arrayContaining([
+      .map((button) => `{${button.dataset.placeholder!}}`)).toEqual(expect.arrayContaining([
       "{previous_tier}", "{upgrade_kind}", "{duration_months}"
     ]));
   });

@@ -85,7 +85,7 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
           width: area.clientWidth - Number.parseFloat(areaStyle?.paddingLeft ?? "0") - Number.parseFloat(areaStyle?.paddingRight ?? "0"),
           height: area.clientHeight - Number.parseFloat(areaStyle?.paddingTop ?? "0") - Number.parseFloat(areaStyle?.paddingBottom ?? "0")
         };
-        const fitArea = { width: Math.min(1040, available.width), height: available.height };
+        const fitArea = { width: Math.min(1600, available.width), height: available.height };
         const viewportFit = overlayCanvasFit(fitArea, renderSceneSize);
         const sceneViewport = { width: renderSceneSize.w * viewportFit.scale, height: renderSceneSize.h * viewportFit.scale };
         const canvasFit = overlayCanvasFit(sceneViewport, canvasSize);
@@ -135,16 +135,6 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
             result.element.appendChild(button);
           }
         }
-      }
-      const selected = current.doc.layers.find((layer) => layer.id === current.selectedLayerId);
-      if (selected) {
-        const renderedGeometry = rendered.layers.find((layer) => layer.geometry.id === selected.id)?.geometry ?? selected;
-        const label = stage.ownerDocument.createElement("div");
-        label.className = "selection-label";
-        label.textContent = `${selected.name} · ${renderedGeometry.w.toFixed(1).replace(".", ",")} × ${renderedGeometry.h.toFixed(1).replace(".", ",")} %`;
-        label.style.left = `clamp(0px, ${String(renderedGeometry.x)}%, calc(100% - 240px))`;
-        label.style.top = `${String(renderedGeometry.y)}%`;
-        stage.appendChild(label);
       }
       const guides = stage.ownerDocument.createElement("div");
       guides.className = "canvas-guides";

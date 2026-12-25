@@ -621,7 +621,6 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     store.actions.setPreview({ playing: false });
     store.actions.setPreviewTime(0);
     store.actions.setEditorOpen(true);
-    toast("Neuer Alert. Füge eine Ebene hinzu und speichere über die feste Leiste.");
   }
 
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
@@ -920,7 +919,8 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       onBackgroundChange={(value) => { void changeBackground(value); }}
       onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
       onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
-      <AlertEditor store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
+      <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
+        store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}
         onReloadAlert={() => { void reloadAlert(); }} onReloadConfig={() => { void reloadConfig(); }}
         alertReloading={alertReloading} configReloading={configReloading}
