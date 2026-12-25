@@ -6,6 +6,8 @@ import {
 } from "../twitch";
 import { isRecord, parseJson, isTwitchId, readGeneration, closeSocket } from "./helpers";
 import { EVENTSUB_RECONCILE_DELAYS, CLEANUP_INTERVAL_MS } from "./constants";
+import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import type { ChangeActor } from "../shared/changes";
 import { MIGRATION10_AUX_RECONCILE_KEY } from "./schema";
 import { ChannelStage } from "./stage";
 
@@ -162,7 +164,8 @@ export abstract class ChannelEventSub extends ChannelStage {
   }
 
   /** `channelId` is required for channels that were never activated: they have no stored `channel_id` yet. */
-  async setSuspended(suspended: boolean, channelId: string | null = null): Promise<SuspensionResult> {
+  async setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<SuspensionResult> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (typeof suspended !== "boolean") throw new TypeError("invalid_suspended_state");
     if (channelId !== null) {
       const current = this.readKv("channel_id");

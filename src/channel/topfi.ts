@@ -13,6 +13,8 @@ import {
   parseTokenEncryptionKeys, send, topfiApiEndpoint
 } from "./helpers";
 import { QUEUE_TTL_MS } from "./constants";
+import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import type { ChangeActor } from "../shared/changes";
 import { selectSocketOwner } from "./overlay-owner";
 import { findLastDelegation, type LastDelegation } from "./last-delegation";
 import {
@@ -88,7 +90,8 @@ export abstract class ChannelTopfi extends ChannelBase {
   protected abstract enforceQueueLimit(incomingSeq: number, priority: number, now: number): void;
   protected abstract expireQueueEvent(seq: number, now: number, reason?: string): void;
 
-  async setTopfiSecret(secret: TopfiSecretInput): Promise<{ ok: boolean; error?: string }> {
+  async setTopfiSecret(secret: TopfiSecretInput, actor: ChangeActor): Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const actionEnv = this.actionEnvironment();
     const normalized = normalizeTopfiSecretInput(secret, actionEnv.TOPFI_ALLOWED_ORIGINS);
     if (!normalized.ok) return { ok: false, error: normalized.error };
@@ -120,9 +123,11 @@ export abstract class ChannelTopfi extends ChannelBase {
     return { ok: true };
   }
 
-  async removeTopfiSecret(): Promise<void> {
+  async removeTopfiSecret(actor: ChangeActor): Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (removeTopfiCredentials(this.topfiCredentialContext())) this.notifyTopfiOverlayConfigChanged();
     await this.nextWake();
+    return { ok: true };
   }
 
   protected topfiCredentialContext(): TopfiCredentialContext {

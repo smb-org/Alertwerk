@@ -7,6 +7,8 @@ import { signLink } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import type { WorkerEnvironment } from "../../src/index";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, holdFetchRequest, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -36,7 +38,7 @@ interface MediaChannel {
   getAlarmForTest(): Promise<number | null>;
   overlayMediaTokenForTest(): Promise<string | null>;
   setConfigForTest(patch: Record<string, unknown>): Promise<void>;
-  setSuspended(suspended: boolean): Promise<unknown>;
+  setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<unknown>;
 }
 
 interface AlertMessage { id: string; delivery_id: string; deadline_ms: number; scene: {
@@ -98,8 +100,8 @@ async function setup() {
   const sql = <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): Promise<T[]> =>
     runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<T>(query, ...bindings as SqlStorageValue[]).toArray());
   const request = (path: string, method = "GET", body?: unknown): Promise<Response> => instance.fetch(new Request(
-    `https://channel.internal${path}`, { method, ...(body === undefined ? {}
-      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) }));
+    `https://channel.internal${path}`, { method, headers: { ...actorHeaders(), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
 
   const media = async (kind: "video" | "image", name: string, durationMs?: number): Promise<number> => {
     const id = await instance.insertMediaForTest(kind, name);
@@ -1202,7 +1204,7 @@ describe("alert test without rules", () => {
   it("refuses an alert test for a suspended channel without storing anything", async () => {
     const test = await setup();
     const { alertId } = await listAlert(test);
-    await test.instance.setSuspended(true);
+    await test.instance.setSuspended(true, null, testActor);
     expect(await alertTest(test, "blocked-channel", { forceAlertId: alertId })).toBe("suspended");
     expect(await test.instance.eventByMessageIdForTest("blocked-channel")).toBeNull();
   });

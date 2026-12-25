@@ -1,4 +1,5 @@
 import { RULE_EVENT_TYPES, type AlertDocument, type RuleEventType } from "./shared/types";
+import type { ChangeActor } from "./shared/changes";
 import { isCounterName } from "./actions/counter";
 import { DEFAULT_GOOGLE_TTS_VOICE } from "./shared/voice";
 import { STARTER_COMPOSITIONS, createRaidAlertDocument } from "./composition-presets";
@@ -25,6 +26,7 @@ import {
   MIGRATION10_AUX_RECONCILE_KEY, SCHEMA_TOLERATED_VERSION,
   runVersionedMigrations, MIGRATIONS
 } from "./channel/schema";
+import { ACTOR_MISSING, isChangeActor } from "./channel/changes/actor";
 import { isValidCaps, knownCaps, overlayTrimOutdated } from "./channel/overlay-caps";
 import { findLatestAlert } from "./channel/latest-alert";
 import { ChannelTestHooks } from "./channel/test-hooks";
@@ -328,7 +330,8 @@ export class ChannelObject extends ChannelTestHooks {
     return true;
   }
 
-  async rotateLink(role: SocketAttachment["role"]): Promise<number | null> {
+  async rotateLink(role: SocketAttachment["role"], actor: ChangeActor): Promise<number | "actor_missing" | null> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING.error;
     const channelId = this.readKv("channel_id");
     if (!channelId || !isSocketRole(role) || this.isSuspended()) return null;
     const generations = this.readLinkGenerations();

@@ -1,6 +1,7 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { SCHEMA_VERSION } from "../../src/channel/schema";
+import { actorHeaders } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -202,7 +203,7 @@ describe("migration to schema 17", () => {
 
     const [alert] = await sql(id, "SELECT id, revision, record_id FROM alert WHERE name = 'Eigener Alert'");
     const response = await channelStub(id).fetch(new Request(`https://channel.internal/alerts/${String(alert!.id)}`, {
-      method: "DELETE", headers: { "content-type": "application/json" },
+      method: "DELETE", headers: { ...actorHeaders(), "content-type": "application/json" },
       body: JSON.stringify({ expected_revision: alert!.revision, expected_record_id: alert!.record_id }) }));
     expect(response.status, await response.clone().text()).toBe(204);
     expect(await sql(id, "SELECT id FROM alert WHERE id = ?", alert!.id!)).toEqual([]);

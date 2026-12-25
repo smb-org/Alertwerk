@@ -1,9 +1,11 @@
+import { writeActorHeaders } from "./channel/changes/actor";
+import type { ChangeActor } from "./shared/changes";
+
 /**
  * The only way to build a request for a `ChannelObject`. Headers starting with `x-alertwerk-` are internal: the object
  * trusts them, so whatever a client sent under that prefix is dropped before the Worker adds its own.
  */
 const INTERNAL_PREFIX = "x-alertwerk-";
-const ACTOR_HEADER = `${INTERNAL_PREFIX}actor-id`;
 const ORIGIN_HEADER = `${INTERNAL_PREFIX}origin`;
 
 export interface ChannelRequestOptions {
@@ -11,8 +13,8 @@ export interface ChannelRequestOptions {
   method?: string;
   /** Body sent as JSON. Required if the body of `source` has already been read. */
   json?: unknown;
-  /** Who triggered a replay. */
-  actorId?: string;
+  /** Who acts; required for every request that changes the configuration. */
+  actor?: ChangeActor;
   /** The Worker takes back its own write; see `isRollbackRequest`. */
   origin?: "rollback";
 }
@@ -28,7 +30,7 @@ export function channelRequest(path: string, source: Request | null, options: Ch
     headers.delete("content-length");
     headers.set("content-type", "application/json");
   }
-  if (options.actorId !== undefined) headers.set(ACTOR_HEADER, options.actorId);
+  if (options.actor !== undefined) writeActorHeaders(headers, options.actor);
   if (options.origin !== undefined) headers.set(ORIGIN_HEADER, options.origin);
   if (base) return new Request(base, { headers, method: options.method ?? base.method });
   return new Request(url, {
@@ -37,10 +39,6 @@ export function channelRequest(path: string, source: Request | null, options: Ch
     ...(hasJson ? { body: JSON.stringify(options.json) } : {}),
     ...(source ? { signal: source.signal } : {})
   });
-}
-
-export function replayActorId(request: Request): string | null {
-  return request.headers.get(ACTOR_HEADER);
 }
 
 /** Whether the Worker is taking back a write it refuses, which every lock on the configuration must let through. */

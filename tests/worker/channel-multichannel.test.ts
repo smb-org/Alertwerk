@@ -3,20 +3,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { encryptAesGcm, signLink } from "../../src/crypto";
 import type { WorkerEnvironment } from "../../src/index";
 import { decryptTopfiSecret, parseAllowedHttpsOrigin } from "../../src/channel";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   activate(channelId: string): Promise<boolean>;
   checkLink(channelId: string, role: "o" | "g", generation: number): Promise<boolean>;
-  rotateLink(role: "overlay" | "goal"): Promise<number | null>;
-  setSuspended(suspended: boolean): Promise<void>;
+  rotateLink(role: "overlay" | "goal", actor: ChangeActor): Promise<number | null>;
+  setSuspended(suspended: boolean, channelId: string | null, actor: ChangeActor): Promise<void>;
   scheduleAlarmForTest(at: number): Promise<void>;
   getAlarmForTest(): Promise<number | null>;
   deleteAlarmForTest(): Promise<void>;
   ingest(type: unknown, version: unknown, messageId: unknown, firstDeliveryTs: unknown,
     event: unknown, opts?: unknown): Promise<string>;
-  setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }):
+  setTopfiSecret(secret: { origin: string; apiKey: string; widgetKey: string }, actor: ChangeActor):
     Promise<{ ok: boolean; error?: string }>;
   overlayConfig(generation: number): Promise<{
     overlayUrl: string; embed: { x: number; foot: number; size: number; subtitles: boolean };
@@ -46,12 +48,12 @@ describe("ChannelObject multichannel RPCs", () => {
 
     expect(await object.checkLink("5001", "o", 0)).toBe(true);
     expect(await object.checkLink("5002", "o", 0)).toBe(false);
-    expect(await object.rotateLink("overlay")).toBe(1);
+    expect(await object.rotateLink("overlay", testActor)).toBe(1);
     expect(await object.checkLink("5001", "o", 0)).toBe(false);
     expect(await object.checkLink("5001", "o", 1)).toBe(true);
-    await object.setSuspended(true);
+    await object.setSuspended(true, null, testActor);
     expect(await object.checkLink("5001", "o", 1)).toBe(false);
-    await object.setSuspended(false);
+    await object.setSuspended(false, null, testActor);
     expect(await object.checkLink("5001", "o", 1)).toBe(true);
   });
 
@@ -63,11 +65,11 @@ describe("ChannelObject multichannel RPCs", () => {
 
     await object.activate(channelId);
     expect(await object.getAlarmForTest()).not.toBeNull();
-    await object.setSuspended(true);
+    await object.setSuspended(true, null, testActor);
     await expect(object.activate(channelId)).resolves.toBe(false);
     expect(await object.checkLink(channelId, "o", 0)).toBe(false);
     expect(await object.getAlarmForTest()).toBeNull();
-    await object.setSuspended(false);
+    await object.setSuspended(false, null, testActor);
     expect(await object.getAlarmForTest()).not.toBeNull();
   });
 
@@ -97,13 +99,13 @@ describe("ChannelObject multichannel RPCs", () => {
     socket.accept();
     testSockets.add(socket);
 
-    expect(await object.rotateLink("overlay")).toBe(1);
+    expect(await object.rotateLink("overlay", testActor)).toBe(1);
 
     await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED));
     expect(await object.checkLink(channelId, "o", 0)).toBe(false);
     expect(await object.checkLink(channelId, "o", 1)).toBe(true);
-    await object.setSuspended(true);
-    expect(await object.rotateLink("overlay")).toBeNull();
+    await object.setSuspended(true, null, testActor);
+    expect(await object.rotateLink("overlay", testActor)).toBeNull();
   });
 
   it("accepts allowlisted Topfi URLs and supplies the overlay configuration", async () => {
@@ -112,13 +114,13 @@ describe("ChannelObject multichannel RPCs", () => {
 
     await expect(object.setTopfiSecret({
       origin: "https://elsewhere.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
-    })).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
+    }, testActor)).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
     await expect(object.setTopfiSecret({
       origin: "https://topfi.example", apiKey: "private-api-key", widgetKey: "private-widget-key"
-    })).resolves.toEqual({ ok: true });
+    }, testActor)).resolves.toEqual({ ok: true });
     expect(await object.overlayConfig(0)).toBeNull();
     await object.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
     await expect(object.overlayConfig(0)).resolves.toMatchObject({
       overlayUrl: "https://topfi.example/widget#key=private-widget-key",
@@ -133,7 +135,7 @@ describe("ChannelObject multichannel RPCs", () => {
     expect(parseAllowedHttpsOrigin("https://topfi.example:8443", "https://topfi.example:8443")).toBeNull();
     await expect(object.setTopfiSecret({
       origin: "https://topfi.example:8443", apiKey: "private-api-key", widgetKey: "private-widget-key"
-    })).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
+    }, testActor)).resolves.toEqual({ ok: false, error: "topfi_origin_not_allowed" });
     expect(parseAllowedHttpsOrigin("https://topfi.example:443", "https://topfi.example")).toBe("https://topfi.example");
   });
 
@@ -149,9 +151,9 @@ describe("ChannelObject multichannel RPCs", () => {
   it("sanitizes undocumented Topfi status reasons without returning upstream text", async () => {
     const object = channel("5015");
     await object.activate("5015");
-    await object.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" });
+    await object.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" }, testActor);
     await object.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
     await object.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: false, reason: "internal upstream diagnostic", busy: false, current_job: null,
@@ -163,9 +165,9 @@ describe("ChannelObject multichannel RPCs", () => {
 
     const second = channel("5016");
     await second.activate("5016");
-    await second.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" });
+    await second.setTopfiSecret({ origin: "https://topfi.example", apiKey: "private", widgetKey: "widget" }, testActor);
     await second.fetch(new Request("https://channel.internal/topfi", {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
+      method: "PUT", headers: { ...actorHeaders(), "content-type": "application/json" }, body: JSON.stringify({ enabled: true })
     }));
     await second.setFetchFixturesForTest([{ path: "/api/v1/status", body: {
       ready: false, reason: 42, busy: false, current_job: null, budget: { available: false }
@@ -194,7 +196,7 @@ describe("ChannelObject multichannel RPCs", () => {
     testSockets.add(socket);
     await object.scheduleAlarmForTest(Date.now() + 60_000);
 
-    await object.setSuspended(true);
+    await object.setSuspended(true, null, testActor);
 
     await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED));
     expect(await object.getAlarmForTest()).toBeNull();

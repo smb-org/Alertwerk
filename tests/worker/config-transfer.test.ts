@@ -4,6 +4,8 @@ import { SCHEMA_VERSION } from "../../src/channel/schema";
 import { createSessionCookie } from "../../src/crypto";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
 import { fixtureFor } from "../../src/fixtures";
+import type { ChangeActor } from "../../src/shared/changes";
+import { testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -20,9 +22,9 @@ interface DirectoryRpc {
 interface ChannelRpc {
   fetch(request: Request): Promise<Response>;
   suppressAlarmsForTest(suppress: boolean): Promise<void>;
-  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }): Promise<{ ok: boolean }>;
-  addWebhookTarget(name: string, url: string): Promise<{ ok: boolean; targetId?: string }>;
-  createCounter(label: string): Promise<{ ok: boolean; counter?: { name: string } }>;
+  setTopfiSecret(secret: { overlay_url: string; api_url: string; api_key: string }, actor: ChangeActor): Promise<{ ok: boolean }>;
+  addWebhookTarget(name: string, url: string, actor: ChangeActor): Promise<{ ok: boolean; targetId?: string }>;
+  createCounter(label: string, actor: ChangeActor): Promise<{ ok: boolean; counter?: { name: string } }>;
   insertMediaForTest(kind: "video" | "image", name: string): Promise<number>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
 }
@@ -124,8 +126,8 @@ const WEBHOOK_URL = "https://discord.com/api/webhooks/1/secret-hook-token";
 
 async function seedSource(source: { id: string; cookie: string }): Promise<void> {
   const stub = channelStub(source.id);
-  await stub.addWebhookTarget("Discord", WEBHOOK_URL);
-  await stub.createCounter("Tode");
+  await stub.addWebhookTarget("Discord", WEBHOOK_URL, testActor);
+  await stub.createCounter("Tode", testActor);
   const spare = await apiJson(source, "/alerts", "POST", {
     name: "Ersatz", doc: (await exportJson(source.id)).alerts[0].doc, expected_revision: 0 }, 201);
   const fresh = await apiJson(source, "/alerts", "POST", {
@@ -169,7 +171,7 @@ describe("channel export and import", () => {
     const source = await addChannel();
     const stub = channelStub(source.id);
     await stub.setTopfiSecret({ overlay_url: "https://topfi.example/widget#key=widget-secret",
-      api_url: "https://topfi.example", api_key: "api-secret" });
+      api_url: "https://topfi.example", api_key: "api-secret" }, testActor);
     await seedSource(source);
     const { response, text } = await exportOf(source.id);
 
@@ -197,7 +199,7 @@ describe("channel export and import", () => {
     const target = await addChannel();
     await seedSource(source);
     const targetStub = channelStub(target.id);
-    const targetHook = await targetStub.addWebhookTarget("Discord", "https://discord.com/api/webhooks/2/other-token");
+    const targetHook = await targetStub.addWebhookTarget("Discord", "https://discord.com/api/webhooks/2/other-token", testActor);
     const oldRules = await apiJson(target, "/rules?event_type=channel.follow");
     const oldRule = oldRules.rules[0];
     const oldSettings = await apiJson(target, "/config");
@@ -415,8 +417,8 @@ describe("channel export and import", () => {
       const original = internals.queueEventSubReconcile.bind(instance);
       let calls = 0;
       internals.queueEventSubReconcile = () => { calls += 1; return original(); };
-      const result = (instance as unknown as { importConfig(body: unknown, allow: boolean): Promise<{ status: number }> })
-        .importConfig(full, false);
+      const result = (instance as unknown as { importConfig(body: unknown, allow: boolean, actor: ChangeActor): Promise<{ status: number }> })
+        .importConfig(full, false, testActor);
       const outcome = await result;
       expect(outcome.status, (outcome as { json?: string }).json).toBe(200);
       return calls;

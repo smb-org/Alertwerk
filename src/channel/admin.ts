@@ -47,7 +47,9 @@ import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
 import { alertReferences, losesReferences, ruleReferences } from "./changes/references";
 import { hasMediaTrash, trashMedia } from "./changes/trash";
 import { raiseRevisionHighWater } from "./changes/revision";
-import { isRollbackRequest, replayActorId } from "../channel-request";
+import { isRollbackRequest } from "../channel-request";
+import type { ChangeActor } from "../shared/changes";
+import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 
 const LIST_MEMBER_LOOKUP_CHUNK_SIZE = 99;
@@ -77,6 +79,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
   protected async handleRulesCrud(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const actor = actorFromHeaders(request.headers);
+    if (!actor && requestNeedsActor(request.method, path)) return apiError(ACTOR_MISSING.error, 500);
     if (path === "/events" && request.method === "GET") return this.listEventLog(url);
     const eventDetailMatch = path.match(/^\/events\/([1-9][0-9]*)$/u);
     if (eventDetailMatch && request.method === "GET") return this.readEventDetail(Number(eventDetailMatch[1]));
@@ -87,7 +91,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
         if (!parsed.ok) return apiError(parsed.error, parsed.status);
         if (Object.keys(parsed.value).length > 0) return apiError("invalid_replay_request", 400);
       }
-      return this.replayEvent(Number(replayMatch[1]), replayActorId(request));
+      return this.replayEvent(Number(replayMatch[1]), actor?.id ?? null);
     }
     if (path === "/catalog" && request.method === "GET") {
       const fields_by_event = Object.fromEntries(EVENT_TYPES.map((type) => [type, fieldsForEvent(type)]));
@@ -1489,7 +1493,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return this.readWebhookTargetRows().map(({ id, name, host }) => ({ target_id: id, name, host }));
   }
 
-  async addWebhookTarget(name: string, rawUrl: string): Promise<{ ok: boolean; targetId?: string; error?: string }> {
+  async addWebhookTarget(name: string, rawUrl: string, actor: ChangeActor):
+      Promise<{ ok: boolean; targetId?: string; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 80 ||
         !validateDiscordWebhookUrl(rawUrl)) return { ok: false, error: "invalid_webhook_target" };
     const channelId = this.readKv("channel_id");
@@ -1511,7 +1517,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return result;
   }
 
-  deleteWebhookTarget(id: string): { ok: boolean; error?: string } {
+  deleteWebhookTarget(id: string, actor: ChangeActor): { ok: boolean; error?: string } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const targets = this.readWebhookTargetRows();
     if (!targets.some((target) => target.id === id)) return { ok: false, error: "webhook_target_not_found" };
     if (this.webhookTargetIsReferenced(id)) return { ok: false, error: "webhook_target_in_use" };
@@ -1525,9 +1532,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     ).toArray();
   }
 
-  async createCounter(label: string): Promise<{
+  async createCounter(label: string, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     const cleanedLabel = typeof label === "string" ? label.trim() : "";
     if (cleanedLabel.length < 1 || cleanedLabel.length > 50) return { ok: false, error: "invalid_counter" };
     const base = slugCounterLabel(cleanedLabel);
@@ -1561,9 +1569,10 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async updateCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  async updateCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name) || (input.label !== undefined &&
         (typeof input.label !== "string" || input.label.trim().length < 1 || input.label.length > 50)) ||
         (input.goal !== undefined && input.goal !== null &&
@@ -1599,16 +1608,17 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  async patchCounter(name: string, input: { label?: string; goal?: number | null }): Promise<{
+  async patchCounter(name: string, input: { label?: string; goal?: number | null }, actor: ChangeActor): Promise<{
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }> {
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
-    return this.updateCounter(name, input);
+    return this.updateCounter(name, input, actor);
   }
 
-  resetCounter(name: string): { ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null };
-    error?: string } {
+  resetCounter(name: string, actor: ChangeActor): { ok: boolean;
+    counter?: { name: string; label: string; value: number; goal: number | null }; error?: string } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     if (!this.readCounter(name)) return { ok: false, error: "counter_not_found" };
     this.ctx.storage.sql.exec("UPDATE counter SET value = 0, updated_at = ? WHERE name = ?", Date.now(), name);
@@ -1617,7 +1627,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  deleteCounter(name: string): { ok: boolean; error?: string; rules?: string[] } {
+  deleteCounter(name: string, actor: ChangeActor): { ok: boolean; error?: string; rules?: string[] } {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (runsOnNewerSchema(this.changeContext())) return { ok: false, error: "delete_locked" };
     if (!isCounterName(name)) return { ok: false, error: "invalid_counter" };
     let error: string | undefined;
@@ -1765,7 +1776,8 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
-  async importConfig(body: unknown, allowMissing: boolean): Promise<{ status: number; json: string }> {
+  async importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }> {
+    if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
     const result = applyImport(this.configTransferContext(), body, allowMissing);
     return { status: result.status, json: JSON.stringify(result.body) };
   }

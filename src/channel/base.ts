@@ -16,6 +16,8 @@ import {
   parseTokenEncryptionKeys, topfiApiEndpoint
 } from "./helpers";
 import { TOKEN_REVALIDATION_INTERVAL_MS, REMOTE_FETCH_CONCURRENCY } from "./constants";
+import { ACTOR_MISSING, isChangeActor } from "./changes/actor";
+import type { ChangeActor } from "../shared/changes";
 import { rulesForEvaluation } from "../shared/gift-rules";
 import { isServableMedia } from "./changes/trash";
 
@@ -173,7 +175,9 @@ export abstract class ChannelBase extends DurableObject<Env> {
     };
   }
 
-  async storeUserToken(channelId: string, token: Omit<UserToken, "generation">): Promise<{ ok: boolean; error?: string }> {
+  async storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
+      Promise<{ ok: boolean; error?: string }> {
+    if (!isChangeActor(actor)) return ACTOR_MISSING;
     if (!isTwitchId(channelId) || typeof token.accessToken !== "string" || !token.accessToken ||
         typeof token.refreshToken !== "string" || !token.refreshToken || !Number.isSafeInteger(token.expiresAt) ||
         !Array.isArray(token.scopes) || !token.scopes.every((scope) => typeof scope === "string")) {

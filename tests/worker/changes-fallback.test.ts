@@ -7,6 +7,8 @@ import { channelRequest, isRollbackRequest } from "../../src/channel-request";
 import { createSessionCookie, signLink } from "../../src/crypto";
 import { fixtureFor } from "../../src/fixtures";
 import { activateChannel, handleRequest, type WorkerEnvironment } from "../../src/index";
+import type { ChangeActor } from "../../src/shared/changes";
+import { actorHeaders, testActor } from "./actor";
 import { uniqueTwitchId } from "./test-ids";
 import { cleanupWorkerTestEnvironment, type ChannelAlarmStub } from "./test-lifecycle";
 
@@ -27,7 +29,7 @@ interface ChannelRpc {
   runAlarmForTest(): Promise<void>;
   ingest(type: string, version: string, messageId: string, ts: number, event: unknown, options?: unknown): Promise<string>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: Json, allowMissing: boolean): Promise<{ status: number; json: string }>;
+  importConfig(body: Json, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
 }
 
 interface Channel { id: string; cookie: string }
@@ -129,7 +131,7 @@ function deleteInObject(channel: Channel, path: string, body: Json): Promise<str
     try {
       const response = await (instance as { fetch(request: Request): Promise<Response> }).fetch(
         new Request(`https://channel.internal${path}`, { method: "DELETE", body: JSON.stringify(body),
-          headers: { "content-type": "application/json" } }));
+          headers: { ...actorHeaders(), "content-type": "application/json" } }));
       return String(response.status);
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -265,7 +267,7 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(await edit.json()).toEqual({ error: "delete_locked" });
     expect(edit.status).toBe(503);
     const exported = JSON.parse((await stub.exportConfig()).json) as Json;
-    const imported = await stub.importConfig(exported, true);
+    const imported = await stub.importConfig(exported, true, testActor);
     expect(imported.status, imported.json).toBe(503);
     expect(JSON.parse(imported.json)).toEqual({ error: "delete_locked" });
 
@@ -478,10 +480,10 @@ describe("revision high water", () => {
     };
     await raise("alert", 9);
 
-    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true);
+    const rejected = await stub.importConfig({ ...exported, alerts: "nein" }, true, testActor);
     expect(rejected.status).toBe(400);
     // Fails inside the transaction: the rule points at an alert the file does not contain.
-    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true);
+    const aborted = await stub.importConfig({ ...exported, alerts: [] }, true, testActor);
     expect(aborted.status, aborted.json).toBe(400);
     expect(JSON.parse(aborted.json)).toMatchObject({ error: "validation_failed",
       fields: expect.arrayContaining([expect.objectContaining({ code: "alert_reference" })]) });
@@ -490,7 +492,7 @@ describe("revision high water", () => {
     for (const [index, table] of tableNames.entries()) {
       const revision = 9 + index * 10;
       await raise(table, revision);
-      const imported = await stub.importConfig(exported, true);
+      const imported = await stub.importConfig(exported, true, testActor);
       expect(imported.status, imported.json).toBe(200);
       expect(await highWater(channel), table).toBe(revision);
     }

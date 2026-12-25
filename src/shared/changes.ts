@@ -14,19 +14,14 @@ export type ChangeActorKind = "user" | "admin_token" | "system" | "unknown";
 /** Role of a person when the change was made; `admin` is a super admin. */
 export type ChangeActorRole = "owner" | "manager" | "admin";
 
+/** Who made a change, as known at that moment. Only a `user` has id, login and role. */
+export type ChangeActor = { kind: ChangeActorKind; id: string | null; login: string | null; role: ChangeActorRole | null };
+
 export type ChangeAction = "create" | "update" | "delete" | "restore" | "reorder" | "reset" | "rotate" | "purge" |
   "suspend" | "resume" | "authorize" | "migrate" | "import";
 
 export type ChangeElementKind = "alert" | "rule" | "rule_order" | "list" | "list_members" | "counter" | "settings" |
   "topfi_secret" | "media" | "webhook_target" | "link" | "channel" | "oauth" | "migration";
-
-/** Who made a change, as recorded with the entry. */
-export interface ChangeActor {
-  kind: ChangeActorKind;
-  id: string | null;
-  login: string | null;
-  role: ChangeActorRole | null;
-}
 
 /** Why an entry exists besides a normal change: a write the Worker took back, or a restore. */
 export type ChangeOrigin = "rollback" | "restore";
