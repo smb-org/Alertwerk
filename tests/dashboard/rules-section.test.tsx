@@ -1132,6 +1132,33 @@ describe("rules page editor", () => {
     expect((window.document.querySelector("[data-page-save]") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it.each([
+    ["a high priority", { priority: 1 }, true],
+    ["a changed viewer text setting", { tts_user_text: false }, true],
+    ["an own text", { text_override: "Own text" }, true],
+    ["only default values", {}, false]
+  ] as const)("marks the closed advanced toggle for %s", async (_label, change, marked) => {
+    const rule = { ...roundTripRule, text_override: null, ...change };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://alertwerk.test");
+      if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
+      return Response.json({ rules: [rule] });
+    });
+    const window = await mountRules(fetchMock);
+    await vi.waitFor(() => expect(window.document.querySelector("#rules [data-rule-id='77']")).not.toBeNull());
+    fireEvent.click(window.document.querySelector("#rules [data-rule-id='77'] .rule-info") as unknown as HTMLButtonElement);
+    const toggle = window.document.querySelector("[data-advanced-toggle]") as unknown as HTMLButtonElement;
+    const name = marked ? "Erweitert (Einstellungen angepasst)" : "Erweitert";
+    const dot = () => toggle.querySelector("[data-advanced-changed]");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe(name);
+    expect(dot() !== null).toBe(marked);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Erweitert");
+    expect(dot()).toBeNull();
+  });
+
   it("restores the saved rule through the explicit discard action", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "https://alertwerk.test");

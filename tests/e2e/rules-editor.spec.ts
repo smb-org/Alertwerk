@@ -476,3 +476,41 @@ test("the controls of an extra action share one line above their placeholders", 
     }
   }
 });
+
+test("the advanced toggle shows its state without moving the editor head", async ({ page }) => {
+  for (const width of [1519, 360]) {
+    await page.setViewportSize({ width, height: 739 });
+    await page.reload();
+    await page.locator("#rules .rule-info").first().click();
+    const toggle = page.locator("[data-advanced-toggle]");
+    const head = page.locator(".satz-head");
+    // Relative to the head, because opening the section may scroll the page.
+    const geometry = async () => {
+      const [outer, inner] = [(await head.boundingBox())!, (await toggle.boundingBox())!];
+      return { head: outer.height, x: inner.x - outer.x, y: inner.y - outer.y, width: inner.width, height: inner.height };
+    };
+    const closed = await geometry();
+    await expect(toggle).toHaveAccessibleName("Erweitert");
+
+    await toggle.click();
+    const amber = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--color-amber)";
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    await expect(toggle).toHaveCSS("color", amber);
+    await expect(toggle).toHaveCSS("border-top-color", amber);
+    expect(await geometry()).toEqual(closed);
+
+    await page.getByRole("combobox", { name: "Vorrang" }).selectOption("1");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Erweitert (Einstellungen angepasst)");
+    await expect(toggle.locator("[data-advanced-changed]")).toBeVisible();
+    expect(await geometry()).toEqual(closed);
+    // Head stays on one line: name and toggle share a row.
+    const [row, button] = [(await page.locator(".satz-rule-name").boundingBox())!, (await toggle.boundingBox())!];
+    expect(Math.abs(row.y + row.height / 2 - (button.y + button.height / 2))).toBeLessThan(2);
+  }
+});
