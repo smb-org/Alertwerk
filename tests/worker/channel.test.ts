@@ -9571,7 +9571,8 @@ describe("ChannelObject upgrade from schema 16", () => {
     expect(events.map((entry) => entry.seq)).toEqual([replaySeq, mediaSeq, plainSeq]);
     for (const entry of events) {
       expect(Object.keys(entry)).toEqual(["seq", "message_id", "type", "version", "user_id", "user_login", "user_name",
-        "summary", "received_at", "occurred_at", "status", "phase", "rule_id", "rule_name", "choice_index", "blocked",
+        "summary", "received_at", "occurred_at", "status", "phase", "rule_id", "rule_record_id", "rule_revision", "rule_name",
+        "choice_index", "blocked",
         "is_test", "delivery_id", "replay_of"]);
       const detail = await (await instance.fetch(new Request(`https://channel.internal/events/${String(entry.seq)}`)))
         .json() as { event: Record<string, unknown>; trace: { rules?: Array<{ id: unknown; name?: unknown }> } | null };

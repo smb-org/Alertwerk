@@ -2,13 +2,16 @@ import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, use
 import type { ChangeEvent, ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EVENT_TYPES, type EventType } from "../../shared/types";
+import { conditionValueText } from "../rules/rule-summary";
+import { conditionField, expectedText } from "./condition-text";
 import { request } from "../data/api";
 import { keys } from "../data/keys";
-import { actionLabels, actionStateLabels, catalog, operatorLabels, outcomeLabels, statusLabels } from "../labels";
+import { actionLabels, actionStateLabels, outcomeLabels, statusLabels } from "../labels";
 import { eventClockTime, eventStatusLabel, eventTypeLabel, loadError, phaseTexts, reasonText, replayErrorMessage, summaryExtra } from "./codes";
 import { useWrite } from "../data/writes";
 import { toast } from "../shell/toast";
 import { eventLine, Glyph, type GlyphName } from "./icons";
+import { EventTimeline, type Slice } from "./EventTimeline";
 import { RuleLinks } from "../search/RuleLinks";
 import type { JumpTarget } from "../shell/jump";
 import "../styles/events.css";
@@ -47,15 +50,18 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [applied, setApplied] = useState<FilterSnapshot>(() => buildFilters({ period: "today" }));
   const [queryEnabled, setQueryEnabled] = useState(active);
+  /** Auf der Zeitleiste gewählter Abschnitt; er engt nur die Liste ein, die Leiste zeigt weiter den Zeitraum. */
+  const [slice, setSlice] = useState<Slice | null>(null);
   /** Kennung der angeforderten Anzeige, deren Überschrift noch ins Bild gehört. */
   const [revealId, setRevealId] = useState<number | undefined>(undefined);
   const revealedId = useRef<number | undefined>(undefined);
 
-  const listKey = keys.events(channelId, applied.params);
+  const listParams = slice ? { ...applied.params, from: String(slice.from), to: String(slice.to) } : applied.params;
+  const listKey = keys.events(channelId, listParams);
   const eventList = useInfiniteQuery({
     queryKey: listKey,
     queryFn: ({ signal, pageParam }) => {
-      const params = new URLSearchParams(applied.params);
+      const params = new URLSearchParams(listParams);
       if (pageParam !== undefined) params.set("before", String(pageParam));
       return request<EventPage>(`/api/c/${encodeURIComponent(channelId)}/events?${params.toString()}`, { signal });
     },
@@ -82,6 +88,9 @@ export function EventLogSection({ channelId, active = false, request: eventReque
   });
 
   const entries = (eventList.data?.pages ?? []).flatMap((page) => Array.isArray(page.events) ? page.events : []);
+  // Nur für Vorleser: Eine sichtbare Meldung bei jedem Laden verdeckt am Handy die Liste.
+  const loadState = eventList.isFetching ? "Ereignisse werden geladen …"
+    : eventList.isSuccess ? entries.length ? "Ereignisse geladen." : "Keine passenden Ereignisse." : "";
   const detail = asRecord(detailQuery.data);
   const playback = asRecord(detail.playback);
   const hasScene = !detailQuery.isPlaceholderData && Boolean(playback.scene);
@@ -125,17 +134,13 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     if (activated || requested) setSelectedSeq(requested?.seq ?? null);
     if (requested) setRevealId(requested.id);
     if (!activated) return;
+    setSlice(null);
     const next = refreshRelativeRange(applied);
     startTransition(() => {
       if (!sameParams(next.params, applied.params)) setApplied(next);
       setQueryEnabled(true);
     });
   }, [active, applied, eventRequest]);
-
-  useEffect(() => {
-    if (eventList.isFetching) toast("Ereignisse werden geladen …");
-    else if (eventList.isSuccess) toast(entries.length ? "Ereignisse geladen." : "Keine passenden Ereignisse.");
-  }, [eventList.isFetching, eventList.isSuccess, entries.length]);
 
   useEffect(() => {
     if (eventList.error) toast(`Ereignisse konnten nicht geladen werden. ${loadError(eventList.error)}`, "error");
@@ -163,14 +168,23 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [active, focusRow, selectedSeq]);
 
+  function selectSlice(next: Slice | null): void {
+    setSlice(next);
+    setSelectedSeq(null);
+    anchor.current = null;
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }
+
   function applyFilters(): void {
     const next = buildFilters(formRef.current ? readForm(formRef.current) : { period: "today" });
     const unchanged = sameParams(next.params, applied.params);
     setApplied(next);
-    setSelectedSeq(null);
-    anchor.current = null;
-    if (listRef.current) listRef.current.scrollTop = 0;
-    if (unchanged) void queryClient.resetQueries({ queryKey: keys.events(channelId, next.params), exact: true });
+    // Ein Verlassen der Felder ohne Änderung behält den Abschnitt.
+    selectSlice(unchanged ? slice : null);
+    if (unchanged) {
+      void queryClient.resetQueries({ queryKey: keys.events(channelId, slice ? listParams : next.params), exact: true });
+      void queryClient.invalidateQueries({ queryKey: keys.events(channelId, { ...next.params, view: "timeline" }) });
+    }
   }
 
   function closeDetail(returnFocus: boolean): void {
@@ -184,7 +198,10 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     try {
       const result = await replayWrite.run(selectedSeq);
       if (!result) return;
+      // Die Wiederholung läge außerhalb eines früheren Abschnitts.
+      setSlice(null);
       await queryClient.resetQueries({ queryKey: keys.events(channelId, applied.params), exact: true });
+      void queryClient.invalidateQueries({ queryKey: keys.events(channelId, { ...applied.params, view: "timeline" }) });
       if (Number.isSafeInteger(result?.seq)) {
         const replayedSeq = Number(result?.seq);
         try {
@@ -218,6 +235,7 @@ export function EventLogSection({ channelId, active = false, request: eventReque
     hidden={!active}
   >
     <h1 className="panel-title" data-panel-heading="event-log">Ereignisse</h1>
+    <p className="sr-only" role="status" data-log-load-state>{loadState}</p>
     <form
       ref={formRef}
       className="event-log-filters"
@@ -236,7 +254,10 @@ export function EventLogSection({ channelId, active = false, request: eventReque
       <label><span className="sr-only">Quelle</span><select name="origin" data-log-origin defaultValue="all">
         <option value="all">Echt und Test</option><option value="real">Echt</option><option value="test">Test</option>
       </select></label>
-      <div className="event-log-period" data-log-period-wrap>
+      <div className="event-log-period" data-log-period-wrap
+        // Das Feld schließt, sobald der Fokus den Zeitraum verlässt: Sonst verdeckt es Zeitleiste und Liste.
+        onFocus={(event) => setCustomRangeOpen(event.currentTarget.querySelector("select")?.value === "custom")}
+        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setCustomRangeOpen(false); }}>
         <label><span className="sr-only">Zeitraum</span><select name="period" data-log-period defaultValue="today">
           <option value="today">Heute</option><option value="24h">24 Stunden</option><option value="7d">7 Tage</option>
           <option value="custom">Eigener Zeitraum</option>
@@ -258,11 +279,14 @@ export function EventLogSection({ channelId, active = false, request: eventReque
         onClick={() => {
           formRef.current?.reset();
           setCustomRangeOpen(false);
+          setSlice(null);
           applyFilters();
         }}
       >Zurücksetzen</button>
-      <span className="event-log-count" data-log-count>{entries.length} {entries.length === 1 ? "Ereignis" : "Ereignisse"}</span>
+      <span className="event-log-count" data-log-count>{entries.length}{eventList.hasNextPage ? "+" : ""} {entries.length === 1 && !eventList.hasNextPage ? "Ereignis" : "Ereignisse"}</span>
     </form>
+    <EventTimeline channelId={channelId} active={active && queryEnabled} params={applied.params} slice={slice}
+      onSelect={selectSlice} />
     <div className="event-log-layout" data-detail-open={String(selectedSeq !== null)}>
       <section className="event-log-column">
         <h2 className="sr-only" id="event-log-list-heading">Neueste Ereignisse</h2>
@@ -321,9 +345,9 @@ export function EventLogSection({ channelId, active = false, request: eventReque
               : detailQuery.error ? <div className="event-log-state">
                 <p>Ereignisdetails konnten nicht geladen werden. {loadError(detailQuery.error)}</p>
                 <button type="button" className="btn-small" onClick={() => { void detailQuery.refetch(); }}>Neu laden</button>
-              </div> : <EventDetail key={selectedSeq} data={detail}
+              </div> : <EventDetail key={selectedSeq} data={detail} channelId={channelId}
                 links={onJump && <RuleLinks channelId={channelId} type={asRecord(detail.event).type}
-                  ruleId={asRecord(detail.event).rule_id} admin={admin} className="btn-small" onJump={onJump} />} />}
+                  event={asRecord(detail.event)} admin={admin} className="btn-small" onJump={onJump} />} />}
         </div>
       </aside>
     </div>
@@ -358,7 +382,7 @@ function EventRowView({ entry, selected, buttonRef, onSelect }: {
   </tr>;
 }
 
-function EventDetail({ data, links }: { data: JsonRecord; links?: ReactNode }) {
+function EventDetail({ data, channelId, links }: { data: JsonRecord; channelId: string; links?: ReactNode }) {
   const event = asRecord(data.event);
   const trace = asRecord(data.trace);
   const playback = asRecord(data.playback);
@@ -371,9 +395,14 @@ function EventDetail({ data, links }: { data: JsonRecord; links?: ReactNode }) {
   const terminalHistory = [...history].reverse().find((entry) => ["done", "delegated", "failed", "expired"]
     .includes(String(entry.state ?? entry.status)));
   const eventType = isEventType(event.type) ? event.type : undefined;
-  const fields = eventType ? catalog[eventType] : [];
-  // A gift can pass through sub rules with the gift flag, whose sub-only fields the gift catalog does not know.
-  const fallbackFields = eventType === "channel.subscription.gift" ? catalog["alertwerk.sub"] : [];
+  // Namen nur laden, wenn eine Bedingung auf eine Liste zeigt.
+  const lists = useQuery({
+    queryKey: keys.lists(channelId),
+    queryFn: ({ signal }) => request<{ lists?: Array<{ id: number; name: string }> }>(
+      `/api/c/${encodeURIComponent(channelId)}/lists`, { signal }),
+    enabled: rules.some((rule) => asRecords(rule.conditions).some((condition) =>
+      condition.op === "in_list" || condition.op === "not_in_list"))
+  }).data?.lists;
   const subUpgrade = eventType === "channel.subscribe" ? subscriptionUpgradeSummary(event) : null;
 
   const line = eventLine(event.type);
@@ -409,16 +438,16 @@ function EventDetail({ data, links }: { data: JsonRecord; links?: ReactNode }) {
                 ["Cooldown", cooldownSummary(rule.cooldown)], ["Variante", choiceSummary(rule.choice)]] as Array<[string, unknown]>)
                 .filter(([, value]) => value !== null)} />
               {conditions.length > 0 && <div className="event-conditions">
-                <p className="muted">Bedingungen mit Ergebnis und Ist-Wert</p>
+                <p className="muted">{conditions.some((condition) => condition.value !== undefined)
+                  ? "Bedingungen: Soll, Ergebnis und Ist" : "Bedingungen mit Ergebnis und Ist-Wert"}</p>
                 {conditions.map((condition, conditionIndex) => {
-                  const field = (fields.find((item) => item.field === condition.field) ??
-                    fallbackFields.find((item) => item.field === condition.field))?.label ?? "Bedingung";
+                  const descriptor = conditionField(eventType, String(condition.field));
                   const result = condition.result === "true" ? "Erfüllt" : condition.result === "false" ? "Nicht erfüllt" :
                     condition.result === "pending" ? "Ausstehend" : condition.result === "failed" ? "Fehlgeschlagen" : "Nicht geprüft";
-                  const actual = condition.actual === undefined || condition.actual === null ? "–" : typeof condition.actual === "string"
-                    ? condition.actual : JSON.stringify(condition.actual);
-                  return <Pairs key={conditionIndex} pairs={[[`${field} ${operatorLabels[String(condition.op)] ?? "ist"}`,
-                    `${result} · ${actual}`]]} />;
+                  const expected = expectedText(condition, descriptor,
+                    { known: typeof rule.record_id === "string", truncated: trace.truncated === true, lists });
+                  return <Pairs key={conditionIndex} pairs={[[expected,
+                    `${result} · Ist: ${conditionValueText(condition.actual, descriptor)}`]]} />;
                 })}
               </div>}
             </article>

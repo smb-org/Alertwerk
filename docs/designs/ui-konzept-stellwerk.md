@@ -344,10 +344,10 @@ Am Code in `src/` geprüft, Stand 2026-12-25, vor dem Umbau. Ein Teil davon ist 
 | Papierkorb für Medien | Material „Medien“ | Gebaut. |
 | Datei eines fehlenden Mediums ersetzen | Material „Medien“ | Es gibt nur Ändern (Name, Zuschnitt) und Löschen. |
 | „Stream läuft seit“ in der Kanalliste | Kanalübersicht | `src/directory.ts` liefert keinen Live-Stand; nur der Status des geöffneten Kanals hat ihn. |
-| Entscheidung je Ereignis vollständig | „Ereignisse“, Warum-Spur | Gespeichert sind Bedingungsergebnisse, Ist-Werte, Variante, Gewicht und Zug. Es fehlen Regelversion und Vergleichswerte. |
+| Entscheidung je Ereignis vollständig | „Ereignisse“, Warum-Spur | Gebaut: Kennung und Stand der Regel sowie die Vergleichswerte stehen in der Spur, ohne Schemaänderung. Vergleichswerte zu Twitch-Nutzern (ID, Login, Name) werden nicht gespeichert, Listen nur mit ihrer Nummer. Ältere Ereignisse zeigen „Regel nicht eindeutig“. |
 | Entwurf prüfen | Werkbank „Nur prüfen“ | `POST /rules/{id}/preview` prüft nur die gespeicherte Regel. |
 | „Wie viele hätten gepasst“ | Werkbank, Bedingung | Keine Abfrage. |
-| Zeitleiste über den Ereignissen | „Ereignisse“ | Keine Zählung je Zeitfach, nur gefilterte, seitenweise Liste. |
+| Zeitleiste über den Ereignissen | „Ereignisse“ | Gebaut: `GET /events/timeline` zählt in 48 Abschnitten mit den Filtern der Liste. Ein Klick wählt einen Abschnitt; mehrere am Stück ziehen wie im Entwurf geht nicht, dafür gibt es den eigenen Zeitraum. Vor dem ältesten gespeicherten Ereignis zählt sie nicht und sagt „gespeichert ab …“. |
 | Alerts löschen und Regeln in einem Schritt umstellen (#186) | Alerts, Warnansicht | Verwendete Alerts lehnt der Server ab (`in_use`); kein gemeinsamer Vorgang. |
 | Start und Ende einer Ebene zur Sprachausgabe (#185) | Alert-Editor | Kein Feld im Kompositions-Schema. |
 | Anmeldefehler als Seite (C-51) | Anmeldung bei Twitch | Fehler kommen als rohes JSON (`{"error": …}`). |

@@ -56,8 +56,10 @@ export function EventStream({ channelId, active, onOpenEvent, admin, onJump }: {
           const extra = summaryExtra(item.type, item.summary);
           const result = item.status === "done" && item.rule_name ? String(item.rule_name) : eventStatusLabel(item.status);
           const marks = `${item.is_test ? " · Test" : ""}${item.replay_of ? " · Wiederholung" : ""}`;
-          const rule = item.status === "done" && item.rule_name
-            ? ruleOfEvent(rules, ruleLineOf(item.type, admin), item.rule_id) : undefined;
+          const ruleLine = ruleLineOf(item.type, admin);
+          const match = item.status === "done" && item.rule_name && rules && ruleLine
+            ? ruleOfEvent(rules, ruleLine, item) : undefined;
+          const rule = match?.rule;
           return <li key={item.seq} className="lv-item">
             <button type="button" className="lv-row" data-stream-seq={item.seq} onClick={() => onOpenEvent(item.seq)}>
               <span data-ev={line}><Glyph name={line} /></span>
@@ -71,7 +73,8 @@ export function EventStream({ channelId, active, onOpenEvent, admin, onJump }: {
                 <span title={result} data-linked={rule ? "" : undefined}>{result}</span>
               </span>
             </button>
-            {rule && <button type="button" className="lv-link lv-rule" aria-label={`Zur Regel ${result}`} title={result}
+            {rule && <button type="button" className="lv-link lv-rule" aria-label={`Zur Regel ${result}`}
+              title={match.state === "changed" ? `${result} · seitdem geändert` : result}
               onClick={() => onJump({ kind: "rule", ruleId: rule.id })}><span>{result}</span></button>}
           </li>;
         })}

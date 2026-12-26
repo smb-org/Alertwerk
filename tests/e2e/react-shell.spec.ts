@@ -1350,3 +1350,142 @@ test("quick search jumps to a setting by mouse and keyboard", async ({ page }) =
   await expect(page.getByRole("heading", { name: "Grenzen" })).toBeFocused();
   await expect(page.getByRole("dialog", { name: "Schnellsuche" })).toHaveCount(0);
 });
+
+for (const [width, height, bars] of [[1519, 739, 48], [390, 844, 24]] as const) {
+  test(`event timeline narrows the list without moving it at ${String(width)} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/events/timeline?*", async (route) => { await held; await route.continue(); });
+    await openView(page, "event-log");
+    const list = page.locator("[data-event-log-list]");
+    await expect(list.locator("button[data-event-seq]").first()).toBeVisible();
+    const top = async () => (await list.boundingBox())!.y;
+    const before = await top();
+    release();
+    const group = page.getByRole("group", { name: "Ereignisse je Zeitabschnitt" });
+    await expect(group.getByRole("button")).toHaveCount(bars);
+    const filled = group.getByRole("button", { name: /: [1-9][0-9]* Ereignis/u }).last();
+    const count = Number(/: (\d+) Ereignis/u.exec((await filled.getAttribute("aria-label"))!)![1]);
+    await filled.focus();
+    await page.keyboard.press("Enter");
+    await expect(filled).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-log-count]")).toContainText(String(count));
+    expect(await top()).toBeCloseTo(before, 0);
+    await page.getByRole("button", { name: "Ganzer Zeitraum" }).click();
+    expect(await top()).toBeCloseTo(before, 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+      .toBeLessThanOrEqual(0);
+  });
+}
+
+test("event timeline and list show the same events of the server", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const send = () => page.evaluate(async () => {
+    const response = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event_type: "channel.shoutout.create" }) });
+    if (!response.ok) throw new Error(`test event: ${String(response.status)}`);
+  });
+  const newest = () => page.evaluate(async () => (await (await fetch(
+    "/api/c/4567/events?type=channel.shoutout.create&limit=1")).json() as
+    { events: Array<{ seq: number; received_at: number }> }).events[0]!);
+  await send();
+  const first = await newest();
+  await send();
+  // Der Abstand bringt das dritte Ereignis in einen anderen Abschnitt: Zwei Minuten ergeben 2,5 s je Abschnitt.
+  await page.waitForTimeout(6_000);
+  await send();
+
+  await openView(page, "event-log");
+  const [from, to] = await page.evaluate((at) => [at, at + 60_000].map((ms) =>
+    new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)), first.received_at);
+  await page.locator("[data-log-type]").selectOption("channel.shoutout.create");
+  await page.locator("[data-log-period]").selectOption("custom");
+  await page.locator("[data-log-from]").fill(from!);
+  await page.locator("[data-log-to]").fill(to!);
+  await page.locator("[data-log-to]").press("Tab");
+
+  const rows = page.locator("[data-event-log-list] button[data-event-seq]");
+  const bars = page.getByRole("group", { name: "Ereignisse je Zeitabschnitt" }).getByRole("button");
+  const barCounts = () => bars.evaluateAll((buttons) => buttons.map((button) =>
+    Number(/: (\d+) Ereignis/u.exec(button.getAttribute("aria-label")!)?.[1] ?? 0)));
+  const total = async () => (await barCounts()).reduce((sum, count) => sum + count, 0);
+  const seqs = () => rows.evaluateAll((buttons) => buttons.map((button) => Number(button.getAttribute("data-event-seq"))));
+  await expect(rows).toHaveCount(3);
+  await expect.poll(total).toBe(3);
+  const all = await seqs();
+
+  const filled = (await barCounts()).flatMap((count, index) => count ? [{ count, index }] : []);
+  expect(filled.length).toBeGreaterThan(1);
+  const seen: number[] = [];
+  for (const { count, index } of filled) {
+    await bars.nth(index).click();
+    await expect(bars.nth(index)).toHaveAttribute("aria-pressed", "true");
+    await expect(rows).toHaveCount(count);
+    await expect(page.locator("[data-log-count]")).toContainText(String(count));
+    expect((await barCounts())[index]).toBe(count);
+    await expect(page.locator("[data-toast]")).not.toContainText(/Ereignisse|Keine passenden/u);
+    seen.push(...await seqs());
+  }
+  expect(seen.sort()).toEqual([...all].sort());
+
+  await page.getByRole("button", { name: "Ganzer Zeitraum" }).click();
+  await expect(rows).toHaveCount(3);
+
+  await send();
+  await openView(page, "desk");
+  await openView(page, "event-log");
+  await expect(rows).toHaveCount(4);
+  await expect.poll(total).toBe(4);
+
+  // Die Felder des eigenen Zeitraums bleiben am Handy im Bild und schließen mit dem Fokus.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("[data-log-period]").selectOption("custom");
+  const range = page.locator("[data-log-custom-range]");
+  await expect(range).toBeVisible();
+  const box = (await range.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  await page.locator("[data-log-from]").focus();
+  await page.locator("[data-log-user]").click();
+  await expect(range).toBeHidden();
+});
+
+test("event log keeps the older button above the phone navigation", async ({ page }) => {
+  await openView(page, "event-log");
+  await page.evaluate(async () => {
+    for (let index = 0; index < 55; index += 1) {
+      const response = await fetch("/api/c/4567/test", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event_type: "channel.shoutout.create" }) });
+      if (!response.ok) throw new Error(`test event: ${String(response.status)}`);
+    }
+  });
+  // „Shoutout gestartet“ spielt ab Werk nichts: Stünden 55 Alerts an, spielten sie in die nächsten Tests hinein.
+  expect(await page.evaluate(async () => (await (await fetch(
+    "/api/c/4567/events?type=channel.shoutout.create&status=queued&limit=1")).json() as { events: unknown[] }).events.length)).toBe(0);
+  const more = page.locator("[data-log-more]");
+  const list = page.locator("[data-event-log-list]");
+  for (const [width, height] of [[390, 844], [360, 640], [844, 390], [1519, 739]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await openView(page, "event-log");
+    await expect(more).toBeVisible();
+    await expect(page.locator("[data-log-count]")).toHaveText("50+ Ereignisse");
+    // Am großen Handy und am Rechner passt alles ohne Scrollen, sonst reicht die Seite bis über die Leiste.
+    if (height < 700) await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const floor = width < 900 ? (await page.locator(".rail").boundingBox())!.y : height;
+    const box = (await more.boundingBox())!;
+    expect(box.y, `${String(width)}x${String(height)}`).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height, `${String(width)}x${String(height)}`).toBeLessThanOrEqual(floor);
+    await more.click({ trial: true });
+    // Die Liste nutzt die Breite, auch quer.
+    const view = (await page.locator(".event-log-panel").boundingBox())!;
+    expect(view.width, `${String(width)}x${String(height)}`).toBeGreaterThan(width - 160);
+
+    const last = list.locator("button[data-event-seq]").last();
+    await last.scrollIntoViewIfNeeded();
+    const row = (await last.boundingBox())!;
+    expect(row.y + row.height, `${String(width)}x${String(height)}`).toBeLessThanOrEqual(floor);
+  }
+});

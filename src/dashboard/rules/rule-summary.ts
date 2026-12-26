@@ -19,12 +19,47 @@ export function conditionSummary(condition: RuleCondition, fields: FieldDescript
     const listId = isRecordValue(condition.value) ? condition.value.list_id : null;
     return (descriptor?.label ?? "Nutzer") + " " + op + " „" + (lists.find((list) => list.id === listId)?.name ?? "Liste") + "“";
   }
-  const current = Array.isArray(condition.value) ? condition.value.join(condition.op === "between" ? " bis " : ", ")
-    : typeof condition.value === "boolean" ? condition.value ? "Ja" : "Nein" : displayConditionValue(condition.value);
-  const label = descriptor?.type === "enum" ? enumValueLabels[current] ?? current
-    : descriptor?.type === "int" ? current + " " + conditionUnit(descriptor) : current;
-  return (descriptor?.label ?? "Bedingung") + " " + op + " " + label;
+  const label = descriptor?.label ?? "Bedingung";
+  // „Nachricht enthält“ bringt das Verb schon mit.
+  const head = label.endsWith(` ${op}`) ? label : `${label} ${op}`;
+  if (condition.op === "between" && Array.isArray(condition.value)) {
+    return `${head} ${condition.value.map((item) => conditionValueText(item, descriptor)).join(" bis ")}`;
+  }
+  return `${head} ${conditionValueText(condition.value, descriptor)}`;
 }
+
+/** Ein Soll oder Ist in Worten: Auswahlwerte beschriftet, Zahlen mit Einheit, Ja und Nein, Zeiten lesbar. */
+export function conditionValueText(value: unknown, descriptor: FieldDescriptor | undefined): string {
+  if (value === undefined || value === null || value === "") return "–";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "keine";
+    // Die Einheit steht einmal hinter der Liste; „…“ ist die Marke für Gekürztes.
+    const items = value.map((item) => item === "…" ? item : conditionValueText(item,
+      descriptor?.type === "int" ? undefined : descriptor)).join(", ");
+    return descriptor?.type === "int" ? withUnit(items, descriptor) : items;
+  }
+  if (descriptor?.type === "bool" || typeof value === "boolean") return value === true || value === "true" ? "Ja" : "Nein";
+  if (isRecordValue(value)) {
+    // Ist-Wert der Uhrzeitbedingung.
+    if (typeof value.time === "string") return `${value.time}, ${weekdays[Number(value.day) - 1] ?? ""}`.replace(/, $/u, "");
+    return displayConditionValue(value);
+  }
+  if (descriptor?.type === "enum") return enumValueLabels[String(value)] ?? String(value);
+  if (descriptor?.type === "int") return withUnit(String(value), descriptor);
+  if (descriptor?.type === "time") {
+    const date = new Date(typeof value === "number" ? value : String(value));
+    return Number.isFinite(date.getTime())
+      ? new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "short" }).format(date) : String(value);
+  }
+  return String(value);
+}
+
+function withUnit(text: string, descriptor: FieldDescriptor): string {
+  const unit = conditionUnit(descriptor);
+  return unit ? `${text} ${unit}` : text;
+}
+
+const weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 // Acht Farben im Kreis, Nachbarn bleiben bei zehn Ausgängen verschieden. Kein Gelb: Das heißt „wichtig“.
 const shareColors = ["var(--color-ev-raid)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)",
