@@ -1,20 +1,14 @@
 import { validateRule, type ValidationIssue } from "../rules";
+import { eventsUsingAlerts } from "./changes/usage";
 import type { Rule, RuleAction } from "../shared/types";
 import { ruleReferences } from "./changes/references";
-import { isRecord, parseJson } from "./helpers";
+import { isRecord } from "./helpers";
 
 /** Who uses an alert, and how those rules look once they no longer do. Reads only; the caller writes. */
 
 export function alertEvents(sql: SqlStorage, alertId: number): Array<{ seq: number; status: string }> {
-  return sql.exec<{ seq: number; plan: string | null; status: string }>(
-    `SELECT seq, plan, status FROM event
-     WHERE status IN ('queued','playing','pending_eval','delegating') OR deadline_at IS NOT NULL ORDER BY seq`
-  ).toArray().filter((event) => {
-    const plan = parseJson(event.plan);
-    return isRecord(plan) && Array.isArray(plan.actions) && plan.actions.some((action) => isRecord(action) &&
-      (action.type === "alert" && action.alert_id === alertId ||
-        action.type === "topfi" && action.fallback_alert_id === alertId));
-  }).map(({ seq, status }) => ({ seq, status }));
+  return eventsUsingAlerts({ sql }, new Set([alertId])).map(({ id, name }) => ({ seq: id, status: name }))
+    .sort((left, right) => left.seq - right.seq);
 }
 
 function usingRules(rules: Rule[], alertId: number): Array<{ rule: Rule; topfiFallback: boolean }> {
@@ -114,7 +108,7 @@ export function planAlertReplacement(rules: Rule[], alertId: number, requested: 
       }) };
     // The rule check knows only what an editor sends, not the stored columns.
     const draft: Record<string, unknown> = { ...updated };
-    for (const key of ["id", "record_id", "position", "revision", "needs_remote", "updated_at"]) delete draft[key];
+    for (const key of ["id", "record_id", "position", "revision", "needs_remote", "updated_at", "activation"]) delete draft[key];
     const errors = validateRule(draft, rule.event_type);
     if (errors.length > 0) return invalid(errors.map((issue) => ({ ...issue, field: `${field}.${issue.field}` })));
     next.push(updated);
