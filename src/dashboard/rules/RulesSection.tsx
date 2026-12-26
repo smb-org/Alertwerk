@@ -32,6 +32,7 @@ import { makeBlankRule, makeSideEffect, makeTemplateRule, moveAlwaysPlaybackInto
   toRuleAction } from "./rule-draft";
 import { ruleTestFields } from "./rule-test-fields";
 import { applyWriteResult, performRuleWrite, ruleError } from "./rule-write";
+import { toastDeleted } from "../changes/restore";
 import type { ActionDraft, AlertChoice, CounterItem, MutationResult, MutationVariables, RuleList, RuleListItem,
   WebhookTarget } from "./rule-types";
 
@@ -176,6 +177,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
         applyWriteResult(previous, variables, result));
       const saved = result.saved;
       if (saved) setSelectedRuleState((current) => current?.id === saved.id ? saved : current);
+      if (variables.kind === "delete" && variables.rule.record_id) {
+        toastDeleted(channelId, "Regel gelöscht.", { kind: "rule", key: variables.rule.record_id });
+      }
     }
   });
 

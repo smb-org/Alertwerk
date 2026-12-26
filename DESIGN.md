@@ -1,6 +1,6 @@
 ---
 name: Alertwerk
-description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Fünf Orte, Linienplan, ruhige Flächen.
+description: Dashboard „Stellwerk" für selbst betriebene Twitch-Alerts. Sechs Orte, Linienplan, ruhige Flächen.
 colors:
   ground: "#10201f"
   deck: "#182c2b"
@@ -175,7 +175,7 @@ components:
 
 # Design System: Alertwerk
 
-Diese Datei beschreibt die Oberfläche in `src/dashboard/`. Weicht sie vom Code ab, gilt der Code. Bilder des echten Dashboards liegen in `docs/designs/screenshots/stellwerk/` (`16-aenderungen.jpg` zeigt noch den Entwurf).
+Diese Datei beschreibt die Oberfläche in `src/dashboard/`. Weicht sie vom Code ab, gilt der Code. Bilder des echten Dashboards liegen in `docs/designs/screenshots/stellwerk/`.
 
 ## Overview
 
@@ -185,7 +185,7 @@ Ein Ereignis kommt herein, läuft seine Linie entlang und biegt an Weichen ab. D
 
 **Key Characteristics:**
 
-- Fünf Orte: Live, Regeln, Alerts, Material, Kanal. Jeder hat eine Adresse.
+- Sechs Orte: Live, Regeln, Alerts, Material, Kanal, Änderungen. Jeder hat eine Adresse.
 - Gefüllt ist nur, was gewählt ist, und die eine Hauptaktion. Alles andere trennen Text, Linie und Abstand.
 - Die Farbe eines Ereignisses ist überall dieselbe und steht nie allein: Name oder Icon stehen dabei.
 - Zwei Radien: 8px für Bedienelemente, 12px für Flächen.
@@ -435,7 +435,7 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
   - Eine Frage je Aktion: Ein zweiter Auslöser, während sie steht, zählt nicht.
 - **Testzeile der Regel:** Sie nennt die Regel und ihre Testwerte, etwa „Test „Befreundete Streamer": Anzahl Raider 5", daneben „Nur prüfen" und „Testen".
 - **Meldung:** unten rechts, hell (`ink` mit `ground`), immer nur eine; die neue ersetzt die alte. 4s; bleibende Fehler nur dort, wo sie ausdrücklich so gesendet werden. Fehler mit `role="alert"` und rotem Innenrahmen.
-- **Rückgängig:** nur im Alert-Editor, für ungespeicherte Schritte. Ein Rückgängig für Gespeichertes gibt es noch nicht („Änderungen", #204).
+- **Rückgängig:** im Alert-Editor für ungespeicherte Schritte, in der Meldung nach dem Löschen für Gespeichertes (siehe „Änderungen“). Diese Meldung steht 10 s und bleibt bei Zeiger oder Fokus stehen.
 
 ### Zustände
 
@@ -460,6 +460,15 @@ Die Regel liest sich als Satz („wenn … und … dann …"). Werte sind unters
 ### Wortwahl
 
 Deutsch, du-Form, kurz. Knöpfe nennen die Handlung („Speichern", „Zu deinem Kanal"). Namen sind echt und sprechend, keine Füllwörter. Keine Erklärabsätze: was nötig ist, steht am Feld in einem Satz. Zustände heißen überall gleich.
+
+### Änderungen
+
+Der Verlauf ist der sechste Ort der Leiste; am Handy öffnet ihn das Uhr-Symbol im Kopf. Liste und Einzelheiten stehen nebeneinander, unter 1200 px nacheinander mit „Zurück“. Kopf und Fuß beider Spalten bleiben stehen, nur der Inhalt rollt.
+
+- **Zeile:** Zeit, Art-Symbol, was passiert ist, wer mit Rolle, Restzeit. Einen Haken hat nur, was zurückgeholt werden kann. „Zurückholen“ steht nur an Zeilen mit Gelöschtem, als Textlink. Die gezeigte Zeile liegt auf `--picked`.
+- **Vorher und Nachher:** geänderte Felder in Worten, der alte Wert durchgestrichen, der neue unterstrichen. Regeln als Satz, Alerts als Vorschau.
+- **Prüfansicht:** Zahlen für vollständig, mit Einschränkung und nicht möglich, jede Einschränkung mit ihrem Grund als Satz. Die eine gelbe Schaltfläche nennt die Zahl; der Platz für ihre Fehlerzeile ist fest reserviert.
+- **Danach:** Das Ergebnis kommt als Toast. Nach dem Löschen trägt der Toast „Rückgängig“.
 
 ## Do's and Don'ts
 

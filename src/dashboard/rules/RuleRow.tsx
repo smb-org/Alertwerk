@@ -26,8 +26,11 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
   const isPinned = rule.is_fallback || isLegacyFallback;
   const movable = rules.filter((item) => !item.is_fallback && !item.is_legacy_fallback);
   const index = movable.findIndex((item) => item.id === rule.id);
+  // Eine zurückgeholte Chat-Regel ist aus, bis der Kanal ihren Chat-Platz hat.
+  const activation = rule.activation === "pending" ? "Noch nicht aktiv: Chat-Platz wird bestätigt"
+    : rule.activation === "failed" ? "Ausgeschaltet: kein Chat-Platz" : null;
   const describedBy = [personal ? "rule-personal-" + String(rule.id) : "", includesGifts ? "rule-gifts-" + String(rule.id) : "",
-    warning ? "rule-hint-" + String(rule.id) : ""].filter(Boolean).join(" ");
+    activation || warning ? "rule-hint-" + String(rule.id) : ""].filter(Boolean).join(" ");
   const topfi = [...(rule.always_actions ?? []), ...(rule.choices ?? []).flatMap((choice) => choice.actions)]
     .some((action) => action.type === "topfi");
 
@@ -53,7 +56,8 @@ export function RuleRow({ rule, selected, rules, busy, conditions, outs, dragged
       </span>
       {(!selected || outs.length === 1) && <span className="rule-dest"><BranchMark kind={outs[0]!.kind} /><span>{outs[0]!.kind === "none" ? branchText(outs[0]!) : outs[0]!.name}</span>
         {shares.length > 1 && <b>+{shares.length - 1}</b>}</span>}
-      {warning && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>{warning}</span>}
+      {(activation || warning) && <span className="rule-hint" id={"rule-hint-" + String(rule.id)} data-rule-warning>
+        {[activation, warning].filter(Boolean).join(" · ")}</span>}
     </button>
   );
   const meta = [isLegacyFallback && "Umstellung", rule.priority === 1 && "Vorrang",

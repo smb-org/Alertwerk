@@ -38,9 +38,10 @@ Das Ziel: Im Stream kommt zuverlässig der richtige Alert zur richtigen Zeit, oh
 
 ## Capabilities and Constraints
 
-- Fünf Orte: Live (Pult, Ereignisse), Regeln, Alerts (Galerie, Editor, Szene), Material (Medien, Zähler, Listen, Stimme), Kanal (Verbindung, Topfi, Team). Dazu die Schnellsuche und eine Kanalübersicht unter `/channels`.
+- Sechs Orte: Live (Pult, Ereignisse), Regeln, Alerts (Galerie, Editor, Szene), Material (Medien, Zähler, Listen, Stimme), Kanal (Verbindung, Topfi, Team), Änderungen (Alle, Papierkorb). Dazu die Schnellsuche und eine Kanalübersicht unter `/channels`.
 - Was sofort in einen laufenden Stream wirken kann, fragt vorher nach.
-- Noch nicht gebaut: „Änderungen“ mit Verlauf und Zurückholen (#204) und gespeicherte Entwürfe (#205).
+- „Änderungen“ mit Verlauf, Papierkorb und Zurückholen; nach dem Löschen bietet die Meldung „Rückgängig“.
+- Noch nicht gebaut: gespeicherte Entwürfe (#205).
 - Rollen: Besitzer, Manager, Super-Admin. Eingeladene Kanäle sind vorbereitbar, aber erst nach der Autorisierung aktiv.
 - Stimme: Google Cloud TTS mit Neural2-Stimmen (Standard `de-DE-Neural2-B`). Ohne Konfiguration läuft der Alert ohne Stimme.
 - Medien: bis 50 MB je Datei, 100 Dateien und 500 MB je Kanal.

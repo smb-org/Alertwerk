@@ -1,0 +1,262 @@
+// Die Wörter des Änderungsverlaufs. Codes, die diese Fassung nicht kennt, werden allgemein benannt.
+import type {
+  ChangeActor, ChangeDetailElement, ChangeElementKind, ChangeListElement, ChangeListEntry, ChangeState, RestoreElement,
+  RestoreIssue, RestoreStatus
+} from "../../shared/changes";
+import { isPlaybackAction } from "../rules/rule-preview";
+import type { RuleAction } from "../../shared/types";
+import { eventLabels, roleLabels } from "../labels";
+import { mediaKindLabels, mediaSize } from "../sections/MediaPreview";
+import type { IconName } from "../shell/icons";
+import { actionText, branches, branchText, conditionsText } from "../rules/rule-line";
+import type { AlertChoice, RuleListItem } from "../rules/rule-types";
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const kindInfo: Record<ChangeElementKind, { one: string; many: string; icon: IconName }> = {
+  alert: { one: "Alert", many: "Alerts", icon: "alerts" },
+  rule: { one: "Regel", many: "Regeln", icon: "rules" },
+  rule_order: { one: "Reihenfolge", many: "Reihenfolgen", icon: "rules" },
+  media: { one: "Medium", many: "Medien", icon: "image" },
+  counter: { one: "Zähler", many: "Zähler", icon: "counter" },
+  list: { one: "Liste", many: "Listen", icon: "list" },
+  list_members: { one: "Mitglieder der Liste", many: "Mitgliederlisten", icon: "list" },
+  settings: { one: "Einstellung", many: "Einstellungen", icon: "sliders" },
+  topfi_secret: { one: "Topfi-Zugang", many: "Topfi-Zugänge", icon: "topfi" },
+  webhook_target: { one: "Webhook", many: "Webhooks", icon: "plug" },
+  link: { one: "Overlay-Link", many: "Overlay-Links", icon: "obs" },
+  channel: { one: "Kanal", many: "Kanäle", icon: "channel" },
+  oauth: { one: "Twitch-Autorisierung", many: "Twitch-Autorisierungen", icon: "lock" },
+  migration: { one: "Umstellung", many: "Umstellungen", icon: "layers" }
+};
+
+export const kindOf = (kind: string) => kindInfo[kind as ChangeElementKind] ?? { one: "Element", many: "Elemente", icon: "unknown" as IconName };
+
+const settingsNames: Record<string, string> = {
+  scene: "Szenengröße", background: "Szenenhintergrund", timezone: "Zeitzone", follow_wave: "Follow-Welle",
+  gift_filter: "Geschenk-Filter", limits: "Warteschlange und Chat-Grenze", block_terms: "Sperrbegriffe",
+  voice: "Standardstimme", topfi: "Topfi"
+};
+
+const verbs: Record<string, string> = {
+  create: "angelegt", update: "geändert", delete: "gelöscht", restore: "zurückgeholt", reorder: "umsortiert",
+  reset: "zurückgesetzt", set_value: "Stand gesetzt", rotate: "neu erzeugt", purge: "endgültig gelöscht",
+  suspend: "gesperrt", resume: "entsperrt", authorize: "autorisiert", migrate: "umgestellt", import: "importiert"
+};
+
+export const elementName = (element: { kind: string; name: string; summary?: Record<string, unknown> }): string =>
+  // Umbenannt heißt der Eintrag wie danach.
+  typeof element.summary?.name === "string" ? element.summary.name :
+  element.kind === "settings" ? settingsNames[element.name] ?? element.name :
+  element.kind === "rule_order" ? eventLabels[element.name] ?? element.name : element.name;
+
+function single(element: ChangeListElement, action: string): string {
+  const verb = verbs[action] ?? "geändert";
+  const name = elementName(element);
+  if (element.kind === "settings") return `Einstellung „${name}“ ${verb}`;
+  if (element.kind === "link" || element.kind === "oauth") return `${kindOf(element.kind).one} ${verb}`;
+  if (element.kind === "topfi_secret") return action === "update" ? "Topfi-Zugang gespeichert" : `Topfi-Zugang ${verb}`;
+  return `${kindOf(element.kind).one} „${name}“ ${verb}`;
+}
+
+const count = (n: number, kind: string): string => `${String(n)} ${n === 1 ? kindOf(kind).one : kindOf(kind).many}`;
+
+export function entryTitle(entry: Pick<ChangeListEntry, "action" | "elements" | "element_count">): string {
+  if (entry.action === "import") return "Konfiguration importiert";
+  const [first] = entry.elements;
+  if (!first) return `Änderung ${verbs[entry.action] ?? ""}`.trim();
+  if (entry.element_count === 1) return single(first, entry.action);
+  const verb = verbs[entry.action] ?? "geändert";
+  // Die Liste nennt höchstens fünf Elemente: Darüber lässt sich nicht mehr nach Art zählen.
+  if (entry.element_count > entry.elements.length) return `${String(entry.element_count)} Elemente ${verb}`;
+  // Beim gemeinsamen Löschen sind die Regeln nur angepasst: Sie haben geänderte Felder.
+  const groups = new Map<string, number>();
+  for (const element of entry.elements) {
+    const adjusted = entry.action === "delete" && element.summary.fields !== undefined;
+    const key = `${element.kind}|${adjusted ? "angepasst" : verb}`;
+    groups.set(key, (groups.get(key) ?? 0) + 1);
+  }
+  return [...groups].map(([key, n]) => { const [kind, how] = key.split("|"); return `${count(n, kind!)} ${how!}`; }).join(", ");
+}
+
+export const entryNames = (entry: ChangeListEntry): string => entry.element_count < 2 ? "" :
+  entry.elements.map(elementName).join(", ") + (entry.element_count > entry.elements.length ? " …" : "");
+
+export function actorName(actor: ChangeActor): string {
+  if (actor.kind === "user") return actor.login ?? "Unbekannt";
+  if (actor.kind === "admin_token") return "Admin-Zugang (ohne Konto)";
+  return actor.kind === "system" ? "Alertwerk" : "Unbekannt (während eines Rückfalls)";
+}
+
+export const actorRole = (actor: ChangeActor): string =>
+  actor.kind === "system" ? "System" : actor.role ? roleLabels[actor.role] ?? actor.role : "";
+
+export const actorText = (actor: ChangeActor): string => [actorName(actor), actorRole(actor)].filter(Boolean).join(" · ");
+
+/** Zugriff, Kanal und alles vom System ist nur Protokoll. */
+export const isLogOnly = (entry: ChangeListEntry): boolean => entry.actor.kind === "system" ||
+  entry.elements.length > 0 && entry.elements.every((item) => ["link", "channel", "oauth", "migration"].includes(item.kind));
+
+/** Nur ein Hinweis des Servers, ob es einen Rückweg gibt; das prüft erst der Plan. */
+export const canRestore = (entry: ChangeListEntry): boolean => entry.restorable && !isLogOnly(entry) && entry.origin !== "rollback";
+
+export function noRestoreText(entry: ChangeListEntry): string {
+  if (entry.state_lost) return "Stand nicht mehr vorhanden";
+  return entry.origin === "rollback" ? "vom Server zurückgenommen" : isLogOnly(entry) || entry.action === "create" ||
+    entry.action === "restore" ? "Protokoll" : "kein Rückweg";
+}
+
+/** Zurückholen, was weg war; alles andere wird zurückgesetzt. */
+export const isBringBack = (action: string): boolean => action === "delete" || action === "import";
+
+export function remainingText(ms: number): string {
+  if (ms < DAY_MS) return "noch weniger als 1 Tag";
+  const days = Math.ceil(ms / DAY_MS);
+  return `noch ${String(days)} ${days === 1 ? "Tag" : "Tage"}`;
+}
+
+export const timeText = (at: number): string => new Date(at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+export const fullTime = (at: number): string => new Date(at).toLocaleString("de-DE",
+  { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export function dayLabel(at: number, now = Date.now()): string {
+  const start = (value: number): number => new Date(value).setHours(0, 0, 0, 0);
+  const days = Math.round((start(now) - start(at)) / DAY_MS);
+  if (days === 0) return "Heute";
+  if (days === 1) return "Gestern";
+  return new Date(at).toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+}
+
+export function lastChangeText(change: { actor: ChangeActor; at: number | null }): string {
+  return `${actorName(change.actor)}${change.at === null ? "" : `, ${fullTime(change.at)}`}`;
+}
+
+/** Ein klarer Satz je Code. Was diese Fassung nicht kennt, wird allgemein benannt. */
+export function issueText(issue: RestoreIssue, element: Pick<RestoreElement, "new_name">): string {
+  const named = (noun: string): string => issue.name ? `${noun} „${issue.name}“` : noun;
+  switch (issue.code) {
+    case "name_taken": return `Der Name ist inzwischen vergeben. Kommt als „${element.new_name ?? "neuer Name"}“ zurück.`;
+    case "alert_missing": return `${named("Der Alert")} ist nicht mehr da. Was ihn brauchte, entfällt.`;
+    case "list_missing": return `${named("Die Liste")} ist nicht mehr da. Was sie brauchte, entfällt oder bleibt ausgeschaltet.`;
+    case "webhook_missing": return `${named("Den Webhook")} gibt es nicht mehr. Die Aktion entfällt.`;
+    case "media_missing": return `${named("Das Medium")} ist endgültig gelöscht. Es fehlt danach.`;
+    case "counter_missing": return `${named("Den Zähler")} gibt es nicht mehr. Die Aktion entfällt.`;
+    case "limit_reached": return `Die Höchstzahl ist erreicht: Platz für ${String(issue.free ?? 0)}.`;
+    case "fallback_exists": return "Für dieses Ereignis gibt es inzwischen eine andere Regel „Sonst“.";
+    case "state_lost": return "Der alte Stand ist nicht mehr gespeichert.";
+    case "old_format": return "Der alte Stand stammt aus einer früheren Fassung und lässt sich nicht mehr einsetzen.";
+    case "corrupt": return "Der gespeicherte Stand ist beschädigt.";
+    case "chat_slot_full": return "Kein Chat-Platz frei: Die Chat-Regel kommt ausgeschaltet zurück.";
+    case "topfi_not_configured": return "Topfi ist nicht eingerichtet: Die Platzierung kommt zurück, der Schalter bleibt aus.";
+    case "not_restorable": return "Der Verlauf hält nur fest, dass es geschah; dafür gibt es keinen Rückweg.";
+    default: return "Kommt nicht so zurück, wie es war.";
+  }
+}
+
+export const statusInfo: Record<RestoreStatus, { label: string; icon: IconName }> = {
+  full: { label: "Vollständig", icon: "check" }, limited: { label: "Mit Einschränkung", icon: "warning" },
+  impossible: { label: "Nicht möglich", icon: "lock" }
+};
+
+const fieldLabels: Record<string, string> = {
+  name: "Name", enabled: "Eingeschaltet", event_type: "Ereignis", conditions: "Bedingungen", choices: "Ausgänge",
+  always_actions: "Läuft immer mit", text_override: "Eigener Text", cooldown_s: "Cooldown", cooldown_scope: "Cooldown gilt",
+  priority: "Vorrang", include_gifts: "Auch Geschenke", tts_user_text: "Nutzertext vorlesen", is_fallback: "Regel „Sonst“",
+  is_legacy_fallback: "Aus der Umstellung", doc: "Inhalt", "doc.layers": "Ebenen", "doc.duration_ms": "Dauer",
+  "doc.tts": "Vorlesen", "doc.ai": "KI-Text", "doc.sound": "Ton", "doc.animation": "Bewegung", "doc.frame": "Rahmen",
+  "doc.box": "Alert-Box", label: "Bezeichnung", value: "Stand", goal: "Ziel", members: "Mitglieder", record_ids: "Reihenfolge",
+  alert_box: "Größe", scene_bg: "Hintergrund", timezone: "Zeitzone", follow_wave: "Follow-Welle",
+  platform_gift_user_id: "Geschenkkonto der Plattform", suppress_anonymous_gifts: "Anonyme Geschenke unterdrücken",
+  queue_max: "Länge der Warteschlange", chat_global_cap_per_min: "Chat-Nachrichten je Minute", block_terms: "Sperrbegriffe",
+  trim_start_ms: "Zuschnitt ab", trim_end_ms: "Zuschnitt bis", bytes: "Größe", duration_ms: "Dauer", kind: "Art", mime: "Format"
+};
+
+export const fieldLabel = (field: string): string => fieldLabels[field] ?? (field.startsWith("doc.") ? field.slice(4) : field);
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+interface Refs { alerts?: Array<{ id: number; name: string | null }>; lists?: Array<{ id: number; name: string | null }> }
+
+/** Die Ids eines alten Stands gelten nur mit den Namen von damals. */
+export function refNames(refs: unknown): { alerts: AlertChoice[]; lists: RuleListItem[] } {
+  const value = (record(refs) ? refs : {}) as Refs;
+  const named = (items: Refs["alerts"], unknown: string) => (items ?? []).map(({ id, name }) => ({ id, name: name ?? unknown }));
+  return { alerts: named(value.alerts, "gelöschter Alert"), lists: named(value.lists, "gelöschte Liste") };
+}
+
+type StoredRule = Parameters<typeof conditionsText>[0];
+
+/** Die Regel eines gespeicherten Stands als Satz; null, wenn er nicht lesbar ist. */
+export function ruleSentence(state: ChangeState | null, refs: unknown): string | null {
+  if (!record(state)) return null;
+  const { conditions, choices, always_actions } = state;
+  if (!record(conditions) || !Array.isArray(conditions.all) || !Array.isArray(choices) || !Array.isArray(always_actions)) return null;
+  const rule = { ...state, is_fallback: Boolean(state.is_fallback), is_legacy_fallback: Boolean(state.is_legacy_fallback) } as
+    unknown as StoredRule;
+  const { alerts, lists } = refNames(refs);
+  try {
+    const outs = branches(rule, alerts).map(branchText).join(", ");
+    const extra = [...always_actions as RuleAction[]].filter((action) => !isPlaybackAction(action))
+      .map((action) => actionText(action, [])).filter((text): text is string => text !== null);
+    const text = [outs, ...extra.filter((item) => !outs.includes(item))].join(", ");
+    return `Wenn ${eventLabels[String(state.event_type)] ?? "Ereignis"} (${conditionsText(rule, lists)}), dann ${text}` +
+      (state.enabled ? "" : " · ausgeschaltet");
+  } catch {
+    return null;
+  }
+}
+
+const yesNo = (value: unknown): string => value ? "Ja" : "Nein";
+
+/** Ein Feld eines Stands in Worten. Was sich nicht in Worte fassen lässt, bleibt „eigene Angaben“. */
+export function fieldValue(field: string, state: ChangeState | null, refs: unknown): string {
+  if (!record(state)) return state === null ? "–" : "nicht lesbar";
+  const value = field.startsWith("doc.") ? (record(state.doc) ? state.doc[field.slice(4)] : undefined) : state[field];
+  if (value === null || value === undefined || value === "") return "keine Angabe";
+  const { alerts, lists } = refNames(refs);
+  if (field === "conditions" && record(value) && Array.isArray(value.all)) {
+    return conditionsText({ ...state, conditions: value, is_fallback: false, is_legacy_fallback: false } as unknown as StoredRule, lists);
+  }
+  if ((field === "choices" || field === "always_actions") && Array.isArray(value)) {
+    try {
+      const rule = { choices: field === "choices" ? value : [], always_actions: field === "always_actions" ? value : [] };
+      return value.length === 0 ? "nichts" : branches(rule as unknown as StoredRule, alerts).map(branchText).join(", ");
+    } catch { return "eigene Angaben"; }
+  }
+  if (["enabled", "priority", "include_gifts", "is_fallback", "is_legacy_fallback", "suppress_anonymous_gifts", "tts_user_text"]
+    .includes(field)) return yesNo(value);
+  if (field.endsWith("duration_ms") && typeof value === "number") return `${(value / 1000).toLocaleString("de-DE")} s`;
+  if (field === "kind") return mediaKindLabels[String(value)] ?? String(value);
+  if (field === "bytes" && typeof value === "number") return mediaSize(value);
+  if (field === "event_type") return eventLabels[String(value)] ?? String(value);
+  if (field === "cooldown_s") return `${String(value)} s`;
+  if (field === "members" && Array.isArray(value)) return memberNames(value) || "niemand";
+  if (Array.isArray(value)) return value.every((item) => typeof item === "string") ? value.join(", ") || "keine" :
+    `${String(value.length)} ${value.length === 1 ? "Eintrag" : "Einträge"}`;
+  if (record(value)) {
+    if (typeof value.w === "number" && typeof value.h === "number") return `${String(value.w)} × ${String(value.h)}`;
+    if (typeof value.enabled === "boolean") return value.enabled ? "an" : "aus";
+    return "eigene Angaben";
+  }
+  return typeof value === "boolean" ? yesNo(value) : String(value);
+}
+
+/** Mitglieder stehen als Zeilen aus Id, Login, Anzeigename und Zeit im Stand. */
+export function memberNames(members: unknown[]): string {
+  return members.map((row) => Array.isArray(row) ? String(row[2] || row[1]) : String(row)).join(", ");
+}
+
+export interface FieldRow { field: string; label: string; before: string; after: string }
+
+/** Die Felder, die sich geändert haben, vorher und nachher. */
+export function changedRows(element: ChangeDetailElement): FieldRow[] {
+  const listed = Array.isArray(element.summary.fields) ? element.summary.fields.map(String) :
+    element.kind === "list_members" ? ["members"] : [];
+  const side = (field: string, state: ChangeState | null): string =>
+    !element.available && state === null ? "nicht mehr vorhanden" : fieldValue(field, state, element.refs);
+  return listed.map((field) => {
+    const before = side(field, element.before), after = side(field, element.after);
+    // Gleiche Worte für verschiedene Stände sagen nichts.
+    return { field, label: fieldLabel(field), before, after: before === after ? `${after}, anderer Inhalt` : after };
+  });
+}

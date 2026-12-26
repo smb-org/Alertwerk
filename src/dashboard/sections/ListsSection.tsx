@@ -12,6 +12,7 @@ import { toast } from "../shell/toast";
 import { eventLabels } from "../labels";
 import { rulesUsingList, useRules } from "./rule-usage";
 import { revealStacked } from "./stacked";
+import { toastDeleted } from "../changes/restore";
 
 interface ListItem {
   id: number;
@@ -232,7 +233,7 @@ export function ListsSection({ channelId, active = true, jump }: { channelId: st
     fn: ({ id, revision, record_id }) => request<void>(channelApi(channelId, `/lists/${String(id)}`), {
       method: "DELETE", body: { expected_revision: revision, expected_record_id: record_id }
     }),
-    onSaved: () => toast("Liste gelöscht.")
+    onSaved: (_result, { record_id }) => toastDeleted(channelId, "Liste gelöscht.", { kind: "list", key: record_id })
   });
   const addMembersWrite = useWrite<{
     list: ListItem;
