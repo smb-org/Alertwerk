@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertSpeech, type AlertSpeechInput } from "../../src/shared/speech";
+import { alertSpeech, speakPolicy, type AlertSpeechInput } from "../../src/shared/speech";
 import type { AlertDocument } from "../../src/shared/types";
 
 const none = { type: "none" as const, delay_ms: 0, duration_ms: 0 };
@@ -55,6 +55,24 @@ describe("alertSpeech", () => {
     expect(speech({ doc: reading, placeholders: message, readUserText: false })).toEqual({ ok: false, reason: "policy" });
     // Ohne Platzhalter im Text wird die Nachricht angehängt.
     expect(speech({ placeholders: message, readUserText: true })).toEqual({ ok: true, text: "Haupttext Ada Moin" });
+  });
+
+  it("appends the viewer text of a chat command once", () => {
+    const command = { name: "Ada", message: "!sr song", command: "!sr", args: "song" };
+    expect(speech({ placeholders: command, readUserText: true })).toEqual({ ok: true, text: "Haupttext Ada !sr song" });
+    expect(speakPolicy({ template: "Hallo", placeholders: command, readUserText: true, blockTerms: [] }))
+      .toEqual({ ok: true, text: "Hallo !sr song" });
+    // Mit Platzhalter im Text wird nichts angehängt.
+    expect(speech({ doc: doc({ main: "{args}: {message}" }), placeholders: command, readUserText: true }))
+      .toEqual({ ok: true, text: "song: !sr song" });
+  });
+
+  it("appends whichever of message and additional text is filled", () => {
+    const filled: Record<string, string>[] = [{ name: "Ada", message: "", args: "Moin" }, { name: "Ada", args: "Moin" },
+      { name: "Ada", message: "Moin" }];
+    for (const placeholders of filled) {
+      expect(speech({ placeholders, readUserText: true })).toEqual({ ok: true, text: "Haupttext Ada Moin" });
+    }
   });
 
   it("refuses a blocked term", () => {

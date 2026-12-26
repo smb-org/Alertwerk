@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
 
 export interface SpeechPolicyInput {
   template: string; placeholders: Record<string, string | number | null>; literal?: boolean;
-  readUserText: boolean; blockTerms: string[]; viewerText?: string;
+  readUserText: boolean; blockTerms: string[];
 }
 export type SpeechPolicyResult = { ok: true; text: string } | { ok: false; reason: "policy" };
 
@@ -51,8 +51,6 @@ export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null 
     template,
     placeholders,
     literal: aiText !== null,
-    viewerText: [placeholders.message, placeholders.args].filter((value) => value !== null && value !== undefined)
-      .map(String).join(" "),
     readUserText: input.readUserText ?? doc.tts.read_user_text,
     blockTerms: input.blockTerms
   });
@@ -60,8 +58,9 @@ export function alertSpeech(input: AlertSpeechInput): SpeechPolicyResult | null 
 
 export function speakPolicy(input: SpeechPolicyInput): SpeechPolicyResult {
   const placeholders = { ...input.placeholders };
-  const viewerText = capCharacters(normalizePolicyText(input.viewerText ?? [placeholders.message, placeholders.args]
-    .filter((value) => value !== null && value !== undefined).map(String).filter(Boolean).join(" ")), SPEECH_MAX_CHARACTERS);
+  // `{args}` steckt schon in der Nachricht und zählt nur, wenn sie leer ist.
+  const viewerText = capCharacters([placeholders.message, placeholders.args]
+    .map((value) => normalizePolicyText(String(value ?? ""))).find(Boolean) ?? "", SPEECH_MAX_CHARACTERS);
   if (!input.readUserText) {
     placeholders.message = "";
     placeholders.args = "";
