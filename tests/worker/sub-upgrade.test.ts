@@ -510,6 +510,71 @@ describe("subscription upgrade derivation", () => {
     }
   });
 
+  it("uses an older resub that arrives while the subscription waits, without a second output", async () => {
+    for (const [cumulativeMonths, expected] of [[7, ""], [1, 1]] as const) {
+      const instance = channel(`sub-months-resub-while-waiting-${cumulativeMonths}`);
+      await configureSignals(instance, "71");
+      await addBasicRule(instance, "channel.subscribe", "Account age", [
+        { field: "ctx.account_age_days", op: "gte", value: 0 }], [{ type: "alert", alert_id: 1 }]);
+      await instance.setFetchFixturesForTest([
+        { path: "/oauth2/token", body: { access_token: "fixture-app-token", expires_in: 3600 } },
+        { path: "/helix/users", body: { data: [{ id: "72", created_at: "2020-01-01T00:00:00Z" }] } }
+      ]);
+      const now = Date.now();
+      await instance.ingest("channel.subscribe", "1", "fixture-months-waiting", now, subscribe("71", "72"));
+      expect(await instance.eventByMessageIdForTest("fixture-months-waiting")).toMatchObject({ status: "pending_eval" });
+      await instance.ingest("channel.subscription.message", "1", "fixture-months-older-resub", now - 20_000,
+        { ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }),
+          cumulative_months: cumulativeMonths });
+      for (let round = 0; round < 3; round += 1) await instance.processPendingEvaluationsForTest(Date.now() + round);
+
+      const row = await instance.eventByMessageIdForTest("fixture-months-waiting");
+      expect(row?.status).not.toBe("pending_eval");
+      expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months, String(cumulativeMonths))
+        .toBe(expected);
+      const resub = await instance.eventByMessageIdForTest("fixture-months-older-resub");
+      expect(resub).toMatchObject({ status: "ignored" });
+      expect(String(resub?.trace)).toContain("merged_user");
+    }
+  });
+
+  it("shows the first month when a snapshot run already holds the purchase itself", async () => {
+    const page = (cursor?: string) => ({ path: "/helix/subscriptions",
+      body: { data: cursor === undefined || cursor === "one" ? [helixSubscription("72")] : [],
+        pagination: cursor === undefined ? {} : { cursor } } });
+    const runs = {
+      complete: [page()],
+      running: [page("one"), page("two"), page("three")],
+      failed: [page("one"), { path: "/helix/subscriptions", status: 500, body: {} }]
+    };
+    for (const [run, responses] of Object.entries(runs)) {
+      const runAt = Date.now() - 1_000;
+      for (const [purchase, eventAt, expected] of [["during", runAt + 500, 1],
+        ["later", runAt + 60_000, run === "running" ? 1 : ""]] as const) {
+        const instance = channel(`sub-months-snapshot-${run}-${purchase}`);
+        await configureSignals(instance, "71");
+        await storeSnapshotToken(instance, "71");
+        // A viewer whom an earlier run found: this run has not reached them yet.
+        await instance.setSubStateForTest([{ user_id: "73", tier: "1000", source: "paid", updated_at: runAt - 60_000,
+          source_event_at: 0 }]);
+        await instance.setFetchFixturesForTest(responses);
+        await instance.refreshSubSnapshotForTest(runAt);
+        expect((await instance.subStateForTest()).find((row) => row.user_id === "72"))
+          .toMatchObject({ updated_at: runAt, source_event_at: 0 });
+        const state = await instance.subSnapshotForTest();
+        expect([state?.done_at === runAt, state?.run_at === runAt]).toEqual([run === "complete", run === "running"]);
+
+        const months = async (userId: string) => {
+          await instance.ingest("channel.subscribe", "1", `fixture-months-snapshot-${userId}`, eventAt, subscribe("71", userId));
+          const row = await instance.eventByMessageIdForTest(`fixture-months-snapshot-${userId}`);
+          return eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months;
+        };
+        expect(await months("72"), `${run} ${purchase}`).toBe(expected);
+        if (run === "running") expect(await months("73"), `${run} ${purchase}, known before`).toBe("");
+      }
+    }
+  });
+
   it("counts an unreconciled end of an unknown viewer without treating the purchase as an upgrade", async () => {
     const instance = channel("sub-months-pending-end");
     await configureSignals(instance, "71");

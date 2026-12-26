@@ -20,6 +20,7 @@ export const LIVE_STATE_REFRESH_MS = 10 * 60_000;
 export const EVENTSUB_RECONCILE_DELAYS = [5_000, 30_000, 120_000, 600_000, 3_600_000] as const;
 export const SUB_NOTICE_HOLD_MS = 3_000;
 export const SUB_NOTICE_TTL_MS = 60_000;
+export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
 export const PENDING_EVAL_WAKE_SQL = `MAX(
   COALESCE(json_extract(event.plan, '$.notice_received_at'), json_extract(event.plan, '$.hold_until'), 0),
   COALESCE((SELECT CASE WHEN predecessor.status = 'pending_eval'

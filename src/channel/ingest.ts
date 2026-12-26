@@ -28,7 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
-import { payloadWithPriorSub, withoutSubStamp, withPriorSub } from "./prior-sub";
+import { payloadWithPriorSub, rememberResubHint, withoutSubStamp, withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -221,6 +221,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         return;
       }
       if (type !== "channel.chat.message") arrivalSeq = this.nextArrivalSequence();
+      if (!isTest && type === "channel.subscription.message" && actor.id && (event.cumulative_months as number) > 1) {
+        rememberResubHint(this.ctx.storage.sql, actor.id, now);
+      }
       if (!isTest && isStreamStatus) this.recordStreamStatus(type, event, now, firstDeliveryTs as number);
       const followReason = !isTest && type === "channel.follow" ? this.recordFollowWave(now, actor.id) : null;
       const mergeBlocker = !isTest && (type === "channel.subscribe" || type === "channel.subscription.message")

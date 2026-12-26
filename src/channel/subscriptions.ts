@@ -13,14 +13,14 @@ import {
   subscriptionNoticeDeadline, asRecords
 } from "./helpers";
 import {
-  SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
+  SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, SUB_SNAPSHOT_RETRY_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEvaluation } from "./evaluation";
 import { rememberResubHint, withPriorSub } from "./prior-sub";
 
 export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
 export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
-export const SUB_SNAPSHOT_RETRY_MS = 15 * 60_000;
+export { SUB_SNAPSHOT_RETRY_MS };
 export const SUB_SNAPSHOT_PAGES_PER_TICK = 3;
 
 interface SubSnapshotState {
