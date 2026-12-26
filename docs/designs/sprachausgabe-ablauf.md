@@ -123,7 +123,7 @@ Mit `tts.order` werden Ansage und Nachricht **immer vor der Synthese getrennt**:
 
 Alerts ohne `tts.order` behalten Sprechtext, Kürzung und Einträge von heute.
 
-**Prüfung:** Jeder Teil durchläuft die Textregel, dazu beide aneinandergehängt, damit ein Sperrbegriff nicht über die Naht rutscht. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht. Fällt die Ansage durch, bleibt der Alert stumm, wie heute.
+**Prüfung:** Jeder Teil durchläuft die Textregel, dazu beide aneinandergehängt, damit ein Sperrbegriff nicht über die Naht rutscht. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht. Bleibt danach nichts zu sagen, steht `policy` im Event-Log. Fällt die Ansage durch, bleibt der Alert stumm, wie heute.
 
 **Zustellfrist:** Alle Audios eines Alerts mit `tts.order` entstehen gleichzeitig unter **einer** Frist von 4 s, nie länger als der Tick. Sie umfasst Anmeldung, Google sowie Lesen und Schreiben in R2. Danach geht der Alert mit dem hinaus, was da ist. Fehlt ein Teil, spricht der andere, und das Event-Log nennt den fehlenden.
 
@@ -178,7 +178,7 @@ Maßgeblich sind die tatsächlichen Enden, geplante Zeiten sind die Sicherung. D
 | Video endet früher | der nächste Teil beginnt sofort |
 | Ein Audio lädt nicht, beginnt nicht binnen 2 s oder hängt 2 s über seine Länge | gilt als erledigt, der nächste Schritt folgt |
 
-Ein Audio, das schon vorab ausgefallen ist, zählt erst an seiner Stelle im Ablauf als erledigt. Stockt das Video davor, läuft es deshalb zu Ende.
+Ein Audio, das schon vorab ausgefallen ist, zählt erst an seiner Stelle im Ablauf als erledigt. Stockt das Video davor, läuft es deshalb zu Ende, höchstens 2 s über sein erwartetes Ende hinaus.
 
 Folgt auf ein ausgefallenes Video noch ein Teil „nach“, erscheint es auch später nicht mehr, sonst liefe sein Ton unter der Stimme. Sonst darf es wie in #185 nachkommen. Ein Ausfall verkürzt den Alert nicht unter die geplante Videolänge, der Text bleibt also lesbar.
 

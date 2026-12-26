@@ -1364,7 +1364,7 @@ Die drei Upgrade-Platzhalter stammen aus `event.alertwerk_sub`; fehlt der Stempe
 **Ansage und Nachricht getrennt** (nur mit `tts.order`, `alertSpeechParts` in `src/shared/speech-parts.ts`; ohne das Feld gilt alles oben unverändert):
 - **Teile:** Die Ansage ist der höchstrangige Sprechtext mit leerem `{message}` und `{args}`; ein KI-Text ist immer Ansage. Die Nachricht ist der Zuschauertext, wenn `read_user_text` wirksam ist. Stehen beide an derselben Stelle, werden sie in dieser Reihenfolge zu einem Audio verbunden, sonst entstehen zwei.
 - **Budget:** zusammen 200 Zeichen und 400 Bytes, zuerst für die Ansage. Gekürzt wird also die Nachricht.
-- **Prüfung:** Sperrbegriffe und Domains werden je Teil und über beide zusammen geprüft. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht; fällt die Ansage durch, spricht der Alert nicht (`tts:"policy"`). Ein leerer Teil entfällt ohne Eintrag im Event-Log.
+- **Prüfung:** Sperrbegriffe und Domains werden je Teil und über beide zusammen geprüft. Fällt die Nachricht oder nur die Verkettung durch, entfällt die Nachricht; bleibt danach nichts zu sagen oder fällt die Ansage durch, spricht der Alert nicht (`tts:"policy"`). Ein leerer Teil entfällt ohne Eintrag im Event-Log.
 - **Frist:** `speakParts` (`src/voice-parts.ts`) erzeugt alle Audios gleichzeitig unter einer Frist von 4 s, nie länger als der Tick, einschließlich Anmeldung, Google und R2. Danach geht der Alert mit dem hinaus, was da ist; fehlt ein Teil, steht `tts:"unavailable"` im Event-Log und der andere spricht. `render.tts_text` nennt beide Teile hintereinander, `cache_hit` gilt nur, wenn alle aus dem Cache kamen.
 
 ### 7.4 Audio-Reihenfolge und Deadline
