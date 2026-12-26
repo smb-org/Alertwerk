@@ -2,7 +2,6 @@ import { act, fireEvent } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RulesSection } from "../../src/dashboard/rules/RulesSection";
 import { keys } from "../../src/dashboard/data/keys";
-import { LiveAsk } from "../../src/dashboard/shell/live-ask";
 import { clearToast } from "../../src/dashboard/shell/toast";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import type { Jump } from "../../src/dashboard/shell/jump";
@@ -109,31 +108,37 @@ describe("Review-Funde Regeln", () => {
     expect(find<HTMLFormElement>("#rule-form").getAttribute("data-dirty")).toBe("false");
   });
 
-  it("6: ein abgebrochener zweiter Versuch verwirft den angelegten Zähler nicht", async () => {
-    let finish: (response: Response) => void = () => undefined;
-    const { requests, client } = mount([rule({ id: 1, always_actions: [{ type: "counter", counter: "a", delta: 1 }] })],
-      (url, init) => {
-        if (url.pathname.endsWith("/status")) return Response.json({ live_since: Date.now() - 60_000 });
-        return url.pathname.endsWith("/counters") && init.method === "POST"
-          ? new Promise<Response>((done) => { finish = done; }) : undefined;
-      });
-    renderDashboard(<LiveAsk channelId="1234" channelName="Beispielkanal" />, client);
+  it("6: je Aktion läuft nur eine Anlage, verschiedene Aktionen gleichzeitig", async () => {
+    const finish: Array<(response: Response) => void> = [];
+    const counter = (name: string) => ({ name, label: name, value: 0, goal: null });
+    const { requests, client } = mount([rule({ id: 1, always_actions: [{ type: "counter", counter: "a", delta: 1 },
+      { type: "counter", counter: "a", delta: 2 }] })], (url, init) => {
+      if (!url.pathname.endsWith("/counters")) return undefined;
+      return init.method === "POST" ? new Promise<Response>((done) => { finish.push(done); })
+        : Response.json({ generation: 3, counters: [counter("a")] });
+    });
     openRaid();
-    const counterSelect = () => find('[data-always-actions] select option[value="__new"]')?.closest("select") as HTMLSelectElement;
-    await vi.waitFor(() => expect(counterSelect()).toBeTruthy());
-    await vi.waitFor(() => expect(client.getQueryData(keys.status("1234"))).toBeDefined());
-    fireEvent.change(counterSelect(), { target: { value: "__new" } });
-    fireEvent.change(find("[data-new-counter-label]"), { target: { value: "Neu" } });
-    const answer = (selector: string) => act(async () => { fireEvent.click(find(selector)); });
+    const selects = () => Array.from(document.querySelectorAll("[data-always-actions] [data-action-counter]")) as unknown as HTMLSelectElement[];
+    await vi.waitFor(() => expect(selects()).toHaveLength(2));
+    const create = (at: number, label: string) => {
+      fireEvent.change(selects()[at]!, { target: { value: "__new" } });
+      fireEvent.change(find("[data-new-counter-label]"), { target: { value: label } });
+      fireEvent.click(find("[data-create-counter]"));
+    };
+    const posts = () => requests.filter((item) => item.method === "POST").length;
+    create(0, "b");
+    expect(find("[data-create-counter]")).toBeDisabled();
+    expect(find("[data-create-counter]").textContent).toBe("Anlegen");
     fireEvent.click(find("[data-create-counter]"));
-    await answer("[data-live-confirm]");
-    await vi.waitFor(() => expect(requests.some((item) => item.method === "POST")).toBe(true));
-    // Die Zusage gilt noch bis zum nächsten Zeitschritt.
-    await act(() => new Promise<void>((done) => setTimeout(done, 5)));
-    fireEvent.click(find("[data-create-counter]"));
-    await answer("[data-live-cancel]");
-    await act(async () => { finish(Response.json({ name: "neu", label: "Neu", value: 0 })); });
-    await vi.waitFor(() => expect(counterSelect().value).toBe("neu"));
+    expect(posts()).toBe(1);
+    create(1, "c");
+    expect(posts()).toBe(2);
+    await act(async () => { finish[0]!(Response.json(counter("b"))); });
+    await vi.waitFor(() => expect(selects()[0]!.value).toBe("b"));
+    await act(async () => { finish[1]!(Response.json(counter("c"))); });
+    await vi.waitFor(() => expect(selects()[1]!.value).toBe("c"));
+    // Die Zähler-Seite schickt die Generation mit; sie darf beim Ergänzen nicht verloren gehen.
+    expect(client.getQueryData<{ generation?: number }>(keys.counters("1234"))?.generation).toBe(3);
   });
 
   it("9: Fehler beim Prüfen und Testen erscheinen als Meldung, auch ohne sichtbaren Editor", async () => {
@@ -167,4 +172,15 @@ describe("Review-Funde Regeln", () => {
     jump({ kind: "rule", ruleId: 2, id: 2 });
     await vi.waitFor(() => expect(document.activeElement).toBe(row(2).querySelector(".rule-info")));
   });
+  it("12b: ein Sprung zu einer weggefilterten Regel leert den Filter", async () => {
+    const { jump } = mount([rule({ id: 1 }), rule({ id: 2 })]);
+    openRaid();
+    await rowsShown();
+    fireEvent.change(find<HTMLInputElement>(".rules-search"), { target: { value: "Regel 1" } });
+    expect(row(2)).toBeNull();
+    jump({ kind: "rule", ruleId: 2, id: 1 });
+    await vi.waitFor(() => expect(document.activeElement).toBe(row(2)?.querySelector(".rule-info")));
+    expect(find<HTMLInputElement>(".rules-search").value).toBe("");
+  });
+
 });

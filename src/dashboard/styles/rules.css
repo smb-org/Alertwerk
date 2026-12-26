@@ -3,7 +3,7 @@
 .plan{display:grid;gap:12px;min-width:0}
 .plan-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 20px}
 .plan-head>*{margin:0}
-.plan-none{display:none}
+.plan-none,.plan-stops>li.plan-rest{display:none}
 .plan-lines{margin:0;padding:8px 16px;list-style:none;background:var(--color-deck);border-radius:var(--r-panel)}
 .plan-line{position:relative;display:grid;grid-template-columns:240px minmax(0,1fr) 190px;align-items:stretch;column-gap:12px;height:clamp(60px,calc((100dvh - 230px) / 9),92px)}
 .plan-line::before{content:"";position:absolute;left:18px;right:181px;top:calc(50% - 3px);height:6px;border-radius:4px;background:var(--line)}
@@ -210,10 +210,11 @@
   .test-pop{left:0;right:auto}
   /* Die Regel, die getestet würde, ist in der Listenansicht nicht zu sehen. */
   .test-bar[data-pane=list]{display:none}
-  .plan.is-searching .plan-stops,.plan.is-searching .plan-end:not(.is-unfound){display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
+  .plan.is-searching .plan-stops{display:grid;grid-auto-flow:row;gap:0;padding-left:46px}
+  .plan.is-searching .plan-stops>li.plan-rest{display:flex}
   .plan.is-searching .plan-stops li:has(>.is-unfound),.plan.is-searching .plan-stops li:has([data-more-stops]),.plan.is-searching .plan-stops:not(:has([data-rule-stop]:not(.is-unfound))){display:none}
-  .plan.is-searching :is(.plan-stops button,.plan-end){grid-template-rows:none;height:auto;min-height:44px;padding:0}
-  .plan.is-searching :is(.plan-stops button,.plan-end)::before,.plan.is-searching .plan-spur,.plan.is-searching .plan-dest{display:none}
+  .plan.is-searching .plan-stops button{grid-template-rows:none;height:auto;min-height:44px;padding:0}
+  .plan.is-searching .plan-stops button::before,.plan.is-searching .plan-spur,.plan.is-searching .plan-dest{display:none}
   .plan.is-searching .plan-title{align-self:center;padding:0}
   .test-bar .rule-check-hint{left:0;right:auto}
   /* Eine Ebene nach der anderen. */
@@ -376,3 +377,7 @@
 }
 /* Gelb bleibt Hauptaktion, Ort, Warnung und Fokus; Links und Aufklapper im Editor sind weiß und unterstrichen. */
 .rules-line .satz-editor .satz-variant-actions summary,.rules-line .satz-editor .satz-placeholder-chips button{color:var(--color-ink);text-decoration:underline;text-underline-offset:4px}
+/* Zähler anlegen: während der Anfrage sichtbar aus, in gleicher Größe. */
+.rules-line .satz-create-counter>button{flex:none;white-space:nowrap}
+.rules-line .satz-create-counter input{min-width:0}
+.rules-line .satz-create-counter>button:disabled{opacity:.45;cursor:default}

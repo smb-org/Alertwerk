@@ -55,6 +55,8 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
             const line = rules ? lineRules(rules, type) : [];
             const stops = line.filter((rule) => !rule.is_fallback);
             const rest = line.find((rule) => rule.is_fallback);
+            // Am Handy zeigt die Suche jedes passende „Sonst“; bei verschenkten Subs kann es zwei geben.
+            const rests = needle === "" ? [] : line.filter((rule) => rule.is_fallback && matches(rule));
             const ordered = needle === "" ? stops : [...stops.filter(matches), ...stops.filter((rule) => !matches(rule))];
             const shown = ordered.length > room ? ordered.slice(0, room - 1) : ordered;
             const name = index === 0 && !expanded ? family.label : lineName(type);
@@ -78,6 +80,11 @@ export function LinePlan({ rules, visibleEventTypes, alerts, lists, counters, fa
                 {stops.length > shown.length && <li><button type="button" data-more-stops onClick={() => onOpen(type)}>
                   <span className="plan-title"><strong>+{stops.length - shown.length} Regeln</strong></span>
                 </button></li>}
+                {rests.map((rule) => <li key={rule.id} className="plan-rest">
+                  <button type="button" data-rule-stop={rule.id} onClick={() => onOpen(rule.event_type, rule)}>
+                    <span className="plan-title"><strong>Sonst</strong>
+                      <span>{rule.event_type !== type ? "aus Subs · " : ""}{destination(rule, alerts, counters)}</span></span>
+                  </button></li>)}
               </ol>
               {rest ? <button type="button" className={"plan-end" + (matches(rest) ? "" : " is-unfound")}
                 onClick={() => onOpen(rest.event_type, rest)}>

@@ -72,6 +72,9 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const testInFlight = useRef(new Set<number>());
   const actionIdentities = useRef(new WeakMap<object, number>());
   const counterSelectionVersions = useRef(new Map<number, number>());
+  // Aktionen mit bestätigter, noch laufender Zähler-Anlage.
+  const countersInFlight = useRef(new Set<number>());
+  const [creatingCounterFor, setCreatingCounterFor] = useState<ReadonlySet<number>>(() => new Set());
   const nextActionIdentity = useRef(0);
   const pendingListConditions = useRef(new WeakSet<RuleCondition>());
   const resetCounterEditorState = useCallback(() => {
@@ -508,13 +511,19 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     const targetCounter = targetAction?.type === "counter" ? targetAction.counter : undefined;
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) return;
+    if (targetIdentity !== null) {
+      if (countersInFlight.current.has(targetIdentity)) return;
+      countersInFlight.current.add(targetIdentity);
+      setCreatingCounterFor(new Set(countersInFlight.current));
+    }
     // Erst ein bestätigter Versuch löst die früheren ab, ein abgebrochener nicht.
     const targetCounterVersion = targetIdentity === null ? 0 : (counterSelectionVersions.current.get(targetIdentity) ?? 0) + 1;
     if (targetIdentity !== null) counterSelectionVersions.current.set(targetIdentity, targetCounterVersion);
     try {
       const counter = await request<CounterItem>(api + "/counters", { method: "POST", body: { label } });
       queryClient.setQueryData<{ counters: CounterItem[] }>(keys.channel(channelId, "counters"), (current) => ({
-        counters: [...(current?.counters ?? []).filter((item) => item.name !== counter.name), counter]
+        // Der Cache gehört auch der Zähler-Seite, etwa mit ihrer `generation`.
+        ...current, counters: [...(current?.counters ?? []).filter((item) => item.name !== counter.name), counter]
       }));
       if (generation !== selectionGeneration.current) return;
       const latest = draftRef.current;
@@ -533,6 +542,11 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
       if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
         setCounterCreateStatus("Der Zähler konnte nicht angelegt werden. Prüfe den Bereich „Zähler“.");
       } else setCounterCreateStatus(ruleError(error));
+    } finally {
+      if (targetIdentity !== null) {
+        countersInFlight.current.delete(targetIdentity);
+        setCreatingCounterFor(new Set(countersInFlight.current));
+      }
     }
   }
 
@@ -698,6 +712,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
   const subRules = subRulesQuery.data?.rules ?? noRules;
   const focusRuleId = useRef<number | null>(null);
   const [focusRequest, requestFocus] = useReducer((count: number) => count + 1, 0);
+  const [ruleQuery, setRuleQuery] = useState("");
   const [revealRequest, requestReveal] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => { if (revealRequest > 0) revealRuleEditor(); }, [revealRequest]);
   useEffect(() => {
@@ -717,6 +732,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setPane("edit");
     if (dirty && rule.id === selectedRule?.id && rule.event_type === eventType) {
       setView("line");
+      setRuleQuery("");
       focusRuleId.current = rule.id;
       requestFocus();
       return;
@@ -736,6 +752,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setTemplateOpen(false);
     setForceChoice("");
     setDraft(normalizeRuleForSentenceEditor(rule));
+    setRuleQuery("");
     focusRuleId.current = rule.id;
     requestFocus();
   }
@@ -786,7 +803,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     <RuleLineHead channelId={channelId} active={active} eventType={eventType} visibleEventTypes={visibleEventTypes}
       counts={countsQuery.data?.counts} onSwitch={switchType} onShowPlan={() => setView("plan")} test={test} />
     <div className="rule-layout panel-body rules-line" data-pane={pane} style={{ "--line": lineColor(eventType) } as CSSProperties}>
-      <RuleListPanel eventType={eventType} eventLabel={eventLabel} rules={rules} subRules={subRules}
+      <RuleListPanel query={ruleQuery} onQuery={setRuleQuery} eventType={eventType} eventLabel={eventLabel} rules={rules} subRules={subRules}
         allRules={allRulesQuery.data?.rules} alerts={alerts} lists={lists} counters={counters} selectedId={selectedSaved?.id} busy={write.isPending}
         loading={rulesQuery} subLoading={subRulesQuery} loadingAnnounced={rulesLoadingAnnounced} templateOpen={templateOpen}
         onToggleTemplates={() => setTemplateOpen((open) => !open)}
@@ -847,7 +864,8 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
             sceneNames={sceneNames} scenesFailed={allRulesQuery.isError} customCounterDeltaActions={customCounterDeltaActions}
             setCounterDeltaMode={setCounterDeltaMode} customSceneModes={customSceneModes}
             setCustomSceneModes={setCustomSceneModes} creatingCounterAt={creatingCounterAt} newCounterLabel={newCounterLabel}
-            setNewCounterLabel={setNewCounterLabel} counterCreateStatus={counterCreateStatus} updateAction={updateAction}
+            setNewCounterLabel={setNewCounterLabel} counterCreateStatus={counterCreateStatus}
+            counterPending={(action) => creatingCounterFor.has(getActionIdentity(action))} updateAction={updateAction}
             onTypeChange={setExtraType} onCounterSelect={selectCounter} onCreateCounter={createCounter} onAdd={addAlwaysAction}
             onRemove={removeAlwaysAction} />
           <PauseSection draft={draft} selectionKey={cooldownSelectionKey} customCooldown={customCooldown}

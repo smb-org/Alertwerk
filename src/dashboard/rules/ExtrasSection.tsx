@@ -7,14 +7,14 @@ import type { ActionDraft, CounterItem, WebhookTarget } from "./rule-types";
 
 export function ExtrasSection({ draft, eventType, ruleId, counters, targets, sceneNames, scenesFailed, customCounterDeltaActions,
   setCounterDeltaMode, customSceneModes, setCustomSceneModes, creatingCounterAt, newCounterLabel, setNewCounterLabel,
-  counterCreateStatus, updateAction, onTypeChange, onCounterSelect, onCreateCounter, onAdd, onRemove }: {
+  counterCreateStatus, counterPending, updateAction, onTypeChange, onCounterSelect, onCreateCounter, onAdd, onRemove }: {
   draft: Rule; eventType: RuleEventType; ruleId: number | undefined;
   counters: CounterItem[]; targets: WebhookTarget[]; sceneNames: string[]; scenesFailed: boolean;
   customCounterDeltaActions: ReadonlySet<RuleAction>;
   setCounterDeltaMode: (action: RuleAction, custom: boolean) => void;
   customSceneModes: ReadonlySet<string>; setCustomSceneModes: Dispatch<SetStateAction<ReadonlySet<string>>>;
   creatingCounterAt: number | null; newCounterLabel: string; setNewCounterLabel: (label: string) => void;
-  counterCreateStatus: string;
+  counterCreateStatus: string; counterPending: (action: RuleAction) => boolean;
   updateAction: (list: "always_actions", index: number, action: ActionDraft) => void;
   onTypeChange: (index: number, type: string) => void;
   onCounterSelect: (index: number, action: RuleAction, value: string) => void;
@@ -53,7 +53,7 @@ export function ExtrasSection({ draft, eventType, ruleId, counters, targets, sce
             <input id="new-counter-label" className="satz-control" data-new-counter-label value={newCounterLabel}
               placeholder="Name des neuen Zählers" aria-label="Name des neuen Zählers"
               onChange={(event) => setNewCounterLabel(event.currentTarget.value)} />
-            <button type="button" className="satz-small-button" data-create-counter
+            <button type="button" className="satz-small-button" data-create-counter disabled={counterPending(action)}
               onClick={() => { void onCreateCounter(index); }}>Anlegen</button>
           </div>}
           {showExtraMeta && <div className="satz-extra-meta" aria-live="polite">
