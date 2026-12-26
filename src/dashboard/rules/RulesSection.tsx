@@ -9,6 +9,7 @@ import { keys } from "../data/keys";
 import { catalog, eventLabels } from "../labels";
 import { useWrite } from "../data/writes";
 import { useDraft } from "../shell/drafts";
+import { useJump, type Jump } from "../shell/jump";
 import { AdvancedSection } from "./AdvancedSection";
 import { ConditionsSection } from "./ConditionsSection";
 import { ExtrasSection } from "./ExtrasSection";
@@ -42,8 +43,8 @@ const noLists: RuleListItem[] = [];
 const noCounters: CounterItem[] = [];
 const noTargets: WebhookTarget[] = [];
 
-export function RulesSection({ channelId, active = true, showInternalEvents = false }: {
-  channelId: string; active?: boolean; showInternalEvents?: boolean;
+export function RulesSection({ channelId, active = true, showInternalEvents = false, jump }: {
+  channelId: string; active?: boolean; showInternalEvents?: boolean; jump?: Jump;
 }) {
   const queryClient = useQueryClient();
   const [eventType, setEventType] = useState<RuleEventType>("channel.raid");
@@ -397,10 +398,12 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     return true;
   }
 
-  function startNewRule(): void {
+  function startNewRule(type: RuleEventType = eventType): void {
     if (dirty && !window.confirm("Ungespeicherte Regeländerungen verwerfen?")) return;
     if (dirty) discard();
     selectionGeneration.current += 1;
+    setView("line");
+    setEventType(type);
     setPane("edit");
     setSelectedRuleState(null);
     setCreating(true);
@@ -409,7 +412,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     setCustomSceneModes(new Set());
     setCustomCounterDeltaActions(new Set());
     setTemplateOpen(false);
-    setDraft(blankRule);
+    setDraft(type === eventType ? blankRule : makeBlankRule(type, firstAlertId));
     setForceChoice("");
     clearPreview();
     requestReveal();
@@ -724,6 +727,20 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
     if (type !== eventType) switchType(type);
     setView("line");
   }
+  useJump(jump, active, (target) => {
+    if (target.kind === "plan") setView("plan");
+    else if (target.kind === "line") openLine(target.eventType);
+    else if (target.kind === "newRule") {
+      if (!alertsQuery.data && !alertsQuery.isError) return false;
+      startNewRule(target.eventType);
+    } else if (target.kind === "rule") {
+      const rule = allRulesQuery.data?.rules.find((item) => item.id === target.ruleId);
+      if (!rule && allRulesQuery.isFetching) return false;
+      if (rule) openRule(rule);
+      else toast(allRulesQuery.data ? "Diese Regel wurde gelöscht." : "Die Regeln konnten nicht geladen werden.", "error");
+    } else return false;
+    return true;
+  });
   const editorTitle = selectedSaved ? "Regel „" + selectedSaved.name + "“" : "Neue Regel";
   const choiceSum = draft.choices.reduce((sum, choice) => sum + Number(choice.weight_pct || 0), 0);
   const weightsValid = draft.choices.length === 0 || choiceSum === 100;
@@ -760,7 +777,7 @@ export function RulesSection({ channelId, active = true, showInternalEvents = fa
             requestReveal();
           }
         }}
-        onNewRule={startNewRule} onOpenSubRule={openSubRule} onSelect={selectRule}
+        onNewRule={() => startNewRule()} onOpenSubRule={openSubRule} onSelect={selectRule}
         onEdit={(rule) => { if (selectRule(rule)) requestReveal(); }}
         onToggle={toggleRule} onDelete={deleteRule} onMove={moveRule} />
       <section className="rule-editor satz-editor">

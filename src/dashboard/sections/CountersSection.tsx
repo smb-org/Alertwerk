@@ -1,3 +1,4 @@
+import { useJump, type Jump } from "../shell/jump";
 import { useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, displayError, request } from "../data/api";
@@ -26,7 +27,7 @@ interface Feedback {
 const emptyCounters: Counter[] = [];
 const numberFormat = new Intl.NumberFormat("de-DE");
 
-export function CountersSection({ channelId, active }: { channelId: string; active: boolean }) {
+export function CountersSection({ channelId, active, jump }: { channelId: string; active: boolean; jump?: Jump }) {
   const [newLabel, setNewLabel] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
@@ -123,6 +124,11 @@ export function CountersSection({ channelId, active }: { channelId: string; acti
     valueWrite.isPending;
   const rules = useRules(channelId, active);
   const selected = counters.find((counter) => counter.name === selectedName) ?? counters[0];
+  useJump(jump, active, (target) => {
+    if (target.kind !== "counter") return false;
+    setSelectedName(target.name);
+    return true;
+  });
 
   function step(name: string, delta: number): void {
     setValueDraft(null);

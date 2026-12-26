@@ -15,7 +15,7 @@ export function followView(event: MouseEvent, onSelect: () => void): void {
  * Die Leiste mit den Orten. Beim Überfahren und bei Tastaturfokus öffnet daneben ein Menü mit den Ansichten
  * des Orts. Jede Ansicht ist auch ohne Menü erreichbar, über den Umschalter auf der Seite.
  */
-export function Rail({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId) => void }) {
+export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (view: ViewId) => void; onSearch: () => void }) {
   const [open, setOpen] = useState<Place["id"] | null>(null);
   const timer = useRef<number | undefined>(undefined);
   // Nach Klick oder Escape bleibt das Menü zu, obwohl Maus oder Fokus noch auf dem Ort stehen.
@@ -108,6 +108,10 @@ export function Rail({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId
         </div>}
       </li>)}
     </ul>
+    <button type="button" className="rail-search" aria-label="Schnellsuche öffnen" aria-keyshortcuts="Control+K Meta+K"
+      title={`Schnellsuche (${/Mac/u.test(navigator.platform) ? "⌘" : "Strg+"}K)`} onClick={onSearch}>
+      <Icon name="search" size={24} /><span>Suchen</span>
+    </button>
   </nav>;
 }
 

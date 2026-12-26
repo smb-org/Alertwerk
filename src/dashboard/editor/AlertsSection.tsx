@@ -9,6 +9,7 @@ import { keys } from "../data/keys";
 import { linksQueryOptions, refreshConnectionStatus } from "../sections/connection-data";
 import { useWrite } from "../data/writes";
 import { registerDraft } from "../shell/drafts";
+import { useJump, type Jump } from "../shell/jump";
 import { readSceneSize } from "../data/scene-size";
 import { clearToastIf, getToastSnapshot, toast } from "../shell/toast";
 import type { ToastSnapshot } from "../shell/toast";
@@ -63,11 +64,12 @@ const noRules: RuleRow[] = [];
 
 export function AlertsSection({ channelId, active = true, editorActive = active, sceneRequest, onOpenScene = () => undefined,
   onOpenAlerts = () => undefined, canOpenAlerts = () => true, onOpenTopfiSettings = () => undefined, onOpenMedia = () => undefined, resumeDraft = false, onDraftResumed = () => undefined,
-  activeSection = "alerts" }: {
+  activeSection = "alerts", jump }: {
   channelId: string;
   active?: boolean;
   editorActive?: boolean;
   sceneRequest?: SceneRequest;
+  jump?: Jump;
   activeSection?: "inactive" | "alerts" | "scene";
   onOpenScene?: (target?: SceneTarget) => void;
   onOpenAlerts?: () => void;
@@ -891,6 +893,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       if (sent !== undefined) toast("Test gesendet.");
     } catch { /* useWrite reports request errors in the shared toast. */ }
   }
+
+  useJump(jump, activeSection === "alerts", (target) => {
+    if (target.kind !== "alert" || (!alertsQuery.data && !alertsQuery.isError)) return false;
+    const alert = alerts.find((item) => item.id === target.alertId);
+    if (alert) open(alert);
+    else toast(alertsQuery.data ? "Dieser Alert wurde gelöscht." : "Alerts konnten nicht geladen werden.", "error");
+    return true;
+  });
 
   return <div id="composition-editor" ref={rootRef}>
     {deleteTarget && <AlertDeleteDialog channelId={channelId} alert={deleteTarget} alerts={alerts}

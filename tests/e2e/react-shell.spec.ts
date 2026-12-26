@@ -1151,7 +1151,7 @@ test.describe("long lists", () => {
       expect(await scrollY(), "Klick auf den Reiter").toBe(400);
       expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(padding);
       // In der Reihenfolge kommt der Kopf direkt nach dem letzten Eintrag der Leiste.
-      await page.locator(".rail a[data-place]").last().evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
+      await page.locator(".rail-search").evaluate((element) => { (element as HTMLElement).focus({ preventScroll: true }); });
       await page.keyboard.press("Tab");
       await expect(page.locator(".global-header :focus")).toHaveCount(1);
       expect(await scrollY(), "Tab in den Kopf").toBe(400);
@@ -1282,4 +1282,19 @@ test.describe("long lists", () => {
       expect(order).toEqual(["memberAdd", "memberSearch"]);
     });
   }
+});
+
+test("quick search jumps to a setting by mouse and keyboard", async ({ page }) => {
+  await page.getByRole("button", { name: "Schnellsuche öffnen" }).first().click();
+  const input = page.getByRole("combobox", { name: /suchen/u });
+  await input.fill("geschenk-filter");
+  await input.press("Enter");
+  await expect(page).toHaveURL(/#material\/listen$/u);
+  await expect(page.locator("[data-gift-filters]")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("warteschlange");
+  await input.press("Enter");
+  await expect(page.getByRole("heading", { name: "Grenzen" })).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "Schnellsuche" })).toHaveCount(0);
 });

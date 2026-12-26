@@ -1,3 +1,5 @@
+import { useJump, type Jump } from "../shell/jump";
+import { shownListName } from "./list-name";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { displayError, request } from "../data/api";
@@ -63,7 +65,7 @@ interface ListMutationResult {
 const emptyTerms: string[] = [];
 const emptyLists: ListItem[] = [];
 
-export function ListsSection({ channelId, active = true }: { channelId: string; active?: boolean }) {
+export function ListsSection({ channelId, active = true, jump }: { channelId: string; active?: boolean; jump?: Jump }) {
   const queryClient = useQueryClient();
   const [showGifts, setShowGifts] = useState(false);
   const [selectedListId, setSelectedListId] = useState<number | null>(null);
@@ -152,6 +154,12 @@ export function ListsSection({ channelId, active = true }: { channelId: string; 
     setMemberCursor(0);
     setMemberState(null);
   }, []);
+  useJump(jump, active, (target) => {
+    if (target.kind !== "list" || (!listsQuery.data && !listsQuery.isError)) return false;
+    const item = lists.find((list) => list.id === target.listId);
+    if (item) selectList(item);
+    return true;
+  });
 
   const updateListRevision = useCallback((listId: number, revision: number | undefined) => {
     if (!Number.isSafeInteger(revision)) return;
@@ -472,8 +480,4 @@ function giftUserIdValid(value: string): boolean {
 
 function channelApi(channelId: string, path: string): string {
   return `/api/c/${encodeURIComponent(channelId)}${path}`;
-}
-
-function shownListName(name: string): string {
-  return name.toLowerCase() === "blocklist" ? "Sperrliste" : name;
 }

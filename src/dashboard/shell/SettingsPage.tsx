@@ -17,6 +17,10 @@ import { getDraftSnapshot, hasDirtyDrafts } from "./drafts";
 import { LiveAsk } from "./live-ask";
 import { LiveBlock } from "./LiveBlock";
 import { PlaceHead, Rail } from "./Rail";
+import { revealAnchor, viewOfTarget, type Jump, type JumpTarget } from "./jump";
+import { Icon } from "./icons";
+import { QuickSearch } from "../search/QuickSearch";
+import { useSearchShortcut } from "../search/shortcut";
 import { useViewHistory } from "./useViewHistory";
 import { placeOf, places, type ViewId } from "./views";
 import { toast } from "./toast";
@@ -46,6 +50,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     queryFn: ({ signal }) => request<ChannelListResponse>("/api/channels", { signal })
   });
   const channel = channelsQuery.data?.channels.find((item) => item.channelId === channelId);
+  const [jump, setJump] = useState<Jump | undefined>();
+  const [searching, setSearching] = useState(false);
+  const searchOrigin = useRef<Element | null>(null);
+  const openSearch = () => { searchOrigin.current = document.activeElement; setSearching(true); };
+  useSearchShortcut(openSearch);
 
   useEffect(() => {
     document.body.dataset.activeSection = activeSection;
@@ -93,8 +102,22 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     if (selectSection("event-log")) setEventRequest((current) => ({ id: (current?.id ?? 0) + 1, seq }));
   }
 
+  function closeSearch(): void {
+    setSearching(false);
+    if (searchOrigin.current instanceof HTMLElement) searchOrigin.current.focus({ preventScroll: true });
+  }
+
+  /** Derselbe Weg wie beim Klick in der Leiste, samt Rückfrage; die Seite wählt dann selbst die Stelle. */
+  function jumpTo(target: JumpTarget): void {
+    // Eine Regel fokussiert ihre Zeile selbst.
+    if (!selectSection(viewOfTarget(target), target.kind !== "rule" && target.kind !== "newRule")) return;
+    setJump((current) => ({ ...target, id: (current?.id ?? 0) + 1 }));
+    if (target.kind === "view" && target.anchor) revealAnchor(target.anchor, target.click);
+  }
+
+  const admin = channel.role === "admin";
   const panelContent = {
-    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent}
+    desk: <LiveDesk channelId={channelId} active={activeSection === "desk"} onOpenEvent={openEvent} admin={admin} onJump={jumpTo}
       onOpenView={(name) => selectSection(name, true)} />,
     voice: <VoiceSection channelId={channelId} active={activeSection === "voice"} />,
     topfi: <TopfiSection channelId={channelId} active={activeSection === "topfi"}
@@ -102,10 +125,10 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       onPlaceInScene={() => openScene("topfi")} onOpenEvent={openEvent} />,
     connection: <ConnectionSection channelId={channelId} role={channel.role} />,
     team: <TeamSection channelId={channelId} role={channel.role} />,
-    lists: <ListsSection channelId={channelId} active={activeSection === "lists"} />,
-    counters: <CountersSection channelId={channelId} active={activeSection === "counters"} />,
-    media: <MediaSection channelId={channelId} active={activeSection === "media"} canPurge={channel.role !== "manager"} />,
-    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} showInternalEvents={channel.role === "admin"} />,
+    lists: <ListsSection channelId={channelId} active={activeSection === "lists"} jump={jump} />,
+    counters: <CountersSection channelId={channelId} active={activeSection === "counters"} jump={jump} />,
+    media: <MediaSection channelId={channelId} active={activeSection === "media"} jump={jump} canPurge={channel.role !== "manager"} />,
+    rules: <RulesSection channelId={channelId} active={activeSection === "rules"} jump={jump} showInternalEvents={channel.role === "admin"} />,
   };
 
   const views = places.flatMap((place) => [...place.views]);
@@ -116,12 +139,15 @@ export function SettingsPage({ channelId }: { channelId: string }) {
     <LiveAsk channelId={channelId} channelName={identity.name} />
     <div className="app-shell" data-foreign={foreign ? "" : undefined} data-switcher={place.views.length > 1 ? "" : undefined}
       data-invited={invited ? "" : undefined}>
-      <Rail view={activeSection} onSelect={(name) => selectSection(name)} />
+      <Rail view={activeSection} onSelect={(name) => selectSection(name)} onSearch={openSearch} />
       <div className="workspace">
         <ChannelHeader identity={identity} channelId={channelId} channels={channelsQuery.data.channels}
           currentSection={views.find((item) => item.id === activeSection)?.label}
           live={<LiveBlock channelId={channelId} invited={invited} />}>
           <SaveBar activeSection={activeSection} />
+          <button type="button" className="header-search" aria-label="Schnellsuche öffnen" onClick={openSearch}>
+            <Icon name="search" size={22} />
+          </button>
           <HeaderOverlayStatus channelId={channelId} invited={invited}
             onOpenConnection={() => selectSection("connection", true)} />
         </ChannelHeader>
@@ -136,13 +162,14 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 active={activeSection === "alerts" || activeSection === "scene"}
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
-                sceneRequest={sceneRequest}
+                sceneRequest={sceneRequest} jump={jump}
                 onOpenScene={openScene} canOpenAlerts={() => canLeaveView(activeSection, "alerts")}
                 onOpenAlerts={() => show("alerts")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenMedia={() => { setMediaDetour(true); show("media"); }}
                 resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
-              <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest} />
+              <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest}
+                admin={admin} onJump={jumpTo} />
               {views.filter((item) => item.id in panelContent).map((item) => <section key={item.id} className="panel"
                 id={`panel-${item.id}`} aria-label={item.label} data-panel={item.id} hidden={activeSection !== item.id}
               >{panelContent[item.id as keyof typeof panelContent]}</section>)}
@@ -151,6 +178,8 @@ export function SettingsPage({ channelId }: { channelId: string }) {
         </main>
       </div>
     </div>
+    {searching && <QuickSearch channelId={channelId} admin={admin} onClose={closeSearch}
+      onPick={(target) => { closeSearch(); jumpTo(target); }} />}
   </>;
 }
 
