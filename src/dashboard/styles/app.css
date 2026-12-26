@@ -182,7 +182,7 @@ body {
 .satz-control,.satz-select select,.satz-editor input:not([type=hidden]){height:36px;min-height:36px;border-radius:8px;background:var(--color-raised);font-size:14px}
 .satz-control{width:100%;padding:0 10px}
 .satz-select{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%}
-.satz-select select{appearance:none;-webkit-appearance:none;width:100%;min-width:0;padding:0 32px 0 11px;border:1px solid var(--color-line);cursor:pointer;text-overflow:ellipsis}
+.satz-select select{appearance:none;-webkit-appearance:none;width:100%;min-width:0;padding:0 32px 0 11px;border:1px solid var(--color-line-ctl);cursor:pointer;text-overflow:ellipsis}
 .satz-select select:hover{border-color:var(--color-line-ctl)}
 .satz-chevron{position:absolute;top:50%;right:11px;width:8px;height:8px;border-right:1.5px solid var(--color-muted);border-bottom:1.5px solid var(--color-muted);transform:translateY(-68%) rotate(45deg);pointer-events:none}
 .satz-condition-row{display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(110px,.85fr) minmax(180px,1.25fr) 32px;align-items:end;gap:8px;min-width:0;padding:4px 0}
@@ -431,6 +431,7 @@ h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight
 .mono,input[type=number]{font-family:"Commit Mono","Commit Mono Fallback",ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
 label{display:grid;gap:6px;color:var(--color-muted);font-size:12px;font-weight:400;min-width:0}
 input,select,textarea,button{font:400 13px/1.2 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;color:var(--color-ink);background:var(--color-ground);border:1px solid var(--color-line);border-radius:8px;min-width:0;min-height:32px;padding:0 10px}
+input,select,textarea{border-color:var(--color-line-ctl)}
 textarea{min-height:72px;padding:8px 10px;resize:vertical}
 input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--color-muted) 85%,transparent);font-weight:400}
 button{cursor:pointer;background:var(--color-raised);transition:background-color .15s ease,color .15s ease,border-color .15s ease}

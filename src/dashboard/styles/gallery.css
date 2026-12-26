@@ -6,7 +6,7 @@ body[data-editor-open=true] .alert-overview{display:none}
 .overview-actions>[data-alert-create]{height:36px;min-height:36px}
 .gallery-search{box-sizing:border-box;width:250px;min-width:0;height:36px;padding:0 12px}
 .gallery-count{margin-left:auto;color:var(--color-muted);font-size:13px;font-variant-numeric:tabular-nums}
-.gallery-row{display:flex;align-items:center;gap:8px;height:36px;min-width:0}
+.gallery-row{display:flex;align-items:center;gap:8px;min-height:36px;min-width:0}
 .gallery-filter{display:flex;flex:1;gap:4px;min-width:0;padding:2px;overflow-x:auto;scrollbar-width:thin}
 .gallery-filter button{display:inline-flex;align-items:center;gap:6px;flex:none;height:32px;min-height:32px;padding:0 12px;border-color:transparent;background:transparent;font-weight:600}
 .gallery-filter button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
@@ -35,6 +35,7 @@ body[data-editor-open=true] .alert-overview{display:none}
 .alert-tile[data-alert-id]:is(:hover,:focus-within) .alert-tile-name{padding-right:64px}
 .alert-tile-actions button{flex:0 0 32px;width:32px;height:32px}
 .alert-tile-actions button[data-alert-delete]:is(:hover,:focus-visible):not(:disabled){color:var(--color-danger)}
+@media(min-width:900px){.gallery-filter{flex-wrap:wrap;overflow-x:visible}}
 @media(hover:none){.alert-tile-actions{opacity:.7}.alert-tile[data-alert-id] .alert-tile-name{padding-right:64px}}
 .alert-tile-actions button{min-height:32px;padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
 .alert-tile-actions button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}
