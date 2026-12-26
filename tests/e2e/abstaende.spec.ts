@@ -279,3 +279,23 @@ for (const width of [360, 390, 601, 700, 1024, 1280, 1519]) {
     }
   });
 }
+
+test("Karte „Zuletzt“ verschiebt das Testpult auf dem Handy nicht", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const event = { seq: 1, type: "channel.raid", status: "done", phase: null, user_name: "Beispiel", rule_name: "Raid",
+    received_at: 1, is_test: 1 };
+  await page.route("**/events?*", async (route) => { await held; await route.fulfill({ json: { events: [event] } }); });
+  await page.route("**/events/1", (route) => route.fulfill({ json: { ...event, playback: { tts_text: null, scene: {
+    canvas: { w: 1920, h: 1080 }, state: "normal", visual_ms: 1000, visible_ms: 1000, volume: 0, sound: null, tts: null,
+    layers: [] } } } }));
+  await page.reload();
+  await openSection(page, "desk");
+  const top = () => page.locator(".lv-state").evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+  await expect(page.locator(".lv-blank")).toBeVisible();
+  const before = await top();
+  release();
+  await expect(page.locator(".lv-last")).toBeVisible();
+  expect(await top()).toBeCloseTo(before, 0);
+});
