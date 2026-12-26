@@ -13,7 +13,7 @@ import { toast } from "../shell/toast";
 import { channelError } from "./channel-errors";
 import { confirmLive } from "../shell/live-ask";
 import {
-  overlayOutdatedHints, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
+  overlayOutdatedHints, type ConnectionLinks, useConnectionLinks, useConnectionStatus, useSessionChannels, useSubscriptions
 } from "./connection-data";
 
 interface LimitsDraft {
@@ -167,7 +167,11 @@ export function ConnectionSection({ channelId, role }: { channelId: string; role
     if (ok !== true && !(await ok)) return;
     setBusy(kind);
     try {
-      await request(`${api}/links/${kind}/rotate`, { method: "POST", body: {} });
+      const { url } = await request<{ url?: string }>(`${api}/links/${kind}/rotate`, { method: "POST", body: {} });
+      // Die alte Adresse gilt nicht mehr: Die neue steht sofort da, auch wenn das Nachladen scheitert.
+      await queryClient.cancelQueries({ queryKey: keys.links(channelId) });
+      if (url) queryClient.setQueryData<ConnectionLinks>(keys.links(channelId),
+        (current) => ({ ...current, links: { ...current?.links, [kind]: url } }));
       await queryClient.invalidateQueries({ queryKey: keys.links(channelId) });
       toast(`Neue ${label}-Adresse erzeugt. Trage sie in OBS ein.`);
     } catch (error) {

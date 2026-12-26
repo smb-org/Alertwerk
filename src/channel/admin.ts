@@ -52,7 +52,7 @@ import { ChannelIngest } from "./ingest";
 import {
   addListMember, addResolvedListMembers, createList, deleteList, deleteListMember, readListMembers, updateList
 } from "./lists";
-import { applyImport, buildExport, type ConfigTransferContext } from "./config-import";
+import { applyImport, buildExport, type ConfigTransferContext, type AllowMissing } from "./config-import";
 import { alertEvents, alertRuleUsage, planAlertReplacement } from "./alert-usage";
 import { confirmChatRules, followRuleNeeds, KEEP_ACTIVATION, reliableChatSlot, ruleNeeds } from "./changes/chat-activation";
 import { runsOnNewerSchema, type ChangeContext } from "./changes/context";
@@ -1544,12 +1544,25 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return counter ? { ok: true, counter } : { ok: false, error: "counter_unavailable" };
   }
 
-  setCounterValue(name: string, change: CounterChange, actor: ChangeActor): CounterValueResult {
+  /** Goes up when an import replaces the counters: a counter of the same name is another one from then on. */
+  counterGeneration(): number {
+    return Number(this.readKv("counter_generation") ?? 0);
+  }
+
+  async setCounterValue(name: string, change: CounterChange, actor: ChangeActor,
+    epoch: number | null): Promise<CounterValueResult> {
     if (!isChangeActor(actor)) return ACTOR_MISSING;
+    try {
+      // The last `await` before the transaction, see `changeTrash`.
+      actor = await confirmActor(this.env, this.readKv("channel_id") ?? "", actor, epoch, ["owner", "manager", "admin"]);
+    } catch (error) {
+      if (error instanceof AuthorizationError) return { ok: false, error: error.code };
+      throw error;
+    }
     const changes = this.changeContext();
     const entry = { kind: "counter", key: name, action: "set_value", actor, now: Date.now() } as const;
     return changeCounterValue({ sql: this.ctx.storage.sql, readCounter: (counter) => this.readCounter(counter),
-      broadcast: (counter) => this.broadcastCounter(counter),
+      generation: () => this.counterGeneration(), broadcast: (counter) => this.broadcastCounter(counter),
       record: (apply) => this.tryRecordedChange(changes, () => changeElement(changes, entry, apply)) }, name, change);
   }
 
@@ -1694,7 +1707,7 @@ export abstract class ChannelAdmin extends ChannelIngest {
     return { status: result.status, json: JSON.stringify(result.body) };
   }
 
-  async importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }> {
+  async importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }> {
     if (!isChangeActor(actor)) return { status: 500, json: JSON.stringify({ error: ACTOR_MISSING.error }) };
     const result = applyImport(this.configTransferContext(), body, allowMissing, actor);
     return { status: result.status, json: JSON.stringify(result.body) };

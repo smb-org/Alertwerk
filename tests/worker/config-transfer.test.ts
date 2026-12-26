@@ -305,6 +305,30 @@ describe("channel export and import", () => {
     expect(rule.always_actions.map((action: Json) => action.type)).toEqual(["counter"]);
   });
 
+  it("asks again when more is missing than was confirmed", async () => {
+    const source = await addChannel();
+    const target = await addChannel();
+    await seedSource(source);
+    const pictureId = await channelStub(source.id).insertMediaForTest("image", "Hintergrund");
+    const config = await apiJson(source, "/config");
+    await apiJson(source, "/config", "PUT", { expected_revision: config.revision,
+      scene_bg: { kind: "image", media_id: pictureId } });
+    const sourceExport = await exportJson(source.id);
+    const before = (await exportOf(target.id)).text;
+    const webhooks = (await (await importInto(target.id, sourceExport)).json() as Json).missing_webhook_targets
+      .map((item: Json) => item.id).join(",");
+
+    const stale = await importInto(target.id, sourceExport,
+      `?allow_missing=1&missing_media=&missing_webhooks=${webhooks}`);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: "missing_references", missing_media: [{ id: pictureId }] });
+    expect((await exportOf(target.id)).text).toBe(before);
+
+    const confirmed = await importInto(target.id, sourceExport,
+      `?allow_missing=1&missing_media=${String(pictureId)}&missing_webhooks=${webhooks}`);
+    expect(confirmed.status).toBe(200);
+  });
+
   it("serves the routes to super admins only and rejects unknown channels and formats", async () => {
     const source = await addChannel();
     const stranger = await addChannel();

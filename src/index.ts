@@ -13,6 +13,7 @@ import {
   type SessionClaims
 } from "./crypto";
 import { authErrorPage } from "./auth-error-page";
+import type { AllowMissing } from "./channel/config-import";
 import { parseCounterChange, type CounterChange, type CounterValueResult } from "./channel/counter-value";
 import { renderGoalHtml, renderOverlayHtml, type TopfiOverlayConfig } from "./stage";
 import { fixtureFor } from "./fixtures";
@@ -119,7 +120,7 @@ interface ChannelRpc {
     latency_ms?: number
   } }>;
   exportConfig(): Promise<{ status: number; json: string }>;
-  importConfig(body: unknown, allowMissing: boolean, actor: ChangeActor): Promise<{ status: number; json: string }>;
+  importConfig(body: unknown, allowMissing: AllowMissing, actor: ChangeActor): Promise<{ status: number; json: string }>;
   requestTopfiCheck(): Promise<{ ok: boolean; requestedAt?: number; error?: string }>;
   queueTopfiTest(runFx: boolean): Promise<{ ok: boolean; eventId?: string; error?: string }>;
   topfiJob(eventId: string): Promise<{ ok: boolean; event?: Record<string, unknown>; error?: string }>;
@@ -141,7 +142,9 @@ interface ChannelRpc {
     ok: boolean; counter?: { name: string; label: string; value: number; goal: number | null }; error?: string
   }>;
   deleteCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean; error?: string; rules?: string[] }>;
-  setCounterValue(name: string, change: CounterChange, actor: ChangeActor): Promise<CounterValueResult>;
+  counterGeneration(): Promise<number>;
+  setCounterValue(name: string, change: CounterChange, actor: ChangeActor, epoch: number | null):
+    Promise<CounterValueResult>;
   resetCounter(name: string, actor: ChangeActor): Promise<{ ok: boolean;
     counter?: { name: string; label: string; value: number; goal: number | null }; error?: string }>;
   storeUserToken(channelId: string, token: Omit<UserToken, "generation">, actor: ChangeActor):
@@ -425,7 +428,9 @@ export async function handleRequest(
     }
     const stub = env.CHANNEL.getByName(channelId);
     const result = importing
-      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1", adminActor(admin.session))
+      ? await stub.importConfig(payload, url.searchParams.get("allow_missing") === "1" && {
+        media: url.searchParams.get("missing_media"), webhooks: url.searchParams.get("missing_webhooks") },
+      adminActor(admin.session))
       : await stub.exportConfig();
     return new Response(result.json, { status: result.status, headers: {
       ...noStoreHeaders(), "content-type": "application/json", ...(!importing && result.status === 200
@@ -940,9 +945,10 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
 
   const counterMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})$/u);
   if (channelPath === "/counters" && request.method === "GET") {
-    return Response.json({ counters: await env.CHANNEL.getByName(channelId).listCounters() }, {
-      headers: noStoreHeaders()
-    });
+    const channel = env.CHANNEL.getByName(channelId);
+    // Read first: if an import comes in between, a value entered for this answer is refused rather than applied.
+    const generation = await channel.counterGeneration();
+    return Response.json({ generation, counters: await channel.listCounters() }, { headers: noStoreHeaders() });
   }
   if (channelPath === "/counters" && request.method === "POST") {
     if (role !== "owner" && role !== "manager" && role !== "admin") return errorResponse("forbidden", 403);
@@ -998,10 +1004,12 @@ async function handleChannelApi(request: Request, env: WorkerEnvironment, url: U
     if (!parsed.ok) return errorResponse(parsed.error, parsed.status);
     const change = parseCounterChange(parsed.value);
     if (!change) return errorResponse("invalid_counter", 400);
-    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change, actor);
+    const result = await env.CHANNEL.getByName(channelId).setCounterValue(counterValueMatch[1]!, change, actor,
+      session.epoch);
     return result.ok ? Response.json(result.counter, { headers: noStoreHeaders() }) :
       rpcErrorResponse(result.error ?? "invalid_counter", result.error === "counter_not_found" ? 404 :
-        result.error === "counter_overflow" ? 409 : 400);
+        result.error === "counter_overflow" || result.error === "counter_replaced" ? 409 :
+        result.error === "forbidden" ? 403 : result.error === "authorization_unavailable" ? 503 : 400);
   }
   const counterResetMatch = channelPath.match(/^\/counters\/([a-z0-9_-]{1,32})\/reset$/u);
   if (counterResetMatch && request.method === "POST") {

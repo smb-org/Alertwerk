@@ -15,6 +15,8 @@ import { counterApi as channelApi, postCounterValue, useCounterSteps, type Count
 import { CounterGoalBar, CounterSteps } from "./CounterControls";
 
 interface CountersResponse {
+  /** Steigt, wenn ein Import die Zähler ersetzt. */
+  generation?: number;
   counters: Counter[];
 }
 
@@ -31,17 +33,28 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
   const [newLabel, setNewLabel] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
-  /** `null`: Das Feld zeigt den gespeicherten Stand, der sich darunter ändern darf. */
-  const [valueDraft, setValueDraft] = useState<string | null>(null);
+  /**
+   * `null`: Das Feld zeigt den gespeicherten Stand, der sich darunter ändern darf. `generation` ist die vom Beginn
+   * der Eingabe: Ersetzt ein Import die Zähler, lehnt der Server den alten Entwurf ab.
+   */
+  const [valueDraft, setValueDraft] = useState<{ text: string; generation?: number } | null>(null);
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const { shownValue, step: sendStep } = useCounterSteps(channelId, (error, name) => reportError(error, name));
   const goalInput = useRef<HTMLInputElement>(null);
+  /** Der Zähler, zu dem Entwürfe und Bestätigung gehören. */
+  const [draftsFor, setDraftsFor] = useState<string | null>(null);
 
+  function dropDrafts(): void {
+    setRenameDraft(null); setValueDraft(null); setGoalDraft(null); setConfirm(null);
+  }
+
+  /** Jeder Wechsel läuft hier durch: Klick, Suche und der Ersatz für einen verschwundenen Zähler. */
   function select(name: string): void {
     setSelectedName(name);
-    setRenameDraft(null); setValueDraft(null); setGoalDraft(null); setConfirm(null); setFeedback(null);
+    setDraftsFor(name);
+    dropDrafts(); setFeedback(null);
   }
 
   function reportError(error: unknown, name: string | null): void {
@@ -110,23 +123,33 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
     onError: (error, variables) => reportError(error, variables.name)
   });
 
-  const valueWrite = useWrite<{ name: string; value: number }, Counter>({
-    // Gezählt wird während des Streams.
-    ask: false,
+  // Anders als Plus und Minus überschreibt das den Stand: Bei laufendem Stream wird gefragt.
+  const valueWrite = useWrite<{ name: string; value: number; generation?: number }, Counter>({
     channelId,
     resource: "counters",
-    fn: ({ name, value }) => postCounterValue(channelId, name, { value }),
+    fn: ({ name, value, generation }) => postCounterValue(channelId, name, { value, generation }),
     onSaved: () => toast("Stand gespeichert."),
-    onError: (error, variables) => reportError(error, variables.name)
+    onError: (error, variables) => {
+      if (!(error instanceof ApiError && error.code === "counter_replaced")) return reportError(error, variables.name);
+      setValueDraft(null);
+      setFeedback({ name: variables.name, text: "Der Zähler wurde inzwischen ersetzt. Gib den Stand neu ein.", error: true });
+      toast("Der Stand wurde nicht gesetzt.", "error");
+      void countersQuery.refetch();
+    }
   });
 
   const mutationPending = createWrite.isPending || updateWrite.isPending || resetWrite.isPending || deleteWrite.isPending ||
     valueWrite.isPending;
   const rules = useRules(channelId, active);
   const selected = counters.find((counter) => counter.name === selectedName) ?? counters[0];
+  if (selected && selected.name !== draftsFor) {
+    if (selectedName === null) setSelectedName(selected.name);
+    setDraftsFor(selected.name);
+    dropDrafts();
+  }
   useJump(jump, active, (target) => {
     if (target.kind !== "counter") return false;
-    setSelectedName(target.name);
+    select(target.name);
     return true;
   });
 
@@ -162,10 +185,10 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
 
   async function saveValue(name: string): Promise<void> {
     if (valueDraft === null) return;
-    const value = Number(valueDraft);
-    if (!valueDraft.trim() || !Number.isSafeInteger(value)) return invalid(name, "Gib den Stand als ganze Zahl ein.");
+    const value = Number(valueDraft.text);
+    if (!valueDraft.text.trim() || !Number.isSafeInteger(value)) return invalid(name, "Gib den Stand als ganze Zahl ein.");
     setFeedback(null);
-    try { if (await valueWrite.run({ name, value })) setValueDraft(null); }
+    try { if (await valueWrite.run({ name, value, generation: valueDraft.generation })) setValueDraft(null); }
     catch { /* The write hook reports the error. */ }
   }
 
@@ -284,8 +307,11 @@ export function CountersSection({ channelId, active, jump }: { channelId: string
         </div>
 
         <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveValue(selected.name); }}>
-          <label>Stand<input type="number" step={1} value={valueDraft ?? String(shownValue(selected))}
-            aria-label={`Stand für ${selected.label}`} onChange={(event) => setValueDraft(event.currentTarget.value)} /></label>
+          <label>Stand<input type="number" step={1} value={valueDraft?.text ?? String(shownValue(selected))}
+            aria-label={`Stand für ${selected.label}`} onChange={(event) => {
+              const text = event.currentTarget.value;
+              setValueDraft((draft) => ({ text, generation: draft ? draft.generation : countersQuery.data?.generation }));
+            }} /></label>
           <button type="submit" className="btn-small" disabled={mutationPending || valueDraft === null}>Stand setzen</button>
         </form>
         <form className="mt-field" noValidate onSubmit={(event) => { event.preventDefault(); void saveGoal(selected); }}>
