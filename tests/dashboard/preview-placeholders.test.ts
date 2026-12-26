@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { examplePlaceholdersForType, placeholderNames, resolveEditorScene } from "../../src/dashboard/editor/preview";
 import { PLACEHOLDERS_BY_EVENT } from "../../src/shared/catalog";
 import { sceneAlert } from "./scene-test-utils";
-import { EVENT_TYPES } from "../../src/shared/types";
+import { EVENT_TYPES, type RuleCondition } from "../../src/shared/types";
 
 describe("example placeholders", () => {
   it("fill every placeholder in the editor, whatever the event", () => {
@@ -31,6 +31,17 @@ describe("example placeholders", () => {
       expect(examplePlaceholdersForType("channel.subscription.message", onlyLive))
         .toMatchObject({ months: "6", duration_months: "1" });
     }
+  });
+
+  it("follows the conditions of a sub rule like its test does", () => {
+    const values = (condition?: RuleCondition) => examplePlaceholdersForType("channel.subscribe", true,
+      { v: 1, all: condition ? [condition] : [] });
+    expect(values()).toMatchObject({ months: "1", duration_months: "1", previous_tier: "", upgrade_kind: "" });
+    expect(values({ field: "ctx.upgrade", op: "eq", value: true }))
+      .toMatchObject({ months: "", previous_tier: "Stufe 1", upgrade_kind: "Höhere Stufe" });
+    expect(values({ field: "ctx.upgrade_kind", op: "eq", value: "prime" }))
+      .toMatchObject({ months: "", upgrade_kind: "Prime zu bezahlt" });
+    expect(values({ field: "ctx.duration_months", op: "gte", value: 3 })).toMatchObject({ months: "1", duration_months: "3" });
   });
 
   it("never fills a name the catalog does not list for the event", () => {

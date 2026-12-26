@@ -3,7 +3,7 @@ import {
 } from "../shared/types";
 import { fieldsForEvent } from "../shared/catalog";
 import {
-  applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, type ParsedEvent
+  applySubNotice, detectSubUpgrade, parseEvent, parsePersistedEvent, type ParsedEvent, subscriptionUpgradeTestStamp
 } from "../events";
 import {
   boundDecisionTrace, remoteFieldsForEvaluation, type Decision, type DecisionTrace, type EvalEnv
@@ -19,7 +19,7 @@ import type {
   EventActor, RoleSource
 } from "./types";
 import {
-  isRecord, parseJson, isTwitchId, isEventType, subscriptionUpgradeTestStamp, getEventActor,
+  isRecord, parseJson, isTwitchId, isEventType, getEventActor,
   subscriptionNoticeMatchesTier, requiresFx, isSubscriptionTier, subscriptionNoticeDeadline, asRecords,
   reboundStoredDecisionTrace, categoryFromHelix
 } from "./helpers";
@@ -28,6 +28,7 @@ import {
   PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, PENDING_EVAL_TTL_MS, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { resolveAlertTest, type AlertTestError } from "./alert-test";
+import { withPriorSub } from "./prior-sub";
 import { ChannelSubscriptions } from "./subscriptions";
 
 interface PendingEvalWork {
@@ -148,8 +149,9 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
         const snapshot = this.readSubSnapshot();
         const prev = this.subscriptionComparisonBaseline(actor.id, firstDeliveryTs as number, now,
           subscriptionBaselineGeneration!);
-        let subStamp = detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at));
-        if (this.hasSubscribedBefore(actor.id, firstDeliveryTs as number)) subStamp.prior_sub = true;
+        let subStamp = withPriorSub(this.ctx.storage.sql,
+          detectSubUpgrade(prev, String(event.tier), Number.isSafeInteger(snapshot.done_at)), null,
+          { userId: actor.id, eventAt: firstDeliveryTs as number, now, own: null });
       const storedNotice = this.ctx.storage.sql.exec<{ kind: "sub" | "prime" | "gift"; is_prime: number;
           duration_months: number | null; tier: SubscriptionTier | null; tier_key: string; received_at: number }>(
           `SELECT kind, is_prime, duration_months, tier, tier_key, received_at FROM sub_notice
@@ -1081,7 +1083,8 @@ export abstract class ChannelIngest extends ChannelSubscriptions {
               refreshedStamp.duration_months = priorStamp.duration_months as number;
             }
           }
-          rawEvent.alertwerk_sub = refreshedStamp;
+          rawEvent.alertwerk_sub = withPriorSub(this.ctx.storage.sql, refreshedStamp, rawEvent.alertwerk_sub,
+            { userId: current.user_id, eventAt: current.occurred_at, now, own: current });
           const updatedPayload = JSON.stringify(rawEvent);
           this.ctx.storage.sql.exec(
             "UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval' AND plan IS ?",

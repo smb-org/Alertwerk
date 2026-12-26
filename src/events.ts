@@ -99,6 +99,33 @@ export function applySubNotice(info: SubUpgradeInfo,
   return updated;
 }
 
+/** The stamp of a tested `channel.subscribe`, from the `ctx.` fields of the test; also used by the rule previews. */
+export function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
+  const kindValue = fields["ctx.upgrade_kind"];
+  // Without upgrade fields the test is a plain first sub, like most new subs on stream.
+  const defaultKind = fields["ctx.upgrade"] === true || testTier(fields["ctx.previous_tier"]) ? "tier" : "none";
+  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
+      kindValue === "none" ? kindValue : defaultKind;
+  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
+  const upgrade = explicitUpgrade ?? kind !== "none";
+  if (!upgrade) kind = "none";
+  else if (kind === "none") kind = "tier";
+  const previousTier = upgrade
+    ? Object.hasOwn(fields, "ctx.previous_tier")
+      ? testTier(fields["ctx.previous_tier"])
+      : "1000"
+    : null;
+  const durationValue = fields["ctx.duration_months"];
+  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
+    ? durationValue as number : 1;
+  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
+    known: true, notice: "matched" };
+}
+
+function testTier(value: unknown): SubscriptionTier | null {
+  return value === "1000" || value === "2000" || value === "3000" ? value : null;
+}
+
 function subscriptionTierRank(tier: string): number {
   return tier === "1000" ? 1 : tier === "2000" ? 2 : tier === "3000" ? 3 : 0;
 }

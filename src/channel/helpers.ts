@@ -1,7 +1,7 @@
 import type { AlertDocument, EventType } from "../shared/types";
 import { createStandardAlertDocument } from "../composition-presets";
 import { isCounterName } from "../actions/counter";
-import { getEventActor as parseEventActor, type SubUpgradeInfo } from "../events";
+import { getEventActor as parseEventActor } from "../events";
 import { boundDecisionTrace, type DecisionTrace } from "../rules";
 import { knownCaps } from "./overlay-caps";
 import type { SocketAttachment, EventActor, SubscriptionTier, SubscriptionNotice } from "./types";
@@ -63,28 +63,6 @@ export function categoryFromHelix(value: unknown): { id: string | null; name: st
 
 export function asRecords(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value.filter(isRecord) : [];
-}
-
-export function subscriptionUpgradeTestStamp(fields: Record<string, unknown>): SubUpgradeInfo {
-  const kindValue = fields["ctx.upgrade_kind"];
-  // Without upgrade fields the test is a plain first sub, like most new subs on stream.
-  const defaultKind = fields["ctx.upgrade"] === true || isSubscriptionTier(fields["ctx.previous_tier"]) ? "tier" : "none";
-  let kind: SubUpgradeInfo["kind"] = kindValue === "tier" || kindValue === "prime" || kindValue === "gift" ||
-      kindValue === "none" ? kindValue : defaultKind;
-  const explicitUpgrade = typeof fields["ctx.upgrade"] === "boolean" ? fields["ctx.upgrade"] : null;
-  const upgrade = explicitUpgrade ?? kind !== "none";
-  if (!upgrade) kind = "none";
-  else if (kind === "none") kind = "tier";
-  const previousTier = upgrade
-    ? Object.hasOwn(fields, "ctx.previous_tier")
-      ? isSubscriptionTier(fields["ctx.previous_tier"]) ? fields["ctx.previous_tier"] : null
-      : "1000"
-    : null;
-  const durationValue = fields["ctx.duration_months"];
-  const durationMonths = Number.isSafeInteger(durationValue) && (durationValue as number) > 0
-    ? durationValue as number : 1;
-  return { v: 1, upgrade, kind, previous_tier: previousTier, duration_months: durationMonths,
-    known: true, notice: "matched" };
 }
 
 export function closeSocket(socket: WebSocket, reason: string): void {

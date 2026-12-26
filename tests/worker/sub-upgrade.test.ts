@@ -431,6 +431,65 @@ describe("subscription upgrade derivation", () => {
     }
   });
 
+  it("remembers a resub notice that arrives before the subscription without touching rule conditions", async () => {
+    for (const [cumulativeMonths, expected] of [[7, ""], [1, 1]] as const) {
+      const instance = channel(`sub-months-early-notice-${cumulativeMonths}`);
+      await configureSignals(instance, "71");
+      const firstSubRule = await addBasicRule(instance, "channel.subscribe", "First sub", [
+        { field: "ctx.first_sub", op: "eq", value: true }], [{ type: "alert", alert_id: 1 }]);
+      const now = Date.now();
+      await instance.ingest("channel.chat.notification", "1", "fixture-months-early-notice", now,
+        chatSignal("71", "72", "resub", { is_prime: false, duration_months: 1, sub_tier: "1000",
+          cumulative_months: cumulativeMonths }), signalOptions("71", "chat"));
+      await instance.ingest("channel.subscribe", "1", "fixture-months-after-notice", now, subscribe("71", "72"));
+      await instance.ingest("channel.subscribe", "1", "fixture-months-other-viewer", now, subscribe("71", "73"));
+
+      const months = async (messageId: string) => eventPlaceholders("channel.subscribe",
+        JSON.parse(String((await instance.eventByMessageIdForTest(messageId))?.payload))).months;
+      expect(await months("fixture-months-after-notice"), String(cumulativeMonths)).toBe(expected);
+      expect(await months("fixture-months-other-viewer")).toBe(1);
+      expect(await instance.eventByMessageIdForTest("fixture-months-after-notice"))
+        .toMatchObject({ rule_id: firstSubRule });
+    }
+  });
+
+  it("recognizes an older resub that was delivered after the purchase time of the new subscription", async () => {
+    const instance = channel("sub-months-late-resub");
+    await configureSignals(instance, "71");
+    await instance.setSubStateForTest([]);
+    const now = Date.now();
+    await instance.ingest("channel.subscription.message", "1", "fixture-months-late-resub", now - 20_000,
+      { ...fixtureFor("channel.subscription.message", { broadcasterId: "71", actorId: "72" }), tier: "3000" });
+    await instance.setSubStateForTest([]);
+    await instance.ingest("channel.subscribe", "1", "fixture-months-late-purchase", now - 10_000, subscribe("71", "72"));
+
+    const row = await instance.eventByMessageIdForTest("fixture-months-late-purchase");
+    expect(eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months).toBe("");
+  });
+
+  it("does not count a held subscription as its own predecessor, only earlier ones of the viewer", async () => {
+    const instance = channel("sub-months-held-queue");
+    await configureSignals(instance, "71");
+    await addUpgradeRule(instance);
+    // The purchase lies before the receipt, so the event's own history row is newer than its purchase time.
+    const purchasedAt = Date.now() - 10_000;
+    await instance.ingest("channel.subscribe", "1", "fixture-months-queue-first", purchasedAt, subscribe("71", "72"));
+    expect(await instance.ingest("channel.subscribe", "1", "fixture-months-queue-first", purchasedAt,
+      subscribe("71", "72"))).toBe("duplicate");
+    await instance.ingest("channel.subscribe", "1", "fixture-months-queue-second", purchasedAt, subscribe("71", "72"));
+    for (let round = 1; round <= 3; round += 1) {
+      await instance.processPendingEvaluationsForTest(Date.now() + round * (SUB_NOTICE_HOLD_MS + 1));
+    }
+
+    const months = async (messageId: string) => {
+      const row = await instance.eventByMessageIdForTest(messageId);
+      expect(row?.status).not.toBe("pending_eval");
+      return eventPlaceholders("channel.subscribe", JSON.parse(String(row?.payload))).months;
+    };
+    expect(await months("fixture-months-queue-first")).toBe(1);
+    expect(await months("fixture-months-queue-second")).toBe("");
+  });
+
   it("renders the same months text for a new subscription and a resub in the rule preview", async () => {
     const instance = channel("sub-months-rule-preview");
     await instance.activate("71");

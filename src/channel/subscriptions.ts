@@ -16,6 +16,7 @@ import {
   SUB_NOTICE_TTL_MS, SUB_NOTICE_HOLD_MS, PENDING_EVAL_WAKE_SQL, PENDING_EVAL_LIMIT, SUB_MERGE_WINDOW_MS
 } from "./constants";
 import { ChannelEvaluation } from "./evaluation";
+import { rememberResubHint, withPriorSub } from "./prior-sub";
 
 export const SUB_SWITCH_GRACE_MS = 10 * 60_000;
 export const SUB_SNAPSHOT_INTERVAL_MS = 7 * 24 * 60 * 60_000;
@@ -90,6 +91,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
         return "duplicate";
       }
       const arrivalSeq = this.nextArrivalSequence();
+      if (isLaterMonth) rememberResubHint(this.ctx.storage.sql, userId, now);
       if (type === "channel.subscription.end") {
         const heldBarrier = this.pendingSubscriptionMerge(userId, now, arrivalSeq);
         if (heldBarrier) {
@@ -327,27 +329,7 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
     }
   }
 
-  /** Whether Alertwerk saw a subscription of this viewer before `eventAt`; the event's own rows do not count. */
-  protected hasSubscribedBefore(userId: string, eventAt: number): boolean {
-    return this.ctx.storage.sql.exec<{ found: number }>(
-      `SELECT 1 AS found FROM sub_seen WHERE user_id = ? AND first_at < ?
-       UNION ALL
-       SELECT 1 AS found FROM sub_state WHERE user_id = ? AND source_event_at < ?
-         AND (source_event_at > 0 OR updated_at < ?)
-       LIMIT 1`, userId, eventAt, userId, eventAt, eventAt
-    ).toArray().length > 0;
-  }
-
   protected detectSubscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
-    now: number, notice: SubscriptionNotice | null, baselineGeneration: number,
-    preserveFifoBaseline: boolean): SubUpgradeInfo {
-    const stamp = this.subscribeStampAtRelease(userId, event, eventAt, now, notice, baselineGeneration,
-      preserveFifoBaseline);
-    const known = isRecord(event.alertwerk_sub) && event.alertwerk_sub.prior_sub === true;
-    return known || this.hasSubscribedBefore(userId, eventAt) ? { ...stamp, prior_sub: true } : stamp;
-  }
-
-  private subscribeStampAtRelease(userId: string, event: Record<string, unknown>, eventAt: number,
     now: number, notice: SubscriptionNotice | null, baselineGeneration: number,
     preserveFifoBaseline: boolean): SubUpgradeInfo {
     const snapshot = this.readSubSnapshot();
@@ -1250,8 +1232,9 @@ export abstract class ChannelSubscriptions extends ChannelEvaluation {
           duration_months: notice.duration_months, tier: notice.tier };
       }
       if (payload.is_gift !== true) {
-        payload.alertwerk_sub = this.detectSubscribeStampAtRelease(row.user_id, payload, row.occurred_at,
-          now, notice, baselineGeneration, storedPlan.sub_family_barrier === true);
+        payload.alertwerk_sub = withPriorSub(this.ctx.storage.sql, this.detectSubscribeStampAtRelease(row.user_id,
+          payload, row.occurred_at, now, notice, baselineGeneration, storedPlan.sub_family_barrier === true),
+        payload.alertwerk_sub, { userId: row.user_id, eventAt: row.occurred_at, now, own: row });
         this.ctx.storage.sql.exec("UPDATE event SET payload = ? WHERE seq = ? AND status = 'pending_eval'",
           JSON.stringify(payload), row.seq);
       }

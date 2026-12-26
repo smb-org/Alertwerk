@@ -2462,7 +2462,7 @@ describe("rules page editor", () => {
     expect(names).not.toContain("streak");
     const text = window.document.querySelector("[data-action-text]") as HTMLInputElement;
     fireEvent.change(text, { target: { value: "{tier} · {previous_tier} · {months} · {duration_months}" } });
-    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Stufe 1 · Stufe 1 · 1 · 1");
+    expect(window.document.querySelector("[data-text-preview]")).toHaveTextContent("Stufe 1 · · 1 · 1");
   });
 
   it("applies a counter creation response to the latest draft", async () => {

@@ -1,8 +1,18 @@
 import type { Rule } from "../../shared/types";
 import { concreteSubType } from "../../shared/subscription";
-import type { FieldDescriptor } from "../../shared/catalog";
+import { fieldsForRuleEvent, type FieldDescriptor } from "../../shared/catalog";
+import { EXPECTED_VERSIONS, parseEvent, subscriptionUpgradeTestStamp } from "../../events";
+import { fixtureFor } from "../../fixtures";
 
-export function ruleTestFields(rule: Rule, fields: FieldDescriptor[]): Record<string, unknown> {
+/** Die Platzhalter, die ein Test dieser Sub-Regel als neuer Sub füllt: Erstsub oder, wenn verlangt, ein Upgrade. */
+export function newSubPlaceholders(conditions: Rule["conditions"]): Record<string, string | number | null> {
+  const fields = ruleTestFields({ event_type: "alertwerk.sub", conditions }, fieldsForRuleEvent("alertwerk.sub"));
+  const parsed = parseEvent("channel.subscribe", EXPECTED_VERSIONS["channel.subscribe"],
+    { ...fixtureFor("channel.subscribe"), alertwerk_sub: subscriptionUpgradeTestStamp(fields) });
+  return parsed.ok ? parsed.event.placeholders : {};
+}
+
+export function ruleTestFields(rule: Pick<Rule, "event_type" | "conditions">, fields: FieldDescriptor[]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   const explicitFields = new Set<string>();
   const conditions = rule.conditions?.all ?? [];

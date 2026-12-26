@@ -14,7 +14,7 @@ import {
   CONTEXT_FIELDS, EVENT_FIELDS, fieldsForEvent, fieldsForRuleEvent,
   uncoveredLeaves
 } from "../shared/catalog";
-import { parseEvent, parsePersistedEvent } from "../events";
+import { parseEvent, parsePersistedEvent, subscriptionUpgradeTestStamp } from "../events";
 import {
   evaluate, matchesCondition, ruleNeedsRemote, validateRule,
   type DecisionTrace, type EvalEnv
@@ -34,7 +34,7 @@ import { decryptAesGcm, encryptAesGcm } from "../crypto";
 import type { EventSqlRow, RuleSqlRow, WebhookTargetInput } from "./types";
 import {
   isRecord, parseJson, isTwitchId, isEventType, numberInRange,
-  subscriptionUpgradeTestStamp, getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
+  getEventActor, parseTokenEncryptionKeys, hasControlCharacters, isLogin,
   isDisplayName, validateAlertName,
   apiError, apiJson, apiValidation, checkRevision, noStoreHeaders, readApiJson
 } from "./helpers";
