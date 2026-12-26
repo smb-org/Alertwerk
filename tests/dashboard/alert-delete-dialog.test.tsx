@@ -17,9 +17,9 @@ beforeAll(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function open(usage: { rules?: unknown[]; events?: unknown[] }, alerts: EditorAlert[] = [alert, other],
+function open(usage: { alert?: unknown; rules?: unknown[]; events?: unknown[] }, alerts: EditorAlert[] = [alert, other],
   onDelete = vi.fn(async () => undefined)) {
-  const fetcher = vi.fn(async () => Response.json({ alert: { id: 1, revision: 2, record_id: "a" },
+  const fetcher = vi.fn(async () => Response.json({ alert: usage.alert ?? { id: 1, revision: 2, record_id: "a" },
     rules: usage.rules ?? [], events: usage.events ?? [] }));
   vi.stubGlobal("fetch", fetcher);
   render(<QueryClientProvider client={new QueryClient()}>
@@ -35,19 +35,41 @@ describe("Löschdialog für Alerts", () => {
     const { onDelete } = open({ rules: [rule(5), rule(6, { event_type: "channel.raid", name: "Groß", enabled: false })] });
     expect(await screen.findByText("Neuer Follower: Sonst")).toBeInTheDocument();
     expect(screen.getByText("ausgeschaltet")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/In allen 2 Regeln/u), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText(/In allen 2 Regeln/u), { target: { value: "b" } });
     fireEvent.change(screen.getByRole("combobox", { name: "Raid: Groß" }), { target: { value: "none" } });
     fireEvent.click(confirmButton());
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith({ expected_revision: 2, expected_record_id: "a", rules: [
-      { id: 5, expected_revision: 3, expected_record_id: "r5", replacement_alert_id: 2 },
+      { id: 5, expected_revision: 3, expected_record_id: "r5", replacement_alert_id: 2, replacement_expected_record_id: "b" },
       { id: 6, expected_revision: 3, expected_record_id: "r6", replacement_alert_id: null }
     ] }));
+  });
+
+  it("does not delete the alert that took over the number of the chosen one", async () => {
+    const { onDelete } = open({ alert: { id: 1, revision: 1, record_id: "z" } });
+    expect(await screen.findByText(/inzwischen ersetzt/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Löschen" })).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("says before the confirmation that the alert changed", async () => {
+    open({ alert: { id: 1, revision: 3, record_id: "a" } });
+    expect(await screen.findByText(/inzwischen geändert/u)).toBeInTheDocument();
+    expect(confirmButton()).toBeEnabled();
+  });
+
+  it("tells rules of the same name apart and marks the fallback", async () => {
+    open({ rules: [rule(5, { name: "Groß", position: 1 }), rule(6, { name: "Groß", position: 2 }),
+      rule(7, { name: "", position: 3, is_fallback: true })] });
+    expect(await screen.findByRole("combobox", { name: "Neuer Follower, Regel 1: Groß" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Neuer Follower, Regel 2: Groß" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" })).toBeInTheDocument();
+    expect(screen.getByText("Neuer Follower, Regel 2: Groß")).toBeInTheDocument();
   });
 
   it("says in the same dialog that a running stream is affected", async () => {
     const client = new QueryClient();
     client.setQueryData(keys.status("kanal"), { live_since: Date.now() - 60_000 });
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ rules: [], events: [] })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ alert: { id: 1, revision: 2, record_id: "a" }, rules: [], events: [] })));
     render(<QueryClientProvider client={client}>
       <AlertDeleteDialog channelId="kanal" alert={alert} alerts={[alert]} onDelete={vi.fn()} onClose={() => undefined} />
     </QueryClientProvider>);
@@ -60,7 +82,7 @@ describe("Löschdialog für Alerts", () => {
     expect(confirmButton()).toBeDisabled();
     expect(screen.queryByRole("option", { name: "Nichts abspielen", hidden: false })
       ?.closest("select")).not.toBe(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" }), { target: { value: "2" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Neuer Follower: Sonst" }), { target: { value: "b" } });
     expect(confirmButton()).toBeEnabled();
   });
 

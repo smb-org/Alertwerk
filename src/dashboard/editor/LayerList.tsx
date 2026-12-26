@@ -37,6 +37,8 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
   const [editingLayer, setEditingLayer] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const ordered = useMemo(() => orderLayersForEditor(doc?.layers ?? []), [doc?.layers]);
+  // Every keystroke clones the document; only another order is a reason to scroll again.
+  const orderKey = ordered.map((layer) => layer.id).join(" ");
   const selected = doc?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
 
   useEffect(() => {
@@ -50,9 +52,15 @@ export function LayerList({ store, media, savedSceneSize, onPreviewTypeChange }:
 
   useEffect(() => {
     if (!editorOpen || !selectedLayerId) return;
-    const row = listRef.current?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(selectedLayerId)}"]`);
-    if (row) requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
-  }, [editorOpen, ordered, selectedLayerId]);
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>(`.layer-row[data-layer-id="${CSS.escape(selectedLayerId)}"]`);
+    // Only the list scrolls; `scrollIntoView` would take the page with it.
+    if (list && row) requestAnimationFrame(() => {
+      const outer = list.getBoundingClientRect();
+      const inner = row.getBoundingClientRect();
+      list.scrollTop += Math.min(0, inner.top - outer.top) + Math.max(0, inner.bottom - outer.bottom);
+    });
+  }, [editorOpen, orderKey, selectedLayerId]);
 
   function addLayer(type: CompositionLayer["type"]): void {
     if (!doc) return;

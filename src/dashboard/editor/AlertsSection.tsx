@@ -56,7 +56,7 @@ interface AlertSaveVariables {
 
 type ConfigSaveVariables = { kind: "box"; w: number; h: number; preset: string; revision: number;
   baseline: { w: number; h: number; preset: string } } |
-  { kind: "background"; value: SceneBackground };
+  { kind: "background"; value: SceneBackground; baseline: unknown; revision: number };
 
 const emptyAlerts: EditorAlert[] = [];
 const emptyMedia: EditorMedia[] = [];
@@ -90,6 +90,12 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   const [deletePending, setDeletePending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EditorAlert | null>(null);
   const [topfiPlacementBusy, setTopfiPlacementBusy] = useState(false);
+  const nudgeFlush = useRef<(() => unknown) | null>(null);
+  const [nudgePending, setNudgePending] = useState(false);
+  const handleNudgeChange = useCallback((flush: (() => unknown) | null): void => {
+    nudgeFlush.current = flush;
+    setNudgePending(flush !== null);
+  }, []);
   const [pendingTopfiFrame, setPendingTopfiFrame] = useState<{ x: number; y: number; sw: number } | null>(null);
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [manualSavePending, setManualSavePending] = useState(false);
@@ -271,7 +277,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
       const expectedRevision = variables.kind === "box"
         ? current?.revision !== undefined && configBoxMatches(current.config?.alert_box, variables.baseline)
           ? current.revision : variables.revision
-        : current?.revision ?? 0;
+        // Like the box: a newer revision counts only while the background that was replaced still stands.
+        : current?.revision !== undefined && JSON.stringify(current.config?.scene_bg) === JSON.stringify(variables.baseline)
+          ? current.revision : variables.revision;
       const update = variables.kind === "box"
         ? { alert_box: { preset: variables.preset, w: variables.w, h: variables.h } }
         : { scene_bg: variables.value };
@@ -594,14 +602,14 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
     });
     const unregisterScene = registerDraft("scene", {
       dirty: snapshot.boxDirty,
-      pending: scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending || sceneSavePending,
+      pending: nudgePending || scenePlacementBusyIds.size > 0 || topfiPlacementBusy || backgroundPending || sceneSavePending,
       valid: !configWrite.isPending && !sceneSavePending,
       save: saveScene,
       discard: discardScene
     });
     return () => { unregisterAlerts(); unregisterScene(); };
   }, [alertDraftDirty, alertSaveWrite.isPending, backgroundPending, configWrite.isPending, deleteWrite.isPending, discard,
-    discardScene, manualSavePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
+    discardScene, manualSavePending, nudgePending, save, saveScene, scenePlacementBusyIds.size, sceneSavePending, snapshot.boxDirty,
     snapshot.editorOpen, topfiPlacementBusy]);
 
   function setPending(id: number, value: boolean): void {
@@ -626,6 +634,16 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   }
 
   function open(alert: EditorAlert, beforeOpen?: () => void): boolean {
+    // A move that still rests is written first, so the editor starts from the revision it leaves behind.
+    const resting = nudgeFlush.current?.();
+    if (resting instanceof Promise) {
+      void resting.then(() => {
+        const latest = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts
+          .find((item) => item.record_id === alert.record_id);
+        if (latest) open(latest, beforeOpen);
+      });
+      return false;
+    }
     if (scenePlacementBusyIdsRef.current.has(alert.id)) return false;
     const current = store.getSnapshot();
     const alertDirty = Boolean(current.doc && editorSnapshotOf(current.doc, current.name) !== current.savedSnapshot);
@@ -862,12 +880,13 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
 
   async function changeBackground(value: SceneBackground): Promise<void> {
     if (backgroundInFlight.current) return;
+    const seen = queryClient.getQueryData<ConfigResponse>(keys.config(channelId)) ?? configQuery.data;
     const ok = confirmLive("save");
     if (ok !== true && !(await ok)) return;
     backgroundInFlight.current = true;
     setBackgroundPending(true);
     try {
-      await configWrite.run({ kind: "background", value });
+      await configWrite.run({ kind: "background", value, baseline: seen?.config?.scene_bg, revision: seen?.revision ?? 0 });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "revision_conflict") {
         try {
@@ -927,8 +946,9 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         void open(alert, onOpenAlerts);
       }}
       onBackgroundChange={(value) => { void changeBackground(value); }}
-      onAlertPlacementCommit={(alert, frame, doc) => { void commitAlertPlacement(alert, frame, doc); }}
-      onTopfiPlacementCommit={(start, frame) => { void commitTopfiPlacement(start, frame); }}>
+      onAlertPlacementCommit={(alert, frame, doc) => commitAlertPlacement(alert, frame, doc)}
+      onTopfiPlacementCommit={(start, frame) => commitTopfiPlacement(start, frame)}
+      onNudgeChange={handleNudgeChange}>
       <AlertEditor usedBy={rulesQuery.data === undefined ? undefined : alertsWithUsage.find((alert) => alert.id === snapshot.alert.id)?.used_by ?? []}
         store={store} media={media} voices={voices} onClose={close} channelId={channelId} onOpenMedia={openMedia} mediaStatus={mediaStatus} onOpenScene={() => onOpenScene()}
         onPreviewTypeChange={() => { if (openedPreview.current) openedPreview.current.manuallyChanged = true; }}

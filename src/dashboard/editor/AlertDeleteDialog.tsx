@@ -15,6 +15,8 @@ interface UsingRule {
   name: string;
   enabled: boolean;
   topfi_fallback: boolean;
+  position?: number;
+  is_fallback?: boolean;
 }
 
 interface Usage {
@@ -26,7 +28,8 @@ interface Usage {
 export interface AlertDeleteBody {
   expected_revision: number;
   expected_record_id: string;
-  rules?: Array<{ id: number; expected_revision: number; expected_record_id: string; replacement_alert_id: number | null }>;
+  rules?: Array<{ id: number; expected_revision: number; expected_record_id: string; replacement_alert_id: number | null;
+    replacement_expected_record_id?: string }>;
 }
 
 /** Löschen eines Alerts: zeigt jede Regel, die ihn verwendet, und stellt sie im selben Schritt um. */
@@ -51,14 +54,23 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
 
   const fetchUsage = useCallback(() => request<Usage>(`/api/c/${encodeURIComponent(channelId)}/alerts/${String(alert.id)}/usage`),
     [alert.id, channelId]);
+  // Numbers are handed out again, so the answer may describe another alert than the one named in the title.
+  const accept = useCallback((next: Usage, message = ""): void => {
+    const replaced = next.alert.record_id !== alert.record_id;
+    const changed = next.alert.revision !== alert.revision;
+    if (replaced || changed) void queryClient.invalidateQueries({ queryKey: keys.alerts(channelId) });
+    setUsage(replaced ? null : next);
+    setNote(replaced ? "Dieser Alert wurde inzwischen ersetzt. Wähle ihn in der Galerie neu aus."
+      : message || (changed ? "Der Alert wurde inzwischen geändert. Bestätige nur, wenn er trotzdem weg soll." : ""));
+  }, [alert.record_id, alert.revision, channelId, queryClient]);
   const load = useCallback((message = ""): void => {
     setLoading(true);
     setNote(message);
-    void fetchUsage().then(setUsage, () => {
+    void fetchUsage().then((next) => accept(next, message), () => {
       setUsage(null);
       setNote("Die Verwendung konnte nicht geladen werden.");
     }).finally(() => setLoading(false));
-  }, [fetchUsage]);
+  }, [accept, fetchUsage]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -71,20 +83,22 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
   }, []);
   useEffect(() => {
     let current = true;
-    void fetchUsage().then((next) => { if (current) setUsage(next); },
+    void fetchUsage().then((next) => { if (current) accept(next); },
       () => { if (current) setNote("Die Verwendung konnte nicht geladen werden."); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
+    // Once per alert: `accept` changes with every saved revision of the gallery.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchUsage]);
 
   const rules = usage?.rules ?? [];
   const busy = (usage?.events.length ?? 0) > 0;
-  // Eine Wahl, die es nicht mehr gibt, zählt als „nichts abspielen“.
-  const known = (value: string): string => others.some((item) => String(item.id) === value) ? value : "";
-  const replacementFor = (rule: UsingRule): number | null => {
+  // Gewählt wird nach record_id: eine Wahl, die es nicht mehr gibt, zählt als „nichts abspielen“.
+  const known = (value: string): string => others.some((item) => item.record_id === value) ? value : "";
+  const replacementFor = (rule: UsingRule): EditorAlert | null => {
     const own = perRule[rule.id];
     const value = own === "none" && !rule.topfi_fallback ? "" : known(own ?? "") || known(forAll);
-    return value ? Number(value) : null;
+    return others.find((item) => item.record_id === value) ?? null;
   };
   const missing = rules.some((rule) => rule.topfi_fallback && replacementFor(rule) === null);
 
@@ -94,8 +108,12 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
     setNote("");
     try {
       await onDelete({ expected_revision: usage.alert.revision, expected_record_id: usage.alert.record_id,
-        ...(rules.length > 0 ? { rules: rules.map((rule) => ({ id: rule.id, expected_revision: rule.revision,
-          expected_record_id: rule.record_id, replacement_alert_id: replacementFor(rule) })) } : {}) });
+        ...(rules.length > 0 ? { rules: rules.map((rule) => {
+          const replacement = replacementFor(rule);
+          return { id: rule.id, expected_revision: rule.revision, expected_record_id: rule.record_id,
+            replacement_alert_id: replacement?.id ?? null,
+            ...(replacement ? { replacement_expected_record_id: replacement.record_id } : {}) };
+        }) } : {}) });
     } catch (error) {
       explain(error);
     } finally { setDeleting(false); }
@@ -130,7 +148,7 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
   }
 
   const ruleCount = usage ? rules.length : alert.used_by?.length ?? 0;
-  const options = others.map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>);
+  const options = others.map((item) => <option key={item.record_id} value={item.record_id}>{item.name}</option>);
   return <dialog ref={dialogRef} className="alert-delete" aria-labelledby="alert-delete-title" data-alert-delete-dialog
     style={ruleCount > 0 ? { height: `min(640px, calc(100dvh - 32px), ${String((streamHint ? 352 : 300) + ruleCount * 53)}px)` } : undefined}
     onCancel={(event) => { event.preventDefault(); if (!deleting) onClose(); }}>
@@ -147,7 +165,9 @@ export function AlertDeleteDialog({ channelId, alert, alerts, onDelete, onClose 
                 <option value="">Nichts abspielen</option>{options}
               </select></label>
             <ul>{rules.map((rule) => {
-              const label = `${eventLabels[rule.event_type] ?? "Weiteres Ereignis"}: ${rule.name || "Sonst"}`;
+              const rank = rule.is_fallback || !rule.position ? "" : `, Regel ${String(rule.position)}`;
+              const label = `${eventLabels[rule.event_type] ?? "Weiteres Ereignis"}${rank}: ${
+                rule.is_fallback ? "Sonst" : rule.name || "Sonst"}`;
               const own = perRule[rule.id] === "none" && !rule.topfi_fallback ? "none" : known(perRule[rule.id] ?? "");
               return <li key={rule.id} data-alert-delete-rule={rule.id}>
                 <span className="alert-delete-rule">{label}{!rule.enabled && <em> ausgeschaltet</em>}</span>

@@ -34,8 +34,10 @@ export interface SceneViewProps {
   onShowAll: () => void;
   onShowOnly: (target: SceneTarget) => void;
   onOpen: (alert: EditorAlert) => void;
-  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => void;
-  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => void;
+  onAlertPlacementCommit: (alert: EditorAlert, frame: AlertFrame, doc?: EditorAlert["doc"]) => unknown;
+  onTopfiPlacementCommit: (start: { x: number; y: number; sw: number }, frame: { x: number; y: number; sw: number }) => unknown;
+  /** A keyboard move that still rests: `flush` writes it at once, `null` once nothing waits. */
+  onNudgeChange: (flush: (() => unknown) | null) => void;
 }
 
 interface SceneGeometry extends Geometry { id: string }
@@ -76,7 +78,7 @@ const NUDGE_REST_MS = 600;
 
 export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placementReady, topfiPlacementReady, disabledAlertIds, topfiDisabled, selectedId, hiddenTargets,
   visibleTargetCount, active = true, topfiFrame, topfiSubtitles = true, topfiPreviewUrl, background, onSelect, onOpen,
-  onToggleVisibility, onShowAll, onShowOnly, onAlertPlacementCommit, onTopfiPlacementCommit }: SceneViewProps) {
+  onToggleVisibility, onShowAll, onShowOnly, onAlertPlacementCommit, onTopfiPlacementCommit, onNudgeChange }: SceneViewProps) {
   const sceneStageRef = useRef<HTMLDivElement>(null);
   const activeDrag = useRef<ActiveDrag | null>(null);
   const [dragPreview, setDragPreview] = useState<{ id: string; geometry: Geometry } | null>(null);
@@ -219,17 +221,19 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
   }, [allPositions, hiddenTargets, onSelect, selectedId]);
 
   const nudge = useRef<{ id: number | "topfi"; alert?: { alert: EditorAlert; frame: AlertFrame };
-    topfi?: { x: number; y: number; sw: number }; next: { x: number; y: number }; commit: () => void; timer: number } | null>(null);
-  const flushNudge = useCallback((): void => {
+    topfi?: { x: number; y: number; sw: number }; next: { x: number; y: number }; commit: () => unknown; timer: number } | null>(null);
+  const flushNudge = useCallback((): unknown => {
     const pending = nudge.current;
-    if (!pending) return;
+    if (!pending) return undefined;
     window.clearTimeout(pending.timer);
     nudge.current = null;
     setDragPreview(null);
-    pending.commit();
-  }, []);
+    onNudgeChange(null);
+    return pending.commit();
+  }, [onNudgeChange]);
   // Beim Verlassen der Szene geht eine noch ruhende Verschiebung nicht verloren.
-  useEffect(() => () => flushNudge(), [flushNudge]);
+  useEffect(() => () => { flushNudge(); }, [flushNudge]);
+  useEffect(() => { if (!active) flushNudge(); }, [active, flushNudge]);
 
   const handleNudge = useCallback((event: ReactKeyboardEvent<HTMLElement>): void => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -253,14 +257,15 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     const pending = nudge.current;
     if (pending) window.clearTimeout(pending.timer);
     let geometry: Geometry;
-    let commit: () => void;
+    let commit: () => unknown;
     let next: { x: number; y: number };
     if (alert) {
       const base = pending?.alert ?? { alert, frame: frameForAlert(alert) };
       const from = pending?.next ?? base.frame;
       const moved = clampSceneAlert({ ...base.frame, x: from.x + dx, y: from.y + dy });
       next = moved;
-      geometry = { x: shown.x + moved.x - from.x, y: shown.y + moved.y - from.y, w: shown.w, h: shown.h };
+      // `shown` is still the saved place, so the preview adds every step so far.
+      geometry = { x: shown.x + moved.x - base.frame.x, y: shown.y + moved.y - base.frame.y, w: shown.w, h: shown.h };
       commit = () => onAlertPlacementCommit(base.alert, moved);
       nudge.current = { id: alert.id, alert: base, next, commit, timer: 0 };
     } else {
@@ -274,8 +279,9 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
     }
     setDragPreview({ id: String(selectedId), geometry });
     nudge.current.timer = window.setTimeout(flushNudge, NUDGE_REST_MS);
+    onNudgeChange(flushNudge);
   }, [alerts, allPositions, disabledAlertIds, flushNudge, frameForAlert, hiddenTargets, onAlertPlacementCommit,
-    onTopfiPlacementCommit, placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
+    onTopfiPlacementCommit, onNudgeChange, placementReady, selectedId, topfiDisabled, topfiFrame, topfiPlacementReady]);
 
   useEffect(() => {
     const stage = sceneStageRef.current;
@@ -449,7 +455,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 if (suppressNextClick.current) { suppressNextClick.current = false; event.stopPropagation(); }
                 else if (event.altKey) { event.stopPropagation(); cycleFocusAtPoint(event.clientX, event.clientY); }
                 else onSelect(alert.id);
-              }} onFocus={(event) => { if (event.target === event.currentTarget) onSelect(alert.id); }}
+              }} onKeyDown={(event) => selectOnKey(event, () => onSelect(alert.id))}
               onDoubleClick={() => onOpen(alert)}>
               {selected && active && selectedScene && <ScenePreview scene={selectedScene} canvasSize={selectedScene.canvas}
                 className="scene-frame-preview" canvasClassName="alert-preview-canvas" ariaLabel={`Vorschau: ${alert.name}`}
@@ -468,7 +474,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
                 if (suppressNextClick.current) { suppressNextClick.current = false; event.stopPropagation(); }
                 else if (event.altKey) { event.stopPropagation(); cycleFocusAtPoint(event.clientX, event.clientY); }
                 else onSelect("topfi");
-              }} onFocus={(event) => { if (event.target === event.currentTarget) onSelect("topfi"); }}>
+              }} onKeyDown={(event) => selectOnKey(event, () => onSelect("topfi"))}>
             {selectedId === "topfi" && active && <TopfiWidgetPreview previewUrl={topfiPreviewUrl} subtitles={topfiSubtitles} />}
             {selectedId === "topfi" && <CornerHandles name="Topfi" disabled={!topfiPlacementReady || topfiDisabled} />}
           </div>}
@@ -550,12 +556,7 @@ export function SceneView({ alerts, media, savedSceneSize, pendingFrames, placem
               data-target-id={id} aria-current={selectedId === id ? "true" : undefined}
               tabIndex={hidden ? -1 : 0}
               onClick={() => { if (!hidden) onSelect(id); }}
-              onFocus={(event) => { if (event.target === event.currentTarget && !hidden) onSelect(id); }}
-              onKeyDown={(event) => {
-                if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget && !hidden) {
-                  event.preventDefault(); onSelect(id);
-                }
-              }}>
+              onKeyDown={(event) => { if (!hidden) selectOnKey(event, () => onSelect(id)); }}>
               {alert?.used_by?.[0] ? <EventIcon type={(alert.used_by[0] as { event?: string }).event} /> : <span className="ev-icon" aria-hidden="true" />}
               <div className="scene-list-title"><strong title={name}>{name}</strong>
                 {alert ? <span className="scene-list-sub">{usage ?? "In keiner Regel"}</span>
@@ -611,6 +612,13 @@ function describeCropClamps(fields: readonly CropClampField[]): string[] {
     "avatar-ring": "Avatar-Ring wird angepasst"
   };
   return fields.length > 0 ? [...new Set(fields)].map((field) => labels[field]) : ["Rahmen wird begrenzt"];
+}
+
+/** Focus alone selects nothing: tabbing past would hand the shared fields to another target. */
+function selectOnKey(event: ReactKeyboardEvent<HTMLElement>, select: () => void): void {
+  if ((event.key !== "Enter" && event.key !== " ") || event.target !== event.currentTarget) return;
+  event.preventDefault();
+  select();
 }
 
 const fieldLabels = { x: "X", y: "Y", width: "Breite" } as const;

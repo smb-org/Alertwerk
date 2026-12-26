@@ -27,17 +27,23 @@ function usingRules(rules: Rule[], alertId: number): Array<{ rule: Rule; topfiFa
 
 export function alertRuleUsage(rules: Rule[], alertId: number): Array<Record<string, unknown>> {
   return usingRules(rules, alertId).map(({ rule, topfiFallback }) => ({ id: rule.id, record_id: rule.record_id,
+    // Rank within its event type, as the rules page lists it.
+    position: rules.filter((other) => other.event_type === rule.event_type && other.position <= rule.position).length,
     revision: rule.revision, event_type: rule.event_type, name: rule.name, enabled: rule.enabled,
     is_fallback: rule.is_fallback, is_legacy_fallback: rule.is_legacy_fallback === true,
     topfi_fallback: topfiFallback }));
 }
 
-interface Choice { id: number; expected_revision: number; expected_record_id: string; replacement_alert_id: number | null }
+interface Choice {
+  id: number; expected_revision: number; expected_record_id: string;
+  replacement_alert_id: number | null; replacement_expected_record_id?: string;
+}
 
 function isChoice(value: unknown): value is Choice {
   return isRecord(value) && Number.isSafeInteger(value.id) && Number.isSafeInteger(value.expected_revision) &&
     typeof value.expected_record_id === "string" &&
-    (value.replacement_alert_id === null || Number.isSafeInteger(value.replacement_alert_id));
+    (value.replacement_alert_id === null || (Number.isSafeInteger(value.replacement_alert_id) &&
+      typeof value.replacement_expected_record_id === "string"));
 }
 
 /** Without a replacement the alert is dropped; a variant with nothing left ignores, as the dashboard writes it. */
@@ -62,16 +68,20 @@ export type AlertReplacement =
  * state exactly, so nothing changes that the person has not seen.
  */
 export function planAlertReplacement(rules: Rule[], alertId: number, requested: unknown,
-  alertExists: (id: number) => boolean): AlertReplacement {
+  alertRecordId: (id: number) => string | undefined): AlertReplacement {
   const invalid = (fields: ValidationIssue[]): AlertReplacement =>
     ({ error: "validation_failed", status: 400, extra: { fields } });
   if (!Array.isArray(requested) || !requested.every(isChoice)) return invalid([{ field: "rules", code: "shape" }]);
   const choices = new Map(requested.map((choice) => [choice.id, choice]));
   if (choices.size !== requested.length) return invalid([{ field: "rules", code: "duplicate" }]);
-  for (const [index, { replacement_alert_id: replacement }] of requested.entries()) {
+  for (const [index, { replacement_alert_id: replacement, replacement_expected_record_id: record }] of
+    requested.entries()) {
     const field = `rules[${index}].replacement_alert_id`;
     if (replacement === alertId) return invalid([{ field, code: "alert_reference" }]);
-    if (replacement !== null && !alertExists(replacement)) return { error: "replacement_not_found", status: 409 };
+    // Numbers are handed out again: the chosen alert is gone even if another one answers to its number.
+    if (replacement !== null && alertRecordId(replacement) !== record) {
+      return { error: "replacement_not_found", status: 409 };
+    }
   }
   const using = usingRules(rules, alertId);
   const changed: AlertReplacement = { error: "usage_changed", status: 409,

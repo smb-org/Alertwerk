@@ -101,8 +101,10 @@ function createRule(channel: Channel, name: string, choices: Json[], extra: Json
 const rules = async (channel: Channel): Promise<Json[]> => (await apiJson(channel, "/rules")).rules;
 const usage = (channel: Channel, alert: Json): Promise<Json> => apiJson(channel, `/alerts/${alert.id}/usage`);
 const identity = (row: Json): Json => ({ expected_revision: row.revision, expected_record_id: row.record_id });
-const chosen = (used: Json, replacement: number | null): Json[] => used.rules.map((rule: Json) =>
-  ({ id: rule.id, ...identity(rule), replacement_alert_id: replacement }));
+const replacing = (alert: Json | null): Json => alert === null ? { replacement_alert_id: null }
+  : { replacement_alert_id: alert.id, replacement_expected_record_id: alert.record_id };
+const chosen = (used: Json, replacement: Json | null): Json[] => used.rules.map((rule: Json) =>
+  ({ id: rule.id, ...identity(rule), ...replacing(replacement) }));
 const remove = (channel: Channel, alert: Json, list?: unknown): Promise<Response> =>
   api(channel, `/alerts/${alert.id}`, "DELETE", { ...identity(alert), ...(list === undefined ? {} : { rules: list }) });
 
@@ -135,7 +137,7 @@ const breakHistory = (channel: Channel, when = "1"): Promise<unknown> => sql(cha
 describe("history of a replaced and deleted alert", () => {
   it("writes one entry with the alert and every switched rule", async () => {
     const { channel, old, next } = await setup();
-    const list = chosen(await usage(channel, old), next.id);
+    const list = chosen(await usage(channel, old), next);
     const since = await lastSeq(channel);
     expect((await remove(channel, old, list)).status).toBe(204);
     const entries = await history(channel, since);
@@ -152,7 +154,7 @@ describe("history of a replaced and deleted alert", () => {
 
   it("changes nothing if a rule cannot be recorded", async () => {
     const { channel, old, next } = await setup();
-    const list = chosen(await usage(channel, old), next.id);
+    const list = chosen(await usage(channel, old), next);
     const untouched = await rules(channel);
     const since = await lastSeq(channel);
     await breakHistory(channel, "NEW.element_kind = 'rule'");
@@ -168,7 +170,7 @@ describe("history of a replaced and deleted alert", () => {
     const { channel, old, next } = await setup();
     const spare = await createAlert(channel, "Weg");
     expect((await remove(channel, spare)).status).toBe(204);
-    const response = await remove(channel, old, chosen(await usage(channel, old), spare.id));
+    const response = await remove(channel, old, chosen(await usage(channel, old), spare));
     expect(await response.json()).toEqual({ error: "replacement_not_found" });
     await apiJson(channel, `/alerts/${spare.id}/usage`, "GET", undefined, 404);
     await apiJson(channel, `/alerts/${next.id}/usage`);
@@ -216,7 +218,7 @@ describe("replace and delete a used alert", () => {
     expect(used.events).toEqual([]);
     expect(used.rules.map((rule: Json) => rule.id).sort()).toEqual([split.id, off.id, voice.id].sort());
     expect(used.rules.find((rule: Json) => rule.id === off.id)).toEqual({ id: off.id, record_id: off.record_id,
-      revision: 1, event_type: "channel.cheer", name: "Aus", enabled: false, is_fallback: false,
+      revision: 1, position: 2, event_type: "channel.cheer", name: "Aus", enabled: false, is_fallback: false,
       is_legacy_fallback: false, topfi_fallback: false });
     expect(used.rules.find((rule: Json) => rule.id === voice.id)).toMatchObject({ topfi_fallback: true });
 
@@ -229,7 +231,7 @@ describe("replace and delete a used alert", () => {
   it("moves all rules to another alert and deletes in one step", async () => {
     const { channel, old, next, split, off, voice } = await setup();
     const before = await rules(channel);
-    const response = await remove(channel, old, chosen(await usage(channel, old), next.id));
+    const response = await remove(channel, old, chosen(await usage(channel, old), next));
     expect(response.status, await response.clone().text()).toBe(204);
     const after = await rules(channel);
     const find = (list: Json[], rule: Json): Json => list.find((item) => item.id === rule.id)!;
@@ -249,7 +251,7 @@ describe("replace and delete a used alert", () => {
   it("plays nothing where asked, with a choice per rule", async () => {
     const { channel, old, next, split, off, voice } = await setup();
     const list = chosen(await usage(channel, old), null).map((entry) =>
-      entry.id === voice.id ? { ...entry, replacement_alert_id: next.id } : entry);
+      entry.id === voice.id ? { ...entry, ...replacing(next) } : entry);
     expect((await remove(channel, old, list)).status).toBe(204);
     const after = await rules(channel);
     expect(after.find((rule) => rule.id === split.id)!.choices).toEqual([
@@ -274,15 +276,22 @@ describe("replace and delete a used alert", () => {
     // "Play nothing" is no option for the fallback alert of a spoken alert.
     await rejected(chosen(used, null), 400, { error: "validation_failed",
       fields: [{ code: "replacement_required" }] });
-    await rejected(chosen(used, old.id), 400, { error: "validation_failed" });
+    await rejected(chosen(used, old), 400, { error: "validation_failed" });
     await rejected("alle", 400, { error: "validation_failed" });
-    await rejected([...chosen(used, next.id), chosen(used, next.id)[0]], 400, { error: "validation_failed" });
-    await rejected(chosen(used, 999), 409, { error: "replacement_not_found" });
-    await rejected(chosen(used, next.id).filter((entry) => entry.id !== off.id), 409, { error: "usage_changed" });
-    await rejected(chosen(used, next.id).map((entry) => entry.id === voice.id
+    await rejected([...chosen(used, next), chosen(used, next)[0]], 400, { error: "validation_failed" });
+    await rejected(chosen(used, { id: 999, record_id: next.record_id }), 409, { error: "replacement_not_found" });
+    await rejected(chosen(used, next).filter((entry) => entry.id !== off.id), 409, { error: "usage_changed" });
+    await rejected(chosen(used, next).map((entry) => entry.id === voice.id
       ? { ...entry, expected_revision: 99 } : entry), 409, { error: "usage_changed" });
-    await rejected(chosen(used, next.id).map((entry) => entry.id === voice.id
+    await rejected(chosen(used, next).map((entry) => entry.id === voice.id
       ? { ...entry, expected_record_id: "anders" } : entry), 409, { error: "usage_changed" });
+    // The number was given to another alert since the choice: nothing may move onto it.
+    await rejected(chosen(used, { id: next.id, record_id: "anders" }), 409, { error: "replacement_not_found" });
+    await rejected(chosen(used, next).map((entry) => ({ ...entry, replacement_expected_record_id: undefined })),
+      400, { error: "validation_failed" });
+    // Every rule of every type in one request is larger than the other requests may be.
+    await rejected(Array.from({ length: 1500 }, (_, index) =>
+      ({ ...chosen(used, next)[0], id: index + 1 })), 409, { error: "usage_changed" });
     // Without `rules` the deletion behaves as before.
     await rejected(undefined, 409, { error: "in_use" });
   });
@@ -293,7 +302,7 @@ describe("replace and delete a used alert", () => {
     const used = await usage(channel, old);
     expect(used.events).toEqual([{ seq: expect.any(Number), status: "queued" }]);
     const untouched = await rules(channel);
-    const response = await remove(channel, old, chosen(used, next.id));
+    const response = await remove(channel, old, chosen(used, next));
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "in_use",
       used_by: [{ kind: "event", id: used.events[0].seq, name: "queued" }] });
@@ -302,7 +311,7 @@ describe("replace and delete a used alert", () => {
 
   it("stays locked while the channel runs on a newer schema", async () => {
     const { channel, old, next } = await setup();
-    const list = chosen(await usage(channel, old), next.id);
+    const list = chosen(await usage(channel, old), next);
     const untouched = await rules(channel);
     await sql(channel, "UPDATE kv SET value = '18' WHERE key = 'schema_version'");
     const response = await remove(channel, old, list);

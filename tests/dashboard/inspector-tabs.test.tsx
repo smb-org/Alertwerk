@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Inspector } from "../../src/dashboard/editor/Inspector";
 import { LayerList } from "../../src/dashboard/editor/LayerList";
 import { Timeline } from "../../src/dashboard/editor/Timeline";
@@ -258,5 +258,22 @@ describe("Scrollposition und leerer Reiter", () => {
     act(() => { store.actions.setSelectedLayer(null); });
     expect(panel("layer").tabIndex).toBe(0);
     expect(panel("layer").textContent).toContain("Keine Ebene gewählt.");
+  });
+});
+
+describe("Ebenenliste beim Tippen", () => {
+  it("scrollt bei Eingaben nicht und bei einer Auswahl nur die Liste", async () => {
+    const page = vi.fn();
+    HTMLElement.prototype.scrollIntoView = page;
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation((run) => { run(0); return 0; });
+    const store = setup();
+    act(() => { store.actions.setEditorOpen(true); store.actions.setSelectedLayer(text.id); });
+    frames.mockClear();
+    act(() => { store.actions.mutate((next) => { Object.assign(next.layers[0]!, { text: "neu" }); }); });
+    expect(frames).not.toHaveBeenCalled();
+    act(() => { store.actions.setSelectedLayer(video.id); });
+    expect(frames).toHaveBeenCalled();
+    expect(page).not.toHaveBeenCalled();
+    frames.mockRestore();
   });
 });

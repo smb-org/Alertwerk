@@ -49,7 +49,10 @@ export function LayerToolbar({ store, media }: { store: EditorStore; media: read
   const layerId = layer.id;
   const color = colorOf(layer);
   const mediaIds = layer.type === "image" || layer.type === "video" ? selectedMediaIds(layer) : [];
-  const shown = previewMedia?.layerId === layerId ? Math.max(0, mediaIds.indexOf(previewMedia.mediaId)) : 0;
+  // Without a choice the preview plays the main entry, which need not be the first one.
+  const shownId = previewMedia?.layerId === layerId ? previewMedia.mediaId : mediaIds.length > 0 ?
+    (layer as { media_id: number }).media_id : 0;
+  const shown = Math.max(0, mediaIds.indexOf(shownId));
   const size = `${layer.w.toFixed(1).replace(".", ",")} × ${layer.h.toFixed(1).replace(".", ",")} %`;
 
   function show(step: number): void {

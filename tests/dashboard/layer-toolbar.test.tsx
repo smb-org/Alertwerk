@@ -63,6 +63,18 @@ describe("Leiste der gewählten Ebene", () => {
     expect(store.getSnapshot().doc).toEqual(before);
   });
 
+  it("zählt ab dem Hauptmedium, auch wenn es nicht vorne in der Liste steht", () => {
+    const store = createEditorStore();
+    const listed = structuredClone(doc);
+    Object.assign(listed.layers[0]!, { type: "video", media_id: 4, media_list: { ids: [3, 4], mode: "shuffle" } });
+    store.actions.setDocument(listed, "Alert", { id: 1, recordId: "r", revision: 1 });
+    act(() => { store.actions.setSelectedLayer("i"); });
+    renderDashboard(<LayerToolbar store={store} media={[]} />);
+    expect(document.querySelector("[data-toolbar-medium]")?.textContent).toBe("2/2");
+    press('[data-toolbar-action="next-medium"]');
+    expect(store.getSnapshot().preview.media).toEqual({ layerId: "i", mediaId: 3 });
+  });
+
   it("setzt Eingang und Ausgang über Kacheln", () => {
     const store = setup();
     press('[data-motion="enter"] input[value="slide"]');
