@@ -63,7 +63,7 @@ function minVisibleBesideLate(input: VoiceOrderInput, layers: CompositionLayer[]
 }
 
 /** Length of a group by the duration setting: as an alert with only these layers and no sound would have. */
-function groupLength(input: VoiceOrderInput, group: CompositionLayer[]): number {
+export function groupLength(input: VoiceOrderInput, group: CompositionLayer[]): number {
   const chosen = group.filter((layer) => layer.id === input.choice?.layer_id);
   const doc: AlertDocument = { ...input.doc, sound_media_id: null, layers: chosen.length > 0 ? chosen : group };
   const durations = new Map<number, number>();

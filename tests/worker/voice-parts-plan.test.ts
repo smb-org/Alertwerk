@@ -269,6 +269,44 @@ describe("the video of a scene", () => {
       { layers: ["clip"], ends: [{ id: "clip", ms: 3_000, by: "clip" }], ms: 3_000, cap_ms: 30_000 }]);
   });
 
+  describe("beside another video without an exact duration", () => {
+    const media: AlertDocument["duration"] = { mode: "media", min_ms: 6_000, max_ms: 30_000 };
+    const times = (setup: Setup) => {
+      const { visual_ms, visible_ms, voice_order } = sceneOf({ duration: media, voice: voiceOf("after", "after"), ...setup });
+      const { first_ms, min_visible_ms } = voice_order!.plan;
+      return { first_ms, min_visible_ms, visual_ms, visible_ms };
+    };
+
+    it.each([
+      ["a picture", PICTURE, V20, media, 6_000, 16_000],
+      ["a longer video", V20, V3, media, 20_000, 30_000],
+      ["a shorter video", V10, V20, media, 10_000, 20_000],
+      ["a video of unknown length", UNKNOWN, V20, media, 6_000, 16_000],
+      ["a picture for a fixed duration", PICTURE, V20, fixed(8_000), 8_000, 18_000]
+    ] as const)("stands as long as the chosen entry needs: %s", (_name, chosen, beside, duration, videoMs, endMs) => {
+      // `visual_ms` ist im Overlay die Mindestlänge, wenn kein Teil zu hören war.
+      expect(times({ layers: [list("list"), video("clip", beside)], chosen, duration }))
+        .toEqual({ first_ms: videoMs, min_visible_ms: videoMs, visual_ms: videoMs, visible_ms: endMs });
+    });
+
+    it("counts only the chosen entry with a layer that ends with the voice", () => {
+      const layers = [list("list"), video("clip", V20), text("title", withVoice)];
+      expect(times({ layers, chosen: PICTURE })).toMatchObject({ min_visible_ms: 6_000, visible_ms: 16_000 });
+    });
+
+    it("keeps the longest video when the chosen layer is not shown or there is no list", () => {
+      const expected = { first_ms: 20_000, min_visible_ms: 20_000, visual_ms: 20_000, visible_ms: 30_000 };
+      const hidden = { ...list("list"), states: ["neutral" as const] };
+      expect(times({ layers: [hidden, video("clip", V20)], chosen: PICTURE })).toEqual(expected);
+      expect(times({ layers: [video("short", V3), video("clip", V20)] })).toEqual(expected);
+    });
+
+    it("leaves the same alert without parts of speech as it is", () => {
+      const scene = sceneOf({ layers: [list("list"), video("clip", V20)], chosen: PICTURE, duration: media, voice: null });
+      expect(scene).toMatchObject({ visual_ms: 20_000, visible_ms: 20_000 });
+    });
+  });
+
   it("ends with the last of two videos", () => {
     expect(planned({ layers: [video("short", V3), video("long", V10)] })).toEqual([10_000, { layers: ["short", "long"],
       ends: [{ id: "short", ms: 3_000, by: "clip" }, { id: "long", ms: 10_000, by: "clip" }], ms: 10_000, cap_ms: 30_000 }]);

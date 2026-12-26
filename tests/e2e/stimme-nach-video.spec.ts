@@ -1,8 +1,9 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { composeAlertScene, type SceneMedia } from "../../src/channel/scene-media";
+import { applyMediaChoice } from "../../src/shared/media-list";
 import { applySceneTrim } from "../../src/shared/scene-trim";
-import type { AlertDocument, LayerAnimation, ResolvedScene } from "../../src/shared/types";
+import type { AlertDocument, LayerAnimation, ResolvedScene, VideoLayer } from "../../src/shared/types";
 import { recordWebm, toneWav } from "./recorded-video";
 import { call, createAlert, registerZuschnittHooks, trimMedia, uploadMedia } from "./zuschnitt-helpers";
 
@@ -208,3 +209,40 @@ test("Startfall: Fehlt die Videodatei, kommt die Stimme trotzdem", async ({ page
   expect(all.length).toBeGreaterThan(20);
   expect(all.filter((frame) => !frame.textVisible)).toEqual([]);
 });
+
+for (const heard of [true, false]) {
+  test(`Startfall: Neben einer Medienliste endet der Alert nach dem gewählten Bild${heard ? "" : ", auch ohne hörbare Stimme"}`, async ({ page }) => {
+    const pictureMs = 1_000;
+    const recorded = await recordWebm(page, 2_500);
+    const stored = await uploadMedia(page, "startfall.webm", "video/webm", recorded.body, recorded.durationMs);
+    const picture = await uploadMedia(page, "startfall.png", "image/png", await page.screenshot());
+    const voice = await uploadMedia(page, "startfall.wav", "audio/wav", toneWav(VOICE_MS), VOICE_MS);
+    const storedDoc = startCase(stored.id);
+    const clip = storedDoc.layers[0] as VideoLayer;
+    storedDoc.duration = { mode: "media", min_ms: pictureMs, max_ms: 30_000 };
+    storedDoc.layers.push({ ...clip, id: "list", name: "Liste", x: 75, w: 20, audio: false,
+      media_list: { ids: [stored.id, picture.id] } });
+    const choice = { layer_id: "list", media_id: picture.id, kind: "image" as const };
+    // Das Nachbarvideo zählt mit 8 s, länger als der ganze Alert.
+    const alert = composeAlertScene({ storedDoc, doc: applyMediaChoice(storedDoc, choice), choice, lengthState: "normal",
+      event: { type: "channel.cheer", placeholders: { name: "Testname" } }, canvas: { w: 1920, h: 1080 }, ttsUrl: null, ttsMs: 0,
+      voice: { parts: [{ url: heard ? voice.url : "/media/c/4567/fehlt.wav", ms: VOICE_MS, at: "after" }], last_at: "after" },
+      textOverride: null, aiText: null },
+    { urls: new Map([[stored.id, { url: stored.url, kind: "video" }], [picture.id, { url: picture.url, kind: "image" }]]),
+      available: new Set([stored.id, picture.id]), soundUrl: null, fileDurations: new Map([[stored.id, 8_000]]), rows: new Map() });
+    expect(alert.scene).toMatchObject({ visible_ms: pictureMs + VOICE_MS + TAIL_MS, voice_order: { plan: { first_ms: pictureMs } } });
+    const { doneMs, media } = await play(await openOverlay(page), alert);
+
+    expectNear(first(media, "video", "pause"), pictureMs);
+    if (heard) {
+      const speakMs = first(media, "audio", "playing")!;
+      expectNear(speakMs, pictureMs);
+      expectNear(doneMs, speakMs + VOICE_MS + TAIL_MS);
+    } else {
+      expect(first(media, "audio", "playing")).toBeUndefined();
+      expect(doneMs).toBeGreaterThan(pictureMs - 100);
+      // Höchstens die Wartezeit auf das Audio kommt dazu.
+      expect(doneMs).toBeLessThan(pictureMs + 2_000 + SLACK_MS);
+    }
+  });
+}

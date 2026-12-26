@@ -4,7 +4,7 @@ import {
   VOICE_START_MAX_MS, type MediaChoice
 } from "./media-list";
 import type { AlertDocument, CompositionLayer, SceneVoicePart, SceneVoicePlan, SceneVoiceVideo, VoicePosition } from "./types";
-import { voiceOrderLengths, type VoiceOrderInput } from "./voice-order";
+import { groupLength, voiceOrderLengths, type VoiceOrderInput } from "./voice-order";
 import { isVideoLayer } from "./voice-parts";
 import { voicePartsEnd, voicePartsNext, type VoicePartsState } from "./voice-parts-run";
 
@@ -27,6 +27,8 @@ export interface VoicePartsTimingInput extends VoiceOrderInput {
 
 export interface VoicePartsTiming {
   plan: SceneVoicePlan;
+  /** Länge, wenn kein Teil zu hören ist. */
+  visual_ms: number;
   visible_ms: number;
   start_wait_ms?: number;
   audio_end_ms?: number;
@@ -51,13 +53,16 @@ export function withoutVideoAnchors(doc: AlertDocument, choice: MediaChoice | nu
 export function voicePartsTiming(input: VoicePartsTimingInput): VoicePartsTiming {
   const { voice } = input;
   const layers = input.doc.layers.filter((layer) => input.layerIds.has(layer.id));
-  const lengths = voiceOrderLengths(input);
+  // Wie das Ende des Videos bestimmt auch die Mindestlänge allein der gewählte Eintrag. Die genaue Dauer rechnet schon so.
+  const choiceDecides = !input.exact && layers.some((layer) => layer.id === input.choice?.layer_id);
+  const visualMs = choiceDecides ? groupLength(input, layers) : input.visualMs;
+  const lengths = voiceOrderLengths({ ...input, visualMs });
   const plan: SceneVoicePlan = {
     first_ms: 0,
     sound_wait_ms: Math.min(input.soundMs, VOICE_START_MAX_MS),
     wait_ms: VOICE_ORDER_WAIT_MS,
     last_at: voice.last_at,
-    min_visible_ms: lengths?.min_visible_ms ?? input.visualMs,
+    min_visible_ms: lengths?.min_visible_ms ?? visualMs,
     late_ms: lengths?.late ? lengths.rest_ms : 0,
     video: sceneVideo(input, layers)
   };
@@ -74,13 +79,14 @@ export function voicePartsTiming(input: VoicePartsTimingInput): VoicePartsTiming
     lateMs: plan.late_ms,
     hasLate: lengths?.late === true,
     minVisibleMs: plan.min_visible_ms,
-    visualMs: input.visualMs,
+    visualMs,
     leaveExitMs: longestExitMs(leaving),
     allLeave: leaving.length > 0 && layers.every((layer) => layer.end === "with_voice" || layer.type === "speaking"),
     limitMs: reserve ? EXACT_VISIBLE_MAX_MS : VOICE_ORDER_VISIBLE_MAX_MS
   });
   return {
     plan,
+    visual_ms: visualMs,
     visible_ms: endMs,
     ...(reserve ? { start_wait_ms: EXACT_START_WAIT_MS } : {}),
     ...(input.exact ? {} : { audio_end_ms: endMs })
