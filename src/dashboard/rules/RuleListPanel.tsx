@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import type { Rule, RuleEventType } from "../../shared/types";
 import { mergeGiftRules } from "../../shared/gift-rules";
 import { InheritedRuleRow } from "./InheritedRuleRow";
@@ -11,9 +11,10 @@ import type { AlertChoice, CounterItem, RuleListItem } from "./rule-types";
 // Der Fehler-Toast kommt schon aus useWrite.onError; hier bleibt nichts zu tun.
 function ignoreRejectedWrite(): void { /* bereits gemeldet */ }
 
-export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
+export function RuleListPanel({ query, onQuery, eventType, eventLabel, rules, subRules, allRules, alerts, lists, counters, selectedId, busy, loading, subLoading,
   loadingAnnounced, templateOpen, onToggleTemplates, onTemplate, onNewRule, onOpenSubRule, onSelect, onEdit, onToggle, onDelete,
   onMove, newDraft }: {
+  query: string; onQuery: (query: string) => void;
   eventType: RuleEventType; eventLabel: string; rules: Rule[]; subRules: Rule[]; allRules: Rule[] | undefined;
   alerts: AlertChoice[]; lists: RuleListItem[]; counters: CounterItem[]; selectedId: number | undefined; busy: boolean;
   loading: { data: unknown; isPending: boolean; isFetching: boolean; isError: boolean; error: unknown };
@@ -62,7 +63,6 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
   }
   const showList = loading.data !== undefined;
   // Die Suche blendet nur aus, die Reihenfolge und das Verschieben rechnen weiter mit allen Regeln.
-  const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const matches = (rule: Rule) => needle === "" || [rule.name, conditionsText(rule, lists),
     ...outcomes(rule, alerts, counters)].join(" ").toLowerCase().includes(needle);
@@ -72,7 +72,7 @@ export function RuleListPanel({ eventType, eventLabel, rules, subRules, allRules
       <h2 data-rule-event-label className="sr-only">{eventLabel}</h2>
       <span className="rules-count">{loading.data === undefined ? "" : String(count) + (count === 1 ? " Regel" : " Regeln") + ", von oben geprüft"}</span>
       <input type="search" className="rules-search" aria-label="Regeln dieser Linie suchen" placeholder="Suchen" value={query}
-        onChange={(event) => setQuery(event.currentTarget.value)} />
+        onChange={(event) => onQuery(event.currentTarget.value)} />
       <div className="action-row">
         <div className="rule-template-control">
           <button type="button" className="btn-small" data-rule-template aria-expanded={templateOpen}

@@ -3499,11 +3499,9 @@ describe("rules page editor", () => {
     expect(window.document.querySelector("[data-new-counter-label]")).toBeInTheDocument();
   });
 
-  it("applies only the latest counter creation response", async () => {
+  it("creates one counter at a time per action", async () => {
     let finishFirst!: (response: Response) => void;
-    let finishSecond!: (response: Response) => void;
     const firstGate = new Promise<Response>((resolve) => { finishFirst = resolve; });
-    const secondGate = new Promise<Response>((resolve) => { finishSecond = resolve; });
     let createCount = 0;
     const counterRule = { ...roundTripRule, always_actions: [{ type: "counter", counter: "subs", delta: 1 }] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -3511,7 +3509,7 @@ describe("rules page editor", () => {
       if (url.pathname.endsWith("/alerts")) return Response.json({ alerts: [{ id: 3, name: "Alert 3" }] });
       if (url.pathname.endsWith("/counters") && init.method === "POST") {
         createCount++;
-        return createCount === 1 ? firstGate : secondGate;
+        return firstGate;
       }
       if (url.pathname.endsWith("/counters")) return Response.json({ counters: [
         { name: "subs", label: "Subs", value: 0, goal: null }
@@ -3528,18 +3526,12 @@ describe("rules page editor", () => {
     fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
     await vi.waitFor(() => expect(createCount).toBe(1));
 
-    fireEvent.change(window.document.querySelector("[data-new-counter-label]") as HTMLInputElement,
-      { target: { value: "Second counter" } });
+    // Solange die Anfrage läuft, legt dieselbe Aktion keinen zweiten an.
+    expect(window.document.querySelector("[data-create-counter]")).toBeDisabled();
     fireEvent.click(window.document.querySelector("[data-create-counter]") as HTMLButtonElement);
-    await vi.waitFor(() => expect(createCount).toBe(2));
+    expect(createCount).toBe(1);
     finishFirst(Response.json({ name: "first_counter", label: "First counter", value: 0, goal: null }, { status: 201 }));
-    await vi.waitFor(() => expect(queryClient.getQueryData(keys.channel("1234", "counters"))).toEqual({ counters: expect.arrayContaining([
-      { name: "first_counter", label: "First counter", value: 0, goal: null }
-    ]) }));
-    expect(window.document.querySelector("[data-action-counter]")).toHaveValue("subs");
-
-    finishSecond(Response.json({ name: "second_counter", label: "Second counter", value: 0, goal: null }, { status: 201 }));
-    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("second_counter"));
+    await vi.waitFor(() => expect(window.document.querySelector("[data-action-counter]")).toHaveValue("first_counter"));
   });
 
   it("keeps custom counter input mounted when its value is one", async () => {

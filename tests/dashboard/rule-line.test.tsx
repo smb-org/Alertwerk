@@ -126,4 +126,17 @@ describe("Review-Funde Linien", () => {
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "gibtsnicht" } });
     expect(screen.getByText("Keine Regel gefunden.")).toBeInTheDocument();
   });
+
+  it("10b: die Plansuche zeigt jede passende „Sonst“-Regel einzeln mit ihrer Ereignisart", () => {
+    const sub = rule({ id: 2, event_type: "alertwerk.sub", include_gifts: true, is_fallback: true, name: "Sonst" });
+    const gift = rule({ id: 3, event_type: "channel.subscription.gift", is_fallback: true, name: "Sonst" });
+    const onOpen = vi.fn();
+    render(<LinePlan rules={[sub, gift]} visibleEventTypes={["channel.subscription.gift"]} alerts={[{ id: 3, name: "Konfetti" }]}
+      lists={[]} counters={[]} failed={false} onRetry={() => undefined} onOpen={onOpen} />);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "konfetti" } });
+    const rests = [...document.querySelectorAll<HTMLButtonElement>(".plan-rest button")];
+    expect(rests).toHaveLength(2);
+    rests.forEach((button) => fireEvent.click(button));
+    expect(onOpen.mock.calls.map(([type]) => type)).toEqual(["alertwerk.sub", "channel.subscription.gift"]);
+  });
 });
