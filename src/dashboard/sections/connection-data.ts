@@ -139,15 +139,6 @@ export function useConnectionLinks(channelId: string, { enabled = true, reloadOn
   });
 }
 
-export function useConnectionMembers(channelId: string) {
-  return useQuery({
-    queryKey: keys.members(channelId),
-    queryFn: ({ signal }) => request<{ members?: ConnectionMember[] }>(
-      `/api/c/${encodeURIComponent(channelId)}/members`, { signal }
-    )
-  });
-}
-
 export function useSessionChannels({ enabled = true }: QueryOptions = {}) {
   return useQuery({
     queryKey: keys.me,

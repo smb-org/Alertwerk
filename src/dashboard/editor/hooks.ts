@@ -5,7 +5,3 @@ export function useEditor<T>(store: EditorStore, selector: (snapshot: EditorSnap
   const getSelected = useCallback(() => selector(store.getSnapshot()), [selector, store]);
   return useSyncExternalStore(store.subscribe, getSelected, getSelected);
 }
-
-export function useEditorTime(store: EditorStore): number {
-  return useSyncExternalStore(store.subscribeTime, store.getTimeSnapshot, store.getTimeSnapshot);
-}

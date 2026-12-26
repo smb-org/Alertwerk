@@ -177,3 +177,46 @@
   .mt-row{flex-wrap:wrap}
   .mt-row>input{flex-basis:160px}
 }
+
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+.card{min-width:0;background:var(--color-deck);border:1px solid var(--color-line);border-radius:12px;padding:16px}
+.media-preview{display:block;width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;border-radius:8px}
+.media-card p{margin:6px 0;font-size:12px}
+.media-meta{display:flex;align-items:center;gap:8px;font:12px "Commit Mono",monospace}
+.media-card .media-kind{font-family:"Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
+.media-card>p:nth-last-of-type(1){display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.media-kind{display:inline-flex;padding:2px 8px;border:1px solid var(--color-line);border-radius:999px;color:var(--color-muted);font-size:11px}
+.media-card audio{display:none}
+.media-usage{display:grid;gap:8px}
+.media-usage-text{display:flex;flex-wrap:wrap;gap:4px 0;margin:0;color:var(--color-ink);font:12px/1.4 "Commit Mono","Commit Mono Fallback",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.media-usage-text>span{white-space:pre-wrap}
+.media-usage-text>.media-usage-hint{margin-left:16px;white-space:normal;font-family:"Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif}
+.media-usage-bar{height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
+.media-usage-bar>span{display:block;height:100%;background:var(--color-muted)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-bar>span{background:var(--color-signal)}
+.media-usage:is([data-level=low],[data-level=full]) .media-usage-hint{color:var(--color-signal)}
+@media(max-width:600px){
+  .media-usage-text{align-content:start;min-height:38px}
+  .media-usage-text>span{flex:1 0 100%}
+  .media-usage-text>.media-usage-hint{margin-left:0}
+}
+.media-empty{margin:0;color:var(--color-muted);font-size:13px}
+.media-preview{background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+.media-audio-preview{position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;color:var(--color-muted)}
+.media-audio-wave{display:flex;align-items:center;justify-content:center;width:72px;height:72px;color:var(--color-muted);opacity:.9}
+.media-audio-wave svg{width:64px;height:64px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.media-audio-play{position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0;border:1px solid var(--color-line-ctl);border-radius:50%;background:var(--color-scrim);color:var(--color-ink)}
+.media-audio-play svg{width:14px;height:14px;fill:currentColor}
+.media-audio-play[aria-pressed=true]{color:var(--color-signal)}
+.media-card-name{display:block;width:100%;padding-inline:0;border-color:transparent;background:transparent;text-overflow:ellipsis}
+.media-card-name:is(:focus,[data-editing=true]){padding-inline:10px}
+.media-card-name[data-editing=true]{border-color:var(--color-line);background:var(--color-ground)}
+.media-name-form{margin-top:6px}
+/* Die Knöpfe liegen über Art und Größe: Beim Umbenennen ändert die Karte ihre Höhe nicht. */
+.media-name-line{position:relative;display:grid;align-items:center;min-height:32px;margin:6px 0 2px}
+.media-name-line>.media-meta{margin:0}
+.media-name-line[data-editing=true]>.media-meta{visibility:hidden}
+.media-name-actions{position:absolute;top:0;right:0;left:0;display:flex;gap:8px}
+.media-name-actions button{flex:none;padding:0 10px;font-size:12px}
+}

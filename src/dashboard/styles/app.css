@@ -1,7 +1,6 @@
-@layer theme, legacy, utilities;
+@layer theme, base, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
-@import "./legacy.css" layer(legacy);
 @import "./shell.css";
 @import "./channel.css";
 /* Beispielklassen aus Tests gehören nicht in die Auslieferung. */
@@ -398,5 +397,95 @@ body {
 /* Am unteren Rand, damit die Knöpfe einer Reihe auf einer Höhe stehen. */
 .media-trash-actions{display:grid;gap:8px;margin-top:auto;padding-top:12px}
 .media-usage-text{align-items:baseline}
-@media(max-width:600px){}
 
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+/* Ersatzschrift mit den Maßen von Schibsted Grotesk, damit beim Nachladen der Webschrift nichts springt.
+   Herleitung: size-adjust je Gewicht = Summe der Zeichenbreiten aller deutschen UI-Texte in src/dashboard,
+   Schibsted (variable Achse auf das Gewicht gesetzt) geteilt durch Arial bzw. Arial Bold:
+   400: 1,041 / 500: 1,057 / 600: 1,005 / 700: 1,026 / 800: 1,048 (700-900 gemeinsam: 1,03).
+   Ascent 2000 und Descent 528 von 2048 Einheiten, Gap 0, jeweils geteilt durch size-adjust. */
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:100 499;src:local("Arial"),local("Liberation Sans"),local("ArialMT");size-adjust:104.1%;ascent-override:93.81%;descent-override:24.77%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:500 599;src:local("Arial"),local("Liberation Sans"),local("ArialMT");size-adjust:105.7%;ascent-override:92.39%;descent-override:24.39%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:600 699;src:local("Arial Bold"),local("Liberation Sans Bold"),local("Arial-BoldMT");size-adjust:100.5%;ascent-override:97.17%;descent-override:25.65%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk Fallback";font-style:normal;font-weight:700 900;src:local("Arial Bold"),local("Liberation Sans Bold"),local("Arial-BoldMT");size-adjust:103.0%;ascent-override:94.81%;descent-override:25.03%;line-gap-override:0%}
+/* Commit Mono hat 600/1000 Vorschub wie Courier New (size-adjust 100 %), Ascent 900 und Descent 200 von 1000. */
+@font-face{font-family:"Commit Mono Fallback";font-style:normal;font-weight:100 599;src:local("Courier New"),local("Liberation Mono"),local("CourierNewPSMT");size-adjust:100%;ascent-override:90%;descent-override:20%;line-gap-override:0%}
+@font-face{font-family:"Commit Mono Fallback";font-style:normal;font-weight:600 900;src:local("Courier New Bold"),local("Liberation Mono Bold"),local("CourierNewPS-BoldMT");size-adjust:100%;ascent-override:90%;descent-override:20%;line-gap-override:0%}
+@font-face{font-family:"Schibsted Grotesk";font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/SchibstedGrotesk-latin.woff2') format('woff2')}
+@font-face{font-family:"Commit Mono";font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/CommitMono-400-latin.woff2') format('woff2')}
+@font-face{font-family:"Commit Mono";font-style:normal;font-weight:700;font-display:swap;src:url('/fonts/CommitMono-700-latin.woff2') format('woff2')}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-width:320px}
+h1,p{margin-top:0}
+h1{font-size:28px;line-height:34px;letter-spacing:-.02em;margin-bottom:4px}
+h2{font-size:16px;line-height:20px;margin:0}
+h3{font-size:13px;line-height:18px;margin:0;color:var(--color-muted);font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.panel,.panel-body{display:flex;flex-direction:column;gap:20px;min-width:0}
+.panel-intro{margin:0;color:var(--color-muted);font-size:13px}
+.panel-title{margin:0}
+.card-head{min-height:44px;margin:-4px 0 12px;padding:0 0 12px;border-bottom:1px solid var(--color-line);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card-head h2{font-size:16px;font-weight:700}
+.muted{color:var(--color-muted)}
+.mono,input[type=number]{font-family:"Commit Mono","Commit Mono Fallback",ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
+label{display:grid;gap:6px;color:var(--color-muted);font-size:12px;font-weight:400;min-width:0}
+input,select,textarea,button{font:400 13px/1.2 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;color:var(--color-ink);background:var(--color-ground);border:1px solid var(--color-line);border-radius:8px;min-width:0;min-height:32px;padding:0 10px}
+textarea{min-height:72px;padding:8px 10px;resize:vertical}
+input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--color-muted) 85%,transparent);font-weight:400}
+button{cursor:pointer;background:var(--color-raised);transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+button:hover:not(:disabled){border-color:var(--color-line-ctl);color:var(--color-ink)}
+button:disabled{opacity:1;color:var(--color-muted);background:transparent;border-color:var(--color-line);cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[role=tab]:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+a{color:var(--color-signal);text-decoration:none}
+.btn-primary{height:44px;min-height:44px;padding:0 18px;background:var(--color-signal);border-color:var(--color-signal);color:var(--color-ground);font-weight:700}
+.btn-small{height:32px;min-height:32px}
+[data-kind=error]{color:var(--color-danger)}
+.chip,.status-chip{min-height:24px;display:inline-flex;align-items:center;gap:7px;padding:0 10px;border:1px solid var(--color-line);border-radius:8px;color:var(--color-muted);font-size:12px;white-space:nowrap}
+.status-chip::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.status-chip[data-state=ok]{color:var(--color-ev-points);border-color:var(--color-line)}
+.status-chip[data-state=error]{color:var(--color-danger);border-color:color-mix(in srgb,var(--color-danger) 45%,var(--color-line))}
+.status-chip[data-overlay-warning]{height:32px}
+.status-chip[data-overlay-warning]:hover:not(:disabled){color:var(--color-danger);border-color:var(--color-danger)}
+.status-chip[data-overlay-warning][data-state=warning]:hover:not(:disabled){color:var(--color-signal);border-color:var(--color-signal)}
+.status-chip[data-state=warning]{color:var(--color-signal);border-color:color-mix(in srgb,var(--color-signal) 45%,var(--color-line))}
+/* Verlauf an den Rändern der Reiterleisten, gesetzt von useTabStrip. 24 px wie FADE in shell/tab-strip.ts. */
+[data-scroll-fade=start]{mask-image:linear-gradient(to right,transparent,var(--color-mask) 24px)}
+[data-scroll-fade=end]{mask-image:linear-gradient(to right,var(--color-mask) calc(100% - 24px),transparent)}
+[data-scroll-fade=both]{mask-image:linear-gradient(to right,transparent,var(--color-mask) 24px,var(--color-mask) calc(100% - 24px),transparent)}
+.property-check input{width:16px;height:16px;min-height:0;padding:0}
+.aside-preview{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+.aside-caption{margin:8px 0 0;color:var(--color-muted);font-size:12px}
+.box-config-conflict{box-sizing:border-box;display:flex;align-content:center;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;height:100%;padding:8px 10px;background:var(--color-raised);border:1px solid var(--color-line-ctl);border-radius:8px;font-size:12px;line-height:1.35}
+.box-config-conflict::before{content:"⚠";color:var(--color-signal)}
+.box-config-conflict button{background:transparent;border:0;color:var(--color-signal);padding:0;text-decoration:underline}
+.alert-preview{position:relative;aspect-ratio:16/9;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:32px 32px;background-position:0 0,16px 16px}
+.alert-preview-canvas{position:absolute;left:0;top:0;transform-origin:top left}
+.alert-preview-canvas .aw-layer,.aside-preview-canvas .aw-layer{position:absolute;box-sizing:border-box}
+.resize-nw{left:0;top:0;cursor:nwse-resize}
+.resize-n{left:50%;top:0;cursor:ns-resize}
+.resize-ne{right:0;top:0;cursor:nesw-resize}
+.resize-e{right:0;top:50%;cursor:ew-resize}
+.resize-se{right:0;bottom:0;cursor:nwse-resize}
+.resize-s{left:50%;bottom:0;cursor:ns-resize}
+.resize-sw{left:0;bottom:0;cursor:nesw-resize}
+.resize-w{left:0;top:50%;cursor:ew-resize}
+.snap-guide{position:absolute;z-index:50;pointer-events:none;border-color:var(--color-signal);border-style:dashed}
+.snap-guide-x{top:0;bottom:0;border-left:1px dashed}
+.snap-guide-y{left:0;right:0;border-top:1px dashed}
+.property-check{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--color-muted);font-size:12px;font-weight:400}
+.member-row{display:flex;align-items:center;gap:8px;justify-content:space-between;border-bottom:1px solid var(--color-line)}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.danger{color:var(--color-danger)!important}
+a.btn-small{display:inline-flex;align-items:center;justify-content:center;background:var(--color-raised);border:1px solid var(--color-line);color:var(--color-ink);padding:0 12px;border-radius:8px}
+.aside-preview-canvas{position:absolute;left:0;top:0;transform-origin:top left;pointer-events:none}
+:root{--savebar-height:var(--savebar-min);accent-color:var(--color-picked);font:14px/1.45 "Schibsted Grotesk","Schibsted Grotesk Fallback",Arial,sans-serif;background:var(--color-ground);color:var(--color-ink)}
+@media(max-width:600px){
+  .panel,.panel-body{gap:16px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+.status-chip[data-state=muted]{color:var(--color-muted);border-color:var(--color-line)}
+.member-row{min-height:36px}
+}

@@ -26,15 +26,6 @@ export function conditionSummary(condition: RuleCondition, fields: FieldDescript
   return (descriptor?.label ?? "Bedingung") + " " + op + " " + label;
 }
 
-export function formatCooldown(seconds: number): string {
-  if (seconds === 0) return "ohne Pause";
-  if (seconds === 86_400) return "höchstens 1× pro Tag";
-  if (seconds % 86_400 === 0) return String(seconds / 86_400) + " Tage Pause";
-  if (seconds % 3_600 === 0) return String(seconds / 3_600) + " Std Pause";
-  if (seconds % 60 === 0) return String(seconds / 60) + " Min Pause";
-  return String(seconds) + " Sek Pause";
-}
-
 // Acht Farben im Kreis, Nachbarn bleiben bei zehn Ausgängen verschieden. Kein Gelb: Das heißt „wichtig“.
 const shareColors = ["var(--color-ev-raid)", "var(--color-share-2)", "var(--color-share-3)", "var(--color-share-4)",
   "var(--color-ink)", "var(--color-ev-follow)", "var(--color-ev-points)", "var(--color-ev-bits)"];

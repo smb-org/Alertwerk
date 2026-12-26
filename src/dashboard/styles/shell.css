@@ -193,3 +193,57 @@ body[data-editor-open=true] .place-head{display:none}
 .rule-toggle[aria-checked=true],.topfi-switch input:checked{background:var(--color-picked)}
 .rule-toggle[aria-checked=true]::after,.topfi-switch input:checked::after{background:var(--color-picked-ink)}
 input[type=range]{accent-color:var(--color-line-ctl)}
+
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+.global-header{min-width:0;min-height:64px;padding:12px 28px;border-bottom:1px solid var(--color-line);display:flex;align-items:center;justify-content:space-between;gap:16px}
+.global-brand{display:flex;align-items:baseline;gap:12px;min-width:0}
+.global-brand strong{font-size:20px;letter-spacing:-.02em}
+.global-brand span{color:var(--color-muted);font-size:12px}
+.global-status{display:flex;align-items:center;gap:8px}
+.global-header:focus{outline:none}
+.overlay-popover{position:absolute;top:calc(100% + 9px);right:28px;width:min(340px,calc(100vw - 32px));max-height:calc(100dvh - var(--header-height) - 16px - var(--savebar-height,69px));overflow:auto;display:grid;justify-items:start;gap:12px;padding:16px;background:var(--color-raised);border:1px solid var(--color-line);border-radius:8px;box-shadow:0 12px 28px var(--color-shadow-popover);font-size:13px;line-height:1.45}
+.overlay-popover:focus{outline:none}
+.overlay-popover:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.overlay-popover p{margin:0}
+.overlay-popover .mono{white-space:nowrap}
+.overlay-popover a{color:var(--color-ink);text-decoration:underline;text-underline-offset:2px}
+.workspace-main{min-width:0;min-height:0;padding:24px 28px calc(var(--savebar-height) + 27px);overflow:auto}
+.section-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
+.sections{min-width:0}
+.logout-link{display:inline-flex;align-items:center;background:var(--color-raised);border:1px solid var(--color-line);padding:0 12px;border-radius:8px}
+@media(max-width:1279px){
+  .workspace-main{padding:20px 20px calc(var(--savebar-height) + 27px)}
+}
+@media(max-width:899px){
+  .workspace-main{padding:16px 16px calc(var(--savebar-height) + 27px)}
+  .global-header{padding:10px 16px}
+  .overlay-popover{right:16px}
+}
+@media(max-width:600px){
+  .workspace-main{padding:12px 10px calc(var(--savebar-height) + 27px)}
+  .global-brand span{display:none}
+  .global-status .status-chip:not([data-overlay-warning]){display:none}
+}
+@media(max-width:1279px){
+  .section-layout{grid-template-columns:minmax(0,1fr);gap:16px}
+  .workspace-main:has(.section-layout[data-active-panel=rules]){padding-bottom:calc(var(--savebar-height) + 27px)}
+}
+.channel-picker-main{width:100%;max-width:920px;margin:0 auto;padding:32px 28px 72px}
+.channel-picker-main>header{margin-bottom:24px}
+.channel-picker-main .panel-intro{margin-top:8px;max-width:620px}
+@media(min-width:380px) and (max-width:440px){
+/* Zwischen 380 und 440 px bricht die Einleitung je nach Schrift in einer oder zwei Zeilen um. Platz für zwei Zeilen, damit die Karten beim Laden der Webschrift nicht springen. */
+  .channel-picker-main .panel-intro{min-height:calc(2 * 1.45em)}
+}
+.login-screen{display:grid;place-items:center;min-height:100dvh;width:100%;padding:24px}
+@media(max-width:520px){
+  .channel-picker-main{padding:24px 16px 56px}
+  .login-screen{padding:16px}
+}
+@media(max-width:340px){
+  .global-header{padding-left:10px;padding-right:10px}
+  .global-header .global-status{gap:4px}
+  .overlay-popover{right:10px}
+}
+}

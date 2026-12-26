@@ -116,3 +116,10 @@
 @media(max-width:600px){
   .scene-toolbar-background-row .scene-bg-control{display:flex;flex-wrap:wrap;width:100%;padding:0}
 }
+
+/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
+@layer base{
+.box-settings>label,.box-settings>div{min-width:0;margin:0}
+.box-settings [data-obs-size]{display:flex;align-items:center}
+.box-settings{border-radius:8px}
+}
