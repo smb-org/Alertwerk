@@ -584,6 +584,8 @@ describe("length and deadline with a media list", () => {
     await test.instance.setAlertMediaStateForTest(alertId, ids[1]!, null);
     const original = await test.play("replayed");
     const before = await test.instance.alertMediaStateForTest(alertId);
+    // Der Alert ändert sich nach dem Auslösen: Wiederholen spielt trotzdem die gespeicherte Szene.
+    await test.sql("UPDATE alert SET doc = json_set(doc, '$.duration_ms', 1000) WHERE id = ?", alertId);
     const response = await test.request(`/events/${String((await test.row("replayed")).seq)}/replay`, "POST");
     expect(response.status).toBe(202);
     const { message_id: replayId } = await response.json() as { message_id: string };
@@ -592,6 +594,12 @@ describe("length and deadline with a media list", () => {
     expect(replay.deadline_ms).toBe(16_000);
     expect((await test.render(replayId)).media_choice).toEqual({ media_id: ids[0], name: "a", kind: "video" });
     expect(await test.instance.alertMediaStateForTest(alertId)).toEqual(before);
+    // Auch nach dem Löschen des Alerts.
+    await test.sql("DELETE FROM alert WHERE id = ?", alertId);
+    const again = await test.request(`/events/${String((await test.row("replayed")).seq)}/replay`, "POST");
+    expect(again.status).toBe(202);
+    const { message_id: againId } = await again.json() as { message_id: string };
+    expect((await test.render(againId)).scene).toEqual((await test.render("replayed")).scene);
   });
 
   it("leaves scene and deadline of a document without the new fields unchanged and writes nothing for it", async () => {

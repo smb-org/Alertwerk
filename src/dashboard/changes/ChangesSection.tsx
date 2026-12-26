@@ -252,6 +252,7 @@ export function ChangesSection({ channelId, active, trash, foreign, onShowMediaT
 
   return <div ref={root} className={"cl" + (openSeq !== null || check ? " is-open" : "")}>
     <div className="cl-main" tabIndex={-1}>
+      <h1 className="sr-only">{trash ? "Papierkorb" : "Änderungen"}</h1>
       <div className="cl-head">
         <label className="cl-check cl-all">
           <input type="checkbox" checked={everySelected} disabled={!wide || working || list.isPlaceholderData}

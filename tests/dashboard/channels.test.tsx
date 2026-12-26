@@ -241,5 +241,8 @@ describe("channel admin while the target stream runs", () => {
     // Die abgelehnte Frage lässt das Menü offen.
     fireEvent.click(screen.getByRole("button", { name: "Konfiguration importieren" }));
     expect(document.querySelector("[data-live-hint]")).toHaveTextContent("Der Import wirkt sofort im Stream.");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Der ersetzte Stand wird im Änderungsverlauf gesichert.");
+    expect(dialog).toHaveTextContent("Ungespeicherte Änderungen in offenen Fenstern dieses Kanals lassen sich danach nicht mehr speichern.");
   });
 });

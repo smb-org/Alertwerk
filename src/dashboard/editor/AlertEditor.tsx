@@ -109,6 +109,7 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
 
   return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen} onKeyDown={onEditorKeyDown}>
     <div className="editor-top">
+    <h1 className="sr-only">Alert bearbeiten</h1>
     <div className="editor-toolbar">
       <button type="button" className="back-button btn-small" data-alert-back onClick={onClose}>Galerie</button>
       <label className="alert-name-field"><span className="sr-only">Alert-Name</span>

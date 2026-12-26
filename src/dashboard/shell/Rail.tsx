@@ -105,10 +105,18 @@ export function Rail({ view, onSelect, onSearch }: { view: ViewId; onSelect: (vi
             current === place.id ? view : place.views[0].id))}>
           <Icon name={place.id} size={26} /><span>{place.label}</span>
         </a>
-        {open === place.id && <div className="rail-menu float float-menu" role="group" aria-label={place.label}>
+        {/* Safari fokussiert Links beim Klick nicht: ohne preventDefault verliert die Leiste beim Drücken den
+            Fokus, und das Menü verschwindet, bevor der Klick ankommt. */}
+        {open === place.id && <div className="rail-menu float float-menu" role="group" aria-label={place.label}
+          onMouseDown={(event) => event.preventDefault()}>
           {place.views.map((entry) => <a key={entry.id} href={hashOf(entry.id)}
             aria-current={view === entry.id ? "page" : undefined}
-            onClick={(event) => followView(event, () => choose(place, entry.id))}>{entry.label}</a>)}
+            onClick={(event) => followView(event, () => {
+              // Per Tastatur gewählt: Das Menü verschwindet gleich, der Fokus geht auf den Ort statt ins Leere.
+              const item = event.currentTarget.closest("li")!;
+              if (item.contains(document.activeElement)) item.querySelector<HTMLElement>("[data-place]")!.focus();
+              choose(place, entry.id);
+            })}>{entry.label}</a>)}
         </div>}
       </li>)}
     </ul>
